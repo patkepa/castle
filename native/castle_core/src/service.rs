@@ -21,6 +21,7 @@ pub use castle_contracts::{
 use chrono::Local;
 
 use crate::compiler::compile_source_override;
+use crate::library_creation;
 use crate::source_storage::{
     assert_contained, assert_revision, atomic_replace, ensure_explicit_note_id,
     library_fingerprint, open_new_private,
@@ -354,6 +355,34 @@ impl CastleService {
             source_generation: None,
             publication_pending: None,
         })
+    }
+
+    pub fn create_titled_note(&mut self, directory: &str, title: &str) -> Result<SaveSourceResult> {
+        self.refresh_if_changed()?;
+        let input = library_creation::note_input(directory, title, |id, source| {
+            let candidate = self.library_root.join(source);
+            let parent = candidate
+                .parent()
+                .context("Castle rejected an invalid source path.")?
+                .canonicalize()?;
+            assert_contained(&self.library_root, &parent)?;
+            match fs::symlink_metadata(&candidate) {
+                Ok(_) => Ok(true),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    Ok(self.compilation.source_files_by_note_id.contains_key(id))
+                }
+                Err(error) => Err(error).context("could not check the note filename"),
+            }
+        })?;
+        self.create_source(input)
+    }
+
+    pub fn create_named_folder(
+        &mut self,
+        directory: &str,
+        name: &str,
+    ) -> Result<CreateFolderResult> {
+        self.create_folder(library_creation::folder_input(directory, name)?)
     }
 
     pub fn create_source(&mut self, input: CreateSourceInput) -> Result<SaveSourceResult> {

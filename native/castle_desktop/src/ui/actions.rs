@@ -13,6 +13,7 @@ actions!(
         LibraryLeft,
         LibraryRight,
         OpenSelected,
+        SubmitLibraryEntry,
         ToggleEdit,
         SaveNote,
         Cancel

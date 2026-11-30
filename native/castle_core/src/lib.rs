@@ -3,6 +3,7 @@ mod compiler;
 mod configuration;
 mod frontmatter;
 mod index_projection;
+mod library_creation;
 mod migrations;
 mod model;
 mod normalization;

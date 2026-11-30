@@ -22,6 +22,7 @@ impl Render for CastleApp {
             .on_action(cx.listener(Self::library_left))
             .on_action(cx.listener(Self::library_right))
             .on_action(cx.listener(Self::open_selected))
+            .on_action(cx.listener(Self::submit_library_entry))
             .on_action(cx.listener(Self::toggle_edit))
             .on_action(cx.listener(Self::save_note))
             .on_action(cx.listener(Self::cancel))

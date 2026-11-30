@@ -438,6 +438,16 @@ type Reply<T> = mpsc::Sender<RuntimeResult<T>>;
 
 enum LibraryCommand {
     UpdateViewPreference(UpdateViewPreference),
+    CreateTitledNote {
+        directory: String,
+        title: String,
+        reply: Reply<SaveSourceResult>,
+    },
+    CreateNamedFolder {
+        directory: String,
+        name: String,
+        reply: Reply<CreateFolderResult>,
+    },
     ReadSource {
         note_id: String,
         reply: Reply<SourceDocument>,
@@ -519,6 +529,26 @@ impl LibraryClient {
         self.commands
             .try_send(LibraryCommand::UpdateViewPreference(update))
             .map_err(|error| anyhow!("Could not queue Castle settings update: {error}"))
+    }
+
+    pub fn create_titled_note(&self, directory: String, title: String) -> Result<SaveSourceResult> {
+        self.request(|reply| LibraryCommand::CreateTitledNote {
+            directory,
+            title,
+            reply,
+        })
+    }
+
+    pub fn create_named_folder(
+        &self,
+        directory: String,
+        name: String,
+    ) -> Result<CreateFolderResult> {
+        self.request(|reply| LibraryCommand::CreateNamedFolder {
+            directory,
+            name,
+            reply,
+        })
     }
 
     pub fn read_source(&self, note_id: impl Into<String>) -> Result<SourceDocument> {
@@ -858,6 +888,36 @@ fn run_library_session(
             LibraryCommand::ReadSource { note_id, reply } => {
                 send_reply(reply, service.read_source(&note_id));
             }
+            LibraryCommand::CreateTitledNote {
+                directory,
+                title,
+                reply,
+            } => {
+                let result = service.create_titled_note(&directory, &title);
+                finish_mutation(
+                    &mut service,
+                    epoch,
+                    &events,
+                    ContentOperation::CreateSource,
+                    reply,
+                    result,
+                );
+            }
+            LibraryCommand::CreateNamedFolder {
+                directory,
+                name,
+                reply,
+            } => {
+                let result = service.create_named_folder(&directory, &name);
+                finish_mutation(
+                    &mut service,
+                    epoch,
+                    &events,
+                    ContentOperation::CreateFolder,
+                    reply,
+                    result,
+                );
+            }
             LibraryCommand::SaveSource { input, reply } => {
                 let result = service.save_source(input);
                 finish_mutation(
@@ -1163,6 +1223,63 @@ mod tests {
         assert!(decode_asset_path("%2E%2E/secret.png").is_none());
         assert!(decode_asset_path("notes%2F..%2Fsecret.png").is_none());
         assert!(decode_asset_path("notes/%ZZ.png").is_none());
+    }
+
+    #[test]
+    fn creates_library_entries_and_publishes_the_new_folder_and_notes() {
+        let temporary = tempfile::tempdir().unwrap();
+        let repository = repository_root();
+        let library = temporary.path().join("library");
+        copy_tree(&repository.join("examples/library"), &library);
+        let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
+            &library,
+            repository,
+            temporary.path().join("cache"),
+        ));
+        receive_ready(&events);
+        let client = session.client();
+        assert!(
+            client
+                .create_named_folder("notes".into(), "Wrong Name".into())
+                .is_err()
+        );
+        let folder = client
+            .create_named_folder("notes".into(), "meeting_notes".into())
+            .unwrap();
+        assert_eq!(folder.source_directory, "notes/meeting_notes");
+        assert!(library.join(&folder.source_directory).is_dir());
+        let first = client
+            .create_titled_note(folder.source_directory.clone(), "Zażółć   gęślą".into())
+            .unwrap();
+        let second = client
+            .create_titled_note(folder.source_directory.clone(), "Zażółć gęślą".into())
+            .unwrap();
+        assert_eq!(first.source_file, "notes/meeting_notes/zażółć_gęślą.md");
+        assert_eq!(second.source_file, "notes/meeting_notes/zażółć_gęślą_2.md");
+        assert_eq!(
+            fs::read_to_string(library.join(&first.source_file)).unwrap(),
+            "# Zażółć gęślą\n"
+        );
+        loop {
+            if let RuntimeEvent::ContentChanged {
+                operation: ContentOperation::CreateSource,
+                snapshot,
+                ..
+            } = events.recv_timeout(Duration::from_secs(30)).unwrap()
+                && snapshot.note_by_id(&second.note_id).is_some()
+            {
+                let notes = snapshot.notes_in_directory("notes", &["meeting_notes".into()]);
+                assert_eq!(notes.len(), 2);
+                assert!(
+                    snapshot
+                        .folders_in_directory("notes", &[])
+                        .iter()
+                        .any(|&index| { snapshot.folders[index].directory == ["meeting_notes"] })
+                );
+                break;
+            }
+        }
+        session.shutdown();
     }
 
     #[test]

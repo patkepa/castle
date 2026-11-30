@@ -468,6 +468,8 @@ impl CastleApp {
     pub(super) fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
         if self.editor.is_some() {
             self.request_close_editor(cx);
+        } else if self.library_creation.is_some() {
+            self.cancel_library_creation(window, cx);
         } else if self.note_history_open {
             self.note_history_open = false;
             self.focus_shell(window);

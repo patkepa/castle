@@ -74,6 +74,7 @@ pub(crate) enum TextInputKind {
     Find,
     TaskSearch,
     NewTask,
+    LibraryEntry,
     Editor,
 }
 
@@ -285,6 +286,8 @@ impl TextInput {
     fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
         if self.kind == TextInputKind::Editor {
             self.replace_text_in_range(None, "\n", window, cx);
+        } else if self.kind == TextInputKind::LibraryEntry {
+            window.dispatch_action(Box::new(super::actions::SubmitLibraryEntry), cx);
         }
     }
 
@@ -755,6 +758,7 @@ impl gpui::Render for TextInput {
                 TextInputKind::Find => "editor-find-input",
                 TextInputKind::TaskSearch => "task-search-input",
                 TextInputKind::NewTask => "new-task-title-input",
+                TextInputKind::LibraryEntry => "library-entry-name-input",
                 TextInputKind::Editor => "source-editor-input",
             })
             .key_context("CastleTextInput")
@@ -786,10 +790,13 @@ impl gpui::Render for TextInput {
             TextInputKind::Search
             | TextInputKind::Find
             | TextInputKind::TaskSearch
-            | TextInputKind::NewTask => {
+            | TextInputKind::NewTask
+            | TextInputKind::LibraryEntry => {
                 base.h(px(28.0))
                     .w(px(match self.kind {
-                        TextInputKind::Find | TextInputKind::NewTask => 260.0,
+                        TextInputKind::Find
+                        | TextInputKind::NewTask
+                        | TextInputKind::LibraryEntry => 260.0,
                         _ => 220.0,
                     }))
                     .px_3()
