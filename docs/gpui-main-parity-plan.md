@@ -65,6 +65,12 @@ selection, connected tasks, events, and people, a Markdown note preview,
 and link and record-ID copying. Side-by-side interaction testing remains
 open.
 
+Stash uses the shared native capture action for its multiline composer and
+lists filtered captures by local date, with 24 items per page. Its cards
+can open notes and external links, copy record references, and move or
+rename captures from the inbox. YouTube captures open in the browser.
+Inline video playback and side-by-side interaction testing remain open.
+
 ## 3. Verify and cut over
 
 - **Per feature.** Exercise the normal app entry point and the same fixture in both builds. A parity result covers enabled controls, keyboard interaction, navigation, normal and failure states, and persisted effects. For a write, include validation failure, revision conflict, external changes, interrupted operations, undo or restore where available, and reopening the library.

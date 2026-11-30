@@ -18,6 +18,7 @@ actions!(
         LibraryRight,
         OpenSelected,
         SubmitLibraryEntry,
+        SubmitStashCapture,
         ToggleEdit,
         SaveNote,
         Cancel
@@ -31,6 +32,12 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-k", ToggleSearchPalette, None),
         KeyBinding::new("cmd-enter", OpenSearchResult, Some("CastlePalette")),
         KeyBinding::new("ctrl-enter", OpenSearchResult, Some("CastlePalette")),
+        KeyBinding::new("cmd-enter", SubmitStashCapture, Some("CastleStashComposer")),
+        KeyBinding::new(
+            "ctrl-enter",
+            SubmitStashCapture,
+            Some("CastleStashComposer"),
+        ),
         KeyBinding::new("tab", FocusNext, Some("Castle")),
         KeyBinding::new("shift-tab", FocusPrevious, Some("Castle")),
         KeyBinding::new("cmd-g", FindNext, None),

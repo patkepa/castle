@@ -13,6 +13,7 @@ mod preferences;
 mod projects;
 mod search_palette;
 mod shell;
+mod stash;
 mod tasks;
 mod text_input;
 
@@ -75,6 +76,7 @@ pub struct CastleApp {
     tasks: tasks::TasksState,
     calendar: calendar::CalendarState,
     projects: projects::ProjectsState,
+    stash: stash::StashState,
 }
 
 impl CastleApp {
@@ -99,8 +101,9 @@ impl CastleApp {
         let client = session.as_ref().map(LibrarySession::client);
         let search_input =
             cx.new(|cx| TextInput::new(cx, TextInputKind::Search, "Filter collections"));
-        cx.observe(&search_input, |this, _, cx| {
+        cx.observe(&search_input, |this, input, cx| {
             this.library_selection = 0;
+            this.stash.set_filter(input.read(cx).text());
             cx.notify();
         })
         .detach();
@@ -143,6 +146,7 @@ impl CastleApp {
             tasks: tasks::TasksState::default(),
             calendar: calendar::CalendarState::default(),
             projects: projects::ProjectsState::new(cx),
+            stash: stash::StashState::new(cx),
         }
     }
 
@@ -295,6 +299,7 @@ impl CastleApp {
         self.route = Route::Home;
         self.calendar = calendar::CalendarState::default();
         self.projects.reset(cx);
+        self.stash.reset(cx);
         self.shortcut_collection = None;
         self.note_history = note_navigation::NoteHistory::default();
         self.note_history_open = false;
@@ -393,6 +398,7 @@ impl CastleApp {
             self.projects.reset(cx);
         }
         self.route = route;
+        self.stash.reset_list();
         self.library_selection = 0;
         self.search_input.update(cx, |input, cx| input.clear(cx));
         cx.notify();
@@ -646,6 +652,12 @@ impl CastleApp {
                             .as_ref()
                             .filter(|_| !self.library_chooser_visible),
                         |main, form| main.child(self.render_library_creation(form, cx)),
+                    )
+                    .when_some(
+                        self.note_placement
+                            .as_ref()
+                            .filter(|_| self.route.is_stash() && !self.library_chooser_visible),
+                        |main, form| main.child(self.render_note_placement(form, cx)),
                     )
                     .when_some(self.folder_removal_error.as_ref(), |main, error| {
                         main.child(
@@ -933,15 +945,17 @@ impl CastleApp {
             .children(self.remove_folder_button(cx))
             .children(self.pin_folder_button(cx))
             .child(self.search_input.clone())
-            .child(
-                div()
-                    .h(px(28.0))
-                    .flex()
-                    .border_1()
-                    .border_color(rgb(LINE))
-                    .child(self.view_toggle("list-view", "☷", ViewMode::List, cx))
-                    .child(self.view_toggle("grid-view", "⊞", ViewMode::Grid, cx)),
-            )
+            .when(!self.route.is_stash(), |toolbar| {
+                toolbar.child(
+                    div()
+                        .h(px(28.0))
+                        .flex()
+                        .border_1()
+                        .border_color(rgb(LINE))
+                        .child(self.view_toggle("list-view", "☷", ViewMode::List, cx))
+                        .child(self.view_toggle("grid-view", "⊞", ViewMode::Grid, cx)),
+                )
+            })
     }
 
     fn view_toggle(
@@ -1302,8 +1316,9 @@ impl CastleApp {
                 .map(|value| title_case(value))
                 .or_else(|| section.map(|section| section.label.clone()))
                 .unwrap_or_else(|| title_case(section_id));
-            let folders = library
-                .folders_in_directory(section_id, directory)
+            let folder_indexes = library.folders_in_directory(section_id, directory);
+            let folder_count = folder_indexes.len();
+            let folders = folder_indexes
                 .into_iter()
                 .filter(|index| {
                     query.is_empty()
@@ -1313,8 +1328,9 @@ impl CastleApp {
                             .is_some_and(|name| title_case(name).to_lowercase().contains(&query))
                 })
                 .collect::<Vec<_>>();
-            let notes = library
-                .notes_in_directory(section_id, directory)
+            let note_indexes = library.notes_in_directory(section_id, directory);
+            let note_count = note_indexes.len();
+            let notes = note_indexes
                 .into_iter()
                 .filter(|index| {
                     query.is_empty() || note_search_text(&library.notes[*index]).contains(&query)
@@ -1324,13 +1340,22 @@ impl CastleApp {
                 &current_label,
                 &format!(
                     "{} {} and {} {}",
-                    folders.len(),
-                    plural(folders.len(), "folder", "folders"),
-                    notes.len(),
-                    plural(notes.len(), "note", "notes")
+                    folder_count,
+                    plural(folder_count, "folder", "folders"),
+                    note_count,
+                    plural(note_count, "note", "notes")
                 ),
             ));
-            if folders.is_empty() && notes.is_empty() {
+            if section_id == "stash" {
+                page = page.child(self.render_stash(
+                    library,
+                    &folders,
+                    &notes,
+                    directory.is_empty(),
+                    !query.is_empty(),
+                    cx,
+                ));
+            } else if folders.is_empty() && notes.is_empty() {
                 page = page.child(self.empty_library());
             } else {
                 page = page.child(self.render_entries(library, section_id, &folders, &notes, cx));
@@ -1641,6 +1666,7 @@ impl CastleApp {
         let grid = self.view_mode() == ViewMode::Grid;
         div()
             .id(id)
+            .when(self.route.is_stash(), |tile| tile.tab_index(0))
             .min_h(px(if grid { 136.0 } else { 56.0 }))
             .flex()
             .when(grid, |tile| tile.flex_col().items_start())

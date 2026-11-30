@@ -1068,7 +1068,9 @@ dependencies = [
  "chrono",
  "gpui",
  "percent-encoding",
+ "regex",
  "unicode-segmentation",
+ "url",
 ]
 
 [[package]]

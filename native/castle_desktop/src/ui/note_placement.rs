@@ -10,7 +10,7 @@ use super::{
 use crate::{route::Route, theme::*};
 
 #[derive(Clone, Copy)]
-enum PlacementKind {
+pub(super) enum PlacementKind {
     Move,
     Rename,
 }
@@ -110,10 +110,22 @@ impl CastleApp {
         let Route::Note(note_id) = &self.route else {
             return;
         };
+        self.begin_note_placement(kind, note_id.clone(), window, cx);
+    }
+
+    pub(super) fn begin_note_placement(
+        &mut self,
+        kind: PlacementKind,
+        note_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.note_placement.is_some() || self.library_creation.is_some() {
+            return;
+        }
         let Some(client) = self.client.clone() else {
             return;
         };
-        let note_id = note_id.clone();
         let input =
             cx.new(|cx| TextInput::new(cx, TextInputKind::LibraryEntry, kind.field_label()));
         cx.observe(&input, |_, _, cx| cx.notify()).detach();

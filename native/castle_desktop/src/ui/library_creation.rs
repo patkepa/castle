@@ -67,6 +67,7 @@ impl CastleApp {
     pub(super) fn library_creation_buttons(&self, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
         if self.library_chooser_visible
             || self.library_creation.is_some()
+            || self.note_placement.is_some()
             || self.client.is_none()
             || self.library_creation_directory().is_none()
         {

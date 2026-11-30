@@ -13,4 +13,6 @@ castle-runtime = { path = "../castle_runtime" }
 chrono.workspace = true
 gpui.workspace = true
 percent-encoding = "2.3.2"
+regex.workspace = true
+url = "2.5.8"
 unicode-segmentation.workspace = true

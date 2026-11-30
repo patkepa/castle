@@ -12,7 +12,11 @@ use crate::{
 
 impl CastleApp {
     pub(super) fn view_mode(&self) -> ViewMode {
-        self.library_state.preferences().library_view_mode
+        if self.route.is_stash() {
+            ViewMode::List
+        } else {
+            self.library_state.preferences().library_view_mode
+        }
     }
 
     pub(super) fn sidebar_collapsed(&self) -> bool {

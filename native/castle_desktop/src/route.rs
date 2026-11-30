@@ -134,6 +134,10 @@ impl Route {
         matches!(self, Self::Library { .. })
     }
 
+    pub(crate) fn is_stash(&self) -> bool {
+        matches!(self, Self::Library { section: Some(section), .. } if section == "stash")
+    }
+
     pub(crate) fn is_note(&self) -> bool {
         matches!(self, Self::Note(_))
     }
