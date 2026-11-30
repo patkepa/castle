@@ -454,6 +454,9 @@ containment and privacy policies for convenience.
 
 ## Feature migration order
 
+See the [main integration and parity plan](gpui-main-parity-plan.md) for the
+merge sequence and the functional parity checklist against Electron on `main`.
+
 ### Milestone 0 — foundation
 
 - Move the prototype to `castle_desktop` and add `castle_runtime`.
