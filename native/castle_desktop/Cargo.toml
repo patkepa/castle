@@ -11,4 +11,5 @@ publish.workspace = true
 anyhow.workspace = true
 castle-runtime = { path = "../castle_runtime" }
 gpui.workspace = true
+percent-encoding = "2.3.2"
 unicode-segmentation.workspace = true

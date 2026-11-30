@@ -1,25 +1,87 @@
+use percent_encoding::percent_decode_str;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Route {
+    Home,
     Library {
         section: Option<String>,
         directory: Vec<String>,
     },
     Note(String),
     Tasks,
-    Placeholder(&'static str),
+    Calendar,
+    Canvas,
+    Projects,
+    RelationshipGraph,
+    SheetLibrary(Vec<String>),
+    Sheet(Vec<String>),
+    NotFound,
 }
 
 impl Route {
+    pub(crate) fn from_path(path: &str, note_id: impl FnOnce(&str) -> Option<String>) -> Self {
+        let path = path.split(['?', '#']).next().unwrap_or_default();
+        let Some(relative) = path.strip_prefix('/').filter(|path| !path.starts_with('/')) else {
+            return Self::NotFound;
+        };
+        let mut segments = relative.split('/').filter(|part| !part.is_empty());
+        match (segments.next(), segments.next()) {
+            (None | Some("shortcuts"), None) => Self::Home,
+            (Some("library"), None) => Self::Library {
+                section: None,
+                directory: Vec::new(),
+            },
+            (Some("browse"), Some("sheets")) => Self::SheetLibrary(segments.map(decode).collect()),
+            (Some("browse"), Some(section)) => Self::Library {
+                section: Some(decode(section)),
+                directory: segments.map(decode).collect(),
+            },
+            (Some("note"), Some(_)) => {
+                note_id(path.trim_end_matches('/')).map_or(Self::NotFound, Self::Note)
+            }
+            (Some("tasks"), None) => Self::Tasks,
+            (Some("calendar"), None) => Self::Calendar,
+            (Some("canvas"), None) => Self::Canvas,
+            (Some("projects"), None) => Self::Projects,
+            (Some("relationship-graph"), None) => Self::RelationshipGraph,
+            (Some("sheets"), None) => Self::SheetLibrary(Vec::new()),
+            (Some("sheet"), Some(file)) => {
+                Self::Sheet(std::iter::once(file).chain(segments).map(decode).collect())
+            }
+            _ => Self::NotFound,
+        }
+    }
+
     pub(crate) fn nav_key(&self) -> &'static str {
         match self {
+            Self::Home => "home",
+            Self::Library {
+                section: Some(section),
+                ..
+            } if section == "stash" => "stash",
             Self::Library { .. } | Self::Note(_) => "library",
-            Self::Placeholder("Home") => "home",
-            Self::Placeholder("People") => "people",
             Self::Tasks => "tasks",
-            Self::Placeholder("Calendar") => "calendar",
-            Self::Placeholder("Canvas") => "canvas",
-            Self::Placeholder("Stash") => "stash",
-            Self::Placeholder(_) => "",
+            Self::Calendar => "calendar",
+            Self::Canvas => "canvas",
+            Self::Projects => "projects",
+            Self::RelationshipGraph => "people",
+            Self::SheetLibrary(_) | Self::Sheet(_) => "sheets",
+            Self::NotFound => "",
+        }
+    }
+
+    pub(crate) fn label(&self) -> &'static str {
+        match self {
+            Self::Home => "Home",
+            Self::Library { .. } => "Library",
+            Self::Note(_) => "Note",
+            Self::Tasks => "Tasks",
+            Self::Calendar => "Calendar",
+            Self::Canvas => "Canvas",
+            Self::Projects => "Projects",
+            Self::RelationshipGraph => "Relationship graph",
+            Self::SheetLibrary(_) | Self::Sheet(_) => "Sheets",
+            Self::NotFound => "Page not found",
         }
     }
 
@@ -33,5 +95,40 @@ impl Route {
 
     pub(crate) fn is_tasks(&self) -> bool {
         matches!(self, Self::Tasks)
+    }
+}
+
+fn decode(segment: &str) -> String {
+    percent_decode_str(segment)
+        .decode_utf8()
+        .map_or_else(|_| segment.to_owned(), |value| value.into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_main_routes_and_legacy_aliases() {
+        let route = |path| Route::from_path(path, |_| None);
+        assert_eq!(route("/shortcuts"), Route::Home);
+        assert_eq!(route("/sheets"), Route::SheetLibrary(Vec::new()));
+        assert_eq!(
+            route("/browse/notes/My%20folder/caf%C3%A9/?view=list"),
+            Route::Library {
+                section: Some("notes".into()),
+                directory: vec!["My folder".into(), "café".into()],
+            }
+        );
+        assert_eq!(route("/relationship-graph"), Route::RelationshipGraph);
+        assert_eq!(route("/task"), Route::NotFound);
+        assert_eq!(route("//example.org"), Route::NotFound);
+        assert_eq!(
+            Route::from_path("/note/My%20note/#heading", |path| {
+                assert_eq!(path, "/note/My%20note");
+                Some("note-id".into())
+            }),
+            Route::Note("note-id".into())
+        );
     }
 }

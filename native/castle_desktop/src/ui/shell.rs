@@ -1,6 +1,9 @@
 use gpui::{Context, Render, Window, div, prelude::*, rgb};
 
-use super::CastleApp;
+use super::{
+    CastleApp,
+    actions::{FocusNext, FocusPrevious},
+};
 use crate::theme::{CANVAS, TEXT};
 
 impl Render for CastleApp {
@@ -8,6 +11,8 @@ impl Render for CastleApp {
         div()
             .key_context("Castle")
             .track_focus(&self.shell_focus)
+            .on_action(|_: &FocusNext, window, _| window.focus_next())
+            .on_action(|_: &FocusPrevious, window, _| window.focus_prev())
             .on_action(cx.listener(Self::focus_search))
             .on_action(cx.listener(Self::find_next_action))
             .on_action(cx.listener(Self::find_previous_action))

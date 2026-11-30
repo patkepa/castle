@@ -6,6 +6,10 @@ Bring the latest `main` into `experiment/gpui`, then make the native GPUI deskto
 
 The planning comparison used `main` at `56726d4` (the GitHub Pages viewer fix) and `experiment/gpui` at `3d0d279`. The branch had 12 unique commits and was missing 25 from `main`.
 
+The initial integration landed locally as `1594557` on
+`experiment/gpui-main-integration`. Its parents are the GPUI plan commit
+`7f40fb3` and the fetched `main` at `56726d4`.
+
 1. Fetch both branches immediately before integration. Start an integration branch from the latest `experiment/gpui` with this plan included, then merge the fetched `origin/main`. Record both source SHAs and the merge commit. Keep the published experiment history intact so the integration can land through review.
 2. Resolve the conflicts by responsibility. The preview at the planning revisions reported 11 conflicted paths.
 

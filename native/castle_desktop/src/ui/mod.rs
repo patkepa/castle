@@ -1,5 +1,6 @@
 mod actions;
 mod editor;
+mod home;
 mod library;
 mod markdown;
 mod notes;
@@ -45,6 +46,7 @@ pub struct CastleApp {
     chooser_open: bool,
     switching_library: bool,
     route: Route,
+    shortcut_collection: Option<String>,
     view_mode: ViewMode,
     sidebar_collapsed: bool,
     search_input: Entity<TextInput>,
@@ -102,16 +104,14 @@ impl CastleApp {
             library_chooser_visible: false,
             chooser_open: false,
             switching_library: false,
-            route: Route::Library {
-                section: None,
-                directory: Vec::new(),
-            },
+            route: Route::Home,
+            shortcut_collection: None,
             view_mode: ViewMode::Grid,
             sidebar_collapsed: false,
             search_input,
             editor: None,
             allow_close: false,
-            shell_focus: cx.focus_handle().tab_stop(true),
+            shell_focus: cx.focus_handle(),
             library_selection: 0,
             library_scroll: UniformListScrollHandle::new(),
             task_search_input,
@@ -251,10 +251,8 @@ impl CastleApp {
         self.library_chooser_visible = false;
         self.library_notice = None;
         self.library_state.begin_switch(&path.to_string_lossy());
-        self.route = Route::Library {
-            section: None,
-            directory: Vec::new(),
-        };
+        self.route = Route::Home;
+        self.shortcut_collection = None;
         self.search_input.update(cx, |input, cx| input.clear(cx));
 
         let previous_session = self.session.take();
@@ -301,6 +299,9 @@ impl CastleApp {
     }
 
     fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
+        if self.route == route {
+            return;
+        }
         if self.has_dirty_editor(cx) {
             if let Some(editor) = self.editor.as_mut() {
                 editor.confirm_discard = true;
@@ -310,6 +311,9 @@ impl CastleApp {
             return;
         }
         self.editor = None;
+        if self.route == Route::Home {
+            self.shortcut_collection = None;
+        }
         self.route = route;
         self.library_selection = 0;
         self.search_input.update(cx, |input, cx| input.clear(cx));
@@ -397,7 +401,7 @@ impl CastleApp {
 
         navigation = navigation.child(self.sidebar_group_label("The Castle"));
         navigation = navigation
-            .child(self.sidebar_item("home", "⌂", "Home", Route::Placeholder("Home"), cx))
+            .child(self.sidebar_item("home", "⌂", "Home", Route::Home, cx))
             .child(self.sidebar_item(
                 "library",
                 "◇",
@@ -408,22 +412,21 @@ impl CastleApp {
                 },
                 cx,
             ))
-            .child(self.sidebar_item("people", "⌘", "People", Route::Placeholder("People"), cx));
+            .child(self.sidebar_item("people", "⌘", "People", Route::RelationshipGraph, cx));
 
         navigation = navigation.child(self.sidebar_group_label("Workspace"));
         navigation = navigation.child(self.sidebar_item("tasks", "✓", "Tasks", Route::Tasks, cx));
-        for (id, glyph, label) in [
-            ("calendar", "□", "Calendar"),
-            ("canvas", "⊞", "Canvas"),
-            ("stash", "↓", "Stash"),
+        for (id, glyph, label, route) in [
+            ("calendar", "□", "Calendar", Route::Calendar),
+            ("canvas", "⊞", "Canvas", Route::Canvas),
+            (
+                "stash",
+                "↓",
+                "Stash",
+                Route::from_path("/browse/stash", |_| None),
+            ),
         ] {
-            navigation = navigation.child(self.sidebar_item(
-                id,
-                glyph,
-                label,
-                Route::Placeholder(label),
-                cx,
-            ));
+            navigation = navigation.child(self.sidebar_item(id, glyph, label, route, cx));
         }
 
         if !self.sidebar_collapsed
@@ -515,6 +518,7 @@ impl CastleApp {
         let active = self.route.nav_key() == id;
         div()
             .id(SharedString::from(format!("nav-{id}")))
+            .tab_index(0)
             .mx_2()
             .h(px(36.0))
             .flex()
@@ -533,6 +537,7 @@ impl CastleApp {
             })
             .text_color(rgb(if active { TEXT } else { TEXT_SECONDARY }))
             .hover(|style| style.bg(rgb(HOVER)).text_color(rgb(TEXT)))
+            .focus(|style| style.bg(rgb(HOVER)).text_color(rgb(TEXT)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.navigate(destination.clone(), cx);
             }))
@@ -710,11 +715,8 @@ impl CastleApp {
                         .child(div().truncate().child(note.title.clone()));
                 }
             }
-            Route::Tasks => {
-                breadcrumb = breadcrumb.child("Tasks");
-            }
-            Route::Placeholder(label) => {
-                breadcrumb = breadcrumb.child(*label);
+            route => {
+                breadcrumb = breadcrumb.child(route.label());
             }
         }
         breadcrumb
@@ -1162,12 +1164,33 @@ impl CastleApp {
                 .into_any_element();
         };
         match &self.route {
+            Route::Home => self.render_home(library, cx).into_any_element(),
             Route::Library { section, directory } => self
                 .render_library(library, section.as_deref(), directory, cx)
                 .into_any_element(),
             Route::Note(note_id) => self.render_note(library, note_id, cx),
             Route::Tasks => self.render_tasks(cx),
-            Route::Placeholder(label) => self.render_placeholder(label).into_any_element(),
+            Route::NotFound => div()
+                .p_8()
+                .child(div().text_xl().child("Page not found"))
+                .child(div().mt_2().child("The requested route does not exist."))
+                .child(
+                    div()
+                        .id("return-from-missing-route")
+                        .tab_index(0)
+                        .mt_4()
+                        .cursor_pointer()
+                        .text_color(rgb(ACCENT_HOVER))
+                        .hover(|style| style.text_color(rgb(TEXT)))
+                        .focus(|style| style.text_color(rgb(TEXT)))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.navigate(Route::Home, cx);
+                            this.focus_shell(window);
+                        }))
+                        .child("Return to library"),
+                )
+                .into_any_element(),
+            route => self.render_placeholder(route.label()).into_any_element(),
         }
     }
 

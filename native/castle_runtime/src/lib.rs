@@ -16,7 +16,7 @@ use std::{
 use anyhow::{Context, Result, anyhow};
 pub use castle_contracts::{
     CatalogNote, CreateTaskInput, DeleteTaskInput, DeleteTaskResult, KnowledgeBase, LibraryFolder,
-    MutateTaskInput, RestoreTaskInput, SaveSourceInput, SaveSourceResult, SectionSummary,
+    MutateTaskInput, RestoreTaskInput, SaveSourceInput, SaveSourceResult, SectionSummary, Shortcut,
     SourceDocument, Task, TaskCommand, TaskFields, TaskMutationResult, TaskStatus,
 };
 use castle_contracts::{
@@ -1099,7 +1099,12 @@ mod tests {
     fn opens_a_library_off_thread_and_indexes_its_snapshot() {
         let cache = tempfile::tempdir().unwrap();
         let repository = repository_root();
-        let options = configured_session_options(&repository, None, cache.path()).unwrap();
+        let options = configured_session_options(
+            &repository,
+            Some(&repository.join("examples/library")),
+            cache.path(),
+        )
+        .unwrap();
         let (session, events) = LibrarySession::spawn(options);
 
         let opening = events.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -1123,7 +1128,7 @@ mod tests {
         let welcome = snapshot
             .notes
             .iter()
-            .find(|note| note.title == "Welcome to Castle")
+            .find(|note| note.source_file == "notes/welcome.md")
             .unwrap();
         assert_eq!(snapshot.note_by_id(&welcome.id), Some(welcome));
         assert_eq!(snapshot.note_by_route(&welcome.route), Some(welcome));
@@ -1131,14 +1136,18 @@ mod tests {
             snapshot
                 .note_markdown(snapshot.note_indexes_by_id[&welcome.id])
                 .unwrap()
-                .contains("synthetic library")
+                .contains("fictional group building a living guide")
         );
         assert!(!snapshot.sections.is_empty());
 
         let client = session.client();
         assert_eq!(client.epoch(), session.epoch());
         let source = client.read_source(welcome.id.clone()).unwrap();
-        assert!(source.markdown.contains("Welcome to Castle"));
+        assert!(
+            source
+                .markdown
+                .contains("Welcome to the Neighborhood Atlas")
+        );
         session.shutdown();
     }
 
@@ -1286,14 +1295,12 @@ mod tests {
         let welcome = before
             .notes
             .iter()
-            .find(|note| note.title == "Welcome to Castle")
+            .find(|note| note.source_file == "notes/welcome.md")
             .unwrap();
         let welcome_id = welcome.id.clone();
         let source_path = library_root.join(&welcome.source_file);
-        let edited = fs::read_to_string(&source_path)
-            .unwrap()
-            .replace("synthetic library", "filesystem watcher");
-        assert!(edited.contains("filesystem watcher"));
+        let mut edited = fs::read_to_string(&source_path).unwrap();
+        edited.push_str("\n\nUpdated by the filesystem watcher test.\n");
         fs::write(source_path, edited).unwrap();
 
         loop {
@@ -1311,7 +1318,7 @@ mod tests {
                         snapshot
                             .note_markdown(note_index)
                             .unwrap()
-                            .contains("filesystem watcher")
+                            .contains("Updated by the filesystem watcher test.")
                     );
                     break;
                 }
