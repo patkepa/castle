@@ -1,3 +1,4 @@
+use chrono::NaiveDate;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 
 const COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
@@ -29,7 +30,10 @@ pub(crate) enum Route {
     },
     Note(String),
     Tasks,
-    Calendar,
+    Calendar {
+        date: Option<NaiveDate>,
+        event: Option<String>,
+    },
     Canvas,
     Projects,
     RelationshipGraph,
@@ -40,6 +44,11 @@ pub(crate) enum Route {
 
 impl Route {
     pub(crate) fn from_path(path: &str, note_id: impl FnOnce(&str) -> Option<String>) -> Self {
+        let query = path
+            .split('#')
+            .next()
+            .and_then(|path| path.split_once('?'))
+            .map(|(_, query)| query);
         let path = path.split(['?', '#']).next().unwrap_or_default();
         let Some(relative) = path.strip_prefix('/').filter(|path| !path.starts_with('/')) else {
             return Self::NotFound;
@@ -60,7 +69,23 @@ impl Route {
                 note_id(path.trim_end_matches('/')).map_or(Self::NotFound, Self::Note)
             }
             (Some("tasks"), None) => Self::Tasks,
-            (Some("calendar"), None) => Self::Calendar,
+            (Some("calendar"), None) => Self::Calendar {
+                date: query
+                    .and_then(|query| {
+                        query
+                            .split('&')
+                            .find_map(|parameter| parameter.strip_prefix("date="))
+                    })
+                    .and_then(|date| NaiveDate::parse_from_str(&decode(date), "%Y-%m-%d").ok()),
+                event: query
+                    .and_then(|query| {
+                        query
+                            .split('&')
+                            .find_map(|parameter| parameter.strip_prefix("event="))
+                    })
+                    .filter(|event| !event.is_empty())
+                    .map(decode),
+            },
             (Some("canvas"), None) => Self::Canvas,
             (Some("projects"), None) => Self::Projects,
             (Some("relationship-graph"), None) => Self::RelationshipGraph,
@@ -81,7 +106,7 @@ impl Route {
             } if section == "stash" => "stash",
             Self::Library { .. } | Self::Note(_) => "library",
             Self::Tasks => "tasks",
-            Self::Calendar => "calendar",
+            Self::Calendar { .. } => "calendar",
             Self::Canvas => "canvas",
             Self::Projects => "projects",
             Self::RelationshipGraph => "people",
@@ -96,7 +121,7 @@ impl Route {
             Self::Library { .. } => "Library",
             Self::Note(_) => "Note",
             Self::Tasks => "Tasks",
-            Self::Calendar => "Calendar",
+            Self::Calendar { .. } => "Calendar",
             Self::Canvas => "Canvas",
             Self::Projects => "Projects",
             Self::RelationshipGraph => "Relationship graph",
@@ -141,6 +166,20 @@ mod tests {
             }
         );
         assert_eq!(route("/relationship-graph"), Route::RelationshipGraph);
+        assert_eq!(
+            route("/calendar?date=2026-12-01&event=calendar%20event#week"),
+            Route::Calendar {
+                date: NaiveDate::from_ymd_opt(2026, 12, 1),
+                event: Some("calendar event".into()),
+            }
+        );
+        assert_eq!(
+            route("/calendar?date=invalid"),
+            Route::Calendar {
+                date: None,
+                event: None
+            }
+        );
         assert_eq!(
             folder_path("notes", &["My folder".into(), "café".into()]),
             "/browse/notes/My%20folder/caf%C3%A9"

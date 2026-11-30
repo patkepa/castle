@@ -93,7 +93,13 @@ impl PaletteAction {
         let destination = match self {
             Self::CaptureStash => (CastleCreation::CaptureStash(value), None),
             Self::CreateTask => (CastleCreation::CreateTask(value), Some(Route::Tasks)),
-            Self::CreateEvent => (CastleCreation::CreateEvent(value), Some(Route::Calendar)),
+            Self::CreateEvent => {
+                let result = client.run_creation_action(CastleCreation::CreateEvent(value))?;
+                return Ok(Some(Route::Calendar {
+                    date: result.event_date,
+                    event: None,
+                }));
+            }
             Self::CreatePerson => (
                 CastleCreation::CreatePerson(value),
                 Some(Route::from_path("/browse/people", |_| None)),

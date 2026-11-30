@@ -28,6 +28,7 @@ pub enum CastleCreation {
 pub struct CastleCreationResult {
     pub note_id: String,
     pub created: bool,
+    pub event_date: Option<chrono::NaiveDate>,
 }
 
 #[derive(Clone, Copy)]
@@ -71,6 +72,7 @@ impl CastleService {
             return Ok(CastleCreationResult {
                 note_id: result.source.note_id,
                 created: true,
+                event_date: None,
             });
         }
 
@@ -85,9 +87,11 @@ impl CastleService {
                 return Ok(CastleCreationResult {
                     note_id: note.id.clone(),
                     created: false,
+                    event_date: None,
                 });
             }
         }
+        let event_date = matches!(action, CastleCreation::CreateEvent(_)).then(|| now.date_naive());
         let input = action_input(action, now, |id, source| {
             if compilation.source_files_by_note_id.contains_key(id) {
                 return Ok(true);
@@ -104,6 +108,7 @@ impl CastleService {
         Ok(CastleCreationResult {
             note_id: result.note_id,
             created: true,
+            event_date,
         })
     }
 }

@@ -491,7 +491,7 @@ impl CastleApp {
             self.task_search_input
                 .update(cx, |input, cx| input.clear(cx));
             self.focus_shell(window);
-        } else {
+        } else if !self.close_calendar_details(window, cx) {
             self.search_input.update(cx, |input, cx| input.clear(cx));
             self.focus_shell(window);
         }

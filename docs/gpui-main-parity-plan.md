@@ -42,6 +42,22 @@ Track each row as open until GPUI passes its comparison with Electron. Use the s
 
 Run the packaged-app keyboard, accessibility, and latency checks for the existing Library, editor, and Tasks flows early, then repeat them before cutover. Use the shared Rust engine, contracts, snapshots, and session actor for domain logic. For behavior defined only in Electron, capture it in tests before porting it.
 
+### Integration checkpoint
+
+GitHub's `main` was verified at `56726d4` on December 1, 2026. The local
+`experiment/gpui-main-integration` branch contains that revision through
+merge `1594557`. GPUI now has Home shortcuts, note history, shared layout
+and pin settings, Markdown link and heading navigation, note and folder
+creation, folder removal, note moves and renames, indexed search, and
+Castle creation actions in the palette.
+
+Calendar now opens in GPUI with day, week, month, and year views,
+scheduled tasks, repeating events, and event details. Structured event
+creation, editing, trash and restore in Calendar remain open. The
+Calendar checkpoint passed 81 native tests, Clippy, formatting and the
+architecture check. Side-by-side desktop and browser verification remain
+open, so the parity rows still need their acceptance checks.
+
 ## 3. Verify and cut over
 
 - **Per feature.** Exercise the normal app entry point and the same fixture in both builds. A parity result covers enabled controls, keyboard interaction, navigation, normal and failure states, and persisted effects. For a write, include validation failure, revision conflict, external changes, interrupted operations, undo or restore where available, and reopening the library.

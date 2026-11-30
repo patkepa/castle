@@ -1,4 +1,5 @@
 mod actions;
+mod calendar;
 mod editor;
 mod folder_removal;
 mod home;
@@ -71,6 +72,7 @@ pub struct CastleApp {
     task_search_input: Entity<TextInput>,
     new_task_input: Entity<TextInput>,
     tasks: tasks::TasksState,
+    calendar: calendar::CalendarState,
 }
 
 impl CastleApp {
@@ -137,6 +139,7 @@ impl CastleApp {
             task_search_input,
             new_task_input,
             tasks: tasks::TasksState::default(),
+            calendar: calendar::CalendarState::default(),
         }
     }
 
@@ -287,6 +290,7 @@ impl CastleApp {
         self.library_notice = None;
         self.library_state.begin_switch(&path.to_string_lossy());
         self.route = Route::Home;
+        self.calendar = calendar::CalendarState::default();
         self.shortcut_collection = None;
         self.note_history = note_navigation::NoteHistory::default();
         self.note_history_open = false;
@@ -344,6 +348,12 @@ impl CastleApp {
 
     fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
         if self.route == route {
+            if let Route::Calendar { date, event } = route
+                && (date.is_some() || event.is_some())
+            {
+                self.calendar = calendar::CalendarState::live(date, event, cx);
+                cx.notify();
+            }
             return;
         }
         if self.has_dirty_editor(cx) {
@@ -366,6 +376,11 @@ impl CastleApp {
         self.folder_removal_error = None;
         if let Route::Note(note_id) = &route {
             self.note_history.record(note_id);
+        }
+        if let Route::Calendar { date, event } = &route {
+            self.calendar = calendar::CalendarState::live(*date, event.clone(), cx);
+        } else {
+            self.calendar.stop_clock();
         }
         self.route = route;
         self.library_selection = 0;
@@ -477,7 +492,15 @@ impl CastleApp {
         navigation = navigation.child(self.sidebar_group_label("Workspace"));
         navigation = navigation.child(self.sidebar_item("tasks", "✓", "Tasks", Route::Tasks, cx));
         for (id, glyph, label, route) in [
-            ("calendar", "□", "Calendar", Route::Calendar),
+            (
+                "calendar",
+                "□",
+                "Calendar",
+                Route::Calendar {
+                    date: None,
+                    event: None,
+                },
+            ),
             ("canvas", "⊞", "Canvas", Route::Canvas),
             (
                 "stash",
@@ -1214,6 +1237,7 @@ impl CastleApp {
                 .into_any_element(),
             Route::Note(note_id) => self.render_note(library, note_id, heading, window, cx),
             Route::Tasks => self.render_tasks(cx),
+            Route::Calendar { .. } => self.render_calendar(library, cx).into_any_element(),
             Route::NotFound => div()
                 .p_8()
                 .child(div().text_xl().child("Page not found"))

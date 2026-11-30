@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 castle-runtime = { path = "../castle_runtime" }
+chrono.workspace = true
 gpui.workspace = true
 percent-encoding = "2.3.2"
 unicode-segmentation.workspace = true

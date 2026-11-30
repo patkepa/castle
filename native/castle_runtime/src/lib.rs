@@ -29,6 +29,7 @@ use castle_contracts::{
 use castle_core::{CastleCompilation, CastleService, ServiceOptions};
 use notify::{Event, EventKind, RecursiveMode, Watcher};
 
+pub use castle_contracts::{CalendarEvent, CalendarEventKind, CalendarEventRecurrence};
 pub use castle_core::{BacklinkGroup, BacklinkOccurrence, Heading, NoteContent, github_slug};
 pub use castle_core::{CastleCreation, CastleCreationResult};
 pub use castle_core::{locale_compare, normalize_search_text};
