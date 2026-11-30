@@ -3,21 +3,22 @@ members = [
     "castle_contracts",
     "castle_core",
     "castle_index",
-    "castle_runtime",
-    "castle_desktop",
     "castle_mcp",
     "castle_cli",
-    "castle_web_build",
+    "castle_snapshot",
+    "castle_runtime",
+    "castle_desktop",
     "xtask",
 ]
 default-members = [
     "castle_contracts",
     "castle_core",
     "castle_index",
-    "castle_runtime",
     "castle_mcp",
     "castle_cli",
-    "castle_web_build",
+    "castle_snapshot",
+    "castle_runtime",
+    "xtask",
 ]
 resolver = "2"
 

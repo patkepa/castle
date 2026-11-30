@@ -101,7 +101,7 @@ native/
   castle_desktop/     New GPUI executable and native feature views
   castle_cli/         Existing CLI and daemon; not used by castle_desktop
   castle_mcp/         Existing MCP server
-  castle_web_build/   Existing static-web generator
+  castle_snapshot/    Application snapshot builder with Public and Desktop profiles
 ```
 
 `castle_ai` can be introduced when AI migration begins; it does not need to be
@@ -568,7 +568,7 @@ all release artifacts pass platform security and packaging checks.
 - **Packaging:** launch, library-open, edit/save, relaunch, and asset loading from
   the signed packaged artifact—not only `cargo run`.
 
-`cargo xtask package desktop` now creates the configured `.app` with the
+`cargo xtask package-gpui` creates the configured `.app` with the
 `application.bundle_id` identity, icon, minimum macOS version, and code signature;
 the default ad-hoc identity supports local smoke tests and `--identity` accepts
 a distribution identity. `--make` adds the zipped artifact. Scripted UI and

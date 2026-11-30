@@ -1,6 +1,6 @@
 [package]
 name = "xtask"
-description = "Repository task runner for Castle"
+description = "Repository automation for Castle"
 edition.workspace = true
 rust-version.workspace = true
 version.workspace = true

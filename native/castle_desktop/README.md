@@ -39,19 +39,19 @@ The current implementation proves that a GPUI window can:
 Run it from the repository root:
 
 ```sh
-cargo xtask run
+cargo xtask dev gpui
 # With an explicit library:
-cargo xtask run -- --library /path/to/library
+cargo xtask dev gpui -- --library /path/to/library
 ```
 
-Build it without launching with `cargo xtask build` (add `--release` for an
-optimized binary). Validate the experiment with `cargo xtask check desktop`.
+Build it without launching with `cargo xtask build gpui`. Run GPUI tests and
+Clippy with `cargo xtask check-gpui`.
 Build the ad-hoc-signed macOS application bundle with:
 
 ```sh
-cargo xtask package desktop
+cargo xtask package-gpui
 # Also create native/target/castle-package/Castle-macOS.zip:
-cargo xtask package desktop --make
+cargo xtask package-gpui --make
 ```
 
 Pass `--identity "Developer ID Application: …"` to sign with a distribution

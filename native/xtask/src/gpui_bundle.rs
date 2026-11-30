@@ -1,0 +1,177 @@
+use std::fs;
+
+use anyhow::{Context, Result, bail};
+use castle_core::load_castle_configuration;
+use clap::Args;
+
+use super::Xtask;
+
+#[derive(Debug, Args)]
+pub(super) struct PackageArgs {
+    /// Create a zipped distributable.
+    #[arg(long)]
+    make: bool,
+    /// macOS signing identity. Defaults to ad-hoc signing (`-`).
+    #[arg(long, default_value = "-")]
+    identity: String,
+}
+
+pub(super) fn package(xtask: &Xtask, args: PackageArgs) -> Result<()> {
+    let root = &xtask.root;
+    if !cfg!(target_os = "macos") {
+        bail!("native desktop packaging currently supports macOS only");
+    }
+    let target_dir = root.join("native/target");
+    xtask.cargo(vec![
+        "build".into(),
+        "--release".into(),
+        "--manifest-path".into(),
+        "native/Cargo.toml".into(),
+        "-p".into(),
+        "castle-desktop".into(),
+        "--target-dir".into(),
+        target_dir.as_os_str().to_owned(),
+    ])?;
+
+    let configuration = load_castle_configuration(root)?;
+    validate_bundle_name(&configuration.application_name)?;
+    let package_root = target_dir.join("castle-package");
+    let app_name = format!("{}.app", configuration.application_name);
+    let app = package_root.join(&app_name);
+    if app.exists() {
+        fs::remove_dir_all(&app).with_context(|| format!("failed to replace {}", app.display()))?;
+    }
+    let contents = app.join("Contents");
+    let macos = contents.join("MacOS");
+    let resources = contents.join("Resources");
+    fs::create_dir_all(&macos)?;
+    fs::create_dir_all(&resources)?;
+
+    let binary = target_dir.join("release/castle-desktop");
+    let packaged_binary = macos.join("castle-desktop");
+    fs::copy(&binary, &packaged_binary).with_context(|| {
+        format!(
+            "failed to copy {} into the application bundle",
+            binary.display()
+        )
+    })?;
+    fs::copy(
+        root.join("resources/app-icons/castle.icns"),
+        resources.join("Castle.icns"),
+    )?;
+    fs::write(
+        contents.join("Info.plist"),
+        desktop_info_plist(
+            &configuration.application_name,
+            &configuration.application_bundle_id,
+            env!("CARGO_PKG_VERSION"),
+        ),
+    )?;
+
+    xtask.command(
+        "codesign",
+        [
+            "--force".into(),
+            "--deep".into(),
+            "--sign".into(),
+            args.identity.into(),
+            app.as_os_str().to_owned(),
+        ],
+    )?;
+    xtask.command(
+        "codesign",
+        [
+            "--verify".into(),
+            "--deep".into(),
+            app.as_os_str().to_owned(),
+        ],
+    )?;
+
+    if args.make {
+        let archive_name = format!("{}-macOS.zip", configuration.application_name);
+        let archive = package_root.join(&archive_name);
+        if archive.exists() {
+            fs::remove_file(&archive)?;
+        }
+        xtask.command(
+            "ditto",
+            [
+                "-c".into(),
+                "-k".into(),
+                "--sequesterRsrc".into(),
+                "--keepParent".into(),
+                app.into_os_string(),
+                archive.as_os_str().to_owned(),
+            ],
+        )?;
+        println!("Created native desktop archive: {}", archive.display());
+    } else {
+        println!("Packaged native desktop app: {}", app.display());
+    }
+    Ok(())
+}
+
+fn validate_bundle_name(name: &str) -> Result<()> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+    {
+        bail!("application.name is not safe for a macOS bundle name");
+    }
+    Ok(())
+}
+
+fn xml_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+fn desktop_info_plist(name: &str, bundle_id: &str, version: &str) -> String {
+    let name = xml_escape(name);
+    let bundle_id = xml_escape(bundle_id);
+    let version = xml_escape(version);
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleDisplayName</key><string>{name}</string>
+  <key>CFBundleExecutable</key><string>castle-desktop</string>
+  <key>CFBundleIconFile</key><string>Castle</string>
+  <key>CFBundleIdentifier</key><string>{bundle_id}</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleName</key><string>{name}</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>{version}</string>
+  <key>CFBundleVersion</key><string>{version}</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+"#
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_bundle_plist_has_stable_identity() {
+        let plist = desktop_info_plist("Castle & Notes", "app.castle.desktop", "1.2.3");
+        assert!(plist.contains("app.castle.desktop"));
+        assert!(plist.contains("Castle &amp; Notes"));
+        assert!(plist.contains("castle-desktop"));
+        assert!(plist.contains("1.2.3"));
+        assert!(validate_bundle_name("Castle").is_ok());
+        assert!(validate_bundle_name("../Castle").is_err());
+    }
+}

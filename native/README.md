@@ -4,15 +4,14 @@ This workspace is the content backend for Castle.
 
 - `castle_core` compiles the Markdown library into typed projections, validates
   Castle Records, resolves Obsidian links, writes content-addressed snapshots,
-  and implements transactional source mutations.
-- `castle_runtime` owns the in-process desktop library session, serializes
-  commands, watches external filesystem changes, and publishes epoch-scoped
-  snapshots and content events. It also owns the atomically persisted canonical
-  recent-library registry used by native clients.
-- `castle_desktop` is the native GPUI application. It is an explicit workspace
-  target rather than a default member because GPUI has a platform build stack.
+  and implements transactional source mutations. It also owns the JSON schemas
+  used to validate those records.
 - `castle_cli` exposes `build`, `validate`, and the persistent Electron
   `daemon`.
+- `castle_snapshot` emits application build inputs and requires an explicit
+  `desktop` or `public` profile.
+- `castle_runtime` owns the GPUI app's live library sessions and mutations.
+- `castle_desktop` hosts the GPUI app. Its build and checks are explicit targets.
 
 The static and desktop targets deliberately use the same compiler. Markdown in
 `library/` remains the source of truth; no database or daemon-owned source state
@@ -23,23 +22,27 @@ is introduced.
 Run these from `castle/`:
 
 ```sh
-cargo xtask build native --release
-cargo xtask validate
-cargo xtask test native
-cargo xtask check desktop
-cargo xtask package desktop
-cargo xtask package desktop --make
+cargo run --release --manifest-path native/Cargo.toml -p castle-cli -- build
+cargo run --release --manifest-path native/Cargo.toml -p castle-cli -- validate
+cargo run --release --manifest-path native/Cargo.toml -p castle-snapshot -- build --profile public --public apps/web/public
+cargo test --manifest-path native/Cargo.toml
 ```
 
-The desktop package command creates an ad-hoc-signed macOS application at
-`native/target/castle-package/Castle.app`; `--make` also emits a zip. Use
-`--identity` with a Developer ID identity for distributable builds. Electron
-packaging remains available explicitly as `cargo xtask package electron` during
-the migration.
+For repository workflows, use the root-level xtask interface instead:
 
-`build` reads its default library and repository paths from `CONFIGURATION.md`
-and publishes fetchable artifacts below `public/generated/`. Command-line
-`--library` and `--repository` values override configuration. Pass
+```sh
+cargo xtask build native
+cargo xtask validate-library
+cargo xtask generate content web
+cargo xtask test native
+cargo xtask test gpui
+```
+
+The commands read their default library and repository paths from
+`CONFIGURATION.md` and publish fetchable artifacts below the selected app's
+`public/generated/`. `castle-cli build` writes a full desktop snapshot;
+application build scripts should use `castle-snapshot` and name their profile.
+Command-line `--library` and `--repository` values override configuration. Pass
 `--generated <path>` only when a pretty, monolithic
 knowledge-base JSON file is needed for debugging or export. Note resources are
 immutable and named by their SHA-256 content hash. Existing unchanged resources

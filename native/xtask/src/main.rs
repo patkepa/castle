@@ -1,160 +1,109 @@
-use std::{
-    env,
-    ffi::{OsStr, OsString},
-    fs,
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::env;
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus};
 
 use anyhow::{Context, Result, bail};
-use castle_core::load_castle_configuration;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
-const NATIVE_MANIFEST: &str = "native/Cargo.toml";
+mod gpui_bundle;
 
 #[derive(Debug, Parser)]
-#[command(
-    bin_name = "cargo xtask",
-    about = "Build, run, test, and package Castle",
-    version
-)]
+#[command(about = "Castle repository automation", version)]
 struct Cli {
     #[command(subcommand)]
-    task: Task,
+    command: Task,
 }
 
 #[derive(Debug, Subcommand)]
 enum Task {
-    /// Build Castle. The native desktop app is the default target.
+    /// Build an application target or the native CLI.
     Build(BuildArgs),
-    /// Run Castle. The native desktop app is the default target.
-    Run(RunArgs),
-    /// Run repository checks. Desktop checks remain an explicit target.
-    Check(CheckArgs),
-    /// Run test suites.
-    Test(TestArgs),
-    /// Run linters.
-    Lint(LintArgs),
-    /// Generate checked-in contracts and disposable web content.
-    Generate(GenerateArgs),
+    /// Run all repository checks used before merging.
+    Check,
+    /// Run GPUI desktop tests and lints on a desktop build host.
+    CheckGpui,
+    /// Check application and package dependency boundaries.
+    CheckArchitecture,
+    /// Remove generated build output and caches.
+    Clean(CleanArgs),
+    /// Start a development server or the desktop application.
+    Dev(DevArgs),
+    /// Deploy the private Cloudflare web application.
+    Deploy,
     /// Format the Rust workspace.
-    #[command(visible_alias = "format")]
-    Fmt(FormatArgs),
-    /// Type-check the web, script, and Electron TypeScript projects.
+    Format(FormatArgs),
+    /// Generate contracts, snapshots, and application assets.
+    Generate(GenerateArgs),
+    /// Run repository linters.
+    Lint(LintArgs),
+    /// Package the Electron desktop application.
+    PackageDesktop,
+    /// Create distributables for the Electron desktop application.
+    MakeDesktop,
+    /// Package and sign the GPUI macOS application.
+    PackageGpui(gpui_bundle::PackageArgs),
+    /// Migrate legacy library records.
+    MigrateRecords(PassthroughArgs),
+    /// Preview a production application build.
+    Preview(PreviewArgs),
+    /// Synchronize cached coordinates for person records.
+    SyncPersonLocations(SyncPersonLocationsArgs),
+    /// Run repository tests.
+    Test(TestArgs),
+    /// Type-check TypeScript sources.
     Typecheck,
     /// Validate the configured Markdown library.
-    Validate(PassthroughArgs),
-    /// Plan or apply Castle Record migrations.
-    Migrate(PassthroughArgs),
-    /// Package the native desktop app or legacy Electron application.
-    Package(PackageArgs),
-    /// Check and deploy the web application through Cloudflare.
-    Deploy(DeployArgs),
+    ValidateLibrary,
+}
+
+#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+enum BuildTarget {
+    #[default]
+    Web,
+    WebTechnical,
+    Viewer,
+    Native,
+    Gpui,
 }
 
 #[derive(Debug, Args)]
 struct BuildArgs {
     #[arg(value_enum, default_value_t)]
     target: BuildTarget,
-    /// Build a release binary (desktop and native targets only).
-    #[arg(long)]
-    release: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
-enum BuildTarget {
+#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+enum CleanTarget {
     #[default]
-    Desktop,
-    Web,
+    All,
+    Generated,
     Native,
-    Cloudflare,
 }
 
 #[derive(Debug, Args)]
-struct RunArgs {
+struct CleanArgs {
     #[arg(value_enum, default_value_t)]
-    target: RunTarget,
-    /// Run the native desktop app from a release build.
-    #[arg(long)]
-    release: bool,
-    /// Arguments passed to the application. Put them after `--`.
+    target: CleanTarget,
+}
+
+#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+enum DevTarget {
+    #[default]
+    Web,
+    Viewer,
+    Desktop,
+    Gpui,
+}
+
+#[derive(Debug, Args)]
+struct DevArgs {
+    #[arg(value_enum, default_value_t)]
+    target: DevTarget,
+    /// Arguments forwarded to GPUI after `--` (for example, `--library PATH`).
     #[arg(last = true)]
     args: Vec<OsString>,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
-enum RunTarget {
-    #[default]
-    Desktop,
-    Web,
-    Electron,
-    Preview,
-}
-
-#[derive(Debug, Args)]
-struct CheckArgs {
-    #[arg(value_enum, default_value_t)]
-    target: CheckTarget,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
-enum CheckTarget {
-    /// The portable repository checks used by CI (web and non-GPUI native code).
-    #[default]
-    All,
-    Web,
-    Native,
-    Desktop,
-}
-
-#[derive(Debug, Args)]
-struct TestArgs {
-    #[arg(value_enum, default_value_t)]
-    target: TestTarget,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
-enum TestTarget {
-    #[default]
-    All,
-    Web,
-    Native,
-    Desktop,
-}
-
-#[derive(Debug, Args)]
-struct LintArgs {
-    #[arg(value_enum, default_value_t)]
-    target: LintTarget,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
-enum LintTarget {
-    #[default]
-    All,
-    Web,
-    Native,
-    Desktop,
-    Architecture,
-}
-
-#[derive(Debug, Args)]
-struct GenerateArgs {
-    #[arg(value_enum, default_value_t)]
-    target: GenerateTarget,
-    /// Check generated person locations without changing Markdown.
-    #[arg(long)]
-    check: bool,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
-enum GenerateTarget {
-    #[default]
-    All,
-    Contracts,
-    Content,
-    Icons,
-    PersonLocations,
 }
 
 #[derive(Debug, Args)]
@@ -165,235 +114,394 @@ struct FormatArgs {
 }
 
 #[derive(Debug, Args)]
+struct GenerateArgs {
+    #[command(subcommand)]
+    command: Option<GenerateTask>,
+}
+
+#[derive(Debug, Subcommand)]
+enum GenerateTask {
+    /// Generate every desktop development input.
+    All,
+    /// Export Rust contracts and generate their TypeScript representation.
+    Contracts,
+    /// Generate a snapshot for an application target.
+    Content(GenerateContentArgs),
+    /// Generate the Blueprint icon loader.
+    Icons,
+}
+
+#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+enum ContentTarget {
+    #[default]
+    Desktop,
+    Web,
+    WebTechnical,
+}
+
+#[derive(Debug, Args)]
+struct GenerateContentArgs {
+    #[arg(value_enum, default_value_t)]
+    target: ContentTarget,
+}
+
+#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+enum LintTarget {
+    #[default]
+    All,
+    Web,
+    Native,
+}
+
+#[derive(Debug, Args)]
+struct LintArgs {
+    #[arg(value_enum, default_value_t)]
+    target: LintTarget,
+}
+
+#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+enum PreviewTarget {
+    #[default]
+    Web,
+    Viewer,
+}
+
+#[derive(Debug, Args)]
+struct PreviewArgs {
+    #[arg(value_enum, default_value_t)]
+    target: PreviewTarget,
+}
+
+#[derive(Debug, Args)]
+struct SyncPersonLocationsArgs {
+    /// Report stale coordinates without updating the library.
+    #[arg(long)]
+    check: bool,
+}
+
+#[derive(Debug, Args)]
 struct PassthroughArgs {
-    /// Arguments passed to the Castle CLI. Put them after `--`.
-    #[arg(last = true)]
+    /// Arguments forwarded to `castle migrate` (for example, `--apply`).
+    #[arg(
+        value_name = "ARGS",
+        allow_hyphen_values = true,
+        trailing_var_arg = true
+    )]
     args: Vec<OsString>,
 }
 
-#[derive(Debug, Args)]
-struct PackageArgs {
-    #[arg(value_enum, default_value_t)]
-    target: PackageTarget,
-    /// Create a distributable archive with Electron Forge instead of an unpacked app.
-    #[arg(long)]
-    make: bool,
-    /// macOS signing identity. Defaults to ad-hoc signing (`-`).
-    #[arg(long, default_value = "-")]
-    identity: String,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
-enum PackageTarget {
+#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+enum TestTarget {
     #[default]
-    Desktop,
-    Electron,
+    All,
+    Native,
+    Javascript,
+    Gpui,
 }
 
 #[derive(Debug, Args)]
-struct DeployArgs {
+struct TestArgs {
     #[arg(value_enum, default_value_t)]
-    target: DeployTarget,
+    target: TestTarget,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
-enum DeployTarget {
-    #[default]
-    Web,
+struct Xtask {
+    root: PathBuf,
 }
 
-fn main() -> Result<()> {
-    let repository_root = repository_root()?;
-    run_task(&repository_root, Cli::parse().task)
-}
-
-fn repository_root() -> Result<PathBuf> {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .map(Path::to_path_buf)
-        .context("xtask must live at native/xtask inside the Castle repository")
-}
-
-fn run_task(root: &Path, task: Task) -> Result<()> {
-    match task {
-        Task::Build(args) => build(root, args),
-        Task::Run(args) => run_app(root, args),
-        Task::Check(args) => check(root, args.target),
-        Task::Test(args) => test(root, args.target),
-        Task::Lint(args) => lint(root, args.target),
-        Task::Generate(args) => generate(root, args.target, args.check),
-        Task::Fmt(args) => format(root, args.check),
-        Task::Typecheck => typecheck(root),
-        Task::Validate(args) => validate(root, args.args),
-        Task::Migrate(args) => migrate(root, args.args),
-        Task::Package(args) => package(root, args),
-        Task::Deploy(args) => deploy(root, args.target),
-    }
-}
-
-fn build(root: &Path, args: BuildArgs) -> Result<()> {
-    match args.target {
-        BuildTarget::Desktop => {
-            let mut command = words(&["-p", "castle-desktop"]);
-            if args.release {
-                command.push("--release".into());
-            }
-            run_cargo(root, "build", command)?;
-            let profile = if args.release { "release" } else { "debug" };
-            println!(
-                "Built native desktop binary: {}",
-                root.join("native/target")
-                    .join(profile)
-                    .join(executable("castle-desktop"))
-                    .display()
-            );
-            Ok(())
-        }
-        BuildTarget::Web => build_web(root),
-        BuildTarget::Native => {
-            let mut command = words(&["-p", "castle-cli"]);
-            if args.release {
-                command.push("--release".into());
-            }
-            run_cargo(root, "build", command)
-        }
-        BuildTarget::Cloudflare => run_node(root, ["scripts/build-cloudflare.mjs"]),
-    }
-}
-
-fn build_web(root: &Path) -> Result<()> {
-    generate(root, GenerateTarget::All, false)?;
-    run_npm_exec(root, "tsc", ["--noEmit"])?;
-    run_npm_exec(root, "vite", ["build"])
-}
-
-fn run_app(root: &Path, args: RunArgs) -> Result<()> {
-    match args.target {
-        RunTarget::Desktop => {
-            let mut command = words(&["-p", "castle-desktop"]);
-            if args.release {
-                command.push("--release".into());
-            }
-            command.push("--".into());
-            command.extend(args.args);
-            run_cargo(root, "run", command)
-        }
-        RunTarget::Web => {
-            if args.release {
-                bail!("--release only applies to the native desktop target");
-            }
-            generate(root, GenerateTarget::All, false)?;
-            let mut command = words(&["--host", "127.0.0.1"]);
-            command.extend(args.args);
-            run_npm_exec(root, "vite", command)
-        }
-        RunTarget::Electron => {
-            if args.release {
-                bail!("--release only applies to the native desktop target");
-            }
-            build(
-                root,
-                BuildArgs {
-                    target: BuildTarget::Native,
-                    release: true,
-                },
-            )?;
-            generate(root, GenerateTarget::All, false)?;
-            let mut command = words(&["start"]);
-            command.extend(args.args);
-            run_npm_exec(root, "electron-forge", command)
-        }
-        RunTarget::Preview => {
-            if args.release {
-                bail!("--release only applies to the native desktop target");
-            }
-            let mut command = words(&["preview", "--host", "127.0.0.1"]);
-            command.extend(args.args);
-            run_npm_exec(root, "vite", command)
+impl Xtask {
+    fn new() -> Self {
+        Self {
+            root: Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .and_then(Path::parent)
+                .expect("xtask must remain under native/xtask")
+                .to_path_buf(),
         }
     }
-}
 
-fn check(root: &Path, target: CheckTarget) -> Result<()> {
-    match target {
-        CheckTarget::All => {
-            format(root, true)?;
-            lint(root, LintTarget::All)?;
-            test(root, TestTarget::Native)?;
-            test(root, TestTarget::Web)?;
-            build_web(root)?;
-            typecheck(root)
-        }
-        CheckTarget::Web => {
-            lint(root, LintTarget::Web)?;
-            test(root, TestTarget::Web)?;
-            build_web(root)?;
-            typecheck(root)
-        }
-        CheckTarget::Native => {
-            format(root, true)?;
-            lint(root, LintTarget::Native)?;
-            test(root, TestTarget::Native)
-        }
-        CheckTarget::Desktop => {
-            test(root, TestTarget::Desktop)?;
-            lint(root, LintTarget::Desktop)
+    fn run(&self, task: Task) -> Result<()> {
+        match task {
+            Task::Build(args) => self.build(args.target),
+            Task::Check => self.check(),
+            Task::CheckArchitecture => self.node(["scripts/check-architecture.mjs"]),
+            Task::Clean(args) => self.clean(args.target),
+            Task::Dev(args) => self.dev(args),
+            Task::CheckGpui => {
+                self.test(TestTarget::Gpui)?;
+                self.cargo([
+                    "clippy",
+                    "--manifest-path",
+                    "native/Cargo.toml",
+                    "-p",
+                    "castle-desktop",
+                    "--all-targets",
+                    "--",
+                    "-D",
+                    "warnings",
+                ])
+            }
+            Task::Deploy => self.deploy(),
+            Task::Format(args) => self.format(args.check),
+            Task::Generate(args) => self.generate(args.command.unwrap_or(GenerateTask::All)),
+            Task::Lint(args) => self.lint(args.target),
+            Task::PackageDesktop => {
+                self.build(BuildTarget::Native)?;
+                self.generate(GenerateTask::All)?;
+                self.npm(["run", "package", "--workspace", "@castle/desktop"])
+            }
+            Task::MakeDesktop => {
+                self.build(BuildTarget::Native)?;
+                self.generate(GenerateTask::All)?;
+                self.npm(["run", "make", "--workspace", "@castle/desktop"])
+            }
+            Task::PackageGpui(args) => gpui_bundle::package(self, args),
+            Task::MigrateRecords(args) => {
+                let mut command = strings([
+                    "run",
+                    "--quiet",
+                    "--manifest-path",
+                    "native/Cargo.toml",
+                    "-p",
+                    "castle-cli",
+                    "--",
+                    "migrate",
+                ]);
+                command.extend(args.args);
+                self.cargo(command)
+            }
+            Task::Preview(args) => self.preview(args.target),
+            Task::SyncPersonLocations(args) => self.sync_person_locations(args.check),
+            Task::Test(args) => self.test(args.target),
+            Task::Typecheck => self.typecheck(),
+            Task::ValidateLibrary => self.validate_library(),
         }
     }
-}
 
-fn test(root: &Path, target: TestTarget) -> Result<()> {
-    match target {
-        TestTarget::All => {
-            test(root, TestTarget::Native)?;
-            test(root, TestTarget::Desktop)?;
-            test(root, TestTarget::Web)
+    fn build(&self, target: BuildTarget) -> Result<()> {
+        match target {
+            BuildTarget::Web => {
+                self.sync_person_locations(true)?;
+                self.generate_content(ContentTarget::Web)?;
+                self.npm(["run", "build", "--workspace", "@castle/web"])
+            }
+            BuildTarget::WebTechnical => {
+                self.generate_content(ContentTarget::WebTechnical)?;
+                self.npm(["run", "build", "--workspace", "@castle/web"])
+            }
+            BuildTarget::Viewer => {
+                self.sync_person_locations(true)?;
+                self.generate(GenerateTask::Contracts)?;
+                self.generate_content(ContentTarget::Desktop)?;
+                self.generate(GenerateTask::Icons)?;
+                self.npm(["run", "build", "--workspace", "@castle/desktop"])
+            }
+            BuildTarget::Native => self.cargo([
+                "build",
+                "--release",
+                "--quiet",
+                "--manifest-path",
+                "native/Cargo.toml",
+                "-p",
+                "castle-cli",
+            ]),
+            BuildTarget::Gpui => self.cargo([
+                "build",
+                "--manifest-path",
+                "native/Cargo.toml",
+                "-p",
+                "castle-desktop",
+            ]),
         }
-        TestTarget::Web => run_process(
-            root,
-            node_executable(),
-            words(&["--preserve-symlinks", "--import", "tsx", "--test"]),
-        ),
-        TestTarget::Native => run_cargo(
-            root,
-            "test",
-            words(&["--workspace", "--exclude", "castle-desktop"]),
-        ),
-        TestTarget::Desktop => run_cargo(
-            root,
-            "test",
-            words(&["-p", "castle-runtime", "-p", "castle-desktop"]),
-        ),
     }
-}
 
-fn lint(root: &Path, target: LintTarget) -> Result<()> {
-    match target {
-        LintTarget::All => {
-            lint(root, LintTarget::Web)?;
-            lint(root, LintTarget::Native)
+    fn check(&self) -> Result<()> {
+        self.format(true)?;
+        self.lint(LintTarget::All)?;
+        self.test(TestTarget::All)?;
+        self.build(BuildTarget::Viewer)?;
+        self.build(BuildTarget::Web)?;
+        self.typecheck()
+    }
+
+    fn clean(&self, target: CleanTarget) -> Result<()> {
+        if matches!(target, CleanTarget::All | CleanTarget::Generated) {
+            self.clean_generated()?;
         }
-        LintTarget::Web => {
-            lint(root, LintTarget::Architecture)?;
-            run_npm_exec(
-                root,
-                "eslint",
-                [
+        if matches!(target, CleanTarget::All | CleanTarget::Native) {
+            self.cargo(["clean", "--manifest-path", "native/Cargo.toml"])?;
+        }
+        Ok(())
+    }
+
+    fn clean_generated(&self) -> Result<()> {
+        for relative in [
+            ".vite",
+            ".wrangler",
+            "gpui/target",
+            "out",
+            "apps/desktop/.vite",
+            "apps/desktop/dist",
+            "apps/desktop/out",
+            "apps/desktop/public/assets",
+            "apps/desktop/public/content-assets",
+            "apps/desktop/public/generated",
+            "apps/web/.astro",
+            "apps/web/.castle",
+            "apps/web/apps",
+            "apps/web/dist",
+            "apps/web/dist-pages",
+            "apps/web/dist-technical",
+            "apps/web/public/assets",
+            "apps/web/public/content-assets",
+            "apps/web/public/generated",
+        ] {
+            let path = self.root.join(relative);
+            if !path.exists() {
+                continue;
+            }
+            fs::remove_dir_all(&path)
+                .with_context(|| format!("failed to remove {}", path.display()))?;
+            println!("Removed {relative}");
+        }
+        Ok(())
+    }
+
+    fn dev(&self, args: DevArgs) -> Result<()> {
+        if !matches!(args.target, DevTarget::Gpui) && !args.args.is_empty() {
+            bail!("application arguments are supported by `dev gpui`");
+        }
+        match args.target {
+            DevTarget::Web => {
+                self.generate_content(ContentTarget::Web)?;
+                self.npm(["run", "dev", "--workspace", "@castle/web"])
+            }
+            DevTarget::Viewer => {
+                self.generate(GenerateTask::All)?;
+                self.npm(["run", "dev", "--workspace", "@castle/desktop"])
+            }
+            DevTarget::Desktop => {
+                self.generate(GenerateTask::All)?;
+                self.npm(["run", "start", "--workspace", "@castle/desktop"])
+            }
+            DevTarget::Gpui => {
+                let mut command = strings([
+                    "run",
+                    "--manifest-path",
+                    "native/Cargo.toml",
+                    "-p",
+                    "castle-desktop",
+                    "--",
+                ]);
+                command.extend(args.args);
+                self.cargo(command)
+            }
+        }
+    }
+
+    fn deploy(&self) -> Result<()> {
+        self.node(["apps/web/scripts/check-private-deploy.mjs"])?;
+        self.check()?;
+        self.npm([
+            "exec",
+            "--",
+            "wrangler",
+            "deploy",
+            "--config",
+            "apps/web/wrangler.jsonc",
+        ])
+    }
+
+    fn format(&self, check: bool) -> Result<()> {
+        let mut args = vec!["fmt", "--manifest-path", "native/Cargo.toml", "--all"];
+        if check {
+            args.push("--");
+            args.push("--check");
+        }
+        self.cargo(args)
+    }
+
+    fn generate(&self, task: GenerateTask) -> Result<()> {
+        match task {
+            GenerateTask::All => {
+                self.sync_person_locations(false)?;
+                self.generate(GenerateTask::Contracts)?;
+                self.generate_content(ContentTarget::Desktop)?;
+                self.generate(GenerateTask::Icons)
+            }
+            GenerateTask::Contracts => {
+                self.cargo([
+                    "run",
+                    "--quiet",
+                    "--manifest-path",
+                    "native/Cargo.toml",
+                    "-p",
+                    "castle-contracts",
+                    "--bin",
+                    "export-contracts",
+                    "--",
+                    "packages/contracts/src/castle_contract_schema.json",
+                ])?;
+                self.npm(["run", "generate", "--workspace", "@castle/contracts"])
+            }
+            GenerateTask::Content(args) => self.generate_content(args.target),
+            GenerateTask::Icons => {
+                self.npm(["run", "generate:icons", "--workspace", "@castle/desktop"])
+            }
+        }
+    }
+
+    fn generate_content(&self, target: ContentTarget) -> Result<()> {
+        let (profile, public, extra): (&str, &str, &[&str]) = match target {
+            ContentTarget::Desktop => ("desktop", "apps/desktop/public", &[]),
+            ContentTarget::Web => ("public", "apps/web/public", &[]),
+            ContentTarget::WebTechnical => (
+                "public",
+                "apps/web/public",
+                &["--library", "examples/technical-docs", "--repository", "."],
+            ),
+        };
+        let mut args = vec![
+            "run",
+            "--release",
+            "--quiet",
+            "--manifest-path",
+            "native/Cargo.toml",
+            "-p",
+            "castle-snapshot",
+            "--",
+            "build",
+            "--profile",
+            profile,
+        ];
+        args.extend_from_slice(extra);
+        args.extend_from_slice(&["--public", public]);
+        self.cargo(args)?;
+        self.node(["scripts/check-snapshot-profile.mjs", profile, public])
+    }
+
+    fn lint(&self, target: LintTarget) -> Result<()> {
+        match target {
+            LintTarget::All => {
+                self.lint(LintTarget::Web)?;
+                self.lint(LintTarget::Native)
+            }
+            LintTarget::Web => {
+                self.node(["scripts/check-architecture.mjs"])?;
+                self.npm([
+                    "exec",
+                    "--",
+                    "eslint",
                     "--max-warnings=0",
-                    "src",
-                    "electron",
+                    "apps",
+                    "packages",
                     "scripts",
-                    "test",
-                    "config",
-                    "vite.config.ts",
-                ],
-            )
-        }
-        LintTarget::Native => run_cargo(
-            root,
-            "clippy",
-            words(&[
+                ])
+            }
+            LintTarget::Native => self.cargo([
+                "clippy",
+                "--manifest-path",
+                "native/Cargo.toml",
                 "--workspace",
                 "--exclude",
                 "castle-desktop",
@@ -402,366 +510,152 @@ fn lint(root: &Path, target: LintTarget) -> Result<()> {
                 "-D",
                 "warnings",
             ]),
-        ),
-        LintTarget::Desktop => run_cargo(
-            root,
-            "clippy",
-            words(&[
-                "-p",
-                "castle-runtime",
+        }
+    }
+
+    fn preview(&self, target: PreviewTarget) -> Result<()> {
+        let workspace = match target {
+            PreviewTarget::Web => "@castle/web",
+            PreviewTarget::Viewer => "@castle/desktop",
+        };
+        self.npm(["run", "preview", "--workspace", workspace])
+    }
+
+    fn sync_person_locations(&self, check: bool) -> Result<()> {
+        let mut args = vec!["scripts/sync-person-locations.mjs"];
+        if check {
+            args.push("--check");
+        }
+        self.node(args)
+    }
+
+    fn test(&self, target: TestTarget) -> Result<()> {
+        match target {
+            TestTarget::All => {
+                self.test(TestTarget::Native)?;
+                self.test(TestTarget::Javascript)
+            }
+            TestTarget::Native => self.cargo([
+                "test",
+                "--manifest-path",
+                "native/Cargo.toml",
+                "--workspace",
+                "--exclude",
+                "castle-desktop",
+            ]),
+            TestTarget::Javascript => self.npm(["run", "test", "--workspaces", "--if-present"]),
+            TestTarget::Gpui => self.cargo([
+                "test",
+                "--manifest-path",
+                "native/Cargo.toml",
                 "-p",
                 "castle-desktop",
-                "--all-targets",
-                "--",
-                "-D",
-                "warnings",
-            ]),
-        ),
-        LintTarget::Architecture => run_node(root, ["scripts/check-architecture.mjs"]),
-    }
-}
-
-fn generate(root: &Path, target: GenerateTarget, check_only: bool) -> Result<()> {
-    if check_only && target != GenerateTarget::PersonLocations {
-        bail!("--check is only supported by `generate person-locations`");
-    }
-
-    match target {
-        GenerateTarget::All => {
-            generate(root, GenerateTarget::PersonLocations, false)?;
-            generate(root, GenerateTarget::Contracts, false)?;
-            generate(root, GenerateTarget::Content, false)?;
-            generate(root, GenerateTarget::Icons, false)
-        }
-        GenerateTarget::Contracts => {
-            run_cargo(
-                root,
-                "run",
-                words(&[
-                    "--quiet",
-                    "-p",
-                    "castle-contracts",
-                    "--bin",
-                    "export-contracts",
-                    "--",
-                    "src/generated/castle_contract_schema.json",
-                ]),
-            )?;
-            run_node(root, ["scripts/generate-contracts.mjs"])
-        }
-        GenerateTarget::Content => run_cargo(
-            root,
-            "run",
-            words(&[
-                "--release",
-                "--quiet",
                 "-p",
-                "castle-web-build",
-                "--",
-                "build",
+                "castle-runtime",
             ]),
-        ),
-        GenerateTarget::Icons => run_node(root, ["scripts/generate-blueprint-icon-loader.mjs"]),
-        GenerateTarget::PersonLocations => {
-            let mut command = words(&["scripts/sync-person-locations.mjs"]);
-            if check_only {
-                command.push("--check".into());
-            }
-            run_process(root, node_executable(), command)
         }
     }
-}
 
-fn format(root: &Path, check_only: bool) -> Result<()> {
-    let mut command = words(&["--all"]);
-    if check_only {
-        command.push("--check".into());
+    fn typecheck(&self) -> Result<()> {
+        self.npm(["run", "typecheck", "--workspace", "@castle/desktop"])?;
+        self.npm(["exec", "--", "tsc", "-p", "config/typescript/scripts.json"])
     }
-    run_cargo(root, "fmt", command)
-}
 
-fn typecheck(root: &Path) -> Result<()> {
-    run_npm_exec(root, "tsc", ["--noEmit"])?;
-    run_npm_exec(root, "tsc", ["-p", "config/typescript/scripts.json"])?;
-    run_npm_exec(root, "tsc", ["-p", "config/typescript/electron.json"])
-}
-
-fn validate(root: &Path, extra: Vec<OsString>) -> Result<()> {
-    generate(root, GenerateTarget::PersonLocations, true)?;
-    let mut command = words(&["--release", "--quiet", "-p", "castle-cli", "--", "validate"]);
-    command.extend(extra);
-    run_cargo(root, "run", command)
-}
-
-fn migrate(root: &Path, extra: Vec<OsString>) -> Result<()> {
-    let mut command = words(&["--quiet", "-p", "castle-cli", "--", "migrate"]);
-    command.extend(extra);
-    run_cargo(root, "run", command)
-}
-
-fn package(root: &Path, args: PackageArgs) -> Result<()> {
-    match args.target {
-        PackageTarget::Desktop => package_desktop(root, &args),
-        PackageTarget::Electron => {
-            build(
-                root,
-                BuildArgs {
-                    target: BuildTarget::Native,
-                    release: true,
-                },
-            )?;
-            generate(root, GenerateTarget::All, false)?;
-            let action = if args.make { "make" } else { "package" };
-            run_npm_exec(root, "electron-forge", [action])
-        }
+    fn validate_library(&self) -> Result<()> {
+        self.sync_person_locations(true)?;
+        self.cargo([
+            "run",
+            "--release",
+            "--quiet",
+            "--manifest-path",
+            "native/Cargo.toml",
+            "-p",
+            "castle-cli",
+            "--",
+            "validate",
+        ])
     }
-}
 
-fn package_desktop(root: &Path, args: &PackageArgs) -> Result<()> {
-    if !cfg!(target_os = "macos") {
-        bail!("native desktop packaging currently supports macOS only");
-    }
-    build(
-        root,
-        BuildArgs {
-            target: BuildTarget::Desktop,
-            release: true,
-        },
-    )?;
-
-    let configuration = load_castle_configuration(root)?;
-    validate_bundle_name(&configuration.application_name)?;
-    let package_root = root.join("native/target/castle-package");
-    let app_name = format!("{}.app", configuration.application_name);
-    let app = package_root.join(&app_name);
-    if app.exists() {
-        fs::remove_dir_all(&app).with_context(|| format!("failed to replace {}", app.display()))?;
-    }
-    let contents = app.join("Contents");
-    let macos = contents.join("MacOS");
-    let resources = contents.join("Resources");
-    fs::create_dir_all(&macos)?;
-    fs::create_dir_all(&resources)?;
-
-    let binary = root.join("native/target/release/castle-desktop");
-    let packaged_binary = macos.join("castle-desktop");
-    fs::copy(&binary, &packaged_binary).with_context(|| {
-        format!(
-            "failed to copy {} into the application bundle",
-            binary.display()
-        )
-    })?;
-    fs::copy(
-        root.join("resources/app-icons/castle.icns"),
-        resources.join("Castle.icns"),
-    )?;
-    fs::write(
-        contents.join("Info.plist"),
-        desktop_info_plist(
-            &configuration.application_name,
-            &configuration.application_bundle_id,
-            env!("CARGO_PKG_VERSION"),
-        ),
-    )?;
-
-    run_process(
-        root,
-        "codesign",
-        vec![
-            "--force".into(),
-            "--deep".into(),
-            "--sign".into(),
-            args.identity.clone().into(),
-            app.as_os_str().to_owned(),
-        ],
-    )?;
-    run_process(
-        root,
-        "codesign",
-        vec![
-            "--verify".into(),
-            "--deep".into(),
-            app.as_os_str().to_owned(),
-        ],
-    )?;
-
-    if args.make {
-        let archive_name = format!("{}-macOS.zip", configuration.application_name);
-        let archive = package_root.join(&archive_name);
-        if archive.exists() {
-            fs::remove_file(&archive)?;
-        }
-        run_process(
-            &package_root,
-            "ditto",
-            vec![
-                "-c".into(),
-                "-k".into(),
-                "--sequesterRsrc".into(),
-                "--keepParent".into(),
-                app_name.into(),
-                archive_name.into(),
-            ],
-        )?;
-        println!("Created native desktop archive: {}", archive.display());
-    } else {
-        println!("Packaged native desktop app: {}", app.display());
-    }
-    Ok(())
-}
-
-fn validate_bundle_name(name: &str) -> Result<()> {
-    if name.is_empty()
-        || name == "."
-        || name == ".."
-        || name.contains('/')
-        || name.contains('\\')
-        || name.contains('\0')
+    fn cargo<I, S>(&self, args: I) -> Result<()>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
     {
-        bail!("application.name is not safe for a macOS bundle name");
+        let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
+        self.command(cargo, args)
     }
-    Ok(())
-}
 
-fn xml_escape(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
-}
-
-fn desktop_info_plist(name: &str, bundle_id: &str, version: &str) -> String {
-    let name = xml_escape(name);
-    let bundle_id = xml_escape(bundle_id);
-    let version = xml_escape(version);
-    format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleDevelopmentRegion</key><string>en</string>
-  <key>CFBundleDisplayName</key><string>{name}</string>
-  <key>CFBundleExecutable</key><string>castle-desktop</string>
-  <key>CFBundleIconFile</key><string>Castle</string>
-  <key>CFBundleIdentifier</key><string>{bundle_id}</string>
-  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-  <key>CFBundleName</key><string>{name}</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>{version}</string>
-  <key>CFBundleVersion</key><string>{version}</string>
-  <key>LSMinimumSystemVersion</key><string>13.0</string>
-  <key>NSHighResolutionCapable</key><true/>
-</dict>
-</plist>
-"#
-    )
-}
-
-fn deploy(root: &Path, target: DeployTarget) -> Result<()> {
-    match target {
-        DeployTarget::Web => {
-            run_node(root, ["scripts/check-private-deploy.mjs"])?;
-            check(root, CheckTarget::All)?;
-            run_npm_exec(root, "wrangler", ["deploy"])
-        }
+    fn node<I, S>(&self, args: I) -> Result<()>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        self.command("node", args)
     }
-}
 
-fn run_cargo(root: &Path, subcommand: &str, args: Vec<OsString>) -> Result<()> {
-    let mut command = words(&[subcommand, "--manifest-path", NATIVE_MANIFEST]);
-    command.extend(args);
-    run_process(root, cargo_executable(), command)
-}
+    fn npm<I, S>(&self, args: I) -> Result<()>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        self.command("npm", args)
+    }
 
-fn run_node<const N: usize>(root: &Path, args: [&str; N]) -> Result<()> {
-    run_process(root, node_executable(), words(&args))
-}
-
-fn run_npm_exec<I, S>(root: &Path, executable: &str, args: I) -> Result<()>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<OsStr>,
-{
-    let mut command = words(&["exec", "--", executable]);
-    command.extend(args.into_iter().map(|arg| arg.as_ref().to_owned()));
-    run_process(root, npm_executable(), command)
-}
-
-fn run_process(root: &Path, program: &str, args: Vec<OsString>) -> Result<()> {
-    eprintln!("$ {}", display_command(program, &args));
-    let status = Command::new(program)
-        .args(&args)
-        .current_dir(root)
-        .status()
-        .with_context(|| format!("failed to start {program}"))?;
-    if !status.success() {
-        bail!(
-            "command exited with {status}: {}",
-            display_command(program, &args)
+    fn command<P, I, S>(&self, program: P, args: I) -> Result<()>
+    where
+        P: AsRef<OsStr>,
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let args = args
+            .into_iter()
+            .map(|arg| arg.as_ref().to_os_string())
+            .collect::<Vec<_>>();
+        eprintln!(
+            "+ {} {}",
+            program.as_ref().to_string_lossy(),
+            args.iter()
+                .map(|arg| shell_arg(arg))
+                .collect::<Vec<_>>()
+                .join(" ")
         );
+        let status = Command::new(&program)
+            .args(&args)
+            .current_dir(&self.root)
+            .status()
+            .with_context(|| format!("failed to start {}", program.as_ref().to_string_lossy()))?;
+        ensure_success(program.as_ref(), status)
     }
-    Ok(())
 }
 
-fn display_command(program: &str, args: &[OsString]) -> String {
-    std::iter::once(OsStr::new(program))
-        .chain(args.iter().map(OsString::as_os_str))
-        .map(|part| {
-            let part = part.to_string_lossy();
-            if part.contains([' ', '\t']) {
-                format!("{part:?}")
-            } else {
-                part.into_owned()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+fn shell_arg(value: &OsStr) -> String {
+    let value = value.to_string_lossy();
+    if value
+        .chars()
+        .all(|character| character.is_ascii_alphanumeric() || "-._/@:".contains(character))
+    {
+        value.into_owned()
+    } else {
+        format!("'{value}'")
+    }
 }
 
-fn words(values: &[&str]) -> Vec<OsString> {
-    values.iter().map(OsString::from).collect()
+fn ensure_success(program: &OsStr, status: ExitStatus) -> Result<()> {
+    if status.success() {
+        Ok(())
+    } else if let Some(code) = status.code() {
+        bail!("{} exited with status {code}", program.to_string_lossy())
+    } else {
+        bail!("{} was terminated by a signal", program.to_string_lossy())
+    }
 }
 
-#[cfg(windows)]
-fn cargo_executable() -> &'static str {
-    "cargo.exe"
+fn strings<const N: usize>(values: [&str; N]) -> Vec<OsString> {
+    values.into_iter().map(OsString::from).collect()
 }
 
-#[cfg(not(windows))]
-fn cargo_executable() -> &'static str {
-    "cargo"
-}
-
-#[cfg(windows)]
-fn node_executable() -> &'static str {
-    "node.exe"
-}
-
-#[cfg(not(windows))]
-fn node_executable() -> &'static str {
-    "node"
-}
-
-#[cfg(windows)]
-fn npm_executable() -> &'static str {
-    "npm.cmd"
-}
-
-#[cfg(not(windows))]
-fn npm_executable() -> &'static str {
-    "npm"
-}
-
-#[cfg(windows)]
-fn executable(name: &str) -> String {
-    format!("{name}.exe")
-}
-
-#[cfg(not(windows))]
-fn executable(name: &str) -> String {
-    name.to_owned()
+fn main() -> Result<()> {
+    Xtask::new().run(Cli::parse().command)
 }
 
 #[cfg(test)]
@@ -769,63 +663,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn native_bundle_plist_has_stable_identity() {
-        let plist = desktop_info_plist("Castle & Notes", "app.castle.desktop", "1.2.3");
-        assert!(plist.contains("app.castle.desktop"));
-        assert!(plist.contains("Castle &amp; Notes"));
-        assert!(plist.contains("castle-desktop"));
-        assert!(plist.contains("1.2.3"));
-        assert!(validate_bundle_name("Castle").is_ok());
-        assert!(validate_bundle_name("../Castle").is_err());
-    }
-
-    #[test]
-    fn build_and_run_default_to_the_native_desktop() {
-        let build = Cli::try_parse_from(["cargo xtask", "build"]).expect("build command");
+    fn gpui_targets_preserve_main_defaults() {
+        let build = Cli::try_parse_from(["xtask", "build"]).unwrap();
         assert!(matches!(
-            build.task,
+            build.command,
             Task::Build(BuildArgs {
-                target: BuildTarget::Desktop,
-                release: false
+                target: BuildTarget::Web
             })
         ));
-
-        let run = Cli::try_parse_from(["cargo xtask", "run"]).expect("run command");
+        let dev = Cli::try_parse_from(["xtask", "dev", "desktop"]).unwrap();
         assert!(matches!(
-            run.task,
-            Task::Run(RunArgs {
-                target: RunTarget::Desktop,
-                release: false,
-                args
-            }) if args.is_empty()
+            dev.command,
+            Task::Dev(DevArgs {
+                target: DevTarget::Desktop,
+                ..
+            })
         ));
-    }
-
-    #[test]
-    fn application_arguments_are_kept_after_the_separator() {
-        let cli = Cli::try_parse_from([
-            "cargo xtask",
-            "run",
-            "desktop",
+        let gpui = Cli::try_parse_from([
+            "xtask",
+            "dev",
+            "gpui",
             "--",
             "--library",
-            "/tmp/example library",
+            "/path with spaces",
         ])
-        .expect("desktop arguments");
-        assert!(matches!(
-            cli.task,
-            Task::Run(RunArgs { args, .. })
-                if args == ["--library", "/tmp/example library"]
-        ));
-    }
-
-    #[test]
-    fn repository_root_contains_the_project_configuration() {
-        assert!(
-            repository_root()
-                .unwrap()
-                .join("CONFIGURATION.md")
-                .is_file()
-        );
+        .unwrap();
+        let Task::Dev(DevArgs {
+            target: DevTarget::Gpui,
+            args,
+        }) = gpui.command
+        else {
+            panic!("expected GPUI development target");
+        };
+        assert_eq!(args, strings(["--library", "/path with spaces"]));
     }
 }
