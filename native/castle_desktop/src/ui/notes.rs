@@ -1,5 +1,9 @@
-use castle_runtime::{AppSnapshot, CatalogNote};
-use gpui::{AnyElement, Context, FontWeight, SharedString, div, img, prelude::*, px, rgb};
+use castle_runtime::{AppSnapshot, CatalogNote, github_slug};
+use gpui::{
+    AnyElement, Context, FontWeight, ScrollAnchor, SharedString, Window, div, img, prelude::*, px,
+    rgb,
+};
+use percent_encoding::percent_decode_str;
 
 use super::{
     CastleApp,
@@ -12,6 +16,8 @@ impl CastleApp {
         &self,
         library: &AppSnapshot,
         note_id: &str,
+        heading: Option<&str>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if let Some(editor) = self.render_editor(note_id, cx) {
@@ -35,8 +41,31 @@ impl CastleApp {
             .px_10()
             .py_12()
             .child(self.note_header(note));
-        for (index, block) in markdown::parse(&content.content).into_iter().enumerate() {
-            article = article.child(self.render_markdown_block(block, index, library, cx));
+        let headings = content
+            .headings
+            .iter()
+            .map(|heading| (heading.line, &heading.id))
+            .collect::<std::collections::HashMap<_, _>>();
+        let mut requested_heading = heading;
+        for (index, mut block) in markdown::parse(&content.content).into_iter().enumerate() {
+            let mut anchor = None;
+            if let Block::Heading { line, id, .. } = &mut block {
+                if let Some(compiled_id) = headings.get(line) {
+                    id.clone_from(compiled_id);
+                }
+                if requested_heading == Some(id.as_str()) {
+                    let target = ScrollAnchor::for_handle(self.note_scroll.clone());
+                    target.scroll_to(window, cx);
+                    window.request_animation_frame();
+                    anchor = Some(target);
+                    requested_heading = None;
+                }
+            }
+            article = article.child(
+                div()
+                    .id(("markdown-block", index))
+                    .child(self.render_markdown_block(block, index, anchor, library, cx)),
+            );
         }
 
         div()
@@ -44,6 +73,7 @@ impl CastleApp {
             .min_h_0()
             .flex_1()
             .overflow_y_scroll()
+            .track_scroll(&self.note_scroll)
             .bg(rgb(CANVAS))
             .child(
                 div()
@@ -88,12 +118,16 @@ impl CastleApp {
         &self,
         block: Block,
         index: usize,
+        anchor: Option<ScrollAnchor>,
         library: &AppSnapshot,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match block {
-            Block::Heading { level, text, id } => div()
+            Block::Heading {
+                level, text, id, ..
+            } => div()
                 .id(SharedString::from(format!("heading-{id}-{index}")))
+                .anchor_scroll(anchor)
                 .mt(px(if level == 1 { 38.0 } else { 28.0 }))
                 .mb_3()
                 .text_size(px(match level {
@@ -285,32 +319,110 @@ impl CastleApp {
                         .text_color(rgb(TEXT))
                         .child(text),
                 ),
-                Inline::InternalLink { label, note_id } => row.child(
+                Inline::InternalLink {
+                    label,
+                    note_id,
+                    heading,
+                } => row.child(
                     div()
                         .id(SharedString::from(format!(
                             "internal-link-{index}-{note_id}"
                         )))
+                        .tab_index(0)
                         .cursor_pointer()
                         .text_color(rgb(ACCENT_HOVER))
                         .hover(|style| style.text_color(rgb(TEXT)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.navigate(Route::Note(note_id.clone()), cx)
+                        .focus(|style| style.text_color(rgb(TEXT)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.follow_reader_route(
+                                Route::Note(note_id.clone()),
+                                heading.clone(),
+                                window,
+                                cx,
+                            )
                         }))
                         .child(label),
                 ),
                 Inline::Link { label, target } => row.child(
                     div()
-                        .id(SharedString::from(format!(
-                            "external-link-{index}-{target}"
-                        )))
+                        .id(SharedString::from(format!("reader-link-{index}-{target}")))
+                        .tab_index(0)
                         .cursor_pointer()
                         .text_color(rgb(ACCENT_HOVER))
-                        .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&target)))
+                        .hover(|style| style.text_color(rgb(TEXT)))
+                        .focus(|style| style.text_color(rgb(TEXT)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.follow_reader_link(&target, window, cx)
+                        }))
                         .child(label),
                 ),
             };
         }
         row
+    }
+
+    fn follow_reader_route(
+        &mut self,
+        route: Route,
+        heading: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let changed_route = self.route != route;
+        self.navigate(route.clone(), cx);
+        if self.route == route && self.editor.is_none() {
+            if changed_route {
+                self.focus_shell(window);
+            }
+            if heading.is_some() {
+                self.pending_heading = heading;
+                cx.notify();
+            }
+        }
+    }
+
+    fn follow_reader_link(&mut self, target: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(library) = self.library_state.snapshot() else {
+            return;
+        };
+        let (path, heading) = target
+            .split_once('#')
+            .map_or((target, None), |(path, heading)| {
+                (
+                    path,
+                    Some(percent_decode_str(heading).decode_utf8_lossy().into_owned()),
+                )
+            });
+        if target.starts_with('#') {
+            self.follow_reader_route(self.route.clone(), heading, window, cx);
+        } else if target.starts_with('/') && !target.starts_with("//") {
+            let route = Route::from_path(target, |path| {
+                library
+                    .note_by_route(path)
+                    .or_else(|| {
+                        let decoded = percent_decode_str(path).decode_utf8().ok()?;
+                        library.note_by_route(&decoded)
+                    })
+                    .map(|note| note.id.clone())
+            });
+            self.follow_reader_route(route, heading, window, cx);
+        } else if let Some((scheme, _)) = path.split_once(':') {
+            if matches!(
+                scheme.to_ascii_lowercase().as_str(),
+                "http" | "https" | "mailto" | "irc" | "ircs" | "xmpp"
+            ) {
+                cx.open_url(target);
+            }
+        } else if let Route::Note(current_id) = &self.route
+            && let Some(current) = library.note_by_id(current_id)
+        {
+            let decoded = percent_decode_str(path).decode_utf8_lossy();
+            let source = markdown::relative_source(&current.source_file, &decoded);
+            if let Some(note) = library.note_by_source(&source) {
+                let heading = heading.map(|heading| github_slug(&heading));
+                self.follow_reader_route(Route::Note(note.id.clone()), heading, window, cx);
+            }
+        }
     }
 
     fn note_outline(
@@ -332,13 +444,28 @@ impl CastleApp {
         if let Some(content) = content {
             aside = aside.child(self.outline_label("ON THIS PAGE"));
             for heading in &content.headings {
+                let heading_id = heading.id.clone();
+                let route = Route::Note(note_id.to_owned());
                 aside = aside.child(
                     div()
+                        .id(SharedString::from(format!("outline-{}", heading.id)))
+                        .tab_index(0)
                         .mt_2()
                         .ml(px((heading.depth.saturating_sub(1) * 10) as f32))
                         .truncate()
                         .text_xs()
                         .text_color(rgb(TEXT_SECONDARY))
+                        .cursor_pointer()
+                        .hover(|style| style.text_color(rgb(TEXT)))
+                        .focus(|style| style.text_color(rgb(TEXT)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.follow_reader_route(
+                                route.clone(),
+                                Some(heading_id.clone()),
+                                window,
+                                cx,
+                            );
+                        }))
                         .child(heading.label.clone()),
                 );
             }

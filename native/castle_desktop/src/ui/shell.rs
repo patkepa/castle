@@ -7,7 +7,8 @@ use super::{
 use crate::theme::{CANVAS, TEXT};
 
 impl Render for CastleApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let heading = self.pending_heading.take();
         div()
             .key_context("Castle")
             .track_focus(&self.shell_focus)
@@ -31,6 +32,6 @@ impl Render for CastleApp {
             .font_family("-apple-system")
             .text_color(rgb(TEXT))
             .child(self.render_sidebar(cx))
-            .child(self.render_main(cx))
+            .child(self.render_main(heading.as_deref(), window, cx))
     }
 }

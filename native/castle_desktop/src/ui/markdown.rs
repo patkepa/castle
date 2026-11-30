@@ -1,6 +1,9 @@
+use castle_runtime::github_slug;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Block {
     Heading {
+        line: usize,
         level: usize,
         text: String,
         id: String,
@@ -30,8 +33,15 @@ pub(super) enum Inline {
     Strong(String),
     Emphasis(String),
     Code(String),
-    Link { label: String, target: String },
-    InternalLink { label: String, note_id: String },
+    Link {
+        label: String,
+        target: String,
+    },
+    InternalLink {
+        label: String,
+        note_id: String,
+        heading: Option<String>,
+    },
 }
 
 pub(super) fn parse(markdown: &str) -> Vec<Block> {
@@ -63,8 +73,9 @@ pub(super) fn parse(markdown: &str) -> Vec<Block> {
 
         if let Some((level, text)) = heading(line) {
             blocks.push(Block::Heading {
+                line: index + 1,
                 level,
-                id: slug(text),
+                id: github_slug(text),
                 text: text.to_owned(),
             });
             index += 1;
@@ -152,13 +163,16 @@ pub(super) fn parse_inline(text: &str) -> Vec<Inline> {
     let mut remaining = text;
     while !remaining.is_empty() {
         if let Some(rest) = remaining.strip_prefix("[[")
-            && let Some(end) = rest.find("]] ").or_else(|| rest.find("]]"))
+            && let Some(end) = rest.find("]]")
         {
             let raw = &rest[..end];
             let (target, label) = raw.split_once('|').unwrap_or((raw, raw));
             result.push(Inline::InternalLink {
                 label: label.trim().to_owned(),
                 note_id: target.split('#').next().unwrap_or(target).trim().to_owned(),
+                heading: target
+                    .split_once('#')
+                    .map(|(_, heading)| github_slug(heading)),
             });
             remaining = &rest[end + 2..];
             continue;
@@ -187,6 +201,9 @@ pub(super) fn parse_inline(text: &str) -> Vec<Inline> {
                 result.push(Inline::InternalLink {
                     label: label.to_owned(),
                     note_id,
+                    heading: target
+                        .split_once('#')
+                        .map(|(_, heading)| heading.to_owned()),
                 });
             } else {
                 result.push(Inline::Link {
@@ -205,9 +222,14 @@ pub(super) fn parse_inline(text: &str) -> Vec<Inline> {
             continue;
         }
 
+        let advance = remaining.chars().next().unwrap().len_utf8();
         let next = ["[[", "**", "`", "[", "*"]
             .iter()
-            .filter_map(|marker| remaining[1..].find(marker).map(|offset| offset + 1))
+            .filter_map(|marker| {
+                remaining[advance..]
+                    .find(marker)
+                    .map(|offset| offset + advance)
+            })
             .min()
             .unwrap_or(remaining.len());
         result.push(Inline::Text(remaining[..next].to_owned()));
@@ -286,30 +308,29 @@ fn is_table_separator(line: &str) -> bool {
 fn internal_note_id(target: &str) -> Option<String> {
     let path = target.split('#').next().unwrap_or(target);
     path.strip_prefix("/notes/")
-        .or_else(|| path.strip_prefix("notes/"))
         .map(|id| id.trim_end_matches('/').to_owned())
 }
 
-fn slug(text: &str) -> String {
-    text.chars()
-        .flat_map(char::to_lowercase)
-        .map(|character| {
-            if character.is_alphanumeric() {
-                character
-            } else {
-                '-'
+pub(super) fn relative_source(source_file: &str, path: &str) -> String {
+    let directory = source_file
+        .rsplit_once('/')
+        .map_or("", |(parent, _)| parent);
+    let mut segments = Vec::new();
+    for part in directory.split('/').chain(path.split('/')) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                segments.pop();
             }
-        })
-        .collect::<String>()
-        .split('-')
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join("-")
+            _ => segments.push(part),
+        }
+    }
+    segments.join("/")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Block, Inline, parse};
+    use super::{Block, Inline, parse, parse_inline, relative_source};
 
     #[test]
     fn parses_reader_structures_and_links() {
@@ -324,5 +345,20 @@ mod tests {
         assert!(matches!(&blocks[3], Block::Table { rows, .. } if rows.len() == 1));
         assert!(matches!(&blocks[4], Block::Code { language, .. } if language == "rust"));
         assert!(matches!(&blocks[5], Block::Image { source, .. } if source.ends_with("map.png")));
+    }
+
+    #[test]
+    fn reads_unicode_and_preserves_wiki_fragments() {
+        let parts = parse_inline("Łódź [[note-a#Section One|pierwszy]], [[note-b|drugi]]");
+        assert!(matches!(&parts[0], Inline::Text(text) if text == "Łódź "));
+        assert!(
+            matches!(&parts[1], Inline::InternalLink { note_id, heading, .. }
+            if note_id == "note-a" && heading.as_deref() == Some("section-one"))
+        );
+        assert!(matches!(&parts[3], Inline::InternalLink { note_id, .. } if note_id == "note-b"));
+        assert_eq!(
+            relative_source("notes/research/paper.md", "../café.md"),
+            "notes/café.md"
+        );
     }
 }

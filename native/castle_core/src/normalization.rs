@@ -125,7 +125,8 @@ pub(crate) fn normalize_search_text(value: &str) -> String {
         .join(" ")
 }
 
-pub(crate) fn github_slug(value: &str) -> String {
+/// Produces the path and heading slug used by Castle's compiler.
+pub fn github_slug(value: &str) -> String {
     let mut slug = String::new();
     for character in value.trim().to_lowercase().chars() {
         if character.is_alphanumeric()

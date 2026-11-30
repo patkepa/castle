@@ -28,7 +28,7 @@ use castle_contracts::{
 use castle_core::{CastleCompilation, CastleService, ServiceOptions};
 use notify::{Event, EventKind, RecursiveMode, Watcher};
 
-pub use castle_core::{BacklinkGroup, BacklinkOccurrence, Heading, NoteContent};
+pub use castle_core::{BacklinkGroup, BacklinkOccurrence, Heading, NoteContent, github_slug};
 pub use library_registry::{LibraryRegistry, RecentLibrary};
 pub use view_preferences::{
     LibraryViewMode, SidebarNoteView, UpdateViewPreference, ViewPreferences,
@@ -90,6 +90,7 @@ pub struct AppSnapshot {
     compilation: Arc<CastleCompilation>,
     note_indexes_by_id: HashMap<String, usize>,
     note_indexes_by_route: HashMap<String, usize>,
+    note_indexes_by_source: HashMap<String, usize>,
     note_resource_indexes_by_id: HashMap<String, usize>,
     note_indexes_by_directory: HashMap<DirectoryKey, Vec<usize>>,
     folder_indexes_by_directory: HashMap<DirectoryKey, Vec<usize>>,
@@ -110,6 +111,13 @@ impl AppSnapshot {
             .iter()
             .enumerate()
             .map(|(index, note)| (note.route.clone(), index))
+            .collect();
+        let note_indexes_by_source = compilation
+            .knowledge_base
+            .notes
+            .iter()
+            .enumerate()
+            .map(|(index, note)| (note.source_file.clone(), index))
             .collect();
         let note_resource_indexes_by_id = compilation
             .note_resources
@@ -150,6 +158,7 @@ impl AppSnapshot {
             compilation,
             note_indexes_by_id,
             note_indexes_by_route,
+            note_indexes_by_source,
             note_resource_indexes_by_id,
             note_indexes_by_directory,
             folder_indexes_by_directory,
@@ -181,6 +190,12 @@ impl AppSnapshot {
     pub fn note_by_route(&self, route: &str) -> Option<&CatalogNote> {
         self.note_indexes_by_route
             .get(route)
+            .and_then(|index| self.notes.get(*index))
+    }
+
+    pub fn note_by_source(&self, source: &str) -> Option<&CatalogNote> {
+        self.note_indexes_by_source
+            .get(source)
             .and_then(|index| self.notes.get(*index))
     }
 
@@ -1190,6 +1205,7 @@ mod tests {
             .unwrap();
         assert_eq!(snapshot.note_by_id(&welcome.id), Some(welcome));
         assert_eq!(snapshot.note_by_route(&welcome.route), Some(welcome));
+        assert_eq!(snapshot.note_by_source(&welcome.source_file), Some(welcome));
         assert!(
             snapshot
                 .note_markdown(snapshot.note_indexes_by_id[&welcome.id])

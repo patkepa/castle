@@ -23,8 +23,8 @@ use castle_runtime::{
 };
 use gpui::{
     AnyElement, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement,
-    PathPromptOptions, ScrollStrategy, SharedString, UniformListScrollHandle, Window, div,
-    prelude::*, px, rgb, uniform_list,
+    PathPromptOptions, ScrollHandle, ScrollStrategy, SharedString, UniformListScrollHandle, Window,
+    div, prelude::*, px, rgb, uniform_list,
 };
 
 use crate::{library_state::LibraryState, route::Route, theme::*};
@@ -51,6 +51,8 @@ pub struct CastleApp {
     shortcut_collection: Option<String>,
     note_history: note_navigation::NoteHistory,
     note_history_open: bool,
+    note_scroll: ScrollHandle,
+    pending_heading: Option<String>,
     search_input: Entity<TextInput>,
     editor: Option<editor::NoteEditor>,
     allow_close: bool,
@@ -110,6 +112,8 @@ impl CastleApp {
             shortcut_collection: None,
             note_history: note_navigation::NoteHistory::default(),
             note_history_open: false,
+            note_scroll: ScrollHandle::new(),
+            pending_heading: None,
             search_input,
             editor: None,
             allow_close: false,
@@ -268,6 +272,8 @@ impl CastleApp {
         self.shortcut_collection = None;
         self.note_history = note_navigation::NoteHistory::default();
         self.note_history_open = false;
+        self.note_scroll = ScrollHandle::new();
+        self.pending_heading = None;
         self.search_input.update(cx, |input, cx| input.clear(cx));
 
         let previous_session = self.session.take();
@@ -330,6 +336,8 @@ impl CastleApp {
             self.shortcut_collection = None;
         }
         self.note_history_open = false;
+        self.note_scroll = ScrollHandle::new();
+        self.pending_heading = None;
         if let Route::Note(note_id) = &route {
             self.note_history.record(note_id);
         }
@@ -551,7 +559,12 @@ impl CastleApp {
             })
     }
 
-    fn render_main(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_main(
+        &self,
+        heading: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         div()
             .min_w_0()
             .h_full()
@@ -583,7 +596,7 @@ impl CastleApp {
                         .child(format!("Castle settings: {error}")),
                 )
             })
-            .child(self.render_content(cx))
+            .child(self.render_content(heading, window, cx))
     }
 
     fn render_navbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1106,7 +1119,12 @@ impl CastleApp {
             .into_any_element()
     }
 
-    fn render_content(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_content(
+        &self,
+        heading: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if self.library_chooser_visible || self.library_state.error().is_some() {
             return self.render_library_chooser(
                 self.library_state
@@ -1140,7 +1158,7 @@ impl CastleApp {
             Route::Library { section, directory } => self
                 .render_library(library, section.as_deref(), directory, cx)
                 .into_any_element(),
-            Route::Note(note_id) => self.render_note(library, note_id, cx),
+            Route::Note(note_id) => self.render_note(library, note_id, heading, window, cx),
             Route::Tasks => self.render_tasks(cx),
             Route::NotFound => div()
                 .p_8()
