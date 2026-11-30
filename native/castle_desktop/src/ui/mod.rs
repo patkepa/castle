@@ -9,6 +9,7 @@ mod note_navigation;
 mod note_placement;
 mod notes;
 mod preferences;
+mod search_palette;
 mod shell;
 mod tasks;
 mod text_input;
@@ -61,6 +62,7 @@ pub struct CastleApp {
     folder_removal_pending: bool,
     folder_removal_error: Option<String>,
     search_input: Entity<TextInput>,
+    search_palette: Option<search_palette::SearchPalette>,
     editor: Option<editor::NoteEditor>,
     allow_close: bool,
     shell_focus: FocusHandle,
@@ -126,6 +128,7 @@ impl CastleApp {
             folder_removal_pending: false,
             folder_removal_error: None,
             search_input,
+            search_palette: None,
             editor: None,
             allow_close: false,
             shell_focus: cx.focus_handle(),
@@ -143,6 +146,7 @@ impl CastleApp {
             _ => None,
         };
         let previous_view_mode = self.view_mode();
+        let content_changed = matches!(event, RuntimeEvent::ContentChanged { .. });
         if self.library_state.apply(event) {
             if self.view_mode() != previous_view_mode {
                 self.library_scroll = UniformListScrollHandle::new();
@@ -156,6 +160,9 @@ impl CastleApp {
             }
             if let Some(library_root) = opened_library {
                 self.remember_library(library_root, cx);
+            }
+            if content_changed {
+                self.refresh_palette_search(cx);
             }
             cx.notify();
         }
@@ -287,6 +294,7 @@ impl CastleApp {
         self.note_scroll = ScrollHandle::new();
         self.pending_heading = None;
         self.library_creation = None;
+        self.search_palette = None;
         self.folder_removal_pending = false;
         self.folder_removal_error = None;
         self.search_input.update(cx, |input, cx| input.clear(cx));
@@ -366,6 +374,9 @@ impl CastleApp {
     }
 
     fn focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focus_palette_input(window, cx) {
+            return;
+        }
         if let Some(find_input) = self
             .editor
             .as_ref()
@@ -670,12 +681,12 @@ impl CastleApp {
             )
             .child(self.render_breadcrumb(cx))
             .child(div().flex_1())
-            .child(self.chrome_button("⌕", "Search"))
+            .child(self.search_button(cx))
             .child(self.chrome_button("✦", "Castle AI"))
             .child(self.chrome_button("•••", "View settings"))
     }
 
-    fn chrome_button(&self, glyph: &'static str, label: &'static str) -> impl IntoElement {
+    fn chrome_button(&self, glyph: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
         div()
             .id(SharedString::from(format!("chrome-{label}")))
             .size_7()

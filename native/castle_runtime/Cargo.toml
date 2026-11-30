@@ -11,6 +11,7 @@ publish.workspace = true
 anyhow.workspace = true
 castle-contracts = { path = "../castle_contracts" }
 castle-core = { path = "../castle_core" }
+castle-index = { path = "../castle_index" }
 notify.workspace = true
 serde.workspace = true
 serde_json.workspace = true

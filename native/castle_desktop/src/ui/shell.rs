@@ -1,4 +1,4 @@
-use gpui::{Context, Render, Window, div, prelude::*, rgb};
+use gpui::{Context, Render, Window, deferred, div, prelude::*, rgb};
 
 use super::{
     CastleApp,
@@ -12,9 +12,25 @@ impl Render for CastleApp {
         div()
             .key_context("Castle")
             .track_focus(&self.shell_focus)
-            .on_action(|_: &FocusNext, window, _| window.focus_next())
-            .on_action(|_: &FocusPrevious, window, _| window.focus_prev())
+            .on_action(cx.listener(|this, _: &FocusNext, window, cx| {
+                if this.search_palette.is_some() {
+                    this.step_search_selection(1, cx);
+                } else {
+                    window.focus_next();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FocusPrevious, window, cx| {
+                if this.search_palette.is_some() {
+                    this.step_search_selection(-1, cx);
+                } else {
+                    window.focus_prev();
+                }
+            }))
             .on_action(cx.listener(Self::focus_search))
+            .on_action(cx.listener(Self::toggle_search_palette))
+            .on_action(cx.listener(Self::select_previous_search_result))
+            .on_action(cx.listener(Self::select_next_search_result))
+            .on_action(cx.listener(Self::open_search_result))
             .on_action(cx.listener(Self::find_next_action))
             .on_action(cx.listener(Self::find_previous_action))
             .on_action(cx.listener(Self::library_up))
@@ -34,5 +50,8 @@ impl Render for CastleApp {
             .text_color(rgb(TEXT))
             .child(self.render_sidebar(cx))
             .child(self.render_main(heading.as_deref(), window, cx))
+            .when_some(self.search_palette.as_ref(), |shell, palette| {
+                shell.child(deferred(self.render_search_palette(palette, cx)))
+            })
     }
 }

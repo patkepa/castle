@@ -4,6 +4,10 @@ actions!(
     castle,
     [
         FocusSearch,
+        ToggleSearchPalette,
+        SearchPrevious,
+        SearchNext,
+        OpenSearchResult,
         FocusNext,
         FocusPrevious,
         FindNext,
@@ -23,6 +27,8 @@ actions!(
 pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-f", FocusSearch, None),
+        KeyBinding::new("cmd-k", ToggleSearchPalette, None),
+        KeyBinding::new("ctrl-k", ToggleSearchPalette, None),
         KeyBinding::new("tab", FocusNext, Some("Castle")),
         KeyBinding::new("shift-tab", FocusPrevious, Some("Castle")),
         KeyBinding::new("cmd-g", FindNext, None),

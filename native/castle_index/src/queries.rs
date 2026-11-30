@@ -514,13 +514,15 @@ async fn search_async(
         .query(
             &format!(
                 "SELECT
-               c.chunk_key, n.note_id, n.record_id, n.title, n.route, n.source_file,
+               coalesce(c.chunk_key, n.note_id), n.note_id, n.record_id, n.title, n.route, n.source_file,
                n.source_revision, n.section, n.record_type, n.status, n.modified_at,
-               n.pinned, s.aliases, s.tags, c.heading_path, c.start_line,
-               c.end_line, c.plain_text, c.search_text
-             FROM note_chunks c
-             JOIN notes n ON n.note_id = c.note_id
-             JOIN search_documents s ON s.note_id = n.note_id{token_filter}"
+               n.pinned, s.aliases, s.tags, coalesce(c.heading_path, ''),
+               coalesce(c.start_line, n.source_line_offset + 1),
+               coalesce(c.end_line, n.source_line_offset + 1),
+               coalesce(c.plain_text, n.title), coalesce(c.search_text, s.normalized_text)
+             FROM notes n
+             JOIN search_documents s ON s.note_id = n.note_id
+             LEFT JOIN note_chunks c ON n.note_id = c.note_id{token_filter}"
             ),
             tokens
                 .iter()

@@ -71,6 +71,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TextInputKind {
     Search,
+    Palette,
     Find,
     TaskSearch,
     NewTask,
@@ -222,12 +223,20 @@ impl TextInput {
         self.move_to(offset, cx);
     }
 
-    fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_vertical(-1, false, cx);
+    fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
+        if self.kind == TextInputKind::Palette {
+            window.dispatch_action(Box::new(super::actions::SearchPrevious), cx);
+        } else {
+            self.move_vertical(-1, false, cx);
+        }
     }
 
-    fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_vertical(1, false, cx);
+    fn down(&mut self, _: &Down, window: &mut Window, cx: &mut Context<Self>) {
+        if self.kind == TextInputKind::Palette {
+            window.dispatch_action(Box::new(super::actions::SearchNext), cx);
+        } else {
+            self.move_vertical(1, false, cx);
+        }
     }
 
     fn page_up(&mut self, _: &PageUp, _: &mut Window, cx: &mut Context<Self>) {
@@ -288,6 +297,8 @@ impl TextInput {
             self.replace_text_in_range(None, "\n", window, cx);
         } else if self.kind == TextInputKind::LibraryEntry {
             window.dispatch_action(Box::new(super::actions::SubmitLibraryEntry), cx);
+        } else if self.kind == TextInputKind::Palette {
+            window.dispatch_action(Box::new(super::actions::OpenSearchResult), cx);
         }
     }
 
@@ -755,6 +766,7 @@ impl gpui::Render for TextInput {
         let base = div()
             .id(match self.kind {
                 TextInputKind::Search => "library-search-input",
+                TextInputKind::Palette => "search-palette-input",
                 TextInputKind::Find => "editor-find-input",
                 TextInputKind::TaskSearch => "task-search-input",
                 TextInputKind::NewTask => "new-task-title-input",
@@ -788,39 +800,50 @@ impl gpui::Render for TextInput {
 
         match self.kind {
             TextInputKind::Search
+            | TextInputKind::Palette
             | TextInputKind::Find
             | TextInputKind::TaskSearch
             | TextInputKind::NewTask
-            | TextInputKind::LibraryEntry => {
-                base.h(px(28.0))
-                    .w(px(match self.kind {
+            | TextInputKind::LibraryEntry => base
+                .h(px(if self.kind == TextInputKind::Palette {
+                    40.0
+                } else {
+                    28.0
+                }))
+                .when(self.kind == TextInputKind::Palette, |element| {
+                    element.w_full()
+                })
+                .when(self.kind != TextInputKind::Palette, |element| {
+                    element.w(px(match self.kind {
                         TextInputKind::Find
                         | TextInputKind::NewTask
                         | TextInputKind::LibraryEntry => 260.0,
                         _ => 220.0,
                     }))
-                    .px_3()
-                    .border_1()
-                    .border_color(rgb(if focused { ACTIVE } else { LINE }))
-                    .bg(rgb(PANEL))
-                    .text_xs()
-                    .text_color(rgb(if self.content.is_empty() { MUTED } else { TEXT }))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, event, window, cx| {
-                            this.mouse_down_line(0, event, window, cx)
-                        }),
-                    )
-                    .on_mouse_move(cx.listener(|this, event, window, cx| {
+                })
+                .px_3()
+                .border_1()
+                .border_color(rgb(if focused { ACTIVE } else { LINE }))
+                .bg(rgb(PANEL))
+                .text_xs()
+                .text_color(rgb(if self.content.is_empty() { MUTED } else { TEXT }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, event, window, cx| {
+                        this.mouse_down_line(0, event, window, cx)
+                    }),
+                )
+                .on_mouse_move(
+                    cx.listener(|this, event, window, cx| {
                         this.mouse_move_line(0, event, window, cx)
-                    }))
-                    .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
-                    .child(TextLineElement {
-                        input: cx.entity(),
-                        line: 0,
-                    })
-                    .into_any_element()
-            }
+                    }),
+                )
+                .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+                .child(TextLineElement {
+                    input: cx.entity(),
+                    line: 0,
+                })
+                .into_any_element(),
             TextInputKind::Editor => {
                 let line_count = self.line_starts.len();
                 let input = cx.entity();

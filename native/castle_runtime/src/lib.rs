@@ -1,4 +1,5 @@
 mod library_registry;
+mod search;
 mod view_preferences;
 
 use std::{
@@ -29,6 +30,8 @@ use castle_core::{CastleCompilation, CastleService, ServiceOptions};
 use notify::{Event, EventKind, RecursiveMode, Watcher};
 
 pub use castle_core::{BacklinkGroup, BacklinkOccurrence, Heading, NoteContent, github_slug};
+pub use castle_core::{locale_compare, normalize_search_text};
+pub use castle_index::{SearchRequest, SearchResponse};
 pub use library_registry::{LibraryRegistry, RecentLibrary};
 pub use view_preferences::{
     LibraryViewMode, SidebarNoteView, UpdateViewPreference, ViewPreferences,
@@ -43,6 +46,7 @@ const WATCH_FALLBACK_SCAN: Duration = Duration::from_secs(30);
 #[cfg(test)]
 const WATCH_FALLBACK_SCAN: Duration = Duration::from_secs(1);
 static NEXT_SESSION_EPOCH: AtomicU64 = AtomicU64::new(1);
+static NEXT_SNAPSHOT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SessionEpoch(u64);
@@ -87,6 +91,7 @@ struct DirectoryKey {
 #[derive(Debug)]
 pub struct AppSnapshot {
     epoch: SessionEpoch,
+    sequence: u64,
     compilation: Arc<CastleCompilation>,
     note_indexes_by_id: HashMap<String, usize>,
     note_indexes_by_route: HashMap<String, usize>,
@@ -155,6 +160,7 @@ impl AppSnapshot {
 
         Self {
             epoch,
+            sequence: NEXT_SNAPSHOT_SEQUENCE.fetch_add(1, Ordering::Relaxed),
             compilation,
             note_indexes_by_id,
             note_indexes_by_route,
@@ -508,6 +514,7 @@ enum LibraryCommand {
 
 pub struct LibrarySession {
     epoch: SessionEpoch,
+    search: Arc<search::LibrarySearch>,
     commands: SyncSender<LibraryCommand>,
     worker: Option<thread::JoinHandle<()>>,
     watcher_stop: Sender<()>,
@@ -517,12 +524,17 @@ pub struct LibrarySession {
 #[derive(Clone)]
 pub struct LibraryClient {
     epoch: SessionEpoch,
+    search: Arc<search::LibrarySearch>,
     commands: SyncSender<LibraryCommand>,
 }
 
 impl LibraryClient {
     pub fn epoch(&self) -> SessionEpoch {
         self.epoch
+    }
+
+    pub fn search(&self, snapshot: &AppSnapshot, request: SearchRequest) -> Result<SearchResponse> {
+        self.search.search(snapshot, request)
     }
 
     pub fn update_view_preference(&self, update: UpdateViewPreference) -> Result<()> {
@@ -601,6 +613,10 @@ impl LibraryClient {
 impl LibrarySession {
     pub fn spawn(options: LibrarySessionOptions) -> (Self, Receiver<RuntimeEvent>) {
         let epoch = SessionEpoch::next();
+        let search = Arc::new(search::LibrarySearch::new(
+            epoch,
+            options.cache_root.join("knowledge/indexes"),
+        ));
         let (command_sender, command_receiver) = mpsc::sync_channel(COMMAND_CAPACITY);
         let (event_sender, event_receiver) = mpsc::sync_channel(EVENT_CAPACITY);
         let (watcher_stop, watcher_stop_receiver) = mpsc::channel();
@@ -632,6 +648,7 @@ impl LibrarySession {
         (
             Self {
                 epoch,
+                search,
                 commands: command_sender,
                 worker: Some(worker),
                 watcher_stop,
@@ -648,6 +665,7 @@ impl LibrarySession {
     pub fn client(&self) -> LibraryClient {
         LibraryClient {
             epoch: self.epoch,
+            search: Arc::clone(&self.search),
             commands: self.commands.clone(),
         }
     }
@@ -712,6 +730,7 @@ impl LibrarySession {
     }
 
     pub fn shutdown(mut self) {
+        self.search.retire();
         let _ = self.watcher_stop.send(());
         let _ = self.commands.send(LibraryCommand::Shutdown);
         if let Some(watcher) = self.watcher.take() {
@@ -720,6 +739,7 @@ impl LibrarySession {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
+        self.search.finish_pending();
     }
 
     fn request<T>(&self, command: impl FnOnce(Reply<T>) -> LibraryCommand) -> Result<T> {
@@ -736,6 +756,7 @@ impl LibrarySession {
 
 impl Drop for LibrarySession {
     fn drop(&mut self) {
+        self.search.retire();
         let _ = self.watcher_stop.send(());
         if self.worker.is_some() {
             let _ = self.commands.try_send(LibraryCommand::Shutdown);
@@ -1385,6 +1406,64 @@ mod tests {
             }
         }
         session.shutdown();
+    }
+
+    #[test]
+    fn searches_the_current_library_generation_and_reuses_it_until_contents_change() {
+        let temporary = tempfile::tempdir().unwrap();
+        let repository = repository_root();
+        let library = temporary.path().join("library");
+        copy_tree(&repository.join("examples/library"), &library);
+        let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
+            &library,
+            repository,
+            temporary.path().join("cache"),
+        ));
+        let initial = receive_ready(&events);
+        let client = session.client();
+        let request = SearchRequest {
+            query: "cobalt chevron".into(),
+            limit: Some(12),
+            ..Default::default()
+        };
+        let first = client.search(&initial, request.clone()).unwrap();
+        assert!(first.results.is_empty());
+        assert_eq!(
+            client.search(&initial, request.clone()).unwrap().generation,
+            first.generation
+        );
+
+        let created = client
+            .create_titled_note("notes".into(), "Cobalt chevron".into())
+            .unwrap();
+        let updated = loop {
+            if let RuntimeEvent::ContentChanged {
+                snapshot,
+                operation: ContentOperation::CreateSource,
+                ..
+            } = events.recv_timeout(Duration::from_secs(30)).unwrap()
+            {
+                break snapshot;
+            }
+        };
+        let response = client.search(&updated, request.clone()).unwrap();
+        assert_ne!(response.generation, first.generation);
+        assert_eq!(response.results[0].note_id, created.note_id);
+        assert_eq!(response.results[0].route, "/note/notes/cobalt_chevron");
+        assert_eq!(
+            updated.fallback_search("cobalt chevron", 1)[0].id,
+            created.note_id
+        );
+        assert!(client.search(&initial, request.clone()).is_err());
+        let from_another_session =
+            AppSnapshot::new(SessionEpoch::next(), Arc::clone(&updated.compilation));
+        assert!(
+            client
+                .search(&from_another_session, request.clone())
+                .is_err()
+        );
+        session.shutdown();
+        assert!(client.search(&updated, request).is_err());
     }
 
     #[test]

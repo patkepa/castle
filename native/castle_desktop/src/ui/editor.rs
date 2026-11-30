@@ -429,6 +429,9 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.search_palette.is_some() {
+            return;
+        }
         if self.editor.is_some() {
             self.request_close_editor(cx);
         } else {
@@ -437,7 +440,9 @@ impl CastleApp {
     }
 
     pub(super) fn save_note(&mut self, _: &SaveNote, _: &mut Window, cx: &mut Context<Self>) {
-        self.save_editor(cx);
+        if self.search_palette.is_none() {
+            self.save_editor(cx);
+        }
     }
 
     fn find_editor_match(&mut self, backwards: bool, cx: &mut Context<Self>) {
@@ -469,7 +474,9 @@ impl CastleApp {
     }
 
     pub(super) fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editor.is_some() {
+        if self.search_palette.is_some() {
+            self.close_search_palette(window, cx);
+        } else if self.editor.is_some() {
             self.request_close_editor(cx);
         } else if self.note_placement.is_some() {
             self.close_note_placement(window, cx);
