@@ -16,14 +16,15 @@ use std::{
 
 use anyhow::{Context, Result, anyhow};
 pub use castle_contracts::{
-    CatalogNote, CreateTaskInput, DeleteTaskInput, DeleteTaskResult, KnowledgeBase, LibraryFolder,
-    MutateTaskInput, RestoreTaskInput, SaveSourceInput, SaveSourceResult, SectionSummary, Shortcut,
-    SourceDocument, Task, TaskCommand, TaskFields, TaskMutationResult, TaskStatus,
+    CatalogNote, CreateTaskInput, DeleteFolderInput, DeleteFolderResult, DeleteTaskInput,
+    DeleteTaskResult, KnowledgeBase, LibraryFolder, MutateTaskInput, RestoreTaskInput,
+    SaveSourceInput, SaveSourceResult, SectionSummary, Shortcut, SourceDocument, Task, TaskCommand,
+    TaskFields, TaskMutationResult, TaskStatus,
 };
 use castle_contracts::{
-    CompilationDelta, CreateFolderInput, CreateFolderResult, CreateSourceInput, DeleteFolderInput,
-    DeleteFolderResult, DeleteSourceInput, DeleteSourceResult, MoveSourceInput, MoveSourceResult,
-    PersonMutationResult, RestoreSourceInput, ServiceState, UpdatePersonInput,
+    CompilationDelta, CreateFolderInput, CreateFolderResult, CreateSourceInput, DeleteSourceInput,
+    DeleteSourceResult, MoveSourceInput, MoveSourceResult, PersonMutationResult,
+    RestoreSourceInput, ServiceState, UpdatePersonInput,
 };
 use castle_core::{CastleCompilation, CastleService, ServiceOptions};
 use notify::{Event, EventKind, RecursiveMode, Watcher};
@@ -549,6 +550,10 @@ impl LibraryClient {
             name,
             reply,
         })
+    }
+
+    pub fn delete_folder(&self, input: DeleteFolderInput) -> Result<DeleteFolderResult> {
+        self.request(|reply| LibraryCommand::DeleteFolder { input, reply })
     }
 
     pub fn read_source(&self, note_id: impl Into<String>) -> Result<SourceDocument> {
@@ -1226,7 +1231,7 @@ mod tests {
     }
 
     #[test]
-    fn creates_library_entries_and_publishes_the_new_folder_and_notes() {
+    fn creates_library_entries_and_moves_a_confirmed_folder_to_trash() {
         let temporary = tempfile::tempdir().unwrap();
         let repository = repository_root();
         let library = temporary.path().join("library");
@@ -1276,6 +1281,39 @@ mod tests {
                         .iter()
                         .any(|&index| { snapshot.folders[index].directory == ["meeting_notes"] })
                 );
+                break;
+            }
+        }
+        let removal = DeleteFolderInput {
+            source_directory: folder.source_directory,
+            recursive: false,
+        };
+        assert!(client.delete_folder(removal.clone()).is_err());
+        assert!(library.join(&first.source_file).is_file());
+        let removed = client
+            .delete_folder(DeleteFolderInput {
+                recursive: true,
+                ..removal
+            })
+            .unwrap();
+        assert_eq!(removed.entry_count, 2);
+        assert!(!library.join(&removed.source_directory).exists());
+        let trash = library
+            .join(".castle/trash")
+            .join(removed.trash_id.unwrap());
+        assert_eq!(
+            fs::read_to_string(trash.join("zażółć_gęślą.md")).unwrap(),
+            "# Zażółć gęślą\n"
+        );
+        loop {
+            if let RuntimeEvent::ContentChanged {
+                operation: ContentOperation::DeleteFolder,
+                snapshot,
+                ..
+            } = events.recv_timeout(Duration::from_secs(30)).unwrap()
+            {
+                assert!(snapshot.note_by_id(&first.note_id).is_none());
+                assert!(snapshot.note_by_id(&second.note_id).is_none());
                 break;
             }
         }

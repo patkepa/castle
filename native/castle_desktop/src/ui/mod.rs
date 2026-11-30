@@ -1,5 +1,6 @@
 mod actions;
 mod editor;
+mod folder_removal;
 mod home;
 mod library;
 mod library_creation;
@@ -55,6 +56,8 @@ pub struct CastleApp {
     note_scroll: ScrollHandle,
     pending_heading: Option<String>,
     library_creation: Option<library_creation::LibraryCreation>,
+    folder_removal_pending: bool,
+    folder_removal_error: Option<String>,
     search_input: Entity<TextInput>,
     editor: Option<editor::NoteEditor>,
     allow_close: bool,
@@ -117,6 +120,8 @@ impl CastleApp {
             note_scroll: ScrollHandle::new(),
             pending_heading: None,
             library_creation: None,
+            folder_removal_pending: false,
+            folder_removal_error: None,
             search_input,
             editor: None,
             allow_close: false,
@@ -278,6 +283,8 @@ impl CastleApp {
         self.note_scroll = ScrollHandle::new();
         self.pending_heading = None;
         self.library_creation = None;
+        self.folder_removal_pending = false;
+        self.folder_removal_error = None;
         self.search_input.update(cx, |input, cx| input.clear(cx));
 
         let previous_session = self.session.take();
@@ -343,6 +350,7 @@ impl CastleApp {
         self.note_scroll = ScrollHandle::new();
         self.pending_heading = None;
         self.library_creation = None;
+        self.folder_removal_error = None;
         if let Route::Note(note_id) = &route {
             self.note_history.record(note_id);
         }
@@ -580,12 +588,23 @@ impl CastleApp {
             .bg(rgb(CANVAS))
             .child(self.render_navbar(cx))
             .when(self.route.is_library(), |main| {
-                main.child(self.render_library_toolbar(cx)).when_some(
-                    self.library_creation
-                        .as_ref()
-                        .filter(|_| !self.library_chooser_visible),
-                    |main, form| main.child(self.render_library_creation(form, cx)),
-                )
+                main.child(self.render_library_toolbar(cx))
+                    .when_some(
+                        self.library_creation
+                            .as_ref()
+                            .filter(|_| !self.library_chooser_visible),
+                        |main, form| main.child(self.render_library_creation(form, cx)),
+                    )
+                    .when_some(self.folder_removal_error.as_ref(), |main, error| {
+                        main.child(
+                            div()
+                                .px_4()
+                                .py_2()
+                                .text_sm()
+                                .text_color(rgb(MUTED))
+                                .child(error.clone()),
+                        )
+                    })
             })
             .when(self.route.is_note(), |main| {
                 main.child(self.render_note_toolbar(cx))
@@ -853,6 +872,7 @@ impl CastleApp {
             )
             .child(div().flex_1())
             .children(self.library_creation_buttons(cx))
+            .children(self.remove_folder_button(cx))
             .children(self.pin_folder_button(cx))
             .child(self.search_input.clone())
             .child(
