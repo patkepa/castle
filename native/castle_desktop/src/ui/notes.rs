@@ -40,7 +40,7 @@ impl CastleApp {
         }
 
         div()
-            .id("note-reader")
+            .id(SharedString::from(format!("note-reader-{note_id}")))
             .min_h_0()
             .flex_1()
             .overflow_y_scroll()

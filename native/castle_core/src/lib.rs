@@ -35,6 +35,7 @@ pub use migrations::{
 pub use model::{
     BacklinkGroup, BacklinkOccurrence, CastleCompilation, CompilationStats, Heading, NoteContent,
 };
+pub use normalization::locale_compare;
 pub use service::{
     CastleService, CompilationDelta, CreateFolderInput, CreateFolderResult, CreateSourceInput,
     DeleteFolderInput, DeleteFolderResult, DeleteSourceInput, DeleteSourceResult, MoveSourceInput,

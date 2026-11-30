@@ -3,6 +3,7 @@ mod editor;
 mod home;
 mod library;
 mod markdown;
+mod note_navigation;
 mod notes;
 mod shell;
 mod tasks;
@@ -47,6 +48,8 @@ pub struct CastleApp {
     switching_library: bool,
     route: Route,
     shortcut_collection: Option<String>,
+    note_history: note_navigation::NoteHistory,
+    note_history_open: bool,
     view_mode: ViewMode,
     sidebar_collapsed: bool,
     search_input: Entity<TextInput>,
@@ -106,6 +109,8 @@ impl CastleApp {
             switching_library: false,
             route: Route::Home,
             shortcut_collection: None,
+            note_history: note_navigation::NoteHistory::default(),
+            note_history_open: false,
             view_mode: ViewMode::Grid,
             sidebar_collapsed: false,
             search_input,
@@ -253,6 +258,8 @@ impl CastleApp {
         self.library_state.begin_switch(&path.to_string_lossy());
         self.route = Route::Home;
         self.shortcut_collection = None;
+        self.note_history = note_navigation::NoteHistory::default();
+        self.note_history_open = false;
         self.search_input.update(cx, |input, cx| input.clear(cx));
 
         let previous_session = self.session.take();
@@ -313,6 +320,10 @@ impl CastleApp {
         self.editor = None;
         if self.route == Route::Home {
             self.shortcut_collection = None;
+        }
+        self.note_history_open = false;
+        if let Route::Note(note_id) = &route {
+            self.note_history.record(note_id);
         }
         self.route = route;
         self.library_selection = 0;
@@ -570,6 +581,9 @@ impl CastleApp {
             })
             .when(self.route.is_note(), |main| {
                 main.child(self.render_note_toolbar(cx))
+                    .when(self.note_history_open && self.editor.is_none(), |main| {
+                        main.child(self.render_note_history(cx))
+                    })
             })
             .when(self.route.is_tasks(), |main| {
                 main.child(self.render_tasks_toolbar(cx))
@@ -878,39 +892,7 @@ impl CastleApp {
             .border_b_1()
             .border_color(rgb(LINE))
             .bg(rgb(NAV))
-            .child(
-                div()
-                    .id("note-back")
-                    .size_7()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .text_color(rgb(MUTED))
-                    .hover(|style| style.bg(rgb(RAISED)).text_color(rgb(TEXT)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let destination = match &this.route {
-                            Route::Note(note_id) => this
-                                .library_state
-                                .snapshot()
-                                .and_then(|library| library.note_by_id(note_id))
-                                .map(|note| Route::Library {
-                                    section: Some(note.section.clone()),
-                                    directory: note_directory(note),
-                                })
-                                .unwrap_or(Route::Library {
-                                    section: None,
-                                    directory: Vec::new(),
-                                }),
-                            _ => Route::Library {
-                                section: None,
-                                directory: Vec::new(),
-                            },
-                        };
-                        this.navigate(destination, cx);
-                    }))
-                    .child("←"),
-            )
+            .child(self.render_note_navigation(cx))
             .child(
                 self.toolbar_pill("READ", !editing)
                     .id("note-read-mode")

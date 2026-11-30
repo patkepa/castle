@@ -168,6 +168,7 @@ pub(crate) fn normalize_reference(value: &str) -> String {
     target.nfkc().collect::<String>().to_lowercase()
 }
 
-pub(crate) fn locale_compare(left: &str, right: &str) -> std::cmp::Ordering {
+/// Compares content labels using Castle's English collation.
+pub fn locale_compare(left: &str, right: &str) -> std::cmp::Ordering {
     COLLATOR.compare(left, right)
 }

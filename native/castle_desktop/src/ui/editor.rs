@@ -468,6 +468,10 @@ impl CastleApp {
     pub(super) fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
         if self.editor.is_some() {
             self.request_close_editor(cx);
+        } else if self.note_history_open {
+            self.note_history_open = false;
+            self.focus_shell(window);
+            cx.notify();
         } else if self.route.is_tasks() {
             self.close_task_overlays(cx);
             self.task_search_input

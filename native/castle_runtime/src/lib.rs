@@ -226,6 +226,27 @@ impl AppSnapshot {
             .unwrap_or_default()
     }
 
+    pub fn adjacent_notes(&self, note_id: &str) -> (Option<&CatalogNote>, Option<&CatalogNote>) {
+        let Some(note) = self.note_by_id(note_id) else {
+            return (None, None);
+        };
+        let mut folder_notes = self.notes_in_directory(&note.section, &note_directory(note));
+        folder_notes.sort_by(|&left, &right| {
+            castle_core::locale_compare(&self.notes[left].title, &self.notes[right].title)
+        });
+        let Some(index) = folder_notes
+            .iter()
+            .position(|&index| self.notes[index].id == note_id)
+        else {
+            return (None, None);
+        };
+        let previous = index
+            .checked_sub(1)
+            .map(|previous| &self.notes[folder_notes[previous]]);
+        let next = folder_notes.get(index + 1).map(|&next| &self.notes[next]);
+        (previous, next)
+    }
+
     pub fn folders_in_directory(&self, section: &str, directory: &[String]) -> Vec<usize> {
         self.folder_indexes_by_directory
             .get(&DirectoryKey {
@@ -1176,6 +1197,13 @@ mod tests {
                 .iter()
                 .all(|index| snapshot.folders[*index].directory.len() == 1)
         );
+        let welcome = snapshot.note_by_route("/note/notes/welcome").unwrap();
+        let (previous, next) = snapshot.adjacent_notes(&welcome.id);
+        assert_eq!(
+            previous.map(|note| note.source_file.as_str()),
+            Some("notes/field_note_template.md")
+        );
+        assert!(next.is_none());
     }
 
     #[test]
