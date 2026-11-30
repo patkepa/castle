@@ -9,6 +9,7 @@ use crate::theme::{CANVAS, TEXT};
 impl Render for CastleApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let heading = self.pending_heading.take();
+        self.open_linked_calendar_event(window, cx);
         div()
             .key_context("Castle")
             .track_focus(&self.shell_focus)

@@ -347,6 +347,9 @@ impl CastleApp {
     }
 
     fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
+        if matches!(self.route, Route::Calendar { .. }) && self.calendar.busy {
+            return;
+        }
         if self.route == route {
             if let Route::Calendar { date, event } = route
                 && (date.is_some() || event.is_some())

@@ -1,7 +1,4 @@
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::fs;
 
 use anyhow::{Context, Result, ensure};
 use castle_contracts::{CreateSourceInput, CreateTaskInput, TaskFields, TaskStatus};
@@ -11,7 +8,7 @@ use unicode_normalization::UnicodeNormalization;
 use crate::{
     CastleService,
     library_creation::{note_stem, snake_case},
-    source_storage::{assert_contained, validate_new_source_file},
+    source_storage::{prepare_parent, validate_new_source_file},
 };
 
 #[derive(Debug)]
@@ -261,49 +258,6 @@ fn journal_source(now: &DateTime<Local>) -> CreateSourceInput {
         note_id: id,
         markdown: format!("# {date}\n\n"),
     }
-}
-
-struct CreatedParents(Vec<PathBuf>);
-
-impl CreatedParents {
-    fn keep(mut self) {
-        self.0.clear();
-    }
-}
-
-impl Drop for CreatedParents {
-    fn drop(&mut self) {
-        for path in self.0.iter().rev() {
-            let _ = fs::remove_dir(path);
-        }
-    }
-}
-
-fn prepare_parent(root: &Path, source: &str) -> Result<CreatedParents> {
-    validate_new_source_file(source)?;
-    let mut created = CreatedParents(Vec::new());
-    let mut path = root.to_owned();
-    for component in source
-        .rsplit_once('/')
-        .context("An action needs a library section")?
-        .0
-        .split('/')
-    {
-        path.push(component);
-        match fs::create_dir(&path) {
-            Ok(()) => created.0.push(path.clone()),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error).context("could not create the action folder"),
-        }
-        let canonical = path.canonicalize()?;
-        assert_contained(root, &canonical)?;
-        ensure!(
-            canonical.is_dir(),
-            "Castle action destination is not a folder."
-        );
-        path = canonical;
-    }
-    Ok(created)
 }
 
 #[cfg(test)]

@@ -17,21 +17,24 @@ use std::{
 
 use anyhow::{Context, Result, anyhow};
 pub use castle_contracts::{
-    CatalogNote, CreateTaskInput, DeleteFolderInput, DeleteFolderResult, DeleteTaskInput,
-    DeleteTaskResult, KnowledgeBase, LibraryFolder, MoveSourceInput, MoveSourceResult,
-    MutateTaskInput, RestoreTaskInput, SaveSourceInput, SaveSourceResult, SectionSummary, Shortcut,
-    SourceDocument, Task, TaskCommand, TaskFields, TaskMutationResult, TaskStatus,
+    CatalogNote, CreateTaskInput, DeleteFolderInput, DeleteFolderResult, DeleteSourceInput,
+    DeleteSourceResult, DeleteTaskInput, DeleteTaskResult, KnowledgeBase, LibraryFolder,
+    MoveSourceInput, MoveSourceResult, MutateTaskInput, RestoreSourceInput, RestoreTaskInput,
+    SaveSourceInput, SaveSourceResult, SectionSummary, Shortcut, SourceDocument, Task, TaskCommand,
+    TaskFields, TaskMutationResult, TaskStatus,
 };
 use castle_contracts::{
-    CompilationDelta, CreateFolderInput, CreateFolderResult, CreateSourceInput, DeleteSourceInput,
-    DeleteSourceResult, PersonMutationResult, RestoreSourceInput, ServiceState, UpdatePersonInput,
+    CompilationDelta, CreateFolderInput, CreateFolderResult, CreateSourceInput,
+    PersonMutationResult, ServiceState, UpdatePersonInput,
 };
 use castle_core::{CastleCompilation, CastleService, ServiceOptions};
 use notify::{Event, EventKind, RecursiveMode, Watcher};
 
 pub use castle_contracts::{CalendarEvent, CalendarEventKind, CalendarEventRecurrence};
 pub use castle_core::{BacklinkGroup, BacklinkOccurrence, Heading, NoteContent, github_slug};
-pub use castle_core::{CastleCreation, CastleCreationResult};
+pub use castle_core::{
+    CalendarEventEdit, CalendarEventFields, CastleCreation, CastleCreationResult,
+};
 pub use castle_core::{locale_compare, normalize_search_text};
 pub use castle_index::{SearchRequest, SearchResponse};
 pub use library_registry::{LibraryRegistry, RecentLibrary};
@@ -464,6 +467,15 @@ enum LibraryCommand {
         note_id: String,
         reply: Reply<SourceDocument>,
     },
+    ReadCalendarEvent {
+        note_id: String,
+        reply: Reply<(CalendarEvent, SourceDocument)>,
+    },
+    SaveCalendarEvent {
+        fields: CalendarEventFields,
+        edit: Option<CalendarEventEdit>,
+        reply: Reply<()>,
+    },
     SaveSource {
         input: SaveSourceInput,
         reply: Reply<SaveSourceResult>,
@@ -581,9 +593,33 @@ impl LibraryClient {
         self.request(|reply| LibraryCommand::MoveSource { input, reply })
     }
 
+    pub fn delete_source(&self, input: DeleteSourceInput) -> Result<DeleteSourceResult> {
+        self.request(|reply| LibraryCommand::DeleteSource { input, reply })
+    }
+
+    pub fn restore_source(&self, input: RestoreSourceInput) -> Result<SaveSourceResult> {
+        self.request(|reply| LibraryCommand::RestoreSource { input, reply })
+    }
+
     pub fn read_source(&self, note_id: impl Into<String>) -> Result<SourceDocument> {
         self.request(|reply| LibraryCommand::ReadSource {
             note_id: note_id.into(),
+            reply,
+        })
+    }
+
+    pub fn read_calendar_event(&self, note_id: String) -> Result<(CalendarEvent, SourceDocument)> {
+        self.request(|reply| LibraryCommand::ReadCalendarEvent { note_id, reply })
+    }
+
+    pub fn save_calendar_event(
+        &self,
+        fields: CalendarEventFields,
+        edit: Option<CalendarEventEdit>,
+    ) -> Result<()> {
+        self.request(|reply| LibraryCommand::SaveCalendarEvent {
+            fields,
+            edit,
             reply,
         })
     }
@@ -969,6 +1005,22 @@ fn run_library_session(
                     reply,
                     result,
                 );
+            }
+            LibraryCommand::ReadCalendarEvent { note_id, reply } => {
+                send_reply(reply, service.read_calendar_event(&note_id));
+            }
+            LibraryCommand::SaveCalendarEvent {
+                fields,
+                edit,
+                reply,
+            } => {
+                let operation = if edit.is_some() {
+                    ContentOperation::SaveSource
+                } else {
+                    ContentOperation::CreateSource
+                };
+                let result = service.save_calendar_event(fields, edit);
+                finish_mutation(&mut service, epoch, &events, operation, reply, result);
             }
             LibraryCommand::SaveSource { input, reply } => {
                 let result = service.save_source(input);

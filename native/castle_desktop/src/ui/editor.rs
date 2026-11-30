@@ -439,8 +439,13 @@ impl CastleApp {
         }
     }
 
-    pub(super) fn save_note(&mut self, _: &SaveNote, _: &mut Window, cx: &mut Context<Self>) {
-        if self.search_palette.is_none() {
+    pub(super) fn save_note(&mut self, _: &SaveNote, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search_palette.is_some() {
+            return;
+        }
+        if matches!(self.route, Route::Calendar { .. }) {
+            self.save_calendar_form(window, cx);
+        } else {
             self.save_editor(cx);
         }
     }
@@ -491,7 +496,8 @@ impl CastleApp {
             self.task_search_input
                 .update(cx, |input, cx| input.clear(cx));
             self.focus_shell(window);
-        } else if !self.close_calendar_details(window, cx) {
+        } else if !self.cancel_calendar_confirmation(cx) && !self.close_calendar_details(window, cx)
+        {
             self.search_input.update(cx, |input, cx| input.clear(cx));
             self.focus_shell(window);
         }

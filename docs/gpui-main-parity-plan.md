@@ -51,12 +51,13 @@ and pin settings, Markdown link and heading navigation, note and folder
 creation, folder removal, note moves and renames, indexed search, and
 Castle creation actions in the palette.
 
-Calendar now opens in GPUI with day, week, month, and year views,
-scheduled tasks, repeating events, and event details. Structured event
-creation, editing, trash and restore in Calendar remain open. The
-Calendar checkpoint passed 81 native tests, Clippy, formatting and the
-architecture check. Side-by-side desktop and browser verification remain
-open, so the parity rows still need their acceptance checks.
+GPUI Calendar includes day, week, month, and year views, scheduled tasks,
+recurring events, and event details. Its structured form creates and edits
+Markdown events, supports time-range selection, and moves events to Castle
+Trash with undo. The native regression test covers duplicate filenames,
+revision conflicts, cross-year moves, and trash/restore. Side-by-side
+desktop and browser verification remain open, so the parity rows still need
+their acceptance checks.
 
 ## 3. Verify and cut over
 

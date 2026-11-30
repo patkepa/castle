@@ -6,7 +6,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use castle_contracts::SourceDocument;
 use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
@@ -30,6 +30,49 @@ impl std::fmt::Display for SourceConflict {
 }
 
 impl std::error::Error for SourceConflict {}
+
+pub(crate) struct CreatedParents(Vec<PathBuf>);
+
+impl CreatedParents {
+    pub(crate) fn keep(mut self) {
+        self.0.clear();
+    }
+}
+
+impl Drop for CreatedParents {
+    fn drop(&mut self) {
+        for path in self.0.iter().rev() {
+            let _ = fs::remove_dir(path);
+        }
+    }
+}
+
+pub(crate) fn prepare_parent(root: &Path, source: &str) -> Result<CreatedParents> {
+    validate_new_source_file(source)?;
+    let mut created = CreatedParents(Vec::new());
+    let mut path = root.to_owned();
+    for component in source
+        .rsplit_once('/')
+        .context("This source needs a library section")?
+        .0
+        .split('/')
+    {
+        path.push(component);
+        match fs::create_dir(&path) {
+            Ok(()) => created.0.push(path.clone()),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error).context("could not create the source folder"),
+        }
+        let canonical = path.canonicalize()?;
+        assert_contained(root, &canonical)?;
+        ensure!(
+            canonical.is_dir(),
+            "Castle source destination is not a folder."
+        );
+        path = canonical;
+    }
+    Ok(created)
+}
 
 pub(crate) fn source_document(
     note_id: &str,

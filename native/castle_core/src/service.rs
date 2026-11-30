@@ -25,7 +25,7 @@ use crate::library_creation;
 use crate::source_storage::{
     assert_contained, assert_revision, atomic_replace, ensure_explicit_note_id,
     library_fingerprint, open_new_private,
-    prepare_folder_trash_destination as storage_folder_trash_destination,
+    prepare_folder_trash_destination as storage_folder_trash_destination, prepare_parent,
     prepare_trash_destination as storage_trash_destination, prune_empty_trash_directories,
     rename_source, source_document, source_revision, source_route, sync_directory,
     temporary_sibling, validate_markdown, validate_new_source_file, validate_note_id,
@@ -38,8 +38,8 @@ use crate::structured_mutations::{
     update_task_placement_markdown, update_task_status_markdown,
 };
 use crate::{
-    CastleCompilation, CompileOptions, IndexProjection, SnapshotOptions, SnapshotProfile,
-    build_index_projection, compile_library, write_snapshot,
+    CalendarEventEdit, CalendarEventFields, CastleCompilation, CompileOptions, IndexProjection,
+    SnapshotOptions, SnapshotProfile, build_index_projection, compile_library, write_snapshot,
 };
 
 #[derive(Debug, Clone)]
@@ -303,17 +303,18 @@ impl CastleService {
     }
 
     pub fn commit_move_source(&mut self, input: MoveSourceInput) -> Result<MoveSourceResult> {
-        self.move_source_impl(input, false)
+        self.move_source_impl(input, None, false)
     }
 
     pub fn move_source(&mut self, input: MoveSourceInput) -> Result<MoveSourceResult> {
         self.refresh_if_changed()?;
-        self.move_source_impl(input, true)
+        self.move_source_impl(input, None, true)
     }
 
     fn move_source_impl(
         &mut self,
         input: MoveSourceInput,
+        replacement: Option<String>,
         publish: bool,
     ) -> Result<MoveSourceResult> {
         validate_note_id(&input.note_id)?;
@@ -328,7 +329,13 @@ impl CastleService {
         assert_revision(&original_markdown, &input.expected_revision)?;
         let (destination_path, destination_source_file) =
             self.resolve_new_source(&input.destination_source_file)?;
-        let moved_markdown = ensure_explicit_note_id(&original_markdown, &input.note_id)?;
+        let moved_markdown = match replacement {
+            Some(markdown) => {
+                validate_markdown(&markdown)?;
+                markdown
+            }
+            None => ensure_explicit_note_id(&original_markdown, &input.note_id)?,
+        };
         validate_source_identity(
             &input.note_id,
             &destination_source_file,
@@ -394,6 +401,128 @@ impl CastleService {
             source_generation: None,
             publication_pending: None,
         })
+    }
+
+    pub fn read_calendar_event(
+        &mut self,
+        note_id: &str,
+    ) -> Result<(castle_contracts::CalendarEvent, SourceDocument)> {
+        self.refresh_if_changed()?;
+        let source = self.read_source(note_id)?;
+        let event = self
+            .compilation
+            .knowledge_base
+            .calendar_events
+            .iter()
+            .find(|event| event.note_id == note_id)
+            .context("Castle could not find that calendar event.")?;
+        // Match the source revision to the same compiled version that supplied
+        // the structured fields. The file may change after the watcher scan.
+        let path = self.resolve_source(note_id)?.0;
+        let compilation =
+            compile_source_override(&self.compilation, &path, source.markdown.clone())?;
+        let event = compilation
+            .knowledge_base
+            .calendar_events
+            .iter()
+            .find(|candidate| candidate.id == event.id && candidate.note_id == note_id)
+            .context("Castle could not read the current calendar event.")?;
+        Ok((event.clone(), source))
+    }
+
+    pub fn save_calendar_event(
+        &mut self,
+        fields: CalendarEventFields,
+        edit: Option<CalendarEventEdit>,
+    ) -> Result<()> {
+        fields.validate()?;
+        self.refresh_if_changed()?;
+        let knowledge = &self.compilation.knowledge_base;
+        let project = if fields.project_id.is_empty() {
+            String::new()
+        } else {
+            let project = knowledge
+                .projects
+                .iter()
+                .find(|project| project.id == fields.project_id)
+                .context("Castle could not resolve that event project.")?;
+            self.note_wiki_link(&project.note_id)?
+        };
+        let people = fields
+            .people_ids
+            .iter()
+            .map(|note_id| {
+                self.note_wiki_link(note_id)
+                    .context("Castle could not resolve an event participant.")
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if let Some(edit) = edit {
+            let event = knowledge
+                .calendar_events
+                .iter()
+                .find(|event| event.note_id == edit.note_id)
+                .context("Castle could not find that calendar event.")?;
+            let source = self.read_source(&edit.note_id)?;
+            assert_revision(&source.markdown, &edit.expected_revision)?;
+            let markdown = fields.markdown(&event.id, &project, &people, &source.markdown)?;
+            let destination = fields.destination(&source.source_file);
+            if destination == source.source_file {
+                self.save_source(SaveSourceInput {
+                    note_id: source.note_id,
+                    source_file: source.source_file,
+                    markdown,
+                    expected_revision: edit.expected_revision,
+                })?;
+            } else {
+                let parents = prepare_parent(&self.library_root, &destination)?;
+                self.move_source_impl(
+                    MoveSourceInput {
+                        note_id: source.note_id,
+                        source_file: source.source_file,
+                        destination_source_file: destination,
+                        expected_revision: edit.expected_revision,
+                    },
+                    Some(markdown),
+                    true,
+                )?;
+                parents.keep();
+            }
+            return Ok(());
+        }
+
+        let base = format!("{}_{}", fields.date_slug(), fields.title_slug());
+        let (note_id, source_file) = (1..)
+            .find_map(|index| {
+                let stem = if index == 1 {
+                    base.clone()
+                } else {
+                    format!("{base}_{index}")
+                };
+                let id = format!("event_{stem}");
+                let source = fields.source_file(&stem);
+                if self.source_files_by_note_id.contains_key(&id)
+                    || knowledge.calendar_events.iter().any(|event| event.id == id)
+                {
+                    return None;
+                }
+                match fs::symlink_metadata(self.library_root.join(&source)) {
+                    Ok(_) => None,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        Some(Ok((id, source)))
+                    }
+                    Err(error) => Some(Err(error).context("Could not check the event filename.")),
+                }
+            })
+            .expect("unbounded event filenames")?;
+        let markdown = fields.markdown(&note_id, &project, &people, "")?;
+        let parents = prepare_parent(&self.library_root, &source_file)?;
+        self.create_source(CreateSourceInput {
+            note_id,
+            source_file,
+            markdown,
+        })?;
+        parents.keep();
+        Ok(())
     }
 
     pub fn create_titled_note(&mut self, directory: &str, title: &str) -> Result<SaveSourceResult> {
@@ -1211,6 +1340,98 @@ mod tests {
             })
             .unwrap_err();
         assert!(reason.downcast_ref::<crate::SourceConflict>().is_some());
+    }
+
+    #[test]
+    fn calendar_events_keep_their_id_and_metadata_across_date_moves_and_trash() {
+        use castle_contracts::{CalendarEventKind, CalendarEventRecurrence};
+
+        let (_root, mut service) = service_fixture();
+        let fields = CalendarEventFields {
+            title: "Night review".into(),
+            description: "Review notes.".into(),
+            date: "2026-12-31".into(),
+            start_time: "23:45".into(),
+            end_time: "00:45".into(),
+            end_date: "2027-01-01".into(),
+            recurrence: Some(CalendarEventRecurrence::Weekly),
+            repeat_until: "2027-01-14".into(),
+            kind: CalendarEventKind::Social,
+            project_id: String::new(),
+            people_ids: Vec::new(),
+        };
+        service.save_calendar_event(fields.clone(), None).unwrap();
+        service.save_calendar_event(fields.clone(), None).unwrap();
+        assert!(
+            service
+                .read_source("event_2026_12_31_night_review_2")
+                .is_ok()
+        );
+        let id = "event_2026_12_31_night_review";
+        let (_, source) = service.read_calendar_event(id).unwrap();
+        let old_path = service.library_root.join(&source.source_file);
+        let original = source.markdown.replace(
+            "kind: social\n",
+            "kind: social\ntimezone: Europe/Warsaw\ntags:\n  - example\n",
+        );
+        fs::write(&old_path, &original).unwrap();
+        let mut updated = fields;
+        updated.title = "Evening review".into();
+        updated.date = "2027-01-07".into();
+        updated.end_date = "2027-01-08".into();
+        let mut edit = CalendarEventEdit {
+            note_id: id.into(),
+            expected_revision: source.revision,
+        };
+        assert!(
+            service
+                .save_calendar_event(updated.clone(), Some(edit.clone()))
+                .is_err()
+        );
+        assert_eq!(fs::read_to_string(&old_path).unwrap(), original);
+
+        let (_, source) = service.read_calendar_event(id).unwrap();
+        edit.expected_revision = source.revision;
+        let new_file = "events/2027/2027_01_07_night_review.md";
+        let new_path = service.library_root.join(new_file);
+        fs::create_dir(new_path.parent().unwrap()).unwrap();
+        fs::create_dir(&new_path).unwrap();
+        assert!(
+            service
+                .save_calendar_event(updated.clone(), Some(edit.clone()))
+                .is_err()
+        );
+        assert_eq!(fs::read_to_string(&old_path).unwrap(), original);
+
+        fs::remove_dir(&new_path).unwrap();
+        service.save_calendar_event(updated, Some(edit)).unwrap();
+        assert!(!old_path.exists());
+        let (event, moved) = service.read_calendar_event(id).unwrap();
+        assert_eq!(event.id, id);
+        assert_eq!(event.title, "Evening review");
+        assert_eq!(event.date, "2027-01-07");
+        assert_eq!(event.end_date.as_deref(), Some("2027-01-08"));
+        assert_eq!(event.description, "Review notes.");
+        assert_eq!(moved.source_file, new_file);
+        assert!(moved.markdown.contains("timezone: Europe/Warsaw\n"));
+        assert!(moved.markdown.contains("tags:\n  - example\n"));
+
+        let deleted = service
+            .delete_source(DeleteSourceInput {
+                note_id: moved.note_id.clone(),
+                source_file: moved.source_file.clone(),
+                expected_revision: moved.revision,
+            })
+            .unwrap();
+        assert!(!new_path.exists());
+        service
+            .restore_source(RestoreSourceInput {
+                note_id: moved.note_id,
+                source_file: deleted.source_file,
+                trash_id: deleted.trash_id,
+            })
+            .unwrap();
+        assert_eq!(fs::read_to_string(new_path).unwrap(), moved.markdown);
     }
 
     #[test]

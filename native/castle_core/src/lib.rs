@@ -1,4 +1,5 @@
 mod calendar;
+mod calendar_mutations;
 mod castle_actions;
 mod compiler;
 mod configuration;
@@ -21,6 +22,7 @@ mod source_storage;
 mod structured_mutations;
 mod tasks;
 
+pub use calendar_mutations::{CalendarEventEdit, CalendarEventFields};
 pub use castle_actions::{CastleCreation, CastleCreationResult};
 pub use compiler::{
     CompileOptions, compile_changed_sources, compile_library, compile_source_overrides,

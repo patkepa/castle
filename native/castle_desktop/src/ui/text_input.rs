@@ -76,6 +76,7 @@ pub(crate) enum TextInputKind {
     TaskSearch,
     NewTask,
     LibraryEntry,
+    CalendarField(&'static str),
     Editor,
 }
 
@@ -299,6 +300,8 @@ impl TextInput {
             window.dispatch_action(Box::new(super::actions::SubmitLibraryEntry), cx);
         } else if self.kind == TextInputKind::Palette {
             window.dispatch_action(Box::new(super::actions::OpenSearchResult), cx);
+        } else if matches!(self.kind, TextInputKind::CalendarField(_)) {
+            window.dispatch_action(Box::new(super::actions::SaveNote), cx);
         }
     }
 
@@ -771,6 +774,7 @@ impl gpui::Render for TextInput {
                 TextInputKind::TaskSearch => "task-search-input",
                 TextInputKind::NewTask => "new-task-title-input",
                 TextInputKind::LibraryEntry => "library-entry-name-input",
+                TextInputKind::CalendarField(id) => id,
                 TextInputKind::Editor => "source-editor-input",
             })
             .key_context("CastleTextInput")
@@ -804,23 +808,34 @@ impl gpui::Render for TextInput {
             | TextInputKind::Find
             | TextInputKind::TaskSearch
             | TextInputKind::NewTask
-            | TextInputKind::LibraryEntry => base
+            | TextInputKind::LibraryEntry
+            | TextInputKind::CalendarField(_) => base
                 .h(px(if self.kind == TextInputKind::Palette {
                     40.0
                 } else {
                     28.0
                 }))
-                .when(self.kind == TextInputKind::Palette, |element| {
-                    element.w_full()
-                })
-                .when(self.kind != TextInputKind::Palette, |element| {
-                    element.w(px(match self.kind {
-                        TextInputKind::Find
-                        | TextInputKind::NewTask
-                        | TextInputKind::LibraryEntry => 260.0,
-                        _ => 220.0,
-                    }))
-                })
+                .when(
+                    matches!(
+                        self.kind,
+                        TextInputKind::Palette | TextInputKind::CalendarField(_)
+                    ),
+                    |element| element.w_full(),
+                )
+                .when(
+                    !matches!(
+                        self.kind,
+                        TextInputKind::Palette | TextInputKind::CalendarField(_)
+                    ),
+                    |element| {
+                        element.w(px(match self.kind {
+                            TextInputKind::Find
+                            | TextInputKind::NewTask
+                            | TextInputKind::LibraryEntry => 260.0,
+                            _ => 220.0,
+                        }))
+                    },
+                )
                 .px_3()
                 .border_1()
                 .border_color(rgb(if focused { ACTIVE } else { LINE }))
