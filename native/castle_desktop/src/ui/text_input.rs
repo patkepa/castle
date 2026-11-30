@@ -75,6 +75,7 @@ pub(crate) enum TextInputKind {
     Find,
     TaskSearch,
     ProjectSearch,
+    PeopleSearch,
     NewTask,
     LibraryEntry,
     CalendarField(&'static str),
@@ -301,6 +302,8 @@ impl TextInput {
             window.dispatch_action(Box::new(super::actions::SubmitLibraryEntry), cx);
         } else if self.kind == TextInputKind::Palette {
             window.dispatch_action(Box::new(super::actions::OpenSearchResult), cx);
+        } else if self.kind == TextInputKind::PeopleSearch {
+            window.dispatch_action(Box::new(super::actions::OpenSelected), cx);
         } else if matches!(self.kind, TextInputKind::CalendarField(_)) {
             window.dispatch_action(Box::new(super::actions::SaveNote), cx);
         }
@@ -774,6 +777,7 @@ impl gpui::Render for TextInput {
                 TextInputKind::Find => "editor-find-input",
                 TextInputKind::TaskSearch => "task-search-input",
                 TextInputKind::ProjectSearch => "project-search-input",
+                TextInputKind::PeopleSearch => "people-search-input",
                 TextInputKind::NewTask => "new-task-title-input",
                 TextInputKind::LibraryEntry => "library-entry-name-input",
                 TextInputKind::CalendarField(id) => id,
@@ -808,6 +812,7 @@ impl gpui::Render for TextInput {
             TextInputKind::Search
             | TextInputKind::Palette
             | TextInputKind::Find
+            | TextInputKind::PeopleSearch
             | TextInputKind::ProjectSearch
             | TextInputKind::TaskSearch
             | TextInputKind::NewTask

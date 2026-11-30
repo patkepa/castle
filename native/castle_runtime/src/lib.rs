@@ -1,4 +1,5 @@
 mod library_registry;
+mod relationship_views;
 mod search;
 mod view_preferences;
 
@@ -7,7 +8,7 @@ use std::{
     ops::Deref,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender},
     },
@@ -29,6 +30,7 @@ use castle_contracts::{
 };
 use castle_core::{CastleCompilation, CastleService, ServiceOptions};
 use notify::{Event, EventKind, RecursiveMode, Watcher};
+use serde::Deserialize;
 
 pub use castle_contracts::{
     CalendarEvent, CalendarEventKind, CalendarEventRecurrence, Project, ProjectStatus,
@@ -40,6 +42,10 @@ pub use castle_core::{
 pub use castle_core::{locale_compare, normalize_search_text};
 pub use castle_index::{SearchRequest, SearchResponse};
 pub use library_registry::{LibraryRegistry, RecentLibrary};
+pub use relationship_views::{
+    RelationshipEdgeKind, RelationshipNode, RelationshipNodeKind, RelationshipView,
+    RelationshipViews,
+};
 pub use view_preferences::{
     LibraryViewMode, SidebarNoteView, UpdateViewPreference, ViewPreferences,
 };
@@ -100,6 +106,7 @@ pub struct AppSnapshot {
     epoch: SessionEpoch,
     sequence: u64,
     compilation: Arc<CastleCompilation>,
+    relationship_views: OnceLock<Option<RelationshipViews>>,
     note_indexes_by_id: HashMap<String, usize>,
     note_indexes_by_route: HashMap<String, usize>,
     note_indexes_by_source: HashMap<String, usize>,
@@ -169,6 +176,7 @@ impl AppSnapshot {
             epoch,
             sequence: NEXT_SNAPSHOT_SEQUENCE.fetch_add(1, Ordering::Relaxed),
             compilation,
+            relationship_views: OnceLock::new(),
             note_indexes_by_id,
             note_indexes_by_route,
             note_indexes_by_source,
@@ -180,6 +188,14 @@ impl AppSnapshot {
 
     pub fn epoch(&self) -> SessionEpoch {
         self.epoch
+    }
+
+    pub fn relationship_views(&self) -> Option<&RelationshipViews> {
+        self.relationship_views
+            .get_or_init(|| {
+                RelationshipViews::deserialize(&self.compilation.relationship_graph).ok()
+            })
+            .as_ref()
     }
 
     pub fn library_root(&self) -> &Path {
@@ -1670,6 +1686,28 @@ mod tests {
             panic!("expected a ready snapshot");
         };
         assert_eq!(epoch, session.epoch());
+        let relationship_views = &snapshot
+            .relationship_views()
+            .expect("compiled People views")
+            .views;
+        for grouping in ["known_from", "relation"] {
+            let view = &relationship_views[grouping];
+            assert!(
+                view.nodes
+                    .iter()
+                    .any(|node| node.kind == RelationshipNodeKind::Root)
+            );
+            assert!(view.nodes.iter().any(|node| {
+                node.kind == RelationshipNodeKind::Person
+                    && snapshot.note_by_id(&node.note_id).is_some()
+                    && !node.category_ids.is_empty()
+            }));
+            assert!(
+                view.edges
+                    .iter()
+                    .any(|edge| edge.kind == RelationshipEdgeKind::Person)
+            );
+        }
         let welcome = snapshot
             .notes
             .iter()

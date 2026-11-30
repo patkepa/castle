@@ -9,6 +9,7 @@ mod markdown;
 mod note_navigation;
 mod note_placement;
 mod notes;
+mod people;
 mod preferences;
 mod projects;
 mod search_palette;
@@ -76,6 +77,7 @@ pub struct CastleApp {
     tasks: tasks::TasksState,
     calendar: calendar::CalendarState,
     projects: projects::ProjectsState,
+    people: people::PeopleState,
     stash: stash::StashState,
 }
 
@@ -146,6 +148,7 @@ impl CastleApp {
             tasks: tasks::TasksState::default(),
             calendar: calendar::CalendarState::default(),
             projects: projects::ProjectsState::new(cx),
+            people: people::PeopleState::new(cx),
             stash: stash::StashState::new(cx),
         }
     }
@@ -299,6 +302,7 @@ impl CastleApp {
         self.route = Route::Home;
         self.calendar = calendar::CalendarState::default();
         self.projects.reset(cx);
+        self.people.reset(cx);
         self.stash.reset(cx);
         self.shortcut_collection = None;
         self.note_history = note_navigation::NoteHistory::default();
@@ -397,6 +401,9 @@ impl CastleApp {
         if self.route == Route::Projects {
             self.projects.reset(cx);
         }
+        if self.route == Route::RelationshipGraph {
+            self.people.reset(cx);
+        }
         self.route = route;
         self.stash.reset_list();
         self.library_selection = 0;
@@ -414,6 +421,8 @@ impl CastleApp {
             .and_then(|editor| editor.find_input.as_ref())
         {
             window.focus(&find_input.focus_handle(cx));
+        } else if self.route == Route::RelationshipGraph {
+            window.focus(&self.people.search.focus_handle(cx));
         } else if self.route == Route::Projects {
             window.focus(&self.projects.search.focus_handle(cx));
         } else if self.route.is_tasks() {
@@ -1265,6 +1274,7 @@ impl CastleApp {
             Route::Note(note_id) => self.render_note(library, note_id, heading, window, cx),
             Route::Tasks => self.render_tasks(cx),
             Route::Projects => self.render_projects(library, cx).into_any_element(),
+            Route::RelationshipGraph => self.render_people(library, cx).into_any_element(),
             Route::Calendar { .. } => self.render_calendar(library, cx).into_any_element(),
             Route::NotFound => div()
                 .p_8()

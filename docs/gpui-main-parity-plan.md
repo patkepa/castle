@@ -71,6 +71,13 @@ can open notes and external links, copy record references, and move or
 rename captures from the inbox. YouTube captures open in the browser.
 Inline video playback and side-by-side interaction testing remain open.
 
+People now uses the compiled relationship data for Graph, Split, and
+Hierarchy views, with search, group and edge filters, and person profiles.
+The graph supports zooming, panning, and manual node placement. Profiles
+open linked notes, locations, and events. Live force simulation, the
+dedicated map, structured person editing, and side-by-side interaction
+testing remain open.
+
 ## 3. Verify and cut over
 
 - **Per feature.** Exercise the normal app entry point and the same fixture in both builds. A parity result covers enabled controls, keyboard interaction, navigation, normal and failure states, and persisted effects. For a write, include validation failure, revision conflict, external changes, interrupted operations, undo or restore where available, and reopening the library.

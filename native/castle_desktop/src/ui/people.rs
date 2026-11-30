@@ -1,0 +1,1167 @@
+mod model;
+
+use std::collections::{HashMap, HashSet};
+
+use castle_runtime::{
+    AppSnapshot, RelationshipEdgeKind as Edge, RelationshipNode, RelationshipNodeKind as Kind,
+    RelationshipView,
+};
+use gpui::{
+    AnyElement, Context, Div, Entity, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent,
+    PathBuilder, Pixels, Point, ScrollHandle, SharedString, Stateful, canvas, div, img, point,
+    prelude::*, px, rgb,
+};
+use url::Url;
+
+use super::{
+    CastleApp,
+    actions::OpenSelected,
+    markdown,
+    text_input::{TextInput, TextInputKind},
+};
+use crate::{route::Route, theme::*};
+use model::{RelationshipIndex, matches_query, visible_category};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Graph,
+    Split,
+    Hierarchy,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Browser {
+    Tree,
+    List,
+    Graph,
+}
+
+pub(super) struct PeopleState {
+    pub(super) search: Entity<TextInput>,
+    mode: Mode,
+    browser: Browser,
+    grouping: &'static str,
+    excluded: HashSet<String>,
+    collapsed: HashSet<String>,
+    selected: Option<String>,
+    controls_open: bool,
+    show_connections: bool,
+    show_departments: bool,
+    show_relations: bool,
+    show_links: bool,
+    graph_scroll: ScrollHandle,
+    profile_scroll: ScrollHandle,
+    zoom: f32,
+    pins: HashMap<String, (f32, f32)>,
+    drag: Option<GraphDrag>,
+}
+
+struct GraphDrag {
+    start: Point<Pixels>,
+    target: DragTarget,
+}
+
+enum DragTarget {
+    Background(Point<Pixels>),
+    Node { id: String, x: f32, y: f32 },
+}
+
+impl PeopleState {
+    pub(super) fn new(cx: &mut Context<CastleApp>) -> Self {
+        let search = cx.new(|cx| TextInput::new(cx, TextInputKind::PeopleSearch, "Search people"));
+        cx.observe(&search, |_, _, cx| cx.notify()).detach();
+        Self {
+            search,
+            mode: Mode::Graph,
+            browser: Browser::Tree,
+            grouping: "known_from",
+            excluded: HashSet::new(),
+            collapsed: HashSet::new(),
+            selected: None,
+            controls_open: false,
+            show_connections: true,
+            show_departments: false,
+            show_relations: true,
+            show_links: false,
+            graph_scroll: ScrollHandle::new(),
+            profile_scroll: ScrollHandle::new(),
+            zoom: 0.62,
+            pins: HashMap::new(),
+            drag: None,
+        }
+    }
+
+    pub(super) fn reset(&mut self, cx: &mut Context<CastleApp>) {
+        self.search.update(cx, |input, cx| input.clear(cx));
+        self.mode = Mode::Graph;
+        self.browser = Browser::Tree;
+        self.set_grouping("known_from");
+        self.selected = None;
+        self.controls_open = false;
+        self.show_connections = true;
+        self.show_departments = false;
+        self.show_relations = true;
+        self.show_links = false;
+        self.graph_scroll = ScrollHandle::new();
+        self.profile_scroll = ScrollHandle::new();
+        self.zoom = 0.62;
+    }
+
+    fn set_grouping(&mut self, grouping: &'static str) {
+        self.grouping = grouping;
+        self.excluded.clear();
+        self.collapsed.clear();
+        self.pins.clear();
+        self.drag = None;
+    }
+
+    fn graph_position(&self, node: &RelationshipNode) -> (f32, f32) {
+        self.pins.get(&node.id).copied().unwrap_or((node.x, node.y))
+    }
+}
+
+impl CastleApp {
+    pub(super) fn escape_people(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.route != Route::RelationshipGraph {
+            return false;
+        }
+        self.people.mode = Mode::Split;
+        self.people.search.update(cx, |input, cx| input.clear(cx));
+        self.people.set_grouping("known_from");
+        cx.notify();
+        true
+    }
+
+    fn select_relationship(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.people.selected = Some(id.to_owned());
+        self.people.profile_scroll = ScrollHandle::new();
+        cx.notify();
+    }
+
+    pub(super) fn render_people(&self, library: &AppSnapshot, cx: &mut Context<Self>) -> Div {
+        let Some(view) = library
+            .relationship_views()
+            .and_then(|graph| graph.views.get(self.people.grouping))
+        else {
+            return div()
+                .p_6()
+                .child("The relationship graph could not be loaded.");
+        };
+        let index = RelationshipIndex::new(view);
+        let query = self.people.search.read(cx).text().trim().to_lowercase();
+        let people = model::people(view, &self.people.excluded, &query);
+        let selected = self
+            .people
+            .selected
+            .as_deref()
+            .and_then(|id| index.nodes.get(id).copied());
+        let search_match = (!query.is_empty())
+            .then(|| {
+                if self.people.mode == Mode::Graph {
+                    view.nodes
+                        .iter()
+                        .find(|node| self.graph_node_visible(node) && matches_query(node, &query))
+                } else {
+                    people.first().copied()
+                }
+            })
+            .flatten()
+            .map(|node| {
+                let (x, y) = self.people.graph_position(node);
+                (node.id.clone(), x, y)
+            });
+        let mode = self.people.mode;
+        let browser = self.people.browser;
+        let main = match (mode, browser) {
+            (Mode::Graph, _) | (Mode::Split, Browser::Graph) => {
+                self.render_people_graph(view, &index, &query, cx)
+            }
+            (Mode::Split, Browser::List) => self.render_people_list(&people, cx),
+            _ => self.render_people_hierarchy(&index, &people, !query.is_empty(), cx),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(
+                div()
+                    .id("people-toolbar")
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .px_4()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(rgb(LINE))
+                    .on_action(cx.listener(move |this, _: &OpenSelected, _, cx| {
+                        if let Some((id, x, y)) = &search_match {
+                            this.select_relationship(id, cx);
+                            if this.people.mode == Mode::Graph
+                                || this.people.browser == Browser::Graph
+                            {
+                                let scale = this.people.zoom;
+                                let viewport = this.people.graph_scroll.bounds().size;
+                                this.people.graph_scroll.set_offset(point(
+                                    px(0.).min(viewport.width / 2. - px(x * scale)),
+                                    px(0.).min(viewport.height / 2. - px(y * scale)),
+                                ));
+                            }
+                        }
+                    }))
+                    .children(
+                        [
+                            (Mode::Split, "Split view"),
+                            (Mode::Hierarchy, "Hierarchy view"),
+                            (Mode::Graph, "Graph view"),
+                        ]
+                        .map(|(choice, label)| {
+                            people_button(label, label, mode == choice).on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.people.mode = choice;
+                                    if choice == Mode::Split {
+                                        this.people.set_grouping("known_from");
+                                    }
+                                    cx.notify();
+                                },
+                            ))
+                        }),
+                    )
+                    .child(div().flex_1())
+                    .when(mode == Mode::Graph, |toolbar| {
+                        toolbar.child(
+                            people_button("people-controls", "Filters", self.people.controls_open)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.people.controls_open = !this.people.controls_open;
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(self.people.search.clone())
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child(format!("{} people", people.len())),
+                    )
+                    .child(
+                        people_button("people-open-sources", "People notes", false).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.navigate(Route::from_path("/browse/people", |_| None), cx);
+                                this.focus_shell(window);
+                            }),
+                        ),
+                    ),
+            )
+            .when(
+                mode != Mode::Graph || self.people.controls_open,
+                |workspace| workspace.child(self.render_people_filters(view, cx)),
+            )
+            .when(mode == Mode::Split, |workspace| {
+                workspace.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .px_4()
+                        .py_2()
+                        .border_b_1()
+                        .border_color(rgb(LINE))
+                        .children(
+                            [
+                                (Browser::Tree, "Tree"),
+                                (Browser::List, "List"),
+                                (Browser::Graph, "Graph"),
+                            ]
+                            .map(|(choice, label)| {
+                                people_button(label, label, browser == choice).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.people.browser = choice;
+                                        if choice != Browser::Graph {
+                                            this.people.set_grouping("known_from");
+                                        }
+                                        cx.notify();
+                                    }),
+                                )
+                            }),
+                        ),
+                )
+            })
+            .child(
+                div()
+                    .min_h_0()
+                    .min_w_0()
+                    .flex()
+                    .flex_1()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_h_0()
+                            .min_w_0()
+                            .when(mode == Mode::Split && browser != Browser::Graph, |pane| {
+                                pane.w(px(310.)).flex_none()
+                            })
+                            .when(mode != Mode::Split || browser == Browser::Graph, |pane| {
+                                pane.flex_1()
+                            })
+                            .child(main),
+                    )
+                    .when(mode == Mode::Split || selected.is_some(), |workspace| {
+                        workspace
+                            .child(self.render_person_profile(library, view, &index, selected, cx))
+                    }),
+            )
+    }
+
+    fn render_people_filters(&self, view: &RelationshipView, cx: &mut Context<Self>) -> Div {
+        let is_graph = self.people.mode == Mode::Graph
+            || (self.people.mode == Mode::Split && self.people.browser == Browser::Graph);
+        let category_ids = view
+            .categories
+            .iter()
+            .map(|category| category.id.clone())
+            .collect::<HashSet<_>>();
+        let mut filters = div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .px_4()
+            .py_2()
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .children(
+                [("known_from", "Known from"), ("relation", "Relationship")].map(|(key, label)| {
+                    people_button(label, label, self.people.grouping == key).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.people.set_grouping(key);
+                            cx.notify();
+                        },
+                    ))
+                }),
+            )
+            .child(
+                people_button(
+                    "people-all-categories",
+                    "All groups",
+                    self.people.excluded.is_empty(),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.people.excluded.is_empty() {
+                        this.people.excluded.clone_from(&category_ids);
+                    } else {
+                        this.people.excluded.clear();
+                    }
+                    cx.notify();
+                })),
+            )
+            .children(view.categories.iter().map(|category| {
+                let key = category.id.clone();
+                people_button(
+                    SharedString::from(format!("people-filter-{key}")),
+                    category.label.clone(),
+                    !self.people.excluded.contains(&key),
+                )
+                .border_l_2()
+                .border_color(rgb(parse_color(&category.color)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    toggle(&mut this.people.excluded, &key);
+                    cx.notify();
+                }))
+            }));
+        if is_graph {
+            for (label, flag) in [
+                ("Connections", PeopleFlag::Connections),
+                ("Departments", PeopleFlag::Departments),
+                ("Person relations", PeopleFlag::Relations),
+                ("Note links", PeopleFlag::Links),
+            ] {
+                filters = filters.child(
+                    people_button(label, label, flag.get(&self.people)).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            let value = flag.get_mut(&mut this.people);
+                            *value = !*value;
+                            cx.notify();
+                        },
+                    )),
+                );
+            }
+        }
+        filters
+    }
+
+    fn graph_node_visible(&self, node: &RelationshipNode) -> bool {
+        visible_category(node, &self.people.excluded)
+            && (self.people.show_connections || matches!(node.kind, Kind::Root | Kind::Person))
+            && (self.people.show_departments || node.kind != Kind::Department)
+    }
+
+    fn render_people_graph(
+        &self,
+        view: &RelationshipView,
+        index: &RelationshipIndex<'_>,
+        query: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let visible = view
+            .nodes
+            .iter()
+            .filter(|node| self.graph_node_visible(node))
+            .map(|node| node.id.as_str())
+            .collect::<HashSet<_>>();
+        let parents = view
+            .edges
+            .iter()
+            .filter(|edge| edge.kind == Edge::Department)
+            .map(|edge| (edge.target.as_str(), edge.source.as_str()))
+            .collect::<HashMap<_, _>>();
+        let scale = self.people.zoom;
+        let selected = self.people.selected.as_deref();
+        let lines = view
+            .edges
+            .iter()
+            .filter_map(|edge| {
+                let draw = match edge.kind {
+                    Edge::PersonRelation => self.people.show_relations,
+                    Edge::NoteLink => self.people.show_links,
+                    Edge::Department => {
+                        self.people.show_connections && self.people.show_departments
+                    }
+                    _ => self.people.show_connections,
+                };
+                let mut source = edge.source.as_str();
+                if !self.people.show_departments && edge.kind == Edge::Person {
+                    source = parents.get(source).copied().unwrap_or(source);
+                }
+                if !draw || !visible.contains(source) || !visible.contains(edge.target.as_str()) {
+                    return None;
+                }
+                let from = index.nodes.get(source)?;
+                let to = index.nodes.get(edge.target.as_str())?;
+                let active = Some(source) == selected || Some(edge.target.as_str()) == selected;
+                let color = if edge.color.is_empty() {
+                    if active { ACCENT_HOVER } else { LINE }
+                } else {
+                    parse_color(&edge.color)
+                };
+                let (x1, y1) = self.people.graph_position(from);
+                let (x2, y2) = self.people.graph_position(to);
+                Some((
+                    x1 * scale,
+                    y1 * scale,
+                    x2 * scale,
+                    y2 * scale,
+                    color,
+                    active,
+                ))
+            })
+            .collect::<Vec<_>>();
+        let width = px(view.width * scale);
+        let height = px(view.height * scale);
+        let edge_canvas = canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                for (x1, y1, x2, y2, color, active) in lines {
+                    let mut path = PathBuilder::stroke(px(if active { 2. } else { 1. }));
+                    path.move_to(bounds.origin + point(px(x1), px(y1)));
+                    path.line_to(bounds.origin + point(px(x2), px(y2)));
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, rgb(color));
+                    }
+                }
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .w(width)
+        .h(height);
+        let graph = div()
+            .relative()
+            .flex_none()
+            .w(width)
+            .h(height)
+            .child(edge_canvas)
+            .children(
+                view.nodes
+                    .iter()
+                    .filter(|node| visible.contains(node.id.as_str()))
+                    .map(|node| {
+                        let id = node.id.clone();
+                        let drag_id = id.clone();
+                        let (x, y) = self.people.graph_position(node);
+                        let radius = (node.radius * scale).clamp(3., 22.);
+                        let active = Some(node.id.as_str()) == selected;
+                        let highlight = !query.is_empty() && matches_query(node, query);
+                        div()
+                            .id(SharedString::from(format!("people-graph-node-{id}")))
+                            .tab_index(0)
+                            .absolute()
+                            .left(px(x * scale - radius))
+                            .top(px(y * scale - radius))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .cursor_pointer()
+                            .hover(|mark| mark.bg(rgb(HOVER)))
+                            .focus(|mark| mark.bg(rgb(HOVER)))
+                            .child(
+                                div()
+                                    .size(px(radius * 2.))
+                                    .rounded_full()
+                                    .bg(rgb(parse_color(&node.color)))
+                                    .when(active || highlight, |dot| {
+                                        dot.border_2().border_color(rgb(TEXT))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .px_1()
+                                    .rounded_sm()
+                                    .bg(rgb(CANVAS))
+                                    .text_xs()
+                                    .text_color(rgb(if active || highlight { TEXT } else { MUTED }))
+                                    .child(node.label.clone()),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                                    this.people.drag = Some(GraphDrag {
+                                        start: event.position,
+                                        target: DragTarget::Node {
+                                            id: drag_id.clone(),
+                                            x,
+                                            y,
+                                        },
+                                    });
+                                }),
+                            )
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.select_relationship(&id, cx)
+                                }),
+                            )
+                    }),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .min_w_0()
+            .flex_1()
+            .child(
+                div()
+                    .id("people-graph-scroller")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_scroll()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, _, _| {
+                            if matches!(
+                                this.people.drag.as_ref().map(|drag| &drag.target),
+                                Some(DragTarget::Node { .. })
+                            ) {
+                                return;
+                            }
+                            this.people.drag = Some(GraphDrag {
+                                start: event.position,
+                                target: DragTarget::Background(this.people.graph_scroll.offset()),
+                            });
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                        if event.pressed_button != Some(MouseButton::Left) {
+                            this.people.drag = None;
+                            return;
+                        }
+                        let Some(drag) = &this.people.drag else {
+                            return;
+                        };
+                        let distance = event.position - drag.start;
+                        match &drag.target {
+                            DragTarget::Background(origin) => {
+                                let next = *origin + distance;
+                                let maximum = this.people.graph_scroll.max_offset();
+                                this.people.graph_scroll.set_offset(point(
+                                    next.x.clamp(-maximum.width, px(0.)),
+                                    next.y.clamp(-maximum.height, px(0.)),
+                                ));
+                            }
+                            DragTarget::Node { id, x, y } => {
+                                let next_x = (*x + f32::from(distance.x) / scale)
+                                    .clamp(0., f32::from(width) / scale);
+                                let next_y = (*y + f32::from(distance.y) / scale)
+                                    .clamp(0., f32::from(height) / scale);
+                                this.people.pins.insert(id.clone(), (next_x, next_y));
+                            }
+                        }
+                        cx.notify();
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
+                            if let Some(GraphDrag {
+                                start,
+                                target: DragTarget::Background(_),
+                            }) = this.people.drag.take()
+                            {
+                                let delta = event.position - start;
+                                if f32::from(delta.x).hypot(f32::from(delta.y)) < 3. {
+                                    this.people.selected = None;
+                                    cx.notify();
+                                }
+                            }
+                        }),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| {
+                            this.people.drag = None;
+                        }),
+                    )
+                    .track_scroll(&self.people.graph_scroll)
+                    .child(graph),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_4()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child(format!("{} nodes", visible.len())),
+                    )
+                    .child(div().flex_1())
+                    .children(
+                        [("Zoom out", -0.15), ("Reset view", 0.), ("Zoom in", 0.15)].map(
+                            |(label, delta)| {
+                                people_button(label, label, false).on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        if delta == 0. {
+                                            this.people.zoom = 0.62;
+                                            this.people.pins.clear();
+                                            this.people.graph_scroll = ScrollHandle::new();
+                                        } else {
+                                            this.people.zoom =
+                                                (this.people.zoom + delta).clamp(0.35, 1.8);
+                                        }
+                                        cx.notify();
+                                    },
+                                ))
+                            },
+                        ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_people_list(
+        &self,
+        nodes: &[&RelationshipNode],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .id("people-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_3()
+            .when(nodes.is_empty(), |list| {
+                list.child(muted("No matching people"))
+            })
+            .children(
+                nodes
+                    .iter()
+                    .map(|node| div().mb_1().child(self.person_row(node, &node.id, cx))),
+            )
+            .into_any_element()
+    }
+
+    fn render_people_hierarchy(
+        &self,
+        index: &RelationshipIndex<'_>,
+        people: &[&RelationshipNode],
+        searching: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let matches = people
+            .iter()
+            .map(|node| node.id.as_str())
+            .collect::<HashSet<_>>();
+        div()
+            .id("people-hierarchy")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_3()
+            .when(matches.is_empty(), |tree| {
+                tree.child(muted("No matching people"))
+            })
+            .children(
+                index.children_of("root:owner").iter().filter_map(|node| {
+                    self.hierarchy_branch(index, node, &matches, "", searching, cx)
+                }),
+            )
+            .into_any_element()
+    }
+
+    fn hierarchy_branch(
+        &self,
+        index: &RelationshipIndex<'_>,
+        node: &RelationshipNode,
+        matches: &HashSet<&str>,
+        parent: &str,
+        searching: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let path = format!("{parent}/{}", node.id);
+        if node.kind == Kind::Person {
+            return matches
+                .contains(node.id.as_str())
+                .then(|| div().child(self.person_row(node, &path, cx)));
+        }
+        let children = index
+            .children_of(&node.id)
+            .iter()
+            .filter_map(|child| self.hierarchy_branch(index, child, matches, &path, searching, cx))
+            .collect::<Vec<_>>();
+        if children.is_empty() {
+            return None;
+        }
+        let expanded = searching || !self.people.collapsed.contains(&path);
+        let group = path.clone();
+        let id = node.id.clone();
+        Some(
+            div()
+                .mb_1()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            people_button(
+                                SharedString::from(format!("people-expand-{path}")),
+                                if expanded { "−" } else { "+" },
+                                false,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    toggle(&mut this.people.collapsed, &group);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            people_button(
+                                SharedString::from(format!("people-group-{path}")),
+                                node.label.clone(),
+                                self.people.selected.as_deref() == Some(&id),
+                            )
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.select_relationship(&id, cx)
+                                }),
+                            ),
+                        ),
+                )
+                .when(expanded, |branch| {
+                    branch.child(
+                        div()
+                            .ml_3()
+                            .pl_2()
+                            .border_l_1()
+                            .border_color(rgb(LINE))
+                            .children(children),
+                    )
+                }),
+        )
+    }
+
+    fn person_row(
+        &self,
+        node: &RelationshipNode,
+        path: &str,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let id = node.id.clone();
+        people_button(
+            SharedString::from(format!("people-row-{path}")),
+            node.label.clone(),
+            self.people.selected.as_deref() == Some(&id),
+        )
+        .w_full()
+        .justify_between()
+        .gap_2()
+        .child(
+            div()
+                .truncate()
+                .text_xs()
+                .text_color(rgb(MUTED))
+                .child(node.alignment_label.clone()),
+        )
+        .on_click(cx.listener(move |this, _, _, cx| this.select_relationship(&id, cx)))
+    }
+
+    fn render_person_profile(
+        &self,
+        library: &AppSnapshot,
+        view: &RelationshipView,
+        index: &RelationshipIndex<'_>,
+        selected: Option<&RelationshipNode>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(node) = selected else {
+            return div()
+                .flex_1()
+                .p_5()
+                .border_l_1()
+                .border_color(rgb(LINE))
+                .child(muted("Select a person"))
+                .into_any_element();
+        };
+        let note = library
+            .note_by_id(&node.note_id)
+            .or_else(|| library.note_by_route(&node.href));
+        let peers = index.peers.get(node.id.as_str());
+        let mut contacts = peers
+            .into_iter()
+            .flatten()
+            .filter_map(|id| index.nodes.get(id).copied())
+            .filter(|node| node.kind == Kind::Person)
+            .collect::<Vec<_>>();
+        contacts.sort_by(|left, right| castle_runtime::locale_compare(&left.label, &right.label));
+        let note_links = view
+            .edges
+            .iter()
+            .filter(|edge| {
+                edge.kind == Edge::NoteLink && (edge.source == node.id || edge.target == node.id)
+            })
+            .count();
+        let mut events = library
+            .calendar_events
+            .iter()
+            .filter(|event| {
+                event
+                    .people
+                    .iter()
+                    .any(|person| person.note_id == node.note_id)
+            })
+            .collect::<Vec<_>>();
+        events.sort_by(|left, right| right.date.cmp(&left.date));
+        let fields = [
+            ("Relationship", node.relation_label.as_str()),
+            ("Alignment", node.alignment_label.as_str()),
+            ("Known from", node.known_from_label.as_str()),
+            ("Department", node.department_label.as_str()),
+            ("Status", node.status.as_str()),
+        ];
+        let header_avatar = library.asset_path(&node.avatar_url);
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .when_some(
+                note.filter(|note| {
+                    !note.excerpt.is_empty() && note.excerpt != "Open this note to read more."
+                }),
+                |body, note| {
+                    body.child(profile_section("Overview").child(muted(note.excerpt.clone())))
+                },
+            )
+            .child(
+                profile_section("Details")
+                    .children(
+                        fields
+                            .into_iter()
+                            .filter(|(_, value)| !value.is_empty())
+                            .map(|(key, value)| profile_field(key, value.to_owned())),
+                    )
+                    .child(profile_field(
+                        "Connections",
+                        peers.map_or(0, HashSet::len).to_string(),
+                    ))
+                    .child(profile_field("Note links", note_links.to_string()))
+                    .when_some(note, |details, note| {
+                        details.child(profile_field(
+                            "Updated",
+                            note.modified_at
+                                .get(..10)
+                                .unwrap_or(&note.modified_at)
+                                .to_owned(),
+                        ))
+                    }),
+            );
+        if !node.locations.is_empty() {
+            body = body.child(profile_section("Locations").children(
+                node.locations.iter().enumerate().map(|(index, location)| {
+                    self.person_location_link(
+                        index,
+                        format!("{} · {}", location.label, location.address),
+                        &location.maps_url,
+                        cx,
+                    )
+                }),
+            ));
+        } else if !node.location.is_empty() {
+            body = body.child(profile_section("Location").child(self.person_location_link(
+                0,
+                node.location.clone(),
+                &node.maps_url,
+                cx,
+            )));
+        }
+        let profile_note = profile_section("Notes");
+        let preview = match note.and_then(|note| {
+            library
+                .note_content(&note.id)
+                .map(|content| (&note.id, content))
+        }) {
+            Some((id, content)) if !content.content.trim().is_empty() => profile_note.children(
+                markdown::parse(&content.content)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, block)| {
+                        div()
+                            .id(("person-markdown-block", index))
+                            .child(self.render_markdown_block(block, index, None, id, library, cx))
+                    }),
+            ),
+            Some(_) => profile_note.child(muted("This note is empty.")),
+            None if note.is_some() => {
+                profile_note.child(muted("This person’s note could not be loaded."))
+            }
+            None => profile_note.child(muted("No note is linked.")),
+        };
+        body = body
+            .child(preview)
+            .when(!contacts.is_empty(), |body| {
+                body.child(
+                    profile_section("Connected people").children(contacts.into_iter().map(
+                        |contact| self.person_row(contact, &format!("related-{}", contact.id), cx),
+                    )),
+                )
+            })
+            .when(!events.is_empty(), |body| {
+                body.child(profile_section("Related events").children(
+                    events.into_iter().take(4).map(|event| {
+                        let id = event.note_id.clone();
+                        people_button(
+                            SharedString::from(format!("person-event-{}", event.id)),
+                            event.title.clone(),
+                            false,
+                        )
+                        .justify_between()
+                        .gap_2()
+                        .child(muted(format!("{} · {}", event.date, event.start_time)))
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.navigate(Route::Note(id.clone()), cx);
+                                this.focus_shell(window);
+                            },
+                        ))
+                    }),
+                ))
+            });
+        div()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .min_w_0()
+            .border_l_1()
+            .border_color(rgb(LINE))
+            .bg(rgb(NAV))
+            .when(
+                self.people.mode == Mode::Split && self.people.browser != Browser::Graph,
+                |pane| pane.flex_1(),
+            )
+            .when(
+                self.people.mode != Mode::Split || self.people.browser == Browser::Graph,
+                |pane| pane.w(px(365.)).flex_none(),
+            )
+            .child(
+                div()
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .border_b_1()
+                    .border_color(rgb(LINE))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .when_some(header_avatar, |row, path| {
+                                row.child(img(path).size(px(44.)).rounded_full())
+                            })
+                            .child(
+                                div()
+                                    .text_xl()
+                                    .font_weight(FontWeight::BOLD)
+                                    .child(node.label.clone()),
+                            ),
+                    )
+                    .when_some(note, |header, note| {
+                        let id = note.id.clone();
+                        let edit_id = id.clone();
+                        header.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_2()
+                                .child(
+                                    people_button("person-open-note", "Open note", false).on_click(
+                                        cx.listener(move |this, _, window, cx| {
+                                            this.navigate(Route::Note(id.clone()), cx);
+                                            this.focus_shell(window);
+                                        }),
+                                    ),
+                                )
+                                .child(
+                                    people_button("person-edit-note", "Edit Markdown", false)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            let route = Route::Note(edit_id.clone());
+                                            this.navigate(route.clone(), cx);
+                                            if this.route == route {
+                                                this.start_editing(window, cx);
+                                            }
+                                        })),
+                                ),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .id("person-profile-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.people.profile_scroll)
+                    .p_4()
+                    .child(body),
+            )
+            .into_any_element()
+    }
+
+    fn person_location_link(
+        &self,
+        index: usize,
+        title: String,
+        raw_url: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if let Ok(url) = Url::parse(raw_url)
+            && matches!(url.scheme(), "http" | "https")
+        {
+            people_button(("people-location", index), title, false)
+                .on_click(cx.listener(move |_, _, _, cx| cx.open_url(url.as_str())))
+                .into_any_element()
+        } else {
+            muted(title).into_any_element()
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PeopleFlag {
+    Connections,
+    Departments,
+    Relations,
+    Links,
+}
+
+impl PeopleFlag {
+    fn get(self, state: &PeopleState) -> bool {
+        match self {
+            Self::Connections => state.show_connections,
+            Self::Departments => state.show_departments,
+            Self::Relations => state.show_relations,
+            Self::Links => state.show_links,
+        }
+    }
+
+    fn get_mut(self, state: &mut PeopleState) -> &mut bool {
+        match self {
+            Self::Connections => &mut state.show_connections,
+            Self::Departments => &mut state.show_departments,
+            Self::Relations => &mut state.show_relations,
+            Self::Links => &mut state.show_links,
+        }
+    }
+}
+
+fn toggle(set: &mut HashSet<String>, key: &str) {
+    if !set.remove(key) {
+        set.insert(key.to_owned());
+    }
+}
+
+fn parse_color(color: &str) -> u32 {
+    color
+        .strip_prefix('#')
+        .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+        .unwrap_or(ACCENT)
+}
+
+fn people_button(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .tab_index(0)
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .px_2()
+        .py_1()
+        .rounded_sm()
+        .text_sm()
+        .bg(rgb(if selected { ACTIVE } else { PANEL }))
+        .text_color(rgb(if selected {
+            ACCENT_HOVER
+        } else {
+            TEXT_SECONDARY
+        }))
+        .hover(|item| item.bg(rgb(HOVER)))
+        .focus(|item| item.bg(rgb(HOVER)))
+        .child(label.into())
+}
+
+fn profile_section(label: &'static str) -> Div {
+    div().flex().flex_col().gap_2().child(
+        div()
+            .text_sm()
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(label),
+    )
+}
+
+fn profile_field(label: &'static str, detail: impl Into<SharedString>) -> Div {
+    div()
+        .flex()
+        .items_start()
+        .justify_between()
+        .gap_3()
+        .child(muted(label).flex_none())
+        .child(
+            div()
+                .text_xs()
+                .text_color(rgb(TEXT_SECONDARY))
+                .child(detail.into()),
+        )
+}
+
+fn muted(text: impl Into<SharedString>) -> Div {
+    div().text_sm().text_color(rgb(MUTED)).child(text.into())
+}
