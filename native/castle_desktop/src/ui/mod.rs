@@ -6,6 +6,7 @@ mod library;
 mod library_creation;
 mod markdown;
 mod note_navigation;
+mod note_placement;
 mod notes;
 mod preferences;
 mod shell;
@@ -53,6 +54,7 @@ pub struct CastleApp {
     shortcut_collection: Option<String>,
     note_history: note_navigation::NoteHistory,
     note_history_open: bool,
+    note_placement: Option<note_placement::NotePlacement>,
     note_scroll: ScrollHandle,
     pending_heading: Option<String>,
     library_creation: Option<library_creation::LibraryCreation>,
@@ -117,6 +119,7 @@ impl CastleApp {
             shortcut_collection: None,
             note_history: note_navigation::NoteHistory::default(),
             note_history_open: false,
+            note_placement: None,
             note_scroll: ScrollHandle::new(),
             pending_heading: None,
             library_creation: None,
@@ -280,6 +283,7 @@ impl CastleApp {
         self.shortcut_collection = None;
         self.note_history = note_navigation::NoteHistory::default();
         self.note_history_open = false;
+        self.note_placement = None;
         self.note_scroll = ScrollHandle::new();
         self.pending_heading = None;
         self.library_creation = None;
@@ -347,6 +351,7 @@ impl CastleApp {
             self.shortcut_collection = None;
         }
         self.note_history_open = false;
+        self.note_placement = None;
         self.note_scroll = ScrollHandle::new();
         self.pending_heading = None;
         self.library_creation = None;
@@ -608,6 +613,12 @@ impl CastleApp {
             })
             .when(self.route.is_note(), |main| {
                 main.child(self.render_note_toolbar(cx))
+                    .when_some(
+                        self.note_placement
+                            .as_ref()
+                            .filter(|_| !self.library_chooser_visible),
+                        |main, form| main.child(self.render_note_placement(form, cx)),
+                    )
                     .when(self.note_history_open && self.editor.is_none(), |main| {
                         main.child(self.render_note_history(cx))
                     })
@@ -960,6 +971,7 @@ impl CastleApp {
                 )
             })
             .children(self.pin_note_button(cx))
+            .children(self.note_placement_buttons(cx))
             .child(
                 div()
                     .id("edit-note")

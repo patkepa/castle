@@ -229,6 +229,42 @@ pub(crate) fn atomic_replace(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn rename_source(from: &Path, to: &Path) -> Result<()> {
+    #[cfg(any(
+        target_vendor = "apple",
+        target_os = "linux",
+        target_os = "android",
+        target_os = "redox"
+    ))]
+    rustix::fs::renameat_with(
+        rustix::fs::CWD,
+        from,
+        rustix::fs::CWD,
+        to,
+        rustix::fs::RenameFlags::NOREPLACE,
+    )
+    .map_err(std::io::Error::from)?;
+    #[cfg(not(any(
+        target_vendor = "apple",
+        target_os = "linux",
+        target_os = "android",
+        target_os = "redox"
+    )))]
+    {
+        match fs::symlink_metadata(to) {
+            Ok(_) => bail!("A Markdown file with that name already exists."),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        fs::rename(from, to)?;
+    }
+    sync_directory(from.parent().unwrap_or(Path::new(".")));
+    if to.parent() != from.parent() {
+        sync_directory(to.parent().unwrap_or(Path::new(".")));
+    }
+    Ok(())
+}
+
 pub(crate) fn open_new_private(path: &Path) -> Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);

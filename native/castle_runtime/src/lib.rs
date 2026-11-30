@@ -17,14 +17,13 @@ use std::{
 use anyhow::{Context, Result, anyhow};
 pub use castle_contracts::{
     CatalogNote, CreateTaskInput, DeleteFolderInput, DeleteFolderResult, DeleteTaskInput,
-    DeleteTaskResult, KnowledgeBase, LibraryFolder, MutateTaskInput, RestoreTaskInput,
-    SaveSourceInput, SaveSourceResult, SectionSummary, Shortcut, SourceDocument, Task, TaskCommand,
-    TaskFields, TaskMutationResult, TaskStatus,
+    DeleteTaskResult, KnowledgeBase, LibraryFolder, MoveSourceInput, MoveSourceResult,
+    MutateTaskInput, RestoreTaskInput, SaveSourceInput, SaveSourceResult, SectionSummary, Shortcut,
+    SourceDocument, Task, TaskCommand, TaskFields, TaskMutationResult, TaskStatus,
 };
 use castle_contracts::{
     CompilationDelta, CreateFolderInput, CreateFolderResult, CreateSourceInput, DeleteSourceInput,
-    DeleteSourceResult, MoveSourceInput, MoveSourceResult, PersonMutationResult,
-    RestoreSourceInput, ServiceState, UpdatePersonInput,
+    DeleteSourceResult, PersonMutationResult, RestoreSourceInput, ServiceState, UpdatePersonInput,
 };
 use castle_core::{CastleCompilation, CastleService, ServiceOptions};
 use notify::{Event, EventKind, RecursiveMode, Watcher};
@@ -556,6 +555,10 @@ impl LibraryClient {
         self.request(|reply| LibraryCommand::DeleteFolder { input, reply })
     }
 
+    pub fn move_source(&self, input: MoveSourceInput) -> Result<MoveSourceResult> {
+        self.request(|reply| LibraryCommand::MoveSource { input, reply })
+    }
+
     pub fn read_source(&self, note_id: impl Into<String>) -> Result<SourceDocument> {
         self.request(|reply| LibraryCommand::ReadSource {
             note_id: note_id.into(),
@@ -957,9 +960,7 @@ fn run_library_session(
                 );
             }
             LibraryCommand::MoveSource { input, reply } => {
-                let result = service
-                    .commit_move_source(input)
-                    .and_then(|result| service.refresh().map(|_| result));
+                let result = service.move_source(input);
                 finish_mutation(
                     &mut service,
                     epoch,
@@ -1314,6 +1315,72 @@ mod tests {
             {
                 assert!(snapshot.note_by_id(&first.note_id).is_none());
                 assert!(snapshot.note_by_id(&second.note_id).is_none());
+                break;
+            }
+        }
+        session.shutdown();
+    }
+
+    #[test]
+    fn publishes_note_moves_and_preserves_a_note_on_conflict_or_invalid_destination() {
+        let temporary = tempfile::tempdir().unwrap();
+        let repository = repository_root();
+        let library = temporary.path().join("library");
+        copy_tree(&repository.join("examples/library"), &library);
+        fs::create_dir(library.join("unindexed")).unwrap();
+        let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
+            &library,
+            repository,
+            temporary.path().join("cache"),
+        ));
+        receive_ready(&events);
+        let client = session.client();
+        let created = client
+            .create_titled_note("notes".into(), "Move me".into())
+            .unwrap();
+        let original_file = library.join(&created.source_file);
+        let original = fs::read_to_string(&original_file).unwrap();
+        let mut input = MoveSourceInput {
+            note_id: created.note_id,
+            source_file: created.source_file,
+            destination_source_file: "notes/welcome.md".into(),
+            expected_revision: created.revision,
+        };
+        assert!(client.move_source(input.clone()).is_err());
+        assert_eq!(fs::read_to_string(&original_file).unwrap(), original);
+
+        let updated = format!("{original}\nExternal edit.\n");
+        fs::write(&original_file, &updated).unwrap();
+        input.destination_source_file = "notes/research/renamed.md".into();
+        assert!(client.move_source(input.clone()).is_err());
+        assert_eq!(fs::read_to_string(&original_file).unwrap(), updated);
+        assert!(!library.join(&input.destination_source_file).exists());
+
+        input.expected_revision = client.read_source(input.note_id.clone()).unwrap().revision;
+        input.destination_source_file = "unindexed/renamed.md".into();
+        assert!(client.move_source(input.clone()).is_err());
+        assert_eq!(fs::read_to_string(&original_file).unwrap(), updated);
+        assert!(!library.join(&input.destination_source_file).exists());
+
+        input.destination_source_file = "notes/research/renamed.md".into();
+        let moved = client.move_source(input.clone()).unwrap();
+        assert_eq!(moved.note_id, input.note_id);
+        assert!(!original_file.exists());
+        assert!(
+            fs::read_to_string(library.join(&moved.source_file))
+                .unwrap()
+                .ends_with(&updated)
+        );
+        loop {
+            if let RuntimeEvent::ContentChanged {
+                operation: ContentOperation::MoveSource,
+                snapshot,
+                ..
+            } = events.recv_timeout(Duration::from_secs(30)).unwrap()
+            {
+                let note = snapshot.note_by_id(&moved.note_id).unwrap();
+                assert_eq!(note.source_file, "notes/research/renamed.md");
+                assert_eq!(note.route, moved.route);
                 break;
             }
         }

@@ -65,6 +65,9 @@ impl CastleApp {
     }
 
     pub(super) fn start_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.note_placement.is_some() {
+            return;
+        }
         let Route::Note(note_id) = &self.route else {
             return;
         };
@@ -468,6 +471,8 @@ impl CastleApp {
     pub(super) fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
         if self.editor.is_some() {
             self.request_close_editor(cx);
+        } else if self.note_placement.is_some() {
+            self.close_note_placement(window, cx);
         } else if self.library_creation.is_some() {
             self.cancel_library_creation(window, cx);
         } else if self.note_history_open {

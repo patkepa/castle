@@ -27,10 +27,10 @@ use crate::source_storage::{
     library_fingerprint, open_new_private,
     prepare_folder_trash_destination as storage_folder_trash_destination,
     prepare_trash_destination as storage_trash_destination, prune_empty_trash_directories,
-    source_document, source_revision, source_route, sync_directory, temporary_sibling,
-    validate_markdown, validate_new_source_file, validate_note_id, validate_revision,
-    validate_source_directory, validate_source_file_metadata, validate_source_identity,
-    validate_trash_id,
+    rename_source, source_document, source_revision, source_route, sync_directory,
+    temporary_sibling, validate_markdown, validate_new_source_file, validate_note_id,
+    validate_revision, validate_source_directory, validate_source_file_metadata,
+    validate_source_identity, validate_trash_id,
 };
 use crate::structured_mutations::{
     ResolvedTaskFields, append_task_checklist, create_task_markdown, remove_task_checklist,
@@ -303,6 +303,19 @@ impl CastleService {
     }
 
     pub fn commit_move_source(&mut self, input: MoveSourceInput) -> Result<MoveSourceResult> {
+        self.move_source_impl(input, false)
+    }
+
+    pub fn move_source(&mut self, input: MoveSourceInput) -> Result<MoveSourceResult> {
+        self.refresh_if_changed()?;
+        self.move_source_impl(input, true)
+    }
+
+    fn move_source_impl(
+        &mut self,
+        input: MoveSourceInput,
+        publish: bool,
+    ) -> Result<MoveSourceResult> {
         validate_note_id(&input.note_id)?;
         validate_source_file_metadata(&input.source_file)?;
         validate_new_source_file(&input.destination_source_file)?;
@@ -323,34 +336,60 @@ impl CastleService {
             &self.library_root,
         )?;
 
+        assert_revision(&fs::read_to_string(&source_path)?, &input.expected_revision)?;
         let markdown_changed = moved_markdown != original_markdown;
         if markdown_changed {
             atomic_replace(&source_path, moved_markdown.as_bytes())?;
         }
-        if let Err(reason) = fs::rename(&source_path, &destination_path) {
+        let revision = source_revision(&moved_markdown);
+        if let Err(error) = rename_source(&source_path, &destination_path) {
             if markdown_changed {
-                let _ = atomic_replace(&source_path, original_markdown.as_bytes());
+                assert_revision(&fs::read_to_string(&source_path)?, &revision)?;
+                atomic_replace(&source_path, original_markdown.as_bytes()).with_context(|| {
+                    format!("Could not restore the source after a failed move: {error:#}")
+                })?;
             }
-            return Err(reason).with_context(|| {
-                format!(
-                    "could not move {} to {}",
-                    source_path.display(),
-                    destination_path.display()
-                )
+            return Err(error).with_context(|| {
+                format!("Could not move {source_file} to {destination_source_file}")
             });
         }
-        sync_directory(source_path.parent().unwrap_or(&self.library_root));
-        if destination_path.parent() != source_path.parent() {
-            sync_directory(destination_path.parent().unwrap_or(&self.library_root));
+
+        if publish {
+            let result = (|| {
+                let compilation = compile_library(&CompileOptions::new(
+                    &self.library_root,
+                    &self.repository_root,
+                ))?;
+                if compilation.source_files_by_note_id.get(&input.note_id)
+                    != Some(&destination_source_file)
+                {
+                    bail!("The destination does not appear in the library.");
+                }
+                self.install(compilation)
+            })();
+            if let Err(error) = result {
+                (|| {
+                    assert_revision(&fs::read_to_string(&destination_path)?, &revision)?;
+                    rename_source(&destination_path, &source_path)?;
+                    if markdown_changed {
+                        assert_revision(&fs::read_to_string(&source_path)?, &revision)?;
+                        atomic_replace(&source_path, original_markdown.as_bytes())?;
+                    }
+                    Ok::<_, anyhow::Error>(())
+                })()
+                .with_context(|| format!("Could not roll back failed note move: {error:#}"))?;
+                return Err(error).context("could not publish the note move");
+            }
+        } else {
+            self.source_files_by_note_id
+                .insert(input.note_id.clone(), destination_source_file.clone());
         }
-        self.source_files_by_note_id
-            .insert(input.note_id.clone(), destination_source_file.clone());
         Ok(MoveSourceResult {
             note_id: input.note_id,
             previous_source_file: source_file,
             source_file: destination_source_file,
             route: source_route(&input.destination_source_file),
-            revision: source_revision(&moved_markdown),
+            revision,
             generated_at: self.compilation.knowledge_base.generated_at.clone(),
             source_generation: None,
             publication_pending: None,
@@ -973,13 +1012,14 @@ impl CastleService {
     }
 
     fn install(&mut self, compilation: CastleCompilation) -> Result<ServiceState> {
+        let fingerprint = library_fingerprint(&self.library_root)?;
         write_service_snapshot(&compilation, &self.cache_root)?;
         if self.publication_base.is_none() {
             self.publication_base = Some(Arc::clone(&self.compilation));
         }
         self.source_files_by_note_id = compilation.source_files_by_note_id.clone();
         self.compilation = Arc::new(compilation);
-        self.fingerprint = library_fingerprint(&self.library_root)?;
+        self.fingerprint = fingerprint;
         Ok(self.state())
     }
 

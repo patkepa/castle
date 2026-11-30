@@ -185,6 +185,10 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.note_placement.is_some() {
+            self.submit_note_placement(window, cx);
+            return;
+        }
         let Some(form) = &mut self.library_creation else {
             return;
         };
@@ -250,7 +254,7 @@ impl CastleApp {
     }
 }
 
-fn button(id: &'static str, label: &'static str) -> Stateful<Div> {
+pub(super) fn button(id: &'static str, label: &'static str) -> Stateful<Div> {
     div()
         .id(id)
         .tab_index(0)
