@@ -1,4 +1,5 @@
 mod library_registry;
+mod view_preferences;
 
 use std::{
     collections::HashMap,
@@ -29,6 +30,9 @@ use notify::{Event, EventKind, RecursiveMode, Watcher};
 
 pub use castle_core::{BacklinkGroup, BacklinkOccurrence, Heading, NoteContent};
 pub use library_registry::{LibraryRegistry, RecentLibrary};
+pub use view_preferences::{
+    LibraryViewMode, SidebarNoteView, UpdateViewPreference, ViewPreferences,
+};
 
 const COMMAND_CAPACITY: usize = 64;
 const EVENT_CAPACITY: usize = 64;
@@ -389,6 +393,11 @@ pub enum RuntimeEvent {
     LibraryReady {
         epoch: SessionEpoch,
         snapshot: Arc<AppSnapshot>,
+        preferences: RuntimeResult<ViewPreferences>,
+    },
+    ViewPreferencesChanged {
+        epoch: SessionEpoch,
+        preferences: RuntimeResult<ViewPreferences>,
     },
     ContentChanged {
         epoch: SessionEpoch,
@@ -403,6 +412,7 @@ impl RuntimeEvent {
         match self {
             Self::ServiceStatus { epoch, .. }
             | Self::LibraryReady { epoch, .. }
+            | Self::ViewPreferencesChanged { epoch, .. }
             | Self::ContentChanged { epoch, .. } => *epoch,
         }
     }
@@ -412,6 +422,7 @@ type RuntimeResult<T> = std::result::Result<T, String>;
 type Reply<T> = mpsc::Sender<RuntimeResult<T>>;
 
 enum LibraryCommand {
+    UpdateViewPreference(UpdateViewPreference),
     ReadSource {
         note_id: String,
         reply: Reply<SourceDocument>,
@@ -487,6 +498,12 @@ pub struct LibraryClient {
 impl LibraryClient {
     pub fn epoch(&self) -> SessionEpoch {
         self.epoch
+    }
+
+    pub fn update_view_preference(&self, update: UpdateViewPreference) -> Result<()> {
+        self.commands
+            .try_send(LibraryCommand::UpdateViewPreference(update))
+            .map_err(|error| anyhow!("Could not queue Castle settings update: {error}"))
     }
 
     pub fn read_source(&self, note_id: impl Into<String>) -> Result<SourceDocument> {
@@ -795,8 +812,14 @@ fn run_library_session(
     };
     let state = service.state();
     let snapshot = Arc::new(AppSnapshot::new(epoch, service.publication_compilation()));
+    let library_root = snapshot.library_root().to_owned();
+    let preferences = view_preferences::read(&library_root).map_err(|error| format!("{error:#}"));
     if events
-        .send(RuntimeEvent::LibraryReady { epoch, snapshot })
+        .send(RuntimeEvent::LibraryReady {
+            epoch,
+            snapshot,
+            preferences,
+        })
         .is_err()
     {
         return;
@@ -807,6 +830,16 @@ fn run_library_session(
 
     while let Ok(command) = commands.recv() {
         match command {
+            LibraryCommand::UpdateViewPreference(update) => {
+                let preferences = view_preferences::update(&library_root, update)
+                    .map_err(|error| format!("{error:#}"));
+                if events
+                    .send(RuntimeEvent::ViewPreferencesChanged { epoch, preferences })
+                    .is_err()
+                {
+                    break;
+                }
+            }
             LibraryCommand::ReadSource { note_id, reply } => {
                 send_reply(reply, service.read_source(&note_id));
             }
@@ -1097,7 +1130,8 @@ mod tests {
         loop {
             match events.recv_timeout(Duration::from_secs(30)).unwrap() {
                 RuntimeEvent::LibraryReady { snapshot, .. } => return snapshot,
-                RuntimeEvent::ServiceStatus { .. } => {}
+                RuntimeEvent::ServiceStatus { .. }
+                | RuntimeEvent::ViewPreferencesChanged { .. } => {}
                 RuntimeEvent::ContentChanged { .. } => {
                     panic!("content changed before the library became ready")
                 }
@@ -1142,7 +1176,10 @@ mod tests {
         ));
 
         let ready = events.recv_timeout(Duration::from_secs(30)).unwrap();
-        let RuntimeEvent::LibraryReady { epoch, snapshot } = ready else {
+        let RuntimeEvent::LibraryReady {
+            epoch, snapshot, ..
+        } = ready
+        else {
             panic!("expected a ready snapshot");
         };
         assert_eq!(epoch, session.epoch());
@@ -1207,6 +1244,48 @@ mod tests {
     }
 
     #[test]
+    fn queues_preference_updates_in_order_and_reloads_the_library_settings() {
+        let temporary = tempfile::tempdir().unwrap();
+        let library = temporary.path().join("library");
+        copy_tree(&repository_root().join("examples/library"), &library);
+        let options =
+            LibrarySessionOptions::new(&library, repository_root(), temporary.path().join("cache"));
+        let (session, events) = LibrarySession::spawn(options.clone());
+        receive_ready(&events);
+        let client = session.client();
+        client
+            .update_view_preference(UpdateViewPreference::ToggleSidebar)
+            .unwrap();
+        client
+            .update_view_preference(UpdateViewPreference::LibraryMode(LibraryViewMode::Grid))
+            .unwrap();
+        let mut updates = Vec::new();
+        while updates.len() < 2 {
+            if let RuntimeEvent::ViewPreferencesChanged { epoch, preferences } =
+                events.recv_timeout(Duration::from_secs(30)).unwrap()
+            {
+                assert_eq!(epoch, session.epoch());
+                updates.push(preferences.unwrap());
+            }
+        }
+        assert!(updates[0].sidebar_collapsed);
+        assert_eq!(updates[0].library_view_mode, LibraryViewMode::List);
+        assert_eq!(updates[1].library_view_mode, LibraryViewMode::Grid);
+        session.shutdown();
+
+        let (reopened, events) = LibrarySession::spawn(options);
+        loop {
+            if let RuntimeEvent::LibraryReady { preferences, .. } =
+                events.recv_timeout(Duration::from_secs(30)).unwrap()
+            {
+                assert_eq!(preferences.unwrap(), updates[1]);
+                break;
+            }
+        }
+        reopened.shutdown();
+    }
+
+    #[test]
     fn successful_mutations_publish_authoritative_snapshots_and_deltas() {
         let temporary = tempfile::tempdir().unwrap();
         let library_root = temporary.path().join("library");
@@ -1248,7 +1327,8 @@ mod tests {
                     assert!(snapshot.note_by_id("notes/runtime_created").is_some());
                     break;
                 }
-                RuntimeEvent::ServiceStatus { .. } => {}
+                RuntimeEvent::ServiceStatus { .. }
+                | RuntimeEvent::ViewPreferencesChanged { .. } => {}
                 RuntimeEvent::LibraryReady { .. } => panic!("received two ready snapshots"),
             }
         }
@@ -1301,7 +1381,8 @@ mod tests {
                     );
                     break;
                 }
-                RuntimeEvent::ServiceStatus { .. } => {}
+                RuntimeEvent::ServiceStatus { .. }
+                | RuntimeEvent::ViewPreferencesChanged { .. } => {}
                 RuntimeEvent::LibraryReady { .. } => panic!("received two ready snapshots"),
             }
         }
@@ -1350,7 +1431,8 @@ mod tests {
                     );
                     break;
                 }
-                RuntimeEvent::ServiceStatus { .. } => {}
+                RuntimeEvent::ServiceStatus { .. }
+                | RuntimeEvent::ViewPreferencesChanged { .. } => {}
                 RuntimeEvent::LibraryReady { .. } => panic!("received two ready snapshots"),
             }
         }

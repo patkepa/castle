@@ -5,6 +5,7 @@ mod library;
 mod markdown;
 mod note_navigation;
 mod notes;
+mod preferences;
 mod shell;
 mod tasks;
 mod text_input;
@@ -50,8 +51,6 @@ pub struct CastleApp {
     shortcut_collection: Option<String>,
     note_history: note_navigation::NoteHistory,
     note_history_open: bool,
-    view_mode: ViewMode,
-    sidebar_collapsed: bool,
     search_input: Entity<TextInput>,
     editor: Option<editor::NoteEditor>,
     allow_close: bool,
@@ -111,8 +110,6 @@ impl CastleApp {
             shortcut_collection: None,
             note_history: note_navigation::NoteHistory::default(),
             note_history_open: false,
-            view_mode: ViewMode::Grid,
-            sidebar_collapsed: false,
             search_input,
             editor: None,
             allow_close: false,
@@ -130,7 +127,18 @@ impl CastleApp {
             RuntimeEvent::LibraryReady { snapshot, .. } => Some(snapshot.library_root().to_owned()),
             _ => None,
         };
+        let previous_view_mode = self.view_mode();
         if self.library_state.apply(event) {
+            if self.view_mode() != previous_view_mode {
+                self.library_scroll = UniformListScrollHandle::new();
+                let columns = if self.view_mode() == ViewMode::Grid {
+                    3
+                } else {
+                    1
+                };
+                self.library_scroll
+                    .scroll_to_item(self.library_selection / columns, ScrollStrategy::Center);
+            }
             if let Some(library_root) = opened_library {
                 self.remember_library(library_root, cx);
             }
@@ -350,7 +358,11 @@ impl CastleApp {
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let width = if self.sidebar_collapsed { 60.0 } else { 260.0 };
+        let width = if self.sidebar_collapsed() {
+            60.0
+        } else {
+            260.0
+        };
         let mut sidebar = div()
             .w(px(width))
             .h_full()
@@ -365,6 +377,7 @@ impl CastleApp {
         sidebar = sidebar.child(
             div()
                 .id("castle-brand")
+                .tab_index(0)
                 .h(px(48.0))
                 .w_full()
                 .flex_none()
@@ -375,8 +388,7 @@ impl CastleApp {
                 .cursor_pointer()
                 .hover(|style| style.bg(rgb(RAISED)))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.sidebar_collapsed = !this.sidebar_collapsed;
-                    cx.notify();
+                    this.toggle_sidebar(cx);
                 }))
                 .child(
                     div()
@@ -392,7 +404,7 @@ impl CastleApp {
                         .text_color(rgb(TEXT))
                         .child("TC"),
                 )
-                .when(!self.sidebar_collapsed, |brand| {
+                .when(!self.sidebar_collapsed(), |brand| {
                     brand.child(
                         div()
                             .text_base()
@@ -440,39 +452,12 @@ impl CastleApp {
             navigation = navigation.child(self.sidebar_item(id, glyph, label, route, cx));
         }
 
-        if !self.sidebar_collapsed
+        if !self.sidebar_collapsed()
             && let Some(library) = self.library_state.snapshot()
         {
-            navigation = navigation.child(self.sidebar_group_label("Recent"));
-            for note_index in recent_note_indexes(library) {
-                let note = &library.notes[note_index];
-                let note_id = note.id.clone();
-                navigation = navigation.child(
-                    div()
-                        .id(SharedString::from(format!("recent-{}", note.id)))
-                        .mx_2()
-                        .h(px(32.0))
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .px_3()
-                        .border_l_2()
-                        .border_color(rgb(if self.route == Route::Note(note.id.clone()) {
-                            ACCENT
-                        } else {
-                            NAV
-                        }))
-                        .cursor_pointer()
-                        .text_xs()
-                        .text_color(rgb(TEXT_SECONDARY))
-                        .hover(|style| style.bg(rgb(HOVER)).text_color(rgb(TEXT)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.navigate(Route::Note(note_id.clone()), cx);
-                        }))
-                        .child(div().text_color(rgb(MUTED)).child("·"))
-                        .child(div().truncate().child(note.title.clone())),
-                );
-            }
+            navigation = navigation
+                .child(self.render_pinned_folders(library, cx))
+                .child(self.render_sidebar_notes(library, cx));
         }
 
         sidebar.child(navigation).child(
@@ -490,7 +475,7 @@ impl CastleApp {
                 .cursor_pointer()
                 .hover(|style| style.bg(rgb(HOVER)).text_color(rgb(TEXT)))
                 .on_click(cx.listener(|this, _, _, cx| this.show_library_chooser(cx)))
-                .child(if self.sidebar_collapsed {
+                .child(if self.sidebar_collapsed() {
                     "⇄".to_owned()
                 } else if self.switching_library {
                     "OPENING LIBRARY…".to_owned()
@@ -514,7 +499,7 @@ impl CastleApp {
             .text_size(px(10.0))
             .font_weight(FontWeight::BOLD)
             .text_color(rgb(MUTED))
-            .when(self.sidebar_collapsed, |item| item.opacity(0.0))
+            .when(self.sidebar_collapsed(), |item| item.opacity(0.0))
             .child(label.to_uppercase())
     }
 
@@ -561,7 +546,7 @@ impl CastleApp {
                     .text_color(rgb(if active { ACCENT_HOVER } else { MUTED }))
                     .child(glyph),
             )
-            .when(!self.sidebar_collapsed, |item| {
+            .when(!self.sidebar_collapsed(), |item| {
                 item.child(div().truncate().child(label))
             })
     }
@@ -588,6 +573,16 @@ impl CastleApp {
             .when(self.route.is_tasks(), |main| {
                 main.child(self.render_tasks_toolbar(cx))
             })
+            .when_some(self.library_state.preferences_error(), |main, error| {
+                main.child(
+                    div()
+                        .px_4()
+                        .py_2()
+                        .text_sm()
+                        .text_color(rgb(MUTED))
+                        .child(format!("Castle settings: {error}")),
+                )
+            })
             .child(self.render_content(cx))
     }
 
@@ -606,6 +601,7 @@ impl CastleApp {
             .child(
                 div()
                     .id("toggle-sidebar")
+                    .tab_index(0)
                     .size_7()
                     .flex()
                     .items_center()
@@ -615,8 +611,7 @@ impl CastleApp {
                     .text_color(rgb(MUTED))
                     .hover(|style| style.bg(rgb(RAISED)).text_color(rgb(TEXT)))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.sidebar_collapsed = !this.sidebar_collapsed;
-                        cx.notify();
+                        this.toggle_sidebar(cx);
                     }))
                     .child("☰"),
             )
@@ -834,6 +829,7 @@ impl CastleApp {
                     ),
             )
             .child(div().flex_1())
+            .children(self.pin_folder_button(cx))
             .child(self.search_input.clone())
             .child(
                 div()
@@ -853,10 +849,11 @@ impl CastleApp {
         mode: ViewMode,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let selected = self.view_mode == mode;
+        let selected = self.view_mode() == mode;
         div()
             .id(id)
             .w(px(30.0))
+            .tab_index(0)
             .h_full()
             .flex()
             .items_center()
@@ -866,14 +863,7 @@ impl CastleApp {
             .text_color(rgb(if selected { ACCENT_HOVER } else { MUTED }))
             .hover(|style| style.bg(rgb(HOVER)).text_color(rgb(TEXT)))
             .on_click(cx.listener(move |this, _, _, cx| {
-                if this.view_mode != mode {
-                    this.view_mode = mode;
-                    this.library_scroll = UniformListScrollHandle::new();
-                    let columns = if mode == ViewMode::Grid { 3 } else { 1 };
-                    this.library_scroll
-                        .scroll_to_item(this.library_selection / columns, ScrollStrategy::Center);
-                }
-                cx.notify();
+                this.update_preference(castle_runtime::UpdateViewPreference::LibraryMode(mode), cx);
             }))
             .child(glyph)
     }
@@ -925,7 +915,7 @@ impl CastleApp {
                         .child(if dirty { "SAVE" } else { "SAVED" }),
                 )
             })
-            .child(self.chrome_button("☆", "Pin note"))
+            .children(self.pin_note_button(cx))
             .child(
                 div()
                     .id("edit-note")
@@ -1292,7 +1282,7 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let sections = sections.to_vec();
-        let columns = if self.view_mode == ViewMode::Grid {
+        let columns = if self.view_mode() == ViewMode::Grid {
             3
         } else {
             1
@@ -1343,7 +1333,7 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let id = section.id.clone();
-        let grid = self.view_mode == ViewMode::Grid;
+        let grid = self.view_mode() == ViewMode::Grid;
         div()
             .id(SharedString::from(format!("section-tile-{}", section.id)))
             .min_h(px(if grid { 136.0 } else { 56.0 }))
@@ -1413,7 +1403,7 @@ impl CastleApp {
                 .map(|index| LibraryEntry::Note(Box::new(library.notes[*index].clone()))),
         );
         let section_id = section_id.to_owned();
-        let columns = if self.view_mode == ViewMode::Grid {
+        let columns = if self.view_mode() == ViewMode::Grid {
             3
         } else {
             1
@@ -1538,7 +1528,7 @@ impl CastleApp {
         on_open: impl Fn(&mut Self, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let grid = self.view_mode == ViewMode::Grid;
+        let grid = self.view_mode() == ViewMode::Grid;
         div()
             .id(id)
             .min_h(px(if grid { 136.0 } else { 56.0 }))

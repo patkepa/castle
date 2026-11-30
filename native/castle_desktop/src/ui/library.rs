@@ -1,3 +1,4 @@
+pub(super) use castle_runtime::LibraryViewMode as ViewMode;
 use castle_runtime::{AppSnapshot, CatalogNote, LibraryFolder};
 use gpui::{Context, ScrollStrategy, Window};
 
@@ -6,12 +7,6 @@ use super::{
     actions::{LibraryDown, LibraryLeft, LibraryRight, LibraryUp, OpenSelected},
 };
 use crate::route::Route;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ViewMode {
-    List,
-    Grid,
-}
 
 #[derive(Clone)]
 pub(super) enum LibraryEntry {
@@ -80,7 +75,7 @@ impl CastleApp {
             .min(count - 1)
             .saturating_add_signed(delta)
             .min(count - 1);
-        let columns = if self.view_mode == ViewMode::Grid {
+        let columns = if self.view_mode() == ViewMode::Grid {
             3
         } else {
             1
@@ -91,7 +86,7 @@ impl CastleApp {
     }
 
     pub(super) fn library_up(&mut self, _: &LibraryUp, _: &mut Window, cx: &mut Context<Self>) {
-        let step = if self.view_mode == ViewMode::Grid {
+        let step = if self.view_mode() == ViewMode::Grid {
             -3
         } else {
             -1
@@ -100,7 +95,7 @@ impl CastleApp {
     }
 
     pub(super) fn library_down(&mut self, _: &LibraryDown, _: &mut Window, cx: &mut Context<Self>) {
-        let step = if self.view_mode == ViewMode::Grid {
+        let step = if self.view_mode() == ViewMode::Grid {
             3
         } else {
             1
@@ -138,7 +133,12 @@ impl CastleApp {
 }
 
 pub(super) fn recent_note_indexes(library: &AppSnapshot) -> Vec<usize> {
-    let mut indexes = (0..library.notes.len()).collect::<Vec<_>>();
+    let mut indexes = library
+        .notes
+        .iter()
+        .enumerate()
+        .filter_map(|(index, note)| (note.section != "people").then_some(index))
+        .collect::<Vec<_>>();
     indexes.sort_by(|left, right| {
         library.notes[*right]
             .modified_at

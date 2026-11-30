@@ -1,12 +1,14 @@
 use std::sync::Arc;
 
-use castle_runtime::{AppSnapshot, RuntimeEvent, ServiceStatusKind, SessionEpoch};
+use castle_runtime::{AppSnapshot, RuntimeEvent, ServiceStatusKind, SessionEpoch, ViewPreferences};
 
 pub(crate) struct LibraryState {
     active_epoch: Option<SessionEpoch>,
     snapshot: Option<Arc<AppSnapshot>>,
     error: Option<String>,
     status: String,
+    preferences: ViewPreferences,
+    preferences_error: Option<String>,
 }
 
 impl LibraryState {
@@ -16,6 +18,8 @@ impl LibraryState {
             snapshot: None,
             error,
             status: "Opening the Castle…".into(),
+            preferences: ViewPreferences::default(),
+            preferences_error: None,
         }
     }
 
@@ -24,10 +28,21 @@ impl LibraryState {
             return false;
         }
         match event {
-            RuntimeEvent::LibraryReady { snapshot, .. }
-            | RuntimeEvent::ContentChanged { snapshot, .. } => {
+            RuntimeEvent::LibraryReady {
+                snapshot,
+                preferences,
+                ..
+            } => {
                 self.snapshot = Some(snapshot);
                 self.error = None;
+                self.apply_preferences(preferences);
+            }
+            RuntimeEvent::ContentChanged { snapshot, .. } => {
+                self.snapshot = Some(snapshot);
+                self.error = None;
+            }
+            RuntimeEvent::ViewPreferencesChanged { preferences, .. } => {
+                self.apply_preferences(preferences);
             }
             RuntimeEvent::ServiceStatus { status, .. } => {
                 self.status = status.message.clone();
@@ -45,6 +60,8 @@ impl LibraryState {
         self.active_epoch = None;
         self.snapshot = None;
         self.error = None;
+        self.preferences = ViewPreferences::default();
+        self.preferences_error = None;
         self.status = format!("Opening {library}…");
     }
 
@@ -75,6 +92,28 @@ impl LibraryState {
 
     pub(crate) fn status(&self) -> &str {
         &self.status
+    }
+
+    fn apply_preferences(&mut self, result: Result<ViewPreferences, String>) {
+        match result {
+            Ok(preferences) => {
+                self.preferences = preferences;
+                self.preferences_error = None;
+            }
+            Err(error) => self.preferences_error = Some(error),
+        }
+    }
+
+    pub(crate) fn preferences(&self) -> &ViewPreferences {
+        &self.preferences
+    }
+
+    pub(crate) fn preferences_error(&self) -> Option<&str> {
+        self.preferences_error.as_deref()
+    }
+
+    pub(crate) fn set_preferences_error(&mut self, error: String) {
+        self.preferences_error = Some(error);
     }
 }
 
@@ -118,5 +157,24 @@ mod tests {
         assert!(state.apply(status_event(active, "ready")));
         assert_eq!(state.status(), "ready");
         assert!(state.error().is_none());
+    }
+
+    #[test]
+    fn settings_from_a_previous_library_do_not_leak_into_a_new_session() {
+        let old = SessionEpoch::next();
+        let mut state = LibraryState::new(Some(old), None);
+        let settings_event = RuntimeEvent::ViewPreferencesChanged {
+            epoch: old,
+            preferences: Ok(ViewPreferences {
+                sidebar_collapsed: true,
+                ..Default::default()
+            }),
+        };
+        assert!(state.apply(settings_event.clone()));
+        assert!(state.preferences().sidebar_collapsed);
+        state.begin_switch("another library");
+        state.activate(SessionEpoch::next());
+        assert!(!state.apply(settings_event));
+        assert_eq!(state.preferences(), &ViewPreferences::default());
     }
 }

@@ -1,4 +1,24 @@
-use percent_encoding::percent_decode_str;
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+
+const COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'!')
+    .remove(b'~')
+    .remove(b'*')
+    .remove(b'\'')
+    .remove(b'(')
+    .remove(b')');
+
+pub(crate) fn folder_path(section: &str, directory: &[String]) -> String {
+    let path = std::iter::once(section)
+        .chain(directory.iter().map(String::as_str))
+        .map(|part| utf8_percent_encode(part, COMPONENT).to_string())
+        .collect::<Vec<_>>()
+        .join("/");
+    format!("/browse/{path}")
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Route {
@@ -121,6 +141,10 @@ mod tests {
             }
         );
         assert_eq!(route("/relationship-graph"), Route::RelationshipGraph);
+        assert_eq!(
+            folder_path("notes", &["My folder".into(), "café".into()]),
+            "/browse/notes/My%20folder/caf%C3%A9"
+        );
         assert_eq!(route("/task"), Route::NotFound);
         assert_eq!(route("//example.org"), Route::NotFound);
         assert_eq!(
