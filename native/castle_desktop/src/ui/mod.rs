@@ -10,6 +10,7 @@ mod note_navigation;
 mod note_placement;
 mod notes;
 mod preferences;
+mod projects;
 mod search_palette;
 mod shell;
 mod tasks;
@@ -73,6 +74,7 @@ pub struct CastleApp {
     new_task_input: Entity<TextInput>,
     tasks: tasks::TasksState,
     calendar: calendar::CalendarState,
+    projects: projects::ProjectsState,
 }
 
 impl CastleApp {
@@ -140,6 +142,7 @@ impl CastleApp {
             new_task_input,
             tasks: tasks::TasksState::default(),
             calendar: calendar::CalendarState::default(),
+            projects: projects::ProjectsState::new(cx),
         }
     }
 
@@ -291,6 +294,7 @@ impl CastleApp {
         self.library_state.begin_switch(&path.to_string_lossy());
         self.route = Route::Home;
         self.calendar = calendar::CalendarState::default();
+        self.projects.reset(cx);
         self.shortcut_collection = None;
         self.note_history = note_navigation::NoteHistory::default();
         self.note_history_open = false;
@@ -385,6 +389,9 @@ impl CastleApp {
         } else {
             self.calendar.stop_clock();
         }
+        if self.route == Route::Projects {
+            self.projects.reset(cx);
+        }
         self.route = route;
         self.library_selection = 0;
         self.search_input.update(cx, |input, cx| input.clear(cx));
@@ -401,6 +408,8 @@ impl CastleApp {
             .and_then(|editor| editor.find_input.as_ref())
         {
             window.focus(&find_input.focus_handle(cx));
+        } else if self.route == Route::Projects {
+            window.focus(&self.projects.search.focus_handle(cx));
         } else if self.route.is_tasks() {
             window.focus(&self.task_search_input.focus_handle(cx));
         } else {
@@ -504,6 +513,7 @@ impl CastleApp {
                     event: None,
                 },
             ),
+            ("projects", "▤", "Projects", Route::Projects),
             ("canvas", "⊞", "Canvas", Route::Canvas),
             (
                 "stash",
@@ -1240,6 +1250,7 @@ impl CastleApp {
                 .into_any_element(),
             Route::Note(note_id) => self.render_note(library, note_id, heading, window, cx),
             Route::Tasks => self.render_tasks(cx),
+            Route::Projects => self.render_projects(library, cx).into_any_element(),
             Route::Calendar { .. } => self.render_calendar(library, cx).into_any_element(),
             Route::NotFound => div()
                 .p_8()

@@ -64,7 +64,7 @@ impl CastleApp {
             article = article.child(
                 div()
                     .id(("markdown-block", index))
-                    .child(self.render_markdown_block(block, index, anchor, library, cx)),
+                    .child(self.render_markdown_block(block, index, anchor, note_id, library, cx)),
             );
         }
 
@@ -114,11 +114,12 @@ impl CastleApp {
             )))
     }
 
-    fn render_markdown_block(
+    pub(super) fn render_markdown_block(
         &self,
         block: Block,
         index: usize,
         anchor: Option<ScrollAnchor>,
+        source_id: &str,
         library: &AppSnapshot,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -146,7 +147,7 @@ impl CastleApp {
                 .child(text)
                 .into_any_element(),
             Block::Paragraph(parts) => self
-                .inline_row(parts, library, cx)
+                .inline_row(parts, source_id, cx)
                 .mt_5()
                 .text_base()
                 .line_height(px(28.0))
@@ -158,10 +159,10 @@ impl CastleApp {
                 .border_l_2()
                 .border_color(rgb(ACCENT))
                 .text_color(rgb(TEXT_SECONDARY))
-                .child(self.inline_row(parts, library, cx))
+                .child(self.inline_row(parts, source_id, cx))
                 .into_any_element(),
-            Block::BulletList(items) => self.render_markdown_list(items, false, library, cx),
-            Block::OrderedList(items) => self.render_markdown_list(items, true, library, cx),
+            Block::BulletList(items) => self.render_markdown_list(items, false, source_id, cx),
+            Block::OrderedList(items) => self.render_markdown_list(items, true, source_id, cx),
             Block::Code { language, code } => div()
                 .mt_6()
                 .border_1()
@@ -195,9 +196,9 @@ impl CastleApp {
                     .border_t_1()
                     .border_l_1()
                     .border_color(rgb(LINE));
-                table = table.child(self.table_row(headers, true, library, cx));
+                table = table.child(self.table_row(headers, true, source_id, cx));
                 for row in rows {
-                    table = table.child(self.table_row(row, false, library, cx));
+                    table = table.child(self.table_row(row, false, source_id, cx));
                 }
                 table.into_any_element()
             }
@@ -234,7 +235,7 @@ impl CastleApp {
         &self,
         items: Vec<Vec<Inline>>,
         ordered: bool,
-        library: &AppSnapshot,
+        source_id: &str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut list = div().mt_5().flex().flex_col().gap_2();
@@ -257,7 +258,7 @@ impl CastleApp {
                                 "•".into()
                             }),
                     )
-                    .child(self.inline_row(item, library, cx)),
+                    .child(self.inline_row(item, source_id, cx)),
             );
         }
         list.into_any_element()
@@ -267,7 +268,7 @@ impl CastleApp {
         &self,
         cells: Vec<Vec<Inline>>,
         header: bool,
-        library: &AppSnapshot,
+        source_id: &str,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let mut row = div().flex();
@@ -282,18 +283,13 @@ impl CastleApp {
                     .border_color(rgb(LINE))
                     .bg(rgb(if header { PANEL } else { CANVAS }))
                     .when(header, |cell| cell.font_weight(FontWeight::BOLD))
-                    .child(self.inline_row(cell, library, cx)),
+                    .child(self.inline_row(cell, source_id, cx)),
             );
         }
         row
     }
 
-    fn inline_row(
-        &self,
-        parts: Vec<Inline>,
-        _library: &AppSnapshot,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
+    fn inline_row(&self, parts: Vec<Inline>, source_id: &str, cx: &mut Context<Self>) -> gpui::Div {
         let mut row = div()
             .min_w_0()
             .flex()
@@ -343,19 +339,22 @@ impl CastleApp {
                         }))
                         .child(label),
                 ),
-                Inline::Link { label, target } => row.child(
-                    div()
-                        .id(SharedString::from(format!("reader-link-{index}-{target}")))
-                        .tab_index(0)
-                        .cursor_pointer()
-                        .text_color(rgb(ACCENT_HOVER))
-                        .hover(|style| style.text_color(rgb(TEXT)))
-                        .focus(|style| style.text_color(rgb(TEXT)))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.follow_reader_link(&target, window, cx)
-                        }))
-                        .child(label),
-                ),
+                Inline::Link { label, target } => {
+                    let source_id = source_id.to_owned();
+                    row.child(
+                        div()
+                            .id(SharedString::from(format!("reader-link-{index}-{target}")))
+                            .tab_index(0)
+                            .cursor_pointer()
+                            .text_color(rgb(ACCENT_HOVER))
+                            .hover(|style| style.text_color(rgb(TEXT)))
+                            .focus(|style| style.text_color(rgb(TEXT)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.follow_reader_link(&source_id, &target, window, cx)
+                            }))
+                            .child(label),
+                    )
+                }
             };
         }
         row
@@ -381,7 +380,13 @@ impl CastleApp {
         }
     }
 
-    fn follow_reader_link(&mut self, target: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn follow_reader_link(
+        &mut self,
+        source_id: &str,
+        target: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(library) = self.library_state.snapshot() else {
             return;
         };
@@ -394,7 +399,7 @@ impl CastleApp {
                 )
             });
         if target.starts_with('#') {
-            self.follow_reader_route(self.route.clone(), heading, window, cx);
+            self.follow_reader_route(Route::Note(source_id.to_owned()), heading, window, cx);
         } else if target.starts_with('/') && !target.starts_with("//") {
             let route = Route::from_path(target, |path| {
                 library
@@ -413,9 +418,7 @@ impl CastleApp {
             ) {
                 cx.open_url(target);
             }
-        } else if let Route::Note(current_id) = &self.route
-            && let Some(current) = library.note_by_id(current_id)
-        {
+        } else if let Some(current) = library.note_by_id(source_id) {
             let decoded = percent_decode_str(path).decode_utf8_lossy();
             let source = markdown::relative_source(&current.source_file, &decoded);
             if let Some(note) = library.note_by_source(&source) {

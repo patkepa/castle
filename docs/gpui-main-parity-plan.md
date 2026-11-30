@@ -59,6 +59,12 @@ revision conflicts, cross-year moves, and trash/restore. Side-by-side
 desktop and browser verification remain open, so the parity rows still need
 their acceptance checks.
 
+The Projects workspace is available from the sidebar, search, and the
+Create Project action. It includes status and text filters, keyboard
+selection, connected tasks, events, and people, a Markdown note preview,
+and link and record-ID copying. Side-by-side interaction testing remains
+open.
+
 ## 3. Verify and cut over
 
 - **Per feature.** Exercise the normal app entry point and the same fixture in both builds. A parity result covers enabled controls, keyboard interaction, navigation, normal and failure states, and persisted effects. For a write, include validation failure, revision conflict, external changes, interrupted operations, undo or restore where available, and reopening the library.
