@@ -44,7 +44,7 @@ pub enum SidebarNoteView {
     Pinned,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ViewPreferences {
     pub sidebar_collapsed: bool,
     pub library_view_mode: LibraryViewMode,
@@ -52,11 +52,31 @@ pub struct ViewPreferences {
     pub pinned_note_ids: Vec<String>,
     #[serde(default)]
     pub pinned_folder_routes: Vec<String>,
+    #[serde(default = "show_outline_by_default")]
+    pub table_of_contents: bool,
+}
+
+fn show_outline_by_default() -> bool {
+    true
+}
+
+impl Default for ViewPreferences {
+    fn default() -> Self {
+        Self {
+            sidebar_collapsed: false,
+            library_view_mode: LibraryViewMode::default(),
+            sidebar_note_view: SidebarNoteView::default(),
+            pinned_note_ids: Vec::new(),
+            pinned_folder_routes: Vec::new(),
+            table_of_contents: show_outline_by_default(),
+        }
+    }
 }
 
 #[derive(Debug)]
 pub enum UpdateViewPreference {
     ToggleSidebar,
+    ToggleTableOfContents,
     LibraryMode(LibraryViewMode),
     SidebarNotes(SidebarNoteView),
     ToggleNotePin(String),
@@ -74,6 +94,10 @@ pub(super) fn update(library: &Path, update: UpdateViewPreference) -> Result<Vie
         UpdateViewPreference::ToggleSidebar => (
             "sidebar_collapsed",
             serde_json::to_string(&!current.sidebar_collapsed)?,
+        ),
+        UpdateViewPreference::ToggleTableOfContents => (
+            "table_of_contents",
+            serde_json::to_string(&!current.table_of_contents)?,
         ),
         UpdateViewPreference::LibraryMode(mode) => {
             ("library_view_mode", serde_json::to_string(&mode)?)
@@ -213,6 +237,7 @@ fn parse(source: &str) -> Result<ViewPreferences> {
                 | "sidebar_note_view"
                 | "pinned_note_ids"
                 | "pinned_folder_routes"
+                | "table_of_contents"
         ) {
             let value =
                 serde_json::from_str(value).with_context(|| format!("invalid {key} setting"))?;

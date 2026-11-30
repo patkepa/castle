@@ -442,8 +442,11 @@ impl CastleApp {
             .border_color(rgb(LINE));
 
         if let Some(content) = content {
-            aside = aside.child(self.outline_label("ON THIS PAGE"));
-            for heading in &content.headings {
+            let show_outline = self.library_state.preferences().table_of_contents;
+            aside = aside.when(show_outline, |aside| {
+                aside.child(self.outline_label("ON THIS PAGE"))
+            });
+            for heading in content.headings.iter().filter(|_| show_outline) {
                 let heading_id = heading.id.clone();
                 let route = Route::Note(note_id.to_owned());
                 aside = aside.child(

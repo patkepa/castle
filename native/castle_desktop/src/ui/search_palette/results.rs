@@ -3,6 +3,7 @@ use castle_runtime::{
 };
 
 use super::super::library::title_case;
+use super::commands::PaletteAction;
 use crate::route::{Route, folder_path};
 
 const CONTENT_LIMIT: usize = 12;
@@ -67,7 +68,13 @@ const PAGES: [(&str, &str, &str, &str); 9] = [
 pub(super) struct ResultRow {
     pub(super) label: String,
     pub(super) detail: String,
-    pub(super) route: Route,
+    pub(super) target: PaletteTarget,
+}
+
+#[derive(Clone)]
+pub(super) enum PaletteTarget {
+    Route(Route),
+    Action(PaletteAction),
 }
 
 impl ResultRow {
@@ -75,7 +82,7 @@ impl ResultRow {
         Self {
             label: note.title.clone(),
             detail: excerpt.to_owned(),
-            route: Route::Note(note.id.clone()),
+            target: PaletteTarget::Route(Route::Note(note.id.clone())),
         }
     }
 }
@@ -115,7 +122,7 @@ pub(super) fn find(
                     ResultRow {
                         label: label.to_owned(),
                         detail: description.to_owned(),
-                        route: Route::from_path(path, |_| None),
+                        target: PaletteTarget::Route(Route::from_path(path, |_| None)),
                     },
                 )
             })
@@ -216,7 +223,7 @@ fn folder_rows(library: &AppSnapshot, search: Option<(&str, &[&str])>) -> Vec<Re
                         "{trail} · {count} {}",
                         if count == 1 { "note" } else { "notes" }
                     ),
-                    route,
+                    target: PaletteTarget::Route(route),
                 },
             ))
         })

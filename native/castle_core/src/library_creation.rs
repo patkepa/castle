@@ -17,18 +17,7 @@ pub(crate) fn note_input(
     mut occupied: impl FnMut(&str, &str) -> Result<bool>,
 ) -> Result<CreateSourceInput> {
     let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
-    let lowercase = title.to_lowercase().nfc().collect::<String>();
-    let separated = STEM_SEPARATOR.replace_all(&lowercase, "_");
-    let stem = separated.trim_matches('_');
-    let mut units = 0;
-    let stem = stem
-        .chars()
-        .take_while(|character| {
-            units += character.len_utf16();
-            units <= 80
-        })
-        .collect::<String>();
-    let stem = stem.trim_end_matches('_');
+    let stem = note_stem(&title, 80);
     ensure!(
         !stem.is_empty(),
         "Use at least one letter or number in the note title."
@@ -52,6 +41,26 @@ pub(crate) fn note_input(
     unreachable!()
 }
 
+pub(crate) fn snake_case(value: &str) -> String {
+    let lowercase = value.to_lowercase().nfc().collect::<String>();
+    STEM_SEPARATOR
+        .replace_all(&lowercase, "_")
+        .trim_matches('_')
+        .to_owned()
+}
+
+pub(crate) fn note_stem(value: &str, limit: usize) -> String {
+    let slug = snake_case(value);
+    let mut units = 0;
+    let truncated = slug
+        .chars()
+        .take_while(|character| {
+            units += character.len_utf16();
+            units <= limit
+        })
+        .collect::<String>();
+    truncated.trim_end_matches('_').to_owned()
+}
 pub(crate) fn folder_input(directory: &str, name: &str) -> Result<CreateFolderInput> {
     let name = name.trim();
     ensure!(

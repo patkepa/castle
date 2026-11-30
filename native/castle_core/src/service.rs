@@ -449,19 +449,24 @@ impl CastleService {
             }
             Ok(compilation)
         })();
-        let compilation = match validation {
-            Ok(compilation) => compilation,
+        let revision = source_revision(&input.markdown);
+        let state = match validation.and_then(|compilation| self.install(compilation)) {
+            Ok(state) => state,
             Err(reason) => {
-                let _ = fs::remove_file(&source_path);
+                (|| {
+                    assert_revision(&fs::read_to_string(&source_path)?, &revision)?;
+                    fs::remove_file(&source_path)?;
+                    Ok::<_, anyhow::Error>(())
+                })()
+                .with_context(|| format!("Could not roll back note creation: {reason:#}"))?;
                 sync_directory(source_path.parent().unwrap_or(&self.library_root));
                 return Err(reason);
             }
         };
-        let state = self.install(compilation)?;
         Ok(SaveSourceResult {
             note_id: input.note_id,
             source_file,
-            revision: source_revision(&input.markdown),
+            revision,
             generated_at: state.generated_at,
             source_generation: None,
             publication_pending: None,

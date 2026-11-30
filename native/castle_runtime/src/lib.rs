@@ -30,6 +30,7 @@ use castle_core::{CastleCompilation, CastleService, ServiceOptions};
 use notify::{Event, EventKind, RecursiveMode, Watcher};
 
 pub use castle_core::{BacklinkGroup, BacklinkOccurrence, Heading, NoteContent, github_slug};
+pub use castle_core::{CastleCreation, CastleCreationResult};
 pub use castle_core::{locale_compare, normalize_search_text};
 pub use castle_index::{SearchRequest, SearchResponse};
 pub use library_registry::{LibraryRegistry, RecentLibrary};
@@ -443,6 +444,10 @@ type RuntimeResult<T> = std::result::Result<T, String>;
 type Reply<T> = mpsc::Sender<RuntimeResult<T>>;
 
 enum LibraryCommand {
+    RunCreationAction {
+        action: CastleCreation,
+        reply: Reply<CastleCreationResult>,
+    },
     UpdateViewPreference(UpdateViewPreference),
     CreateTitledNote {
         directory: String,
@@ -529,6 +534,10 @@ pub struct LibraryClient {
 }
 
 impl LibraryClient {
+    pub fn run_creation_action(&self, action: CastleCreation) -> Result<CastleCreationResult> {
+        self.request(|reply| LibraryCommand::RunCreationAction { action, reply })
+    }
+
     pub fn epoch(&self) -> SessionEpoch {
         self.epoch
     }
@@ -916,6 +925,19 @@ fn run_library_session(
             }
             LibraryCommand::ReadSource { note_id, reply } => {
                 send_reply(reply, service.read_source(&note_id));
+            }
+            LibraryCommand::RunCreationAction { action, reply } => {
+                let operation = if matches!(action, CastleCreation::CreateTask(_)) {
+                    ContentOperation::CreateTask
+                } else {
+                    ContentOperation::CreateSource
+                };
+                let result = service.run_creation_action(action);
+                if result.as_ref().is_ok_and(|result| result.created) {
+                    finish_mutation(&mut service, epoch, &events, operation, reply, result);
+                } else {
+                    send_reply(reply, result);
+                }
             }
             LibraryCommand::CreateTitledNote {
                 directory,
@@ -1402,6 +1424,100 @@ mod tests {
                 let note = snapshot.note_by_id(&moved.note_id).unwrap();
                 assert_eq!(note.source_file, "notes/research/renamed.md");
                 assert_eq!(note.route, moved.route);
+                break;
+            }
+        }
+        session.shutdown();
+    }
+
+    #[test]
+    fn runs_creation_actions_through_the_library_client_and_reuses_todays_journal() {
+        let temporary = tempfile::tempdir().unwrap();
+        let library = temporary.path().join("library");
+        let repository = repository_root();
+        copy_tree(&repository.join("examples/library"), &library);
+        let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
+            &library,
+            repository,
+            temporary.path().join("cache"),
+        ));
+        let initial = receive_ready(&events);
+        let client = session.client();
+        let capture = client
+            .run_creation_action(CastleCreation::CaptureStash("# Trail\n\nA thought.".into()))
+            .unwrap();
+        let task = client
+            .run_creation_action(CastleCreation::CreateTask("Palette task".into()))
+            .unwrap();
+        let event = client
+            .run_creation_action(CastleCreation::CreateEvent("Palette event".into()))
+            .unwrap();
+        let person = client
+            .run_creation_action(CastleCreation::CreatePerson("Łucja Palette".into()))
+            .unwrap();
+        let project = client
+            .run_creation_action(CastleCreation::CreateProject("Palette project".into()))
+            .unwrap();
+        let journal = client
+            .run_creation_action(CastleCreation::OpenTodayJournal)
+            .unwrap();
+        let second = client
+            .run_creation_action(CastleCreation::OpenTodayJournal)
+            .unwrap();
+        assert_eq!(
+            journal.created,
+            initial.note_by_id(&journal.note_id).is_none()
+        );
+        assert!(!second.created);
+        assert_eq!(second.note_id, journal.note_id);
+        assert_eq!(
+            client
+                .read_source(capture.note_id.clone())
+                .unwrap()
+                .markdown,
+            "# Trail\n\nA thought.\n"
+        );
+        assert_eq!(
+            client
+                .read_source(project.note_id.clone())
+                .unwrap()
+                .source_file,
+            "projects/palette_project/palette_project.md"
+        );
+        loop {
+            if let RuntimeEvent::ContentChanged { snapshot, .. } =
+                events.recv_timeout(Duration::from_secs(30)).unwrap()
+                && snapshot.note_by_id(&journal.note_id).is_some()
+                && snapshot.note_by_id(&project.note_id).is_some()
+            {
+                assert!(
+                    snapshot
+                        .tasks
+                        .iter()
+                        .any(|entry| entry.note_id == task.note_id
+                            && entry.status == TaskStatus::Todo)
+                );
+                assert!(
+                    snapshot
+                        .calendar_events
+                        .iter()
+                        .any(|entry| entry.note_id == event.note_id
+                            && entry.title == "Palette event")
+                );
+                assert!(
+                    snapshot
+                        .projects
+                        .iter()
+                        .any(|entry| entry.note_id == project.note_id)
+                );
+                assert_eq!(
+                    snapshot.note_by_id(&person.note_id).unwrap().section,
+                    "people"
+                );
+                assert_eq!(
+                    snapshot.note_by_id(&capture.note_id).unwrap().section,
+                    "stash"
+                );
                 break;
             }
         }

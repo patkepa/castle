@@ -29,6 +29,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-f", FocusSearch, None),
         KeyBinding::new("cmd-k", ToggleSearchPalette, None),
         KeyBinding::new("ctrl-k", ToggleSearchPalette, None),
+        KeyBinding::new("cmd-enter", OpenSearchResult, Some("CastlePalette")),
+        KeyBinding::new("ctrl-enter", OpenSearchResult, Some("CastlePalette")),
         KeyBinding::new("tab", FocusNext, Some("Castle")),
         KeyBinding::new("shift-tab", FocusPrevious, Some("Castle")),
         KeyBinding::new("cmd-g", FindNext, None),
