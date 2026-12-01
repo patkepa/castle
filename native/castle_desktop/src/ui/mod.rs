@@ -8,10 +8,12 @@ mod home;
 mod library;
 mod library_creation;
 mod markdown;
+mod media;
 mod note_navigation;
 mod note_placement;
 mod notes;
 mod people;
+mod playlists;
 mod preferences;
 mod projects;
 mod search_palette;
@@ -81,6 +83,8 @@ pub struct CastleApp {
     calendar: calendar::CalendarState,
     canvas: canvas::CanvasState,
     sheets: sheets::SheetsState,
+    playlists: playlists::PlaylistsState,
+    note_media_error: Option<String>,
     projects: projects::ProjectsState,
     people: people::PeopleState,
     stash: stash::StashState,
@@ -154,6 +158,8 @@ impl CastleApp {
             calendar: calendar::CalendarState::default(),
             canvas: canvas::CanvasState::new(cx),
             sheets: sheets::SheetsState::default(),
+            playlists: playlists::PlaylistsState::default(),
+            note_media_error: None,
             projects: projects::ProjectsState::new(cx),
             people: people::PeopleState::new(cx),
             stash: stash::StashState::new(cx),
@@ -321,6 +327,8 @@ impl CastleApp {
         self.calendar = calendar::CalendarState::default();
         self.canvas.reset(cx);
         self.sheets = sheets::SheetsState::default();
+        self.playlists = playlists::PlaylistsState::default();
+        self.note_media_error = None;
         self.projects.reset(cx);
         self.people.reset(cx);
         self.stash.reset(cx);
@@ -409,6 +417,7 @@ impl CastleApp {
             return;
         }
         self.editor = None;
+        self.note_media_error = None;
         if self.route == Route::Home {
             self.shortcut_collection = None;
         }
@@ -1029,7 +1038,9 @@ impl CastleApp {
             .text_color(rgb(if selected { ACCENT_HOVER } else { MUTED }))
             .hover(|style| style.bg(rgb(HOVER)).text_color(rgb(TEXT)))
             .on_click(cx.listener(move |this, _, _, cx| {
+                this.exit_library_playlist();
                 this.update_preference(castle_runtime::UpdateViewPreference::LibraryMode(mode), cx);
+                cx.notify();
             }))
             .child(glyph)
     }
@@ -1398,6 +1409,14 @@ impl CastleApp {
                     plural(note_count, "note", "notes")
                 ),
             ));
+            if let Some((controls, body)) =
+                self.render_library_playlists(library, &self.route, &notes, cx)
+            {
+                page = page.child(controls);
+                if let Some(body) = body {
+                    return page.child(body);
+                }
+            }
             if section_id == "stash" {
                 page = page.child(self.render_stash(
                     library,

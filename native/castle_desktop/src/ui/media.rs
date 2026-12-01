@@ -1,0 +1,207 @@
+use std::{collections::HashMap, path::Path, sync::LazyLock};
+
+use regex::Regex;
+use url::Url;
+
+static INLINE_URLS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)https?://[^\s<>"']+"#).unwrap());
+
+pub(super) fn web_url(candidate: &str) -> Option<Url> {
+    let candidate = candidate.trim();
+    if candidate.contains(char::is_whitespace) {
+        return None;
+    }
+    let url = Url::parse(candidate).ok()?;
+    (matches!(url.scheme(), "http" | "https") && url.has_host()).then_some(url)
+}
+
+pub(super) fn youtube_link(candidate: &str) -> Option<String> {
+    youtube_video_id(&web_url(candidate)?)
+}
+
+fn youtube_video_id(url: &Url) -> Option<String> {
+    let host = url.host_str()?;
+    let mut segments = url.path_segments()?.filter(|part| !part.is_empty());
+    let first = segments.next();
+    let video_id = match host {
+        "youtu.be" | "www.youtu.be" => first?.to_owned(),
+        "youtube.com"
+        | "www.youtube.com"
+        | "m.youtube.com"
+        | "music.youtube.com"
+        | "youtube-nocookie.com"
+        | "www.youtube-nocookie.com" => {
+            if url.path() == "/watch" {
+                url.query_pairs()
+                    .find(|(key, _)| key == "v")?
+                    .1
+                    .into_owned()
+            } else if matches!(first, Some("embed" | "shorts" | "live")) {
+                segments.next()?.to_owned()
+            } else {
+                return None;
+            }
+        }
+        _ => return None,
+    };
+    (video_id.len() == 11 && video_id.bytes().all(is_video_key)).then_some(video_id)
+}
+
+fn is_video_key(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum VideoKind {
+    YouTube(String),
+    Direct,
+    Embed(Url),
+}
+
+impl VideoKind {
+    pub(super) fn label(&self) -> &'static str {
+        match self {
+            Self::YouTube(_) => "YouTube",
+            Self::Direct => "Direct video",
+            Self::Embed(_) => "Video",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct PlayableVideo {
+    pub(super) url: Url,
+    pub(super) kind: VideoKind,
+}
+
+impl PlayableVideo {
+    fn from_url(url: Url) -> Option<Self> {
+        let kind = if let Some(video) = youtube_video_id(&url) {
+            VideoKind::YouTube(video)
+        } else if is_video_path(url.path()) {
+            VideoKind::Direct
+        } else if let Some(embed) = embed_url(&url) {
+            VideoKind::Embed(embed)
+        } else {
+            return None;
+        };
+        Some(Self { url, kind })
+    }
+
+    pub(super) fn key(&self) -> String {
+        match &self.kind {
+            VideoKind::YouTube(id) => format!("youtube:{id}"),
+            VideoKind::Direct => format!("file:{}", self.url),
+            VideoKind::Embed(_) => format!("embed:{}", self.url),
+        }
+    }
+}
+
+fn embed_url(url: &Url) -> Option<Url> {
+    if url.path() == "/view_video.php"
+        && let Some((_, key)) = url.query_pairs().find(|(key, _)| key == "viewkey")
+        && !key.is_empty()
+        && key.bytes().all(is_video_key)
+    {
+        return url.join(&format!("/embed/{key}")).ok();
+    }
+    (url.host_str()?.starts_with("player.")
+        || url.path_segments()?.any(|segment| segment == "embed"))
+    .then(|| url.clone())
+}
+
+fn extension(path: &str) -> String {
+    Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
+fn is_video_path(path: &str) -> bool {
+    matches!(
+        extension(path).as_str(),
+        "m3u8" | "m4v" | "mov" | "mp4" | "ogg" | "ogv" | "webm"
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum NoteAssetKind {
+    Image,
+    Audio,
+    Video,
+    Document,
+}
+
+impl NoteAssetKind {
+    pub(super) fn from_path(path: &str) -> Option<Self> {
+        Some(match extension(path).as_str() {
+            "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "avif" => Self::Image,
+            "mp3" | "wav" | "m4a" => Self::Audio,
+            "pdf" => Self::Document,
+            _ if is_video_path(path) => Self::Video,
+            _ => return None,
+        })
+    }
+
+    pub(super) fn open_label(self) -> &'static str {
+        match self {
+            Self::Image => "Open image",
+            Self::Audio => "Open audio",
+            Self::Video => "Open video",
+            Self::Document => "Open PDF",
+        }
+    }
+}
+
+pub(super) fn find_playable_videos(text: &str) -> Vec<PlayableVideo> {
+    let mut videos = Vec::new();
+    let mut indexes = HashMap::new();
+    for token in INLINE_URLS.find_iter(text) {
+        let source = token
+            .as_str()
+            .trim_end_matches([')', ',', '.', ';', '!', '?', ']']);
+        if let Some(video) = web_url(source).and_then(PlayableVideo::from_url) {
+            let key = video.key();
+            if let Some(&index) = indexes.get(&key) {
+                videos[index] = video;
+            } else {
+                indexes.insert(key, videos.len());
+                videos.push(video);
+            }
+        }
+    }
+    videos
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_reference_video_sources_and_deduplicates_by_provider_id() {
+        let videos = find_playable_videos(
+            "https://youtu.be/fNk_zzaMoSs and https://www.youtube.com/watch?v=fNk_zzaMoSs&t=30, \
+             https://cdn.example.com/Talk.MP4?download=1); https://player.example.com/video/1 \
+             https://example.com/view_video.php?viewkey=test-value. \
+             https://youtube.com.example.org/watch?v=fNk_zzaMoSs",
+        );
+        assert_eq!(videos.len(), 4);
+        assert!(matches!(&videos[0].kind, VideoKind::YouTube(id) if id == "fNk_zzaMoSs"));
+        assert_eq!(videos[0].url.host_str(), Some("www.youtube.com"));
+        assert_eq!(videos[1].kind, VideoKind::Direct);
+        assert_eq!(videos[1].url.path(), "/Talk.MP4");
+        assert!(matches!(&videos[2].kind, VideoKind::Embed(url) if url.path() == "/video/1"));
+        assert!(
+            matches!(&videos[3].kind, VideoKind::Embed(url) if url.path() == "/embed/test-value")
+        );
+    }
+
+    #[test]
+    fn rejects_non_web_and_invalid_provider_sources() {
+        assert!(find_playable_videos("file:///private/movie.mp4 javascript:movie.mp4").is_empty());
+        assert!(
+            find_playable_videos("https://example.com/view_video.php?viewkey=%2Fescape").is_empty()
+        );
+    }
+}

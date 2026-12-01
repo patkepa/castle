@@ -9,6 +9,8 @@ use gpui::{
 use regex::Regex;
 use url::Url;
 
+use super::media::{web_url, youtube_link};
+
 use super::{
     CastleApp,
     actions::SubmitStashCapture,
@@ -528,48 +530,6 @@ fn stash_timestamp(note: &CatalogNote) -> DateTime<Utc> {
             .unwrap_or(&note.modified_at),
     )
     .map_or(DateTime::UNIX_EPOCH, |date| date.with_timezone(&Utc))
-}
-
-fn web_url(candidate: &str) -> Option<Url> {
-    let candidate = candidate.trim();
-    if candidate.contains(char::is_whitespace) {
-        return None;
-    }
-    let url = Url::parse(candidate).ok()?;
-    (matches!(url.scheme(), "http" | "https") && url.has_host()).then_some(url)
-}
-
-fn youtube_link(candidate: &str) -> Option<String> {
-    let url = web_url(candidate)?;
-    let host = url.host_str()?;
-    let mut segments = url.path_segments()?.filter(|part| !part.is_empty());
-    let first = segments.next();
-    let video_id = match host {
-        "youtu.be" | "www.youtu.be" => first?.to_owned(),
-        "youtube.com"
-        | "www.youtube.com"
-        | "m.youtube.com"
-        | "music.youtube.com"
-        | "youtube-nocookie.com"
-        | "www.youtube-nocookie.com" => {
-            if url.path() == "/watch" {
-                url.query_pairs()
-                    .find(|(key, _)| key == "v")?
-                    .1
-                    .into_owned()
-            } else if matches!(first, Some("embed" | "shorts" | "live")) {
-                segments.next()?.to_owned()
-            } else {
-                return None;
-            }
-        }
-        _ => return None,
-    };
-    (video_id.len() == 11
-        && video_id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')))
-    .then_some(video_id)
 }
 
 #[cfg(test)]

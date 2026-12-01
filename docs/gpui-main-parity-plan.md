@@ -136,6 +136,16 @@ file. Tests cover clipboard bounds, batch recalculation, undo history,
 and preserving the truncated source. Side-by-side UI verification
 remains open.
 
+GPUI folder playlists recognize YouTube links, direct video URLs, and
+provider embeds using the same classification cases as Electron. The
+folder view includes video tiles and a filterable keyboard queue. Queue
+items can open their source in the browser or open the associated note.
+The note reader resolves relative library assets and opens indexed
+audio, video, and PDF attachments in the system viewer. It reports
+missing files and rechecks the resolved path at activation. Embedded
+playback, posters, autoplay, persistent progress, and playlist UI
+verification remain open.
+
 ## 3. Verify and cut over
 
 - **Per feature.** Exercise the normal app entry point and the same fixture in both builds. A parity result covers enabled controls, keyboard interaction, navigation, normal and failure states, and persisted effects. For a write, include validation failure, revision conflict, external changes, interrupted operations, undo or restore where available, and reopening the library.

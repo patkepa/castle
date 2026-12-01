@@ -265,9 +265,14 @@ impl AppSnapshot {
             .strip_prefix("/content-assets/")
             .or_else(|| source.strip_prefix('/'))?;
         let relative = decode_asset_path(relative)?;
-        let path = self.library_root().join(relative);
-        (self.compilation.asset_files.binary_search(&path).is_ok() && path.is_file())
-            .then_some(path)
+        let root = self.library_root();
+        let path = root.join(&relative);
+        if self.compilation.asset_files.binary_search(&path).is_err() {
+            return None;
+        }
+        let canonical = path.canonicalize().ok()?;
+        let expected = root.canonicalize().ok()?.join(relative);
+        (canonical == expected && canonical.is_file()).then_some(canonical)
     }
 
     pub fn notes_in_section(&self, section: Option<&str>) -> Vec<usize> {
@@ -366,7 +371,7 @@ fn decode_asset_path(value: &str) -> Option<PathBuf> {
         let decoded = String::from_utf8(decoded).ok()?;
         if decoded.is_empty()
             || matches!(decoded.as_str(), "." | "..")
-            || decoded.contains(['/', '\\'])
+            || decoded.contains(['/', '\\', ':', '\0'])
         {
             return None;
         }
@@ -1521,6 +1526,39 @@ mod tests {
         assert!(decode_asset_path("%2E%2E/secret.png").is_none());
         assert!(decode_asset_path("notes%2F..%2Fsecret.png").is_none());
         assert!(decode_asset_path("notes/%ZZ.png").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn asset_open_rechecks_paths_after_the_library_snapshot_was_created() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("library");
+        let assets = root.join("assets");
+        fs::create_dir_all(&assets).unwrap();
+        let media = assets.join("Interview clip.mp4");
+        fs::write(&media, b"example video").unwrap();
+        let external = temporary.path().join("outside.mp4");
+        fs::write(&external, b"outside").unwrap();
+        let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
+            &root,
+            repository_root(),
+            temporary.path().join("cache"),
+        ));
+        let snapshot = receive_ready(&events);
+        assert!(
+            snapshot
+                .asset_path("/assets/Interview%20clip.mp4")
+                .is_some()
+        );
+        assert!(snapshot.asset_path("/assets/Missing.mp4").is_none());
+        fs::remove_file(&media).unwrap();
+        std::os::unix::fs::symlink(&external, &media).unwrap();
+        assert!(
+            snapshot
+                .asset_path("/assets/Interview%20clip.mp4")
+                .is_none()
+        );
+        drop(session);
     }
 
     #[test]

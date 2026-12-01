@@ -3,11 +3,12 @@ use gpui::{
     AnyElement, Context, FontWeight, ScrollAnchor, SharedString, Window, div, img, prelude::*, px,
     rgb,
 };
-use percent_encoding::percent_decode_str;
+use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 
 use super::{
     CastleApp,
     markdown::{self, Block, Inline},
+    media::{NoteAssetKind, web_url},
 };
 use crate::{route::Route, theme::*};
 
@@ -40,7 +41,16 @@ impl CastleApp {
             .flex_1()
             .px_10()
             .py_12()
-            .child(self.note_header(note));
+            .child(self.note_header(note))
+            .when_some(self.note_media_error.as_ref(), |article, error| {
+                article.child(
+                    div()
+                        .mt_4()
+                        .text_sm()
+                        .text_color(rgb(DANGER))
+                        .child(error.clone()),
+                )
+            });
         let headings = content
             .headings
             .iter()
@@ -203,25 +213,7 @@ impl CastleApp {
                 table.into_any_element()
             }
             Block::Image { alt, source } => {
-                if let Some(path) = library.asset_path(&source) {
-                    div()
-                        .mt_7()
-                        .child(img(path).max_w_full())
-                        .when(!alt.is_empty(), |image| {
-                            image.child(div().mt_2().text_xs().text_color(rgb(MUTED)).child(alt))
-                        })
-                        .into_any_element()
-                } else {
-                    div()
-                        .mt_6()
-                        .p_4()
-                        .border_1()
-                        .border_color(rgb(LINE))
-                        .text_xs()
-                        .text_color(rgb(MUTED))
-                        .child(format!("Missing asset: {alt} ({source})"))
-                        .into_any_element()
-                }
+                self.render_note_asset(library, source_id, &source, &alt, cx)
             }
             Block::Rule => div()
                 .mt_8()
@@ -229,6 +221,90 @@ impl CastleApp {
                 .border_color(rgb(LINE))
                 .into_any_element(),
         }
+    }
+
+    fn render_note_asset(
+        &self,
+        library: &AppSnapshot,
+        source_id: &str,
+        source: &str,
+        alt: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let route = library
+            .note_by_id(source_id)
+            .and_then(|note| asset_route(&note.source_file, source))
+            .or_else(|| asset_route("", source));
+        let asset = route.as_deref().and_then(|route| library.asset_path(route));
+        let kind = route.as_deref().and_then(asset_kind);
+        let caption = if alt.is_empty() {
+            source.to_owned()
+        } else {
+            alt.to_owned()
+        };
+        match (asset, kind) {
+            (Some(path), Some(NoteAssetKind::Image)) => div()
+                .mt_7()
+                .child(img(path).max_w_full())
+                .when(!alt.is_empty(), |image| {
+                    image.child(div().mt_2().text_xs().text_color(rgb(MUTED)).child(caption))
+                })
+                .into_any_element(),
+            (Some(_), Some(kind)) => {
+                let route = route.unwrap_or_default();
+                div()
+                    .id(SharedString::from(format!("note-media-{source}")))
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .mt_5()
+                    .p_3()
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .text_color(rgb(ACCENT_HOVER))
+                    .hover(|style| style.bg(rgb(ACTIVE)))
+                    .child(format!("{} · {caption}", kind.open_label()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_note_attachment(&route, &caption, cx);
+                    }))
+                    .into_any_element()
+            }
+            _ if web_url(source).is_some() => {
+                let url = source.to_owned();
+                div()
+                    .id(SharedString::from(format!("note-remote-media-{source}")))
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .mt_5()
+                    .p_3()
+                    .text_color(rgb(ACCENT_HOVER))
+                    .child(format!("Open source · {caption}"))
+                    .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url)))
+                    .into_any_element()
+            }
+            _ => div()
+                .mt_5()
+                .p_4()
+                .border_1()
+                .border_color(rgb(LINE))
+                .text_sm()
+                .text_color(rgb(MUTED))
+                .child(format!("Missing asset · {caption}"))
+                .into_any_element(),
+        }
+    }
+
+    fn open_note_attachment(&mut self, route: &str, label: &str, cx: &mut Context<Self>) {
+        let path = self
+            .library_state
+            .snapshot()
+            .and_then(|library| library.asset_path(route));
+        self.note_media_error = if let Some(path) = path {
+            cx.open_with_system(&path);
+            None
+        } else {
+            Some(format!("Missing asset · {label}"))
+        };
+        cx.notify();
     }
 
     fn render_markdown_list(
@@ -409,6 +485,15 @@ impl CastleApp {
                     Some(percent_decode_str(heading).decode_utf8_lossy().into_owned()),
                 )
             });
+        let source = library
+            .note_by_id(source_id)
+            .map_or("", |note| note.source_file.as_str());
+        if let Some(asset) = asset_route(source, path)
+            && asset_kind(&asset).is_some()
+        {
+            self.open_note_attachment(&asset, path, cx);
+            return;
+        }
         if target.starts_with('#') {
             self.follow_reader_route(Route::Note(source_id.to_owned()), heading, window, cx);
         } else if target.starts_with('/') && !target.starts_with("//") {
@@ -546,6 +631,44 @@ impl CastleApp {
     }
 }
 
+fn asset_kind(path: &str) -> Option<NoteAssetKind> {
+    NoteAssetKind::from_path(&percent_decode_str(path).decode_utf8().ok()?)
+}
+
+fn asset_route(source_file: &str, raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let raw = raw
+        .strip_prefix('<')
+        .and_then(|value| value.strip_suffix('>'))
+        .unwrap_or(raw);
+    let path = raw.split(['?', '#']).next()?;
+    if path.is_empty() || path.starts_with("//") || path.contains([':', '\\', '\0']) {
+        return None;
+    }
+    let directory = if path.starts_with('/') || path.starts_with("assets/") {
+        ""
+    } else {
+        source_file
+            .rsplit_once('/')
+            .map_or("", |(parent, _)| parent)
+    };
+    let mut segments = directory
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .map(|part| utf8_percent_encode(part, NON_ALPHANUMERIC).to_string())
+        .collect::<Vec<_>>();
+    for segment in path.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                segments.pop()?;
+            }
+            _ => segments.push(segment.to_owned()),
+        }
+    }
+    (!segments.is_empty()).then(|| format!("/{}", segments.join("/")))
+}
+
 fn markdown_link(id: String, inside_canvas: bool) -> gpui::Stateful<gpui::Div> {
     div()
         .id(SharedString::from(id))
@@ -557,4 +680,29 @@ fn markdown_link(id: String, inside_canvas: bool) -> gpui::Stateful<gpui::Div> {
         .when(inside_canvas, |link| {
             link.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
         })
+}
+
+#[cfg(test)]
+mod asset_tests {
+    use super::*;
+
+    #[test]
+    fn resolves_note_relative_and_root_assets_without_crossing_the_library_boundary() {
+        let note = "notes/Travel 100%/brief.md";
+        assert_eq!(
+            asset_route(note, "./Meeting%20clip.mp4").as_deref(),
+            Some("/notes/Travel%20100%25/Meeting%20clip.mp4")
+        );
+        assert_eq!(
+            asset_route(note, "assets/reference.pdf").as_deref(),
+            Some("/assets/reference.pdf")
+        );
+        assert_eq!(
+            asset_route(note, "../reference.pdf").as_deref(),
+            Some("/notes/reference.pdf")
+        );
+        assert!(asset_route(note, "../../../outside.pdf").is_none());
+        assert!(asset_route(note, "file:///private/notes.pdf").is_none());
+        assert!(asset_route(note, "//other.host/file.pdf").is_none());
+    }
 }
