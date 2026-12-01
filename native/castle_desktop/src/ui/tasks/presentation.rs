@@ -137,13 +137,6 @@ pub(super) fn task_matches(task: &Task, status: Option<TaskStatus>, query: &str)
             .contains(query))
 }
 
-pub(super) fn compare_task_order(left: &Task, right: &Task) -> Ordering {
-    let rank = |order: f64| if order > 0. { order } else { f64::INFINITY };
-    rank(left.sort_order)
-        .total_cmp(&rank(right.sort_order))
-        .then_with(|| locale_compare(&left.title, &right.title))
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum DateGroup {
     Overdue,
@@ -263,6 +256,7 @@ mod tests {
 
     #[test]
     fn sorting_uses_persisted_positive_order_then_title() {
+        use castle_runtime::compare_task_order;
         let mut a = task("", TaskStatus::Todo, &[]);
         a.title = "An early title".into();
         let mut b = a.clone();

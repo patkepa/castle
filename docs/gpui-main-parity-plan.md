@@ -109,8 +109,13 @@ an alternate view. Personal and per-project tabs share group, status,
 and text filters. The list groups tasks by due date and supports
 keyboard selection. Custom groups and view mode use Electron's
 per-library settings, and new tasks inherit defaults from the selected
-group and workspace. Planner, project-tab organization, drag ordering,
-and packaged interaction comparison remain open.
+group and workspace. List and Board support dragging before or after a
+task and dropping onto a status to append it. Alt+Up or Alt+Down moves
+within a status, and Alt+Left or Alt+Right moves to an adjacent status.
+The library worker resolves placement against current tasks, including
+tasks hidden by filters, and checks the dragged source revision before
+saving. Planner, project-tab organization, and packaged interaction
+comparison remain open.
 
 GPUI Calendar includes day, week, month, and year views, scheduled tasks,
 recurring events, and event details. Its structured form creates and edits

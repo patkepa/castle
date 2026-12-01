@@ -3,6 +3,7 @@ mod library_registry;
 mod playlist_state;
 mod relationship_views;
 mod search;
+mod task_order;
 mod view_preferences;
 
 use std::{
@@ -64,6 +65,7 @@ pub use relationship_views::{
     RelationshipView, RelationshipViews,
 };
 pub use search::KnowledgeInsights;
+pub use task_order::{TaskDropEdge, TaskMoveTarget, compare_task_order};
 pub use view_preferences::{
     LibraryViewMode, SidebarNoteView, TaskViewMode, UpdateViewPreference, ViewPreferences,
 };
@@ -602,6 +604,12 @@ enum LibraryCommand {
         expected_revision: Option<String>,
         reply: Reply<TaskMutationResult>,
     },
+    MoveTask {
+        task_id: String,
+        target: TaskMoveTarget,
+        expected_revision: String,
+        reply: Reply<Option<TaskMutationResult>>,
+    },
     CreateTask {
         input: CreateTaskInput,
         reply: Reply<TaskMutationResult>,
@@ -817,6 +825,20 @@ impl LibraryClient {
 
     pub fn create_task(&self, input: CreateTaskInput) -> Result<TaskMutationResult> {
         self.request(|reply| LibraryCommand::CreateTask { input, reply })
+    }
+
+    pub fn move_task(
+        &self,
+        task_id: String,
+        target: TaskMoveTarget,
+        expected_revision: String,
+    ) -> Result<Option<TaskMutationResult>> {
+        self.request(|reply| LibraryCommand::MoveTask {
+            task_id,
+            target,
+            expected_revision,
+            reply,
+        })
     }
 
     pub fn delete_task(&self, input: DeleteTaskInput) -> Result<DeleteTaskResult> {
@@ -1356,6 +1378,48 @@ fn run_library_session(
                     reply,
                     result,
                 );
+            }
+            LibraryCommand::MoveTask {
+                task_id,
+                target,
+                expected_revision,
+                reply,
+            } => {
+                let result = (|| {
+                    if service.refresh_if_changed()?.is_some() {
+                        publish_current(&mut service, epoch, &events, ContentOperation::Refresh)?;
+                    }
+                    let compilation = service.publication_compilation();
+                    let Some((status, sort_order)) = task_order::resolve_move(
+                        &compilation.knowledge_base.tasks,
+                        &task_id,
+                        &target,
+                    )?
+                    else {
+                        return Ok(None);
+                    };
+                    service
+                        .mutate_task_at_revision(
+                            MutateTaskInput {
+                                task_id,
+                                command: TaskCommand::Move { status, sort_order },
+                            },
+                            Some(&expected_revision),
+                        )
+                        .map(Some)
+                })();
+                if matches!(result, Ok(None)) {
+                    send_reply(reply, result);
+                } else {
+                    finish_mutation(
+                        &mut service,
+                        epoch,
+                        &events,
+                        ContentOperation::MutateTask,
+                        reply,
+                        result,
+                    );
+                }
             }
             LibraryCommand::CreateTask { input, reply } => {
                 let result = service.create_task(input);
@@ -2324,6 +2388,120 @@ mod tests {
                 RuntimeEvent::LibraryReady { .. } => panic!("received two ready snapshots"),
             }
         }
+        session.shutdown();
+    }
+
+    #[test]
+    fn task_reorders_use_latest_neighbors_and_preserve_external_edits() {
+        let temporary = tempfile::tempdir().unwrap();
+        let library = temporary.path().join("library");
+        fs::create_dir_all(library.join("tasks")).unwrap();
+        for (id, status, order) in [
+            ("task_first", "todo", 1000),
+            ("task_hidden", "todo", 2000),
+            ("task_last", "todo", 3000),
+            ("task_completed", "done", 1000),
+        ] {
+            fs::write(library.join(format!("tasks/{id}.md")), format!(
+                "---\ntype: task\nschema_version: 1\nid: {id}\ntitle: {id}\nstatus: {status}\nsort_order: {order}\n---\n\n# {id}\n\nA test task.\n"
+            )).unwrap();
+        }
+        fs::create_dir_all(library.join("projects/work")).unwrap();
+        fs::write(
+            library.join("projects/work/work.md"),
+            "---\ntype: project\nschema_version: 1\nid: project_work\ntitle: Work\nstatus: active\n---\n\n# Work\n",
+        ).unwrap();
+        fs::write(
+            library.join("tasks/project_task.md"),
+            "---\ntype: task\nschema_version: 1\nid: task_project\ntitle: Project task\nstatus: done\nsort_order: 9000\nproject: \"[[projects/work/work|Work]]\"\n---\n\n# Project task\n",
+        ).unwrap();
+        let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
+            &library,
+            temporary.path(),
+            temporary.path().join("cache"),
+        ));
+        let before = loop {
+            match events.recv_timeout(Duration::from_secs(10)).unwrap() {
+                RuntimeEvent::LibraryReady { snapshot, .. } => break snapshot,
+                RuntimeEvent::ServiceStatus { status, .. } => assert_ne!(
+                    status.kind,
+                    ServiceStatusKind::Unavailable,
+                    "{}",
+                    status.message
+                ),
+                _ => {}
+            }
+        };
+        let revision = |id| before.task_source_revision(id).unwrap().to_owned();
+        let client = session.client();
+        let relative = |id: &str, edge| TaskMoveTarget::Relative {
+            task_id: id.into(),
+            edge,
+        };
+        assert!(
+            client
+                .move_task(
+                    "task_first".into(),
+                    relative("task_project", TaskDropEdge::After),
+                    revision("task_first")
+                )
+                .is_err()
+        );
+        assert!(
+            client
+                .move_task(
+                    "task_first".into(),
+                    relative("task_first", TaskDropEdge::After),
+                    revision("task_first")
+                )
+                .unwrap()
+                .is_none()
+        );
+        let moved = client
+            .move_task(
+                "task_last".into(),
+                relative("task_first", TaskDropEdge::Before),
+                revision("task_last"),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(moved.task.sort_order, 500.);
+        let moved_next = client
+            .move_task(
+                "task_hidden".into(),
+                relative("task_last", TaskDropEdge::After),
+                revision("task_hidden"),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(moved_next.task.sort_order, 750.);
+        let completed = client
+            .move_task(
+                "task_first".into(),
+                TaskMoveTarget::End(TaskStatus::Done),
+                revision("task_first"),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(completed.task.sort_order, 2000.);
+        assert_eq!(completed.task.status, TaskStatus::Done);
+        assert!(!completed.task.completed_at.is_empty());
+        let path = library.join(&completed.source.source_file);
+        let external = format!(
+            "{}\nAn external edit.\n",
+            fs::read_to_string(&path).unwrap()
+        );
+        fs::write(&path, &external).unwrap();
+        assert!(
+            client
+                .move_task(
+                    "task_first".into(),
+                    TaskMoveTarget::Start(TaskStatus::Blocked),
+                    completed.source.revision
+                )
+                .is_err()
+        );
+        assert_eq!(fs::read_to_string(path).unwrap(), external);
         session.shutdown();
     }
 

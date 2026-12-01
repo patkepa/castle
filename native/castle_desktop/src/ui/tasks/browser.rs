@@ -1,4 +1,4 @@
-use castle_runtime::{AppSnapshot, Task, UpdateViewPreference};
+use castle_runtime::{AppSnapshot, Task, UpdateViewPreference, compare_task_order};
 use chrono::{Local, NaiveDate};
 use gpui::{
     App, Context, Div, Focusable, FontWeight, SharedString, Stateful, Window, div, prelude::*, px,
@@ -10,8 +10,8 @@ use super::{
     form::SelectedTask,
     icon,
     presentation::{
-        DateGroup, PERSONAL, TaskGroup, compare_task_order, custom_groups, default_task, due_label,
-        task_matches, workspace_id,
+        DateGroup, PERSONAL, TaskGroup, custom_groups, default_task, due_label, task_matches,
+        workspace_id,
     },
     status_color,
 };
@@ -328,9 +328,9 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let rows = list_rows(tasks, today);
-        div()
+        let list = div()
             .id("task-date-list")
-            .key_context("CastleTaskList")
+            .key_context("CastleTaskList CastleTaskBrowser")
             .track_focus(&self.task_list_focus)
             .tab_index(0)
             .track_scroll(&self.tasks.list_scroll)
@@ -354,7 +354,8 @@ impl CastleApp {
             }))
             .on_action(cx.listener(|this, _: &TaskListLast, window, cx| {
                 this.move_task_list_selection(ListMove::Last, window, cx)
-            }))
+            }));
+        self.task_order_keys(list, cx)
             .when(rows.is_empty(), |list| {
                 list.child(
                     div()
@@ -382,7 +383,7 @@ impl CastleApp {
                             .selected
                             .as_ref()
                             .is_some_and(|selection| selection.id == id);
-                        selectable(format!("task-list-{id}"), selected)
+                        let row = selectable(format!("task-list-{id}"), selected)
                             .rounded_none()
                             .border_b_1()
                             .border_color(rgb(LINE_SOFT))
@@ -406,8 +407,8 @@ impl CastleApp {
                                 if this.select_task(&id, window, cx) {
                                     this.task_list_focus.focus(window);
                                 }
-                            }))
-                            .into_any_element()
+                            }));
+                        self.task_reorderable(row, task, cx).into_any_element()
                     }
                 }
             }))

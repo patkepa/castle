@@ -1,12 +1,13 @@
 mod browser;
 mod form;
+mod ordering;
 mod presentation;
 
 use std::collections::HashSet;
 
 use castle_runtime::{
     DeleteTaskInput, DeleteTaskResult, MutateTaskInput, RestoreTaskInput, Task, TaskCommand,
-    TaskStatus, TaskViewMode, UpdateViewPreference,
+    TaskMoveTarget, TaskStatus, TaskViewMode, UpdateViewPreference,
 };
 use chrono::Local;
 use gpui::{
@@ -31,6 +32,14 @@ pub(super) struct TasksState {
     group_draft: Option<Entity<TextInput>>,
     hide_completed: bool,
     list_scroll: ScrollHandle,
+}
+
+enum TaskEdit {
+    Command(TaskCommand),
+    Move {
+        target: TaskMoveTarget,
+        revision: String,
+    },
 }
 
 impl CastleApp {
@@ -104,7 +113,7 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let selected = self.tasks.filter == status;
-        div()
+        let button = div()
             .id(SharedString::from(format!("task-filter-{label}")))
             .h(px(26.0))
             .flex()
@@ -123,7 +132,11 @@ impl CastleApp {
                 this.reconcile_task_selection(cx);
                 cx.notify();
             }))
-            .child(label)
+            .child(label);
+        match status {
+            Some(status) => self.task_drop_target(button, TaskMoveTarget::End(status), cx),
+            None => button,
+        }
     }
 
     pub(super) fn render_tasks(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -202,14 +215,20 @@ impl CastleApp {
         tasks: &[&Task],
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let mut board = div()
-            .id("task-board")
-            .min_h_0()
-            .min_w_0()
-            .flex_1()
-            .flex()
-            .gap_3()
-            .overflow_x_scroll();
+        let mut board = self.task_order_keys(
+            div()
+                .id("task-board")
+                .key_context("CastleTaskBrowser")
+                .track_focus(&self.task_list_focus)
+                .tab_index(0)
+                .min_h_0()
+                .min_w_0()
+                .flex_1()
+                .flex()
+                .gap_3()
+                .overflow_x_scroll(),
+            cx,
+        );
         for status in TASK_STATUSES
             .into_iter()
             .filter(|status| self.tasks.filter.is_none_or(|filter| filter == *status))
@@ -240,6 +259,7 @@ impl CastleApp {
             .flex_1()
             .overflow_y_scroll()
             .p_2();
+        list = self.task_drop_target(list, TaskMoveTarget::End(status), cx);
         for task in tasks {
             list = list.child(self.task_card(task, cx));
         }
@@ -319,7 +339,7 @@ impl CastleApp {
             );
         }
 
-        div()
+        let card = div()
             .id(SharedString::from(format!("task-card-{}", task.id)))
             .mb_2()
             .p_4()
@@ -336,10 +356,13 @@ impl CastleApp {
                     .hover(|style| style.text_color(rgb(ACCENT_HOVER)))
                     .tab_index(0)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.select_task(&inspect_id, window, cx);
+                        if this.select_task(&inspect_id, window, cx) {
+                            this.task_list_focus.focus(window);
+                        }
                     }))
                     .child(task.title.clone()),
-            )
+            );
+        self.task_reorderable(card, task, cx)
             .when(!task.description.is_empty(), |card| {
                 card.child(
                     div()
@@ -457,6 +480,10 @@ impl CastleApp {
     }
 
     fn mutate_task(&mut self, task_id: String, command: TaskCommand, cx: &mut Context<Self>) {
+        self.run_task_edit(task_id, TaskEdit::Command(command), cx);
+    }
+
+    fn run_task_edit(&mut self, task_id: String, edit: TaskEdit, cx: &mut Context<Self>) {
         if self.task_form_edits(&task_id) {
             return;
         }
@@ -472,19 +499,31 @@ impl CastleApp {
                 .task_source_revision(&task.note_id)
                 .map(str::to_owned)
         });
-        let added_title = match &command {
-            TaskCommand::AddSubtask { title } => Some(title.clone()),
+        let added_title = match &edit {
+            TaskEdit::Command(TaskCommand::AddSubtask { title }) => Some(title.clone()),
             _ => None,
         };
-        let input = MutateTaskInput {
-            task_id: task_id.clone(),
-            command,
-        };
+        let edited_task = task_id.clone();
         let epoch = client.epoch();
         let background = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             let result = background
-                .spawn(async move { client.mutate_task_at_revision(input, revision) })
+                .spawn(async move {
+                    match edit {
+                        TaskEdit::Command(command) => client
+                            .mutate_task_at_revision(
+                                MutateTaskInput {
+                                    task_id: edited_task,
+                                    command,
+                                },
+                                revision,
+                            )
+                            .map(|_| ()),
+                        TaskEdit::Move { target, revision } => {
+                            client.move_task(edited_task, target, revision).map(|_| ())
+                        }
+                    }
+                })
                 .await;
             let _ = this.update(&mut *cx, |this, cx| {
                 if this.library_state.active_epoch() != Some(epoch) {
