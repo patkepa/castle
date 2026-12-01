@@ -144,6 +144,7 @@ pub(in crate::ui) fn render_reference(
     let marker = div()
         .text_xs()
         .line_height(px(14.))
+        .when(canvas, |marker| marker.line_height(gpui::rems(0.875)))
         .child(number.to_string());
     let Some(navigation) = navigation else {
         return marker.into_any_element();
@@ -168,6 +169,7 @@ pub(in crate::ui) fn render_section(
         .mt_5()
         .pt_3()
         .border_t_1()
+        .when(canvas, |section| section.border_t(gpui::rems(1. / 16.)))
         .border_color(rgb(LINE))
         .flex()
         .flex_col()

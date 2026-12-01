@@ -1,3 +1,6 @@
+mod text;
+pub(super) use text::CanvasText;
+mod card_scale;
 mod card_view;
 mod cards;
 mod connections;
@@ -92,6 +95,12 @@ struct OpenCanvas {
 }
 
 impl CanvasState {
+    pub(super) fn zoom(&self) -> f64 {
+        self.active
+            .as_ref()
+            .map_or(1., |active| active.viewport.zoom)
+    }
+
     pub(super) fn new(cx: &mut Context<CastleApp>) -> Self {
         let name = cx.new(|cx| {
             TextInput::new(

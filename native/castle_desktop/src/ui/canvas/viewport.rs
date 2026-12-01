@@ -8,15 +8,8 @@ pub(super) struct CanvasViewport {
     pub(super) zoom: f64,
 }
 
-// GPUI keys cached glyphs by exact font size. Share glyphs across adjacent
-// gesture samples while card bounds, positions and line heights scale continuously.
 pub(super) fn zoomed_font_size(size: f64, zoom: f64) -> Pixels {
-    let exact = size * zoom;
-    px(if exact < 1. {
-        exact
-    } else {
-        (exact * 4.).round() / 4.
-    } as f32)
+    px((size * zoom) as f32)
 }
 
 impl CanvasViewport {

@@ -13,6 +13,7 @@ use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode
 use self::footnotes::FootnoteNavigation;
 use super::{
     CastleApp,
+    canvas::CanvasText,
     markdown::{self, Block, Inline, LinkPosition, ListItem, TableAlignment},
     markdown_help,
     media::{NoteAssetKind, markdown_image::local_markdown_image, web_url},
@@ -663,16 +664,20 @@ impl CastleApp {
                 .min_w_0()
                 .max_w_full()
                 .whitespace_normal()
-                .child(text.clone());
+                .child(CanvasText::new(text.clone(), self.canvas.zoom()));
         }
         let line = || div().min_w_0().flex().flex_wrap();
         let mut lines = Vec::new();
         let mut row = line();
         for (index, part) in parts.into_iter().enumerate() {
             row = match part {
-                Inline::Text(text) if inside_canvas => {
-                    row.child(div().min_w_0().max_w_full().whitespace_normal().child(text))
-                }
+                Inline::Text(text) if inside_canvas => row.child(
+                    div()
+                        .min_w_0()
+                        .max_w_full()
+                        .whitespace_normal()
+                        .child(CanvasText::new(text, self.canvas.zoom())),
+                ),
                 Inline::Text(text) => row.child(text),
                 Inline::Strong(parts) => row.child(
                     div()
@@ -716,7 +721,11 @@ impl CastleApp {
                         .font_family("SFMono-Regular")
                         .text_sm()
                         .text_color(rgb(TEXT))
-                        .child(text),
+                        .child(if inside_canvas {
+                            CanvasText::new(text, self.canvas.zoom()).into_any_element()
+                        } else {
+                            text.into_any_element()
+                        }),
                 ),
                 Inline::Image { alt, source } => row.child(
                     div()
@@ -747,7 +756,11 @@ impl CastleApp {
                                 cx,
                             )
                         }))
-                        .child(label);
+                        .child(if inside_canvas {
+                            CanvasText::new(label, self.canvas.zoom()).into_any_element()
+                        } else {
+                            label.into_any_element()
+                        });
                     row.child(note_link_element(id, link, preview, None))
                 }
                 Inline::Link {
@@ -810,7 +823,7 @@ impl CastleApp {
         inside_canvas: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let max_height = inside_canvas.then(|| px(300.));
+        let max_height = inside_canvas.then(|| px((300. * self.canvas.zoom()) as f32));
         if let Some(image) = self.render_markdown_web_image(source, &alt, max_height, cx) {
             return image.into_any_element();
         }

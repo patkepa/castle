@@ -93,7 +93,7 @@ impl CastleApp {
                 )
             })
         };
-        div()
+        let card = div()
             .id(SharedString::from(format!("canvas-item-{id}")))
             .tab_index(0)
             .group("canvas-card")
@@ -219,7 +219,10 @@ impl CastleApp {
                                             } else {
                                                 TEXT
                                             }))
-                                            .child(preview.clone()),
+                                            .child(super::CanvasText::new(
+                                                preview.clone(),
+                                                viewport.zoom,
+                                            )),
                                     )
                                     .when_some(
                                         note_path.or_else(|| link.map(str::to_owned)),
@@ -233,7 +236,10 @@ impl CastleApp {
                                                     ))
                                                     .line_height(scale(13.))
                                                     .text_color(rgb(MUTED))
-                                                    .child(detail),
+                                                    .child(super::CanvasText::new(
+                                                        detail,
+                                                        viewport.zoom,
+                                                    )),
                                             )
                                         },
                                     ),
@@ -262,7 +268,7 @@ impl CastleApp {
                             blocks,
                             source_id,
                             library,
-                            viewport.zoom,
+                            rect.width as f64 - if selected || connect_target { 4. } else { 2. },
                             window,
                             cx,
                         )
@@ -280,7 +286,10 @@ impl CastleApp {
                             .text_color(rgb(MUTED))
                             .text_size(super::viewport::zoomed_font_size(12., viewport.zoom))
                             .line_height(scale(18.))
-                            .child("File from this Obsidian vault."),
+                            .child(super::CanvasText::new(
+                                "File from this Obsidian vault.",
+                                viewport.zoom,
+                            )),
                     )
                 },
             )
@@ -292,7 +301,7 @@ impl CastleApp {
                             .px_2()
                             .text_xs()
                             .text_color(rgb(MUTED))
-                            .child("Image unavailable"),
+                            .child(super::CanvasText::new("Image unavailable", viewport.zoom)),
                     )
                 },
             )
@@ -339,8 +348,11 @@ impl CastleApp {
                             crate::ui::icons::icon("document", 20, accent.unwrap_or(ACCENT_HOVER))
                                 .size(scale(26.)),
                         )
-                        .child("PDF document")
-                        .child(div().text_color(rgb(MUTED)).child("Double-click to open")),
+                        .child(super::CanvasText::new("PDF document", viewport.zoom))
+                        .child(div().text_color(rgb(MUTED)).child(super::CanvasText::new(
+                            "Double-click to open",
+                            viewport.zoom,
+                        ))),
                 )
             })
             .when(!group && media.is_some(), |card| {
@@ -358,7 +370,7 @@ impl CastleApp {
                         .opacity(0.)
                         .group_hover("canvas-card", |s| s.opacity(1.))
                         .when(selected, |s| s.opacity(1.))
-                        .child(preview),
+                        .child(super::CanvasText::new(preview, viewport.zoom)),
                 )
             })
             .when(
@@ -461,7 +473,12 @@ impl CastleApp {
                     }))
                 },
             )
-            .into_any_element()
+            .into_any_element();
+        super::card_scale::CardScale {
+            rem_size: window.rem_size() * viewport.zoom as f32,
+            child: card,
+        }
+        .into_any_element()
     }
 
     pub(super) fn render_canvas_inspector(

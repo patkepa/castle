@@ -54,11 +54,13 @@ impl CastleApp {
         blocks: Rc<[Block]>,
         source_id: &str,
         library: &AppSnapshot,
-        zoom: f64,
+        card_inner_width: f64,
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let zoom = self.canvas.zoom();
         let scale = |size| px((size * zoom) as f32);
+        let content_width = scale((card_inner_width - 32.).max(0.));
         let footnotes =
             matches!(blocks.last(), Some(Block::Footnotes(_))).then(FootnoteNavigation::default);
         let content = div()
@@ -102,6 +104,9 @@ impl CastleApp {
                     .id(("canvas-markdown-block", index))
                     .debug_selector(move || format!("canvas-markdown-block-{index}"));
                 div()
+                    // The list viewport is pixel-snapped. Keep its rows at the
+                    // same board width used by non-virtualized cards.
+                    .w(content_width)
                     .when(index > 0, |row| row.pt(px((6. * zoom) as f32)))
                     .child(block)
                     .into_any_element()
@@ -182,7 +187,7 @@ impl CastleApp {
             }
             Block::Quote(blocks) => div()
                 .pl(scale(7.))
-                .border_l_2()
+                .border_l(scale(2.))
                 .border_color(rgb(ACCENT))
                 .children(
                     self.canvas_markdown_children(blocks, source_id, library, zoom, footnotes, cx),
@@ -198,10 +203,9 @@ impl CastleApp {
                             .flex()
                             .items_start()
                             .gap(scale(5.))
-                            .child(div().flex_none().child(markdown::list_marker_label(
-                                *start,
-                                index,
-                                item.checked,
+                            .child(div().flex_none().child(super::CanvasText::new(
+                                markdown::list_marker_label(*start, index, item.checked),
+                                zoom,
                             )))
                             .child(div().min_w_0().flex_1().flex().flex_col().children(
                                 self.canvas_markdown_children(
@@ -219,7 +223,7 @@ impl CastleApp {
                 .p(scale(6.))
                 .bg(rgb(NAV))
                 .font_family("SFMono-Regular")
-                .child(code.clone()),
+                .child(super::CanvasText::new(code.clone(), zoom)),
             Block::Table {
                 alignments,
                 headers,
@@ -229,7 +233,7 @@ impl CastleApp {
                     div()
                         .id(("canvas-markdown-table-row", row))
                         .flex()
-                        .border_b_1()
+                        .border_b(scale(1.))
                         .border_color(rgb(LINE))
                         .children(cells.iter().enumerate().map(|(column, cell)| {
                             div()
@@ -276,7 +280,7 @@ impl CastleApp {
                         .collect()
                 })
             }
-            Block::Rule => div().border_t_1().border_color(rgb(LINE)),
+            Block::Rule => div().border_t(scale(1.)).border_color(rgb(LINE)),
         }
     }
 }

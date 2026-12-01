@@ -244,7 +244,7 @@ impl CastleApp {
                 Some(
                     canvas_button(
                         SharedString::from(format!("canvas-edge-{id}")),
-                        label.to_owned(),
+                        super::CanvasText::new(label.to_owned(), viewport.zoom),
                         active.selected_edge.as_deref() == Some(&id),
                     )
                     .absolute()

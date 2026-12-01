@@ -224,6 +224,74 @@ fn canvas_marquee_group_resize_and_pointer_zoom(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn zoom_preserves_wrapped_markdown_layout(cx: &mut TestAppContext) {
+    let (app, cx, _fixture) = canvas_window(cx);
+    app.update(cx, |this, _| {
+        let active = this.canvas.active.as_mut().unwrap();
+        active.document.data.nodes.truncate(1);
+        active.document.data.nodes[0].set_text("text", "`alpha` `bravo` `charlie` `delta` `echo`");
+    });
+    let mut baseline = None;
+    for zoom in [1., 0.5, 1.5, 1.] {
+        app.update(cx, |this, cx| {
+            this.canvas.active.as_mut().unwrap().viewport = CanvasViewport { x: 0., y: 0., zoom };
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let height = cx
+            .debug_bounds("canvas-markdown-block-0")
+            .unwrap()
+            .size
+            .height;
+        let expected = *baseline.get_or_insert(height) * zoom as f32;
+        assert!(
+            (height - expected).abs() <= px(1.),
+            "height {height:?} at {zoom}x, expected {expected:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn fractional_zoom_preserves_each_wrap_and_glyph_position(cx: &mut TestAppContext) {
+    let (_, cx, _fixture) = canvas_window(cx);
+    let text = "What helps someone feel invited to participate in a neighborhood?";
+    let mut baseline = None;
+    for zoom in [1.0_f32, 0.173, 0.399, 0.733, 0.999, 1.001, 1.417, 2.09] {
+        let (_, lines) = cx.draw(
+            point(px(0.), px(0.)),
+            gpui::size(
+                gpui::AvailableSpace::Definite(px(159.) * zoom),
+                gpui::AvailableSpace::MaxContent,
+            ),
+            |window, _| {
+                window.set_rem_size(px(12.) * zoom);
+                CanvasText::new(text, f64::from(zoom))
+            },
+        );
+        let line = &lines[0];
+        let breaks: Vec<_> = line
+            .wrap_boundaries
+            .iter()
+            .map(|b| line.unwrapped_layout.runs[b.run_ix].glyphs[b.glyph_ix].index)
+            .collect();
+        assert!(!breaks.is_empty());
+        let positions: Vec<_> = line
+            .unwrapped_layout
+            .runs
+            .iter()
+            .flat_map(|run| run.glyphs.iter().map(|g| g.position.x / zoom))
+            .collect();
+        let (expected_breaks, expected_positions) =
+            baseline.get_or_insert_with(|| (breaks.clone(), positions.clone()));
+        assert_eq!(&breaks, expected_breaks, "wraps at {zoom}x");
+        assert_eq!(positions.len(), expected_positions.len());
+        for (x, expected) in positions.iter().zip(expected_positions.iter()) {
+            assert!((*x - *expected).abs() < px(0.001), "glyph moved at {zoom}x");
+        }
+    }
+}
+
+#[gpui::test]
 fn wheel_zoom_over_overflowing_text_preserves_its_position_in_the_card(cx: &mut TestAppContext) {
     let (app, cx, _fixture) = canvas_window(cx);
     app.update(cx, |this, cx| {
