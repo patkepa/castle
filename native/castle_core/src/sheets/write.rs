@@ -9,34 +9,50 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.3"><manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/></manifest:manifest>"#;
 
 impl SpreadsheetWorkbook {
+    pub fn is_truncated(&self) -> bool {
+        self.sheets.iter().any(|sheet| sheet.truncated)
+    }
+
     pub fn to_ods(&self) -> Result<Vec<u8>> {
+        ensure!(
+            !self.is_truncated(),
+            "This workbook exceeds the editable preview limits."
+        );
+        self.write_ods(false)
+    }
+
+    pub(super) fn write_ods(&self, preview: bool) -> Result<Vec<u8>> {
         ensure!(
             !self.sheets.is_empty(),
             "A workbook must contain a worksheet."
-        );
-        ensure!(
-            !self.sheets.iter().any(|sheet| sheet.truncated),
-            "This workbook exceeds the editable preview limits."
         );
         let mut content = format!(
             r#"<?xml version="1.0" encoding="UTF-8"?>
 <office:document-content xmlns:office="{OFFICE}" xmlns:table="{TABLE}" xmlns:text="{TEXT}" xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2" office:version="1.3"><office:body><office:spreadsheet>"#,
         );
         for sheet in &self.sheets {
+            let (rows, columns) = if preview {
+                (
+                    sheet.row_count.min(super::MAX_PREVIEW_ROWS),
+                    sheet.column_count.min(super::MAX_PREVIEW_COLUMNS),
+                )
+            } else {
+                (sheet.row_count, sheet.column_count)
+            };
             ensure!(
-                sheet.row_count <= super::MAX_PREVIEW_ROWS
-                    && sheet.column_count <= super::MAX_PREVIEW_COLUMNS
-                    && sheet.rows.len() <= sheet.row_count
-                    && sheet.rows.iter().all(|row| row.len() <= sheet.column_count),
+                rows <= super::MAX_PREVIEW_ROWS
+                    && columns <= super::MAX_PREVIEW_COLUMNS
+                    && sheet.rows.len() <= rows
+                    && sheet.rows.iter().all(|row| row.len() <= columns),
                 "A worksheet exceeds the editable preview limits."
             );
             content.push_str("<table:table table:name=\"");
             escape(&mut content, &sheet.name)?;
             content.push_str("\">");
-            for index in 0..sheet.row_count {
+            for index in 0..rows {
                 content.push_str("<table:table-row>");
                 let row = sheet.rows.get(index);
-                for column in 0..sheet.column_count {
+                for column in 0..columns {
                     let cell = row
                         .and_then(|row| row.get(column))
                         .and_then(Option::as_deref);

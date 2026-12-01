@@ -160,7 +160,12 @@ impl SpreadsheetDocument {
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         let (bytes, workbook) = if edited {
-            let bytes = self.workbook.to_ods()?;
+            let preview = self.workbook.is_truncated();
+            ensure!(
+                !preview || expected_revision.is_none(),
+                "Choose a new file to export this edited worksheet preview."
+            );
+            let bytes = self.workbook.write_ods(preview)?;
             let workbook = SpreadsheetWorkbook::from_ods(&bytes)?;
             (Arc::from(bytes), workbook)
         } else {

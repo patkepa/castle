@@ -1,7 +1,9 @@
 use std::{path::PathBuf, sync::Arc};
 
-use castle_runtime::spreadsheet_column_label;
-use gpui::{App, Context, Div, Entity, Focusable, PromptLevel, Window, div, prelude::*, px, rgb};
+use castle_runtime::{
+    MAX_PREVIEW_COLUMNS, MAX_PREVIEW_ROWS, SpreadsheetDocument, spreadsheet_column_label,
+};
+use gpui::{App, Context, Div, Entity, PromptLevel, Window, div, prelude::*, px, rgb};
 
 use super::{CastleApp, sheet_button};
 use crate::{
@@ -17,22 +19,18 @@ pub(super) struct CellEdit {
     row: usize,
     column: usize,
     original: String,
-    input: Entity<TextInput>,
+    pub(super) input: Entity<TextInput>,
 }
 
 impl CellEdit {
     pub(super) fn dirty(&self, cx: &App) -> bool {
         self.input.read(cx).text() != self.original
     }
-
-    pub(super) fn position(&self) -> (usize, usize) {
-        (self.row, self.column)
-    }
 }
 
 impl CastleApp {
     pub(in crate::ui) fn sheet_has_unsaved(&self, cx: &App) -> bool {
-        self.sheets.dirty
+        self.sheets.dirty()
             || self.sheets.writing
             || self.sheets.edit.as_ref().is_some_and(|edit| edit.dirty(cx))
     }
@@ -42,8 +40,17 @@ impl CastleApp {
             self.sheets.error = Some(
                 if self.sheets.writing {
                     "Wait for the spreadsheet write to finish."
+                } else if self
+                    .sheets
+                    .document
+                    .as_ref()
+                    .is_some_and(|doc| doc.workbook.is_truncated())
+                {
+                    "Discard the edits before leaving this preview. You can export a copy first."
+                } else if self.sheets.local_path.is_some() {
+                    "Export or discard the spreadsheet changes before leaving."
                 } else {
-                    "Save, export, or discard the spreadsheet changes before leaving."
+                    "Save or discard the spreadsheet changes before leaving."
                 }
                 .into(),
             );
@@ -64,12 +71,23 @@ impl CastleApp {
         if self.sheets.writing || !self.apply_sheet_cell(cx) {
             return;
         }
+        self.sheets.grid.cursor = (row, column);
+        self.reload_sheet_field(cx);
+        self.sheets.error = None;
+        if focus {
+            self.focus_sheet_cell_editor(window, cx);
+        } else {
+            self.focus_sheet_grid(window);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn reload_sheet_field(&mut self, cx: &mut Context<Self>) {
+        self.sheets.edit = None;
         let Some(document) = &self.sheets.document else {
             return;
         };
-        if document.workbook.sheets.iter().any(|sheet| sheet.truncated) {
-            return;
-        }
+        let (row, column) = self.sheets.grid.cursor;
         let original = document.workbook.sheets[self.sheets.tab]
             .rows
             .get(row)
@@ -82,9 +100,6 @@ impl CastleApp {
             input.set_text(value, cx);
             input
         });
-        if focus {
-            input.focus_handle(cx).focus(window);
-        }
         cx.observe(&input, |_, _, cx| cx.notify()).detach();
         self.sheets.edit = Some(CellEdit {
             row,
@@ -92,46 +107,28 @@ impl CastleApp {
             original,
             input,
         });
-        self.sheets.error = None;
-        cx.notify();
     }
 
     pub(in crate::ui) fn apply_sheet_cell(&mut self, cx: &mut Context<Self>) -> bool {
         if self.sheets.writing {
             return false;
         }
-        let Some(edit) = &mut self.sheets.edit else {
+        let Some(edit) = &self.sheets.edit else {
             return true;
         };
         if !edit.dirty(cx) {
             return true;
         }
-        let Some(document) = &mut self.sheets.document else {
-            return false;
-        };
         let value = edit.input.read(cx).text().to_owned();
-        match Arc::make_mut(document).workbook.set_cell(
-            self.sheets.tab,
-            edit.row,
-            edit.column,
-            &value,
-        ) {
-            Ok(changed) => {
-                self.sheets.dirty |= changed;
-                if changed {
-                    self.sheets.notice = None;
-                }
+        if self.update_sheet_cells(&[(edit.row, edit.column, &value)]) {
+            if let Some(edit) = &mut self.sheets.edit {
                 edit.original = value;
-                self.sheets.error = None;
-                cx.notify();
-                true
             }
-            Err(error) => {
-                self.sheets.error = Some(format!("{error:#}"));
-                cx.notify();
-                false
-            }
+            cx.notify();
+            return true;
         }
+        cx.notify();
+        false
     }
 
     pub(in crate::ui) fn revert_sheet_field(&mut self, cx: &mut Context<Self>) -> bool {
@@ -250,7 +247,7 @@ impl CastleApp {
         if self.sheets.opening
             || self.sheets.writing
             || !self.apply_sheet_cell(cx)
-            || !self.sheets.dirty
+            || !self.sheets.dirty()
         {
             return;
         }
@@ -258,6 +255,11 @@ impl CastleApp {
         else {
             return;
         };
+        if document.workbook.is_truncated() {
+            self.sheets.error = Some("Export the edited preview as a separate ODS file.".into());
+            cx.notify();
+            return;
+        }
         let epoch = client.epoch();
         let generation = self.sheets.generation;
         self.sheets.writing = true;
@@ -282,9 +284,7 @@ impl CastleApp {
                 this.sheets.writing = false;
                 match result {
                     Ok(document) => {
-                        this.sheets.dirty = false;
-                        this.sheets.document = Some(Arc::new(document));
-                        this.sheets.edit = None;
+                        this.finish_sheet_write(document, cx);
                         this.refresh_sheets(cx);
                     }
                     Err(error) => this.sheets.error = Some(format!("{error:#}")),
@@ -294,6 +294,19 @@ impl CastleApp {
         })
         .detach();
         cx.notify();
+    }
+
+    fn finish_sheet_write(&mut self, document: SpreadsheetDocument, cx: &mut Context<Self>) {
+        let document = Arc::new(document);
+        let sheet = &document.workbook.sheets[self.sheets.tab];
+        let (row, column) = self.sheets.grid.cursor;
+        self.sheets.grid.cursor = (
+            row.min(sheet.row_count.clamp(30, MAX_PREVIEW_ROWS) - 1),
+            column.min(sheet.column_count.clamp(12, MAX_PREVIEW_COLUMNS) - 1),
+        );
+        self.sheets.history.reset(document.clone());
+        self.sheets.document = Some(document);
+        self.reload_sheet_field(cx);
     }
 
     pub(super) fn export_sheet(&mut self, cx: &mut Context<Self>) {
@@ -321,7 +334,7 @@ impl CastleApp {
             .or_else(downloads_directory)
             .unwrap_or_else(|| PathBuf::from("."));
         let selection = cx.prompt_for_new_path(&directory, Some(&document.file.name));
-        let edited = self.sheets.dirty;
+        let edited = self.sheets.dirty();
         let generation = self.sheets.generation;
         let epoch = self.library_state.active_epoch();
         let background = cx.background_executor().clone();
@@ -346,9 +359,7 @@ impl CastleApp {
                     Ok(Some((target, document))) => {
                         if this.sheets.local_path.is_some() {
                             this.sheets.local_path = Some(target);
-                            this.sheets.document = Some(Arc::new(document));
-                            this.sheets.dirty = false;
-                            this.sheets.edit = None;
+                            this.finish_sheet_write(document, cx);
                         }
                         this.sheets.notice = Some("Spreadsheet exported.".into());
                     }

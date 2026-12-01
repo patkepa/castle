@@ -128,9 +128,13 @@ reference's ten worksheet functions, arithmetic, ranges, and error
 states, and retains cached values for unsupported formulas loaded from
 disk. A shared ODS fixture matched Electron's display values and errors
 for 33 expressions. GPUI also supports qualified OpenFormula references
-to other worksheets. Grid keyboard and clipboard editing, history,
-editing behavior for truncated previews, and side-by-side UI
-verification remain open.
+to other worksheets. The grid supports arrow keys, Enter and F2,
+clipboard copy and cut, and pasting a tab-separated block as one undoable
+change. Undo and redo retain up to 50 workbook states. Truncated
+workbooks can be edited within the preview and exported to a separate
+file. Tests cover clipboard bounds, batch recalculation, undo history,
+and preserving the truncated source. Side-by-side UI verification
+remains open.
 
 ## 3. Verify and cut over
 

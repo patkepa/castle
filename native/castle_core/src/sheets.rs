@@ -143,43 +143,63 @@ impl SheetCell {
 
 impl SpreadsheetWorkbook {
     pub fn set_cell(&mut self, tab: usize, row: usize, column: usize, input: &str) -> Result<bool> {
-        ensure!(
-            row < MAX_PREVIEW_ROWS && column < MAX_PREVIEW_COLUMNS,
-            "This cell exceeds the editable preview limits."
-        );
-        ensure!(
-            input.len() <= archive::MAX_XML_BYTES,
-            "This cell exceeds the editable preview limits."
-        );
+        self.set_cells(tab, &[(row, column, input)])
+    }
+
+    pub fn set_cells(&mut self, tab: usize, updates: &[(usize, usize, &str)]) -> Result<bool> {
+        for &(row, column, input) in updates {
+            ensure!(
+                row < MAX_PREVIEW_ROWS
+                    && column < MAX_PREVIEW_COLUMNS
+                    && input.len() <= archive::MAX_XML_BYTES,
+                "This edit exceeds the worksheet preview limits."
+            );
+        }
         let sheet = self
             .sheets
             .get_mut(tab)
             .context("Worksheet no longer exists.")?;
-        let original = sheet
+        let mut changed = false;
+        for &(row, column, input) in updates {
+            changed |= sheet.set_cell(row, column, input);
+        }
+        if changed {
+            self.recalculate();
+        }
+        Ok(changed)
+    }
+}
+
+impl Spreadsheet {
+    fn set_cell(&mut self, row: usize, column: usize, input: &str) -> bool {
+        let original = self
             .rows
             .get(row)
             .and_then(|row| row.get(column))
             .and_then(Option::as_deref);
         if original.map_or("", SheetCell::input) == input {
-            return Ok(false);
+            return false;
         }
         let replacement = SheetCell::from_input(input);
         if original.is_none() && replacement.is_none() {
-            return Ok(false);
+            return false;
         }
-        if sheet.rows.len() <= row {
-            sheet.rows.resize_with(row + 1, Row::default);
+        if self.rows.len() <= row {
+            self.rows.resize_with(row + 1, Row::default);
         }
-        let mut updated = sheet.rows[row].to_vec();
-        if updated.len() <= column {
+        let cells = &mut self.rows[row];
+        let value = replacement.map(Arc::new);
+        if column < cells.len() {
+            Arc::make_mut(cells)[column] = value;
+        } else {
+            let mut updated = cells.to_vec();
             updated.resize(column + 1, None);
+            updated[column] = value;
+            *cells = updated.into();
         }
-        updated[column] = replacement.map(Arc::new);
-        sheet.rows[row] = updated.into();
-        sheet.column_count = sheet.column_count.max(column + 1);
-        sheet.row_count = sheet.row_count.max(row + 1);
-        self.recalculate();
-        Ok(true)
+        self.column_count = self.column_count.max(column + 1);
+        self.row_count = self.row_count.max(row + 1);
+        true
     }
 }
 
@@ -559,6 +579,58 @@ mod tests {
                 .is_err()
         );
         assert_eq!(fs::read(&source).unwrap(), after_save);
+    }
+
+    #[test]
+    fn batch_updates_validate_before_mutating_and_recalculate_as_a_group() {
+        let mut workbook = SpreadsheetWorkbook::from_content_xml(FIXTURE).unwrap();
+        let original = workbook.clone();
+        let out_of_bounds = [(0, 0, "31"), (MAX_PREVIEW_ROWS, 1, "invalid")];
+        assert!(workbook.set_cells(1, &out_of_bounds).is_err());
+        assert_eq!(workbook, original);
+
+        assert!(
+            workbook
+                .set_cells(1, &[(0, 1, "=A1*2"), (0, 0, "21")])
+                .unwrap()
+        );
+        assert_eq!(
+            workbook.sheets[1].rows[0][1].as_deref().unwrap().value,
+            "42"
+        );
+        assert!(
+            !workbook
+                .set_cells(1, &[(0, 0, "21"), (0, 1, "=A1*2")])
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn edited_truncated_preview_exports_without_overwriting_the_source() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("Source.ods");
+        let preview = folder.path().join("Preview.ods");
+        let archive = archive_for(FIXTURE, true);
+        fs::write(&path, &archive).unwrap();
+        let mut document = SpreadsheetDocument::open_local(&path).unwrap();
+        assert!(document.workbook.is_truncated());
+        document.workbook.set_cell(0, 0, 0, "Edited").unwrap();
+        assert!(
+            document
+                .export(&path, true, Some(&document.revision))
+                .is_err()
+        );
+        assert_eq!(fs::read(path).unwrap(), archive);
+        let saved = document.export(&preview, true, None).unwrap();
+        assert!(!saved.workbook.is_truncated());
+        assert_eq!(saved.workbook.sheets[0].row_count, MAX_PREVIEW_ROWS);
+        assert_eq!(
+            saved.workbook.sheets[0].rows[0][0]
+                .as_deref()
+                .unwrap()
+                .value,
+            "Edited"
+        );
     }
 
     #[test]

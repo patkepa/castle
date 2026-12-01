@@ -1,4 +1,6 @@
 mod edit;
+mod grid;
+mod history;
 
 use std::{collections::BTreeSet, ops::Range, path::PathBuf, sync::Arc};
 
@@ -11,8 +13,15 @@ use gpui::{
     div, prelude::*, px, rgb, uniform_list,
 };
 
-use super::CastleApp;
+use super::{
+    CastleApp,
+    actions::{
+        ApplySheetCell, ClearSheetCell, CopySheetCell, CutSheetCell, LibraryDown, LibraryLeft,
+        LibraryRight, LibraryUp, OpenSelected, PasteSheetCells, SheetRedo, SheetUndo,
+    },
+};
 use crate::{route::Route, theme::*};
+use grid::{COLUMN_WIDTH, ROW_LABEL_WIDTH};
 
 #[derive(Default)]
 pub(super) struct SheetsState {
@@ -25,7 +34,8 @@ pub(super) struct SheetsState {
     document: Option<Arc<SpreadsheetDocument>>,
     local_path: Option<PathBuf>,
     edit: Option<edit::CellEdit>,
-    dirty: bool,
+    history: history::SheetHistory<SpreadsheetDocument>,
+    grid: grid::GridView,
     writing: bool,
     notice: Option<String>,
     tab: usize,
@@ -33,12 +43,19 @@ pub(super) struct SheetsState {
 }
 
 impl SheetsState {
+    fn dirty(&self) -> bool {
+        self.document
+            .as_ref()
+            .is_some_and(|document| self.history.dirty(document))
+    }
+
     pub(super) fn change_route(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.document = None;
         self.local_path = None;
         self.edit = None;
-        self.dirty = false;
+        self.history = history::SheetHistory::default();
+        self.grid = grid::GridView::default();
         self.writing = false;
         self.notice = None;
         self.opening = false;
@@ -54,6 +71,17 @@ enum OpenSheet {
 }
 
 impl CastleApp {
+    fn install_sheet_document(&mut self, document: SpreadsheetDocument, cx: &mut Context<Self>) {
+        let document = Arc::new(document);
+        self.sheets.history.reset(document.clone());
+        self.sheets.document = Some(document);
+        self.sheets.grid = grid::GridView {
+            focus: Some(cx.focus_handle()),
+            ..Default::default()
+        };
+        self.reload_sheet_field(cx);
+    }
+
     pub(super) fn ensure_sheets(&mut self, cx: &mut Context<Self>) {
         if self.library_chooser_visible || self.library_state.snapshot().is_none() {
             return;
@@ -133,11 +161,10 @@ impl CastleApp {
                 this.sheets.opening = false;
                 match result {
                     Ok((document, local_path)) => {
-                        this.sheets.document = Some(Arc::new(document));
                         this.sheets.local_path = local_path;
-                        this.sheets.edit = None;
                         this.sheets.notice = None;
                         this.sheets.tab = 0;
+                        this.install_sheet_document(document, cx);
                     }
                     Err(error) => this.sheets.error = Some(format!("{error:#}")),
                 }
@@ -198,8 +225,7 @@ impl CastleApp {
             _ => &[],
         };
         let opened = self.sheets.document.as_ref();
-        let outside_preview = opened
-            .is_some_and(|document| document.workbook.sheets.iter().any(|sheet| sheet.truncated));
+        let outside_preview = opened.is_some_and(|document| document.workbook.is_truncated());
         let title = opened.map_or_else(
             || if is_library { "Sheets" } else { "Spreadsheet" }.to_owned(),
             |document| document.file.name.clone(),
@@ -207,11 +233,11 @@ impl CastleApp {
         div()
             .id("sheets")
             .key_context("CastleSheets")
-            .on_action(
-                cx.listener(|this, _: &super::actions::ApplySheetCell, _, cx| {
-                    this.apply_sheet_cell(cx);
-                }),
-            )
+            .on_action(cx.listener(|this, _: &ApplySheetCell, window, cx| {
+                if this.apply_sheet_cell(cx) {
+                    this.focus_sheet_grid(window);
+                }
+            }))
             .flex()
             .flex_col()
             .flex_1()
@@ -287,10 +313,28 @@ impl CastleApp {
                             },
                         )
                         .child(
-                            sheet_button("export-sheet", "Export ODS…", false)
+                            sheet_button("export-sheet", if self.sheets.dirty() && outside_preview { "Export preview…" } else { "Export ODS…" }, false)
                                 .on_click(cx.listener(|this, _, _, cx| this.export_sheet(cx))),
                         )
-                        .when(self.sheets.dirty, |bar| {
+                        .when(
+                            self.sheets.history.can_undo() && !self.sheets.writing,
+                            |bar| {
+                                bar.child(sheet_button("undo-sheet", "Undo", false).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.step_sheet_history(false, cx)
+                                    }),
+                                ))
+                            },
+                        )
+                        .when(
+                            self.sheets.history.can_redo() && !self.sheets.writing,
+                            |bar| {
+                                bar.child(sheet_button("redo-sheet", "Redo", false).on_click(
+                                    cx.listener(|this, _, _, cx| this.step_sheet_history(true, cx)),
+                                ))
+                            },
+                        )
+                        .when(self.sheets.dirty(), |bar| {
                             bar.child(
                                 sheet_button("discard-sheet", "Discard changes…", false).on_click(
                                     cx.listener(|this, _, window, cx| {
@@ -343,13 +387,13 @@ impl CastleApp {
             )
             .when(outside_preview, |page| {
                 page.child(div().px_3().py_2().text_xs().text_color(rgb(MUTED)).child(
-                    "Workbook exceeds the editing limits. Export preserves the original file.",
+                    "This workbook extends beyond the preview. Edited cells can be exported to a separate file.",
                 ))
             })
             .when(self.sheets.writing, |page| {
                 page.child(div().p_3().text_sm().child("Writing spreadsheet…"))
             })
-            .when(self.sheets.dirty && !self.sheets.writing, |page| {
+            .when(self.sheets.dirty() && !self.sheets.writing, |page| {
                 page.child(
                     div()
                         .px_3()
@@ -463,8 +507,8 @@ impl CastleApp {
         let rows = sheet.row_count.clamp(30, MAX_PREVIEW_ROWS);
         let columns = sheet.column_count.clamp(12, MAX_PREVIEW_COLUMNS);
         let truncated = sheet.truncated;
-        let editable = !document.workbook.sheets.iter().any(|sheet| sheet.truncated);
-        let selected = self.sheets.edit.as_ref().map(edit::CellEdit::position);
+        let editable = !self.sheets.writing && !self.sheets.opening;
+        let selected = self.sheets.grid.cursor;
         let tabs = document
             .workbook
             .sheets
@@ -479,7 +523,12 @@ impl CastleApp {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if !this.sheets.writing && this.apply_sheet_cell(cx) {
                         this.sheets.tab = index;
-                        this.sheets.edit = None;
+                        let focus = this.sheets.grid.focus.take();
+                        this.sheets.grid = grid::GridView {
+                            focus,
+                            ..Default::default()
+                        };
+                        this.reload_sheet_field(cx);
                         cx.notify();
                     }
                 }))
@@ -521,6 +570,20 @@ impl CastleApp {
             .child(
                 div()
                     .id("worksheet-grid")
+                    .key_context("CastleSheetGrid")
+                    .when_some(self.sheets.grid.focus.as_ref(), |grid, focus| grid.track_focus(focus).tab_index(0))
+                    .track_scroll(&self.sheets.grid.columns)
+                    .on_action(cx.listener(|this, _: &LibraryUp, window, cx| this.move_sheet_cursor(-1, 0, window, cx)))
+                    .on_action(cx.listener(|this, _: &LibraryDown, window, cx| this.move_sheet_cursor(1, 0, window, cx)))
+                    .on_action(cx.listener(|this, _: &LibraryLeft, window, cx| this.move_sheet_cursor(0, -1, window, cx)))
+                    .on_action(cx.listener(|this, _: &LibraryRight, window, cx| this.move_sheet_cursor(0, 1, window, cx)))
+                    .on_action(cx.listener(|this, _: &OpenSelected, window, cx| this.focus_sheet_cell_editor(window, cx)))
+                    .on_action(cx.listener(|this, _: &CopySheetCell, _, cx| this.clipboard_sheet_cell(false, cx)))
+                    .on_action(cx.listener(|this, _: &CutSheetCell, _, cx| this.clipboard_sheet_cell(true, cx)))
+                    .on_action(cx.listener(|this, _: &PasteSheetCells, _, cx| this.paste_sheet_cells(cx)))
+                    .on_action(cx.listener(|this, _: &ClearSheetCell, _, cx| this.clear_sheet_cell(cx)))
+                    .on_action(cx.listener(|this, _: &SheetUndo, _, cx| this.step_sheet_history(false, cx)))
+                    .on_action(cx.listener(|this, _: &SheetRedo, _, cx| this.step_sheet_history(true, cx)))
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
@@ -530,17 +593,17 @@ impl CastleApp {
                             .flex()
                             .flex_col()
                             .h_full()
-                            .w(px(52. + 120. * columns as f32))
+                            .w(px(ROW_LABEL_WIDTH + COLUMN_WIDTH * columns as f32))
                             .child(
                                 div()
                                     .flex()
                                     .h(px(28.))
                                     .flex_none()
-                                    .child(grid_cell("", 52., true, false))
+                                    .child(grid_cell("", ROW_LABEL_WIDTH, true, false))
                                     .children((0..columns).map(|column| {
                                         grid_cell(
                                             spreadsheet_column_label(column),
-                                            120.,
+                                            COLUMN_WIDTH,
                                             true,
                                             false,
                                         )
@@ -560,7 +623,7 @@ impl CastleApp {
                                                     .h(px(28.))
                                                     .child(grid_cell(
                                                         (index + 1).to_string(),
-                                                        52.,
+                                                        ROW_LABEL_WIDTH,
                                                         true,
                                                         false,
                                                     ))
@@ -575,25 +638,23 @@ impl CastleApp {
                                                                 &cell.value
                                                             }.chars().take(500).collect::<String>()
                                                         });
-                                                        grid_cell(text, 120., false,
+                                                        grid_cell(text, COLUMN_WIDTH, false,
                                                             cell.is_some_and(|cell| cell.kind == SheetCellKind::Error || cell.calculation_error.is_some()))
                                                             .id(SharedString::from(format!("sheet-cell-{index}-{column}")))
-                                                            .when(selected == Some((index, column)), |cell| {
+                                                            .when(selected == (index, column), |cell| {
                                                                 cell.bg(rgb(ACTIVE)).border_color(rgb(ACCENT))
                                                             })
-                                                            .when(editable, |cell| {
-                                                                cell.cursor_text()
-                                                                    .when(selected == Some((index, column)) || (selected.is_none() && index == 0 && column == 0), |cell| cell.tab_index(0))
-                                                                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                                                                        this.select_sheet_cell(index, column, event.click_count() > 1 || event.is_keyboard(), window, cx);
-                                                                    }))
-                                                            })
+                                                            .when(editable, |cell| cell.cursor_text())
+                                                            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                                                                this.select_sheet_cell(index, column, event.click_count() > 1, window, cx);
+                                                            }))
 
                                                     }))
                                             })
                                             .collect::<Vec<_>>()
                                     }),
                                 )
+                                .track_scroll(self.sheets.grid.rows.clone())
                                 .flex_1()
                                 .min_h_0(),
                             ),
