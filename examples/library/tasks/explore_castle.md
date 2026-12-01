@@ -3,7 +3,7 @@ type: task
 schema_version: 1
 id: task_explore_castle
 title: Explore Castle
-status: in_progress
+status: todo
 due_date: "2026-09-02"
 due_time: "17:00"
 estimate_minutes: 30

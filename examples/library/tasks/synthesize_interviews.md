@@ -3,7 +3,7 @@ type: task
 schema_version: 1
 id: task_synthesize_interviews
 title: Synthesize walking interviews
-status: in_progress
+status: blocked
 due_date: "2026-09-04"
 due_time: "14:30"
 estimate_minutes: 120

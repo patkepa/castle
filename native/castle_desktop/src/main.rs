@@ -27,6 +27,8 @@ fn main() {
         .map_err(|error| SharedString::from(format!("{error:#}")));
 
     Application::new().run(move |cx: &mut App| {
+        #[cfg(target_os = "macos")]
+        set_app_icon();
         ui::bind_keys(cx);
         let bounds = Bounds::centered(None, size(px(1240.0), px(800.0)), cx);
         let window = cx
@@ -84,4 +86,15 @@ fn main() {
             .expect("failed to install Castle's close guard");
         cx.activate(true);
     });
+}
+
+#[cfg(target_os = "macos")]
+fn set_app_icon() {
+    unsafe extern "C" {
+        fn castle_set_app_icon(bytes: *const u8, length: usize);
+    }
+
+    let icon = include_bytes!("../../../resources/app-icons/castle.png");
+    // GPUI calls its launch callback on the main thread. The bridge copies the bytes.
+    unsafe { castle_set_app_icon(icon.as_ptr(), icon.len()) };
 }
