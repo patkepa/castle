@@ -71,7 +71,7 @@ impl CastleApp {
         let scale = |size| px((size * zoom) as f32);
         let font = |size: f64| px((size * zoom).clamp(7., 34.) as f32);
         match block {
-            Block::Heading { level, text, .. } => div()
+            Block::Heading { level, parts, .. } => div()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(font(match level {
                     1 => 17.,
@@ -79,7 +79,10 @@ impl CastleApp {
                     _ => 13.,
                 }))
                 .text_color(rgb(TEXT))
-                .child(text),
+                .child(
+                    self.canvas_inline_row(parts, source_id, cx)
+                        .text_color(rgb(TEXT)),
+                ),
             Block::Paragraph(parts) => self.canvas_inline_row(parts, source_id, cx),
             Block::Quote(blocks) => div()
                 .pl(scale(7.))

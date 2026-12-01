@@ -59,13 +59,17 @@ pub(super) fn list_marker_label(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Inline {
     Text(String),
-    Strong(String),
-    Emphasis(String),
-    Strike(String),
+    Strong(Vec<Inline>),
+    Emphasis(Vec<Inline>),
+    Strike(Vec<Inline>),
     Code(String),
     Break,
+    Image {
+        alt: String,
+        source: String,
+    },
     Link {
-        label: String,
+        label: Vec<Inline>,
         target: String,
         position: Option<LinkPosition>,
     },
@@ -421,9 +425,17 @@ fn parse_inline(text: &str) -> Vec<Inline> {
 }
 
 fn parse_inline_at(text: &str, position: impl Fn(usize) -> Option<LinkPosition>) -> Vec<Inline> {
+    parse_inline_tokens(text, &position, true)
+}
+
+fn parse_inline_tokens(
+    text: &str,
+    position: &dyn Fn(usize) -> Option<LinkPosition>,
+    links: bool,
+) -> Vec<Inline> {
     let mut result = Vec::new();
     let mut remaining = text;
-    let mut autolinks = bare_autolinks(text).peekable();
+    let mut autolinks = bare_autolinks(text).filter(|_| links).peekable();
     while !remaining.is_empty() {
         let offset = text.len() - remaining.len();
         while autolinks
@@ -433,7 +445,7 @@ fn parse_inline_at(text: &str, position: impl Fn(usize) -> Option<LinkPosition>)
             autolinks.next();
         }
         if let Some((_, end, prefix)) = autolinks.next_if(|(start, _, _)| *start == offset) {
-            result.push(link(&text[offset..end], prefix));
+            result.push(link(&text[offset..end], prefix).into());
             remaining = &text[end..];
             continue;
         }
@@ -441,72 +453,67 @@ fn parse_inline_at(text: &str, position: impl Fn(usize) -> Option<LinkPosition>)
             .strip_prefix('\n')
             .or_else(|| remaining.strip_prefix("\\\n"))
         {
-            result.push(Inline::Break);
+            result.push(Inline::Break.into());
             remaining = rest;
             continue;
         }
         if let Some(rest) = remaining.strip_prefix('\\')
             && let Some(character) = rest.chars().next().filter(char::is_ascii_punctuation)
         {
-            result.push(Inline::Text(character.to_string()));
+            result.push(Inline::Text(character.to_string()).into());
             remaining = &rest[character.len_utf8()..];
             continue;
         }
-        if let Some(rest) = remaining.strip_prefix("[[")
+        if let Some((alt, source, rest)) = remaining.strip_prefix('!').and_then(inline_link) {
+            result.push(
+                Inline::Image {
+                    alt: unescape_punctuation(alt),
+                    source,
+                }
+                .into(),
+            );
+            remaining = rest;
+            continue;
+        }
+        if links
+            && let Some(rest) = remaining.strip_prefix("[[")
             && let Some(end) = rest.find("]]")
         {
             let raw = &rest[..end];
             let (target, label) = raw.split_once('|').unwrap_or((raw, raw));
-            result.push(Inline::InternalLink {
-                label: label.trim().to_owned(),
-                note_id: target.split('#').next().unwrap_or(target).trim().to_owned(),
-                heading: target
-                    .split_once('#')
-                    .map(|(_, heading)| github_slug(heading)),
-            });
+            result.push(
+                Inline::InternalLink {
+                    label: label.trim().to_owned(),
+                    note_id: target.split('#').next().unwrap_or(target).trim().to_owned(),
+                    heading: target
+                        .split_once('#')
+                        .map(|(_, heading)| github_slug(heading)),
+                }
+                .into(),
+            );
             remaining = &rest[end + 2..];
-            continue;
-        }
-        let underscore_can_open = text[..offset]
-            .chars()
-            .next_back()
-            .is_none_or(|character| !character.is_alphanumeric());
-        if let Some((inner, suffix)) = delimited(remaining, "**").or_else(|| {
-            if underscore_can_open {
-                delimited(remaining, "__")
-            } else {
-                None
-            }
-        }) {
-            result.push(Inline::Strong(inner.to_owned()));
-            remaining = suffix;
-            continue;
-        }
-        if let Some((inner, suffix)) = delimited(remaining, "~~") {
-            result.push(Inline::Strike(inner.to_owned()));
-            remaining = suffix;
             continue;
         }
         if remaining.starts_with('`') {
             let run = remaining.bytes().take_while(|byte| *byte == b'`').count();
             if let Some((code, rest)) = code_span(remaining, run) {
-                result.push(Inline::Code(code));
+                result.push(Inline::Code(code).into());
                 remaining = rest;
             } else {
-                result.push(Inline::Text(remaining[..run].to_owned()));
+                result.push(Inline::Text(remaining[..run].to_owned()).into());
                 remaining = &remaining[run..];
             }
             continue;
         }
-        if let Some((autolink, rest)) = angle_autolink(remaining) {
-            result.push(autolink);
+        if links && let Some((autolink, rest)) = angle_autolink(remaining) {
+            result.push(autolink.into());
             remaining = rest;
             continue;
         }
-        if let Some((label, target, rest)) = inline_link(remaining) {
-            result.push(if let Some(note_id) = internal_note_id(&target) {
+        if links && let Some((label, target, rest)) = inline_link(remaining) {
+            let link = if let Some(note_id) = internal_note_id(&target) {
                 Inline::InternalLink {
-                    label,
+                    label: unescape_punctuation(label),
                     note_id,
                     heading: target
                         .split_once('#')
@@ -514,37 +521,187 @@ fn parse_inline_at(text: &str, position: impl Fn(usize) -> Option<LinkPosition>)
                 }
             } else {
                 Inline::Link {
-                    label,
+                    label: parse_inline_tokens(label, &|_| None, false),
                     target,
                     position: position(offset),
                 }
-            });
+            };
+            result.push(link.into());
             remaining = rest;
             continue;
         }
-        if let Some((inner, suffix)) = delimited(remaining, "*").or_else(|| {
-            if underscore_can_open {
-                delimited(remaining, "_")
-            } else {
-                None
-            }
-        }) {
-            result.push(Inline::Emphasis(inner.to_owned()));
-            remaining = suffix;
+        if let Some(delimiter) = Delimiter::at(text, offset) {
+            result.push(InlineToken::Delimiter(delimiter));
+            remaining = &remaining[delimiter.count..];
             continue;
         }
 
         let advance = remaining.chars().next().unwrap().len_utf8();
         let next_syntax = remaining[advance..]
-            .find(['`', '[', '*', '_', '~', '\\', '\n', '<'])
+            .find(['`', '[', '!', '*', '_', '~', '\\', '\n', '<'])
             .map_or(remaining.len(), |offset| offset + advance);
         let next = autolinks.peek().map_or(next_syntax, |(start, _, _)| {
             (*start - offset).min(next_syntax)
         });
-        result.push(Inline::Text(remaining[..next].to_owned()));
+        result.push(Inline::Text(remaining[..next].to_owned()).into());
         remaining = &remaining[next..];
     }
-    result
+    format_delimiters(result)
+}
+
+#[derive(Clone, Copy)]
+struct Delimiter {
+    marker: u8,
+    count: usize,
+    original_count: usize,
+    opens: bool,
+    closes: bool,
+}
+
+impl Delimiter {
+    fn at(text: &str, offset: usize) -> Option<Self> {
+        let marker = text.as_bytes()[offset];
+        if !matches!(marker, b'*' | b'_' | b'~') {
+            return None;
+        }
+        let count = text[offset..]
+            .bytes()
+            .take_while(|byte| *byte == marker)
+            .count();
+        let before = text[..offset].chars().next_back();
+        let after = text[offset + count..].chars().next();
+        let before_space = before.is_none_or(char::is_whitespace);
+        let after_space = after.is_none_or(char::is_whitespace);
+        let before_punctuation = before.is_some_and(markdown_punctuation);
+        let after_punctuation = after.is_some_and(markdown_punctuation);
+        let left = !after_space && (!after_punctuation || before_space || before_punctuation);
+        let right = !before_space && (!before_punctuation || after_space || after_punctuation);
+        let (opens, closes) = match marker {
+            b'_' => (
+                left && (!right || before_punctuation),
+                right && (!left || after_punctuation),
+            ),
+            b'~' if count > 2 => (false, false),
+            _ => (left, right),
+        };
+        Some(Self {
+            marker,
+            count,
+            original_count: count,
+            opens,
+            closes,
+        })
+    }
+
+    fn match_width(self, closing: Self) -> Option<usize> {
+        if self.marker != closing.marker {
+            return None;
+        }
+        if self.marker == b'~' {
+            return (self.count == closing.count).then_some(self.count);
+        }
+        let left = self.original_count;
+        let right = closing.original_count;
+        if (self.closes || closing.opens)
+            && (left + right) % 3 == 0
+            && (left % 3 != 0 || right % 3 != 0)
+        {
+            return None;
+        }
+        Some(self.count.min(closing.count).min(2))
+    }
+}
+
+fn markdown_punctuation(character: char) -> bool {
+    static PUNCTUATION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\p{P}$").unwrap());
+    if character.is_ascii() {
+        character.is_ascii_punctuation()
+    } else {
+        PUNCTUATION.is_match(character.encode_utf8(&mut [0; 4]))
+    }
+}
+
+enum InlineToken {
+    Content(Inline, u8),
+    Delimiter(Delimiter),
+}
+
+impl From<Inline> for InlineToken {
+    fn from(inline: Inline) -> Self {
+        Self::Content(inline, 0)
+    }
+}
+
+impl InlineToken {
+    fn into_inline(self) -> Inline {
+        match self {
+            Self::Content(inline, _) => inline,
+            Self::Delimiter(run) => {
+                Inline::Text(char::from(run.marker).to_string().repeat(run.count))
+            }
+        }
+    }
+}
+
+fn format_delimiters(tokens: Vec<InlineToken>) -> Vec<Inline> {
+    const MAX_FORMAT_DEPTH: u8 = 32;
+    let mut output = Vec::new();
+    let mut openers: Vec<(usize, Delimiter)> = Vec::new();
+    for token in tokens {
+        let InlineToken::Delimiter(mut closing) = token else {
+            output.push(token);
+            continue;
+        };
+        while closing.closes && closing.count > 0 {
+            let Some((index, width)) =
+                openers
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find_map(|(index, (_, opener))| {
+                        opener.match_width(closing).map(|width| (index, width))
+                    })
+            else {
+                break;
+            };
+            let (start, mut opening) = openers[index];
+            openers.truncate(index);
+            let contents = output.split_off(start + 1);
+            opening.count -= width;
+            closing.count -= width;
+            output.pop();
+            if opening.count > 0 {
+                openers.push((start, opening));
+                output.push(InlineToken::Delimiter(opening));
+            }
+            let depth = contents
+                .iter()
+                .filter_map(|token| match token {
+                    InlineToken::Content(_, depth) => Some(*depth),
+                    InlineToken::Delimiter(_) => None,
+                })
+                .max()
+                .unwrap_or(0);
+            if depth >= MAX_FORMAT_DEPTH {
+                output.extend(contents);
+                continue;
+            }
+            let parts = contents.into_iter().map(InlineToken::into_inline).collect();
+            let group = match (opening.marker, width) {
+                (b'~', _) => Inline::Strike(parts),
+                (_, 2) => Inline::Strong(parts),
+                _ => Inline::Emphasis(parts),
+            };
+            output.push(InlineToken::Content(group, depth + 1));
+        }
+        if closing.count > 0 {
+            if closing.opens {
+                openers.push((output.len(), closing));
+            }
+            output.push(InlineToken::Delimiter(closing));
+        }
+    }
+    output.into_iter().map(InlineToken::into_inline).collect()
 }
 
 fn code_span(text: &str, run: usize) -> Option<(String, &str)> {
@@ -574,7 +731,7 @@ fn code_span(text: &str, run: usize) -> Option<(String, &str)> {
 
 fn link(label: &str, prefix: &str) -> Inline {
     Inline::Link {
-        label: label.to_owned(),
+        label: vec![Inline::Text(label.to_owned())],
         target: format!("{prefix}{label}"),
         position: None,
     }
@@ -667,7 +824,7 @@ fn autolink_path(text: &str) -> &str {
     &text[..end]
 }
 
-fn inline_link(text: &str) -> Option<(String, String, &str)> {
+fn inline_link(text: &str) -> Option<(&str, String, &str)> {
     let (label, rest) = bracketed(text, '[', ']')?;
     let rest = rest.strip_prefix('(')?.trim_start();
     let (destination, rest) = if rest.starts_with('<') {
@@ -692,11 +849,7 @@ fn inline_link(text: &str) -> Option<(String, String, &str)> {
         let (_, after_title) = bracketed(trimmed, start, end)?;
         after_title.trim_start().strip_prefix(')')?
     };
-    Some((
-        unescape_punctuation(label),
-        unescape_punctuation(destination),
-        suffix,
-    ))
+    Some((label, unescape_punctuation(destination), suffix))
 }
 
 fn bracketed(text: &str, open: char, close: char) -> Option<(&str, &str)> {
@@ -753,12 +906,6 @@ fn unescape_punctuation(text: &str) -> String {
     decoded
 }
 
-fn delimited<'a>(text: &'a str, marker: &str) -> Option<(&'a str, &'a str)> {
-    let rest = text.strip_prefix(marker)?;
-    let (inner, suffix) = rest.split_once(marker)?;
-    (!inner.is_empty() && inner.trim() == inner).then_some((inner, suffix))
-}
-
 fn starts_block(lines: &[Line<'_>], index: usize) -> bool {
     let text = lines[index].text;
     fence_marker(text).is_some()
@@ -809,7 +956,7 @@ fn is_rule(line: &str) -> bool {
 
 fn image(line: &str) -> Option<(String, String)> {
     let (alt, source, rest) = inline_link(line.strip_prefix('!')?)?;
-    rest.is_empty().then_some((alt, source))
+    rest.is_empty().then(|| (unescape_punctuation(alt), source))
 }
 
 fn table_cells(line: &str) -> Vec<&str> {
@@ -904,7 +1051,10 @@ mod tests {
              Try <https://example.net>, <someone+tag@example.net>, or person_1@example.org.",
         );
         let links = parts.iter().filter_map(|part| match part {
-            Inline::Link { label, target, .. } => Some((label.as_str(), target.as_str())),
+            Inline::Link { label, target, .. } => match label.as_slice() {
+                [Inline::Text(label)] => Some((label.as_str(), target.as_str())),
+                _ => None,
+            },
             _ => None,
         });
         assert_eq!(
@@ -944,17 +1094,20 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 Inline::Link {
-                    label: "Atlas [draft]".into(),
+                    label: vec![
+                        Inline::Text("Atlas ".into()),
+                        Inline::Text("[draft]".into())
+                    ],
                     target: "Atlas_(working).md#rev".into(),
                     position: None,
                 },
                 Inline::Link {
-                    label: "space".into(),
+                    label: vec![Inline::Text("space".into())],
                     target: "with space.md".into(),
                     position: None,
                 },
                 Inline::Link {
-                    label: "escape".into(),
+                    label: vec![Inline::Text("escape".into())],
                     target: "escaped).md".into(),
                     position: None,
                 },
@@ -969,6 +1122,64 @@ mod tests {
                     alt: "Map".into(),
                     source: "maps/New York (draft).png".into()
                 },
+            ],
+        );
+    }
+
+    #[test]
+    fn formats_nested_spans_links_and_images_without_consuming_code_markers() {
+        let parts = parse_inline("**Bold *[link](note_(draft).md)*** ~old~ *`not*italic`*");
+        assert_eq!(
+            parts,
+            [
+                Inline::Strong(vec![
+                    Inline::Text("Bold ".into()),
+                    Inline::Emphasis(vec![Inline::Link {
+                        label: vec![Inline::Text("link".into())],
+                        target: "note_(draft).md".into(),
+                        position: None,
+                    }]),
+                ]),
+                Inline::Text(" ".into()),
+                Inline::Strike(vec![Inline::Text("old".into())]),
+                Inline::Text(" ".into()),
+                Inline::Emphasis(vec![Inline::Code("not*italic".into())]),
+            ],
+        );
+        assert_eq!(
+            parse_inline(
+                "See ![Map](<maps/New York.png>) and [![Plan](plan.png) **draft**](note.md)."
+            ),
+            [
+                Inline::Text("See ".into()),
+                Inline::Image {
+                    alt: "Map".into(),
+                    source: "maps/New York.png".into()
+                },
+                Inline::Text(" and ".into()),
+                Inline::Link {
+                    label: vec![
+                        Inline::Image {
+                            alt: "Plan".into(),
+                            source: "plan.png".into()
+                        },
+                        Inline::Text(" ".into()),
+                        Inline::Strong(vec![Inline::Text("draft".into())]),
+                    ],
+                    target: "note.md".into(),
+                    position: None,
+                },
+                Inline::Text(".".into()),
+            ],
+        );
+        assert_eq!(
+            parse_inline(r"\*literal* ***both***"),
+            [
+                Inline::Text("*".into()),
+                Inline::Text("literal".into()),
+                Inline::Text("*".into()),
+                Inline::Text(" ".into()),
+                Inline::Emphasis(vec![Inline::Strong(vec![Inline::Text("both".into())])]),
             ],
         );
     }
@@ -1025,14 +1236,14 @@ mod tests {
             && !parts.contains(&Inline::Text("Second line\\".into())))
         );
         assert!(
-            matches!(&blocks[2], Block::Table { rows, .. } if rows == &vec![vec![vec![Inline::Text("|".into())], vec![Inline::Strike("old".into())]]])
+            matches!(&blocks[2], Block::Table { rows, .. } if rows == &vec![vec![vec![Inline::Text("|".into())], vec![Inline::Strike(vec![Inline::Text("old".into())])]]])
         );
         assert!(
             matches!(&blocks[3], Block::Code { language, code } if language == "rust" && code == "let value = 2;  ")
         );
         let content = parse_inline("snake_case_id __strong__ _emphasis_ \\*");
-        assert!(content.contains(&Inline::Strong("strong".into())));
-        assert!(content.contains(&Inline::Emphasis("emphasis".into())));
+        assert!(content.contains(&Inline::Strong(vec![Inline::Text("strong".into())])));
+        assert!(content.contains(&Inline::Emphasis(vec![Inline::Text("emphasis".into())])));
         assert!(content.contains(&Inline::Text("*".into())));
     }
 }

@@ -245,11 +245,7 @@ impl CastleApp {
     ) -> AnyElement {
         match block {
             Block::Heading {
-                level,
-                text,
-                id,
-                parts,
-                ..
+                level, id, parts, ..
             } => div()
                 .id(SharedString::from(format!("heading-{id}-{index}")))
                 .anchor_scroll(anchors.heading)
@@ -269,14 +265,8 @@ impl CastleApp {
                 .font_weight(FontWeight::BOLD)
                 .text_color(rgb(TEXT))
                 .child(
-                    if parts.iter().any(|part| {
-                        matches!(part, Inline::Link { .. } | Inline::InternalLink { .. })
-                    }) {
-                        self.inline_row(parts, source_id, anchors.mention, cx)
-                            .into_any_element()
-                    } else {
-                        text.into_any_element()
-                    },
+                    self.inline_row(parts, source_id, anchors.mention, cx)
+                        .text_color(rgb(TEXT)),
                 )
                 .into_any_element(),
             Block::Paragraph(parts) => self
@@ -584,6 +574,7 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         self.render_inline_row(parts, source_id, false, mention, cx)
+            .text_color(rgb(TEXT_SECONDARY))
     }
 
     pub(super) fn canvas_inline_row(
@@ -593,6 +584,7 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         self.render_inline_row(parts, source_id, true, None, cx)
+            .text_color(rgb(TEXT_SECONDARY))
     }
 
     fn render_inline_row(
@@ -603,26 +595,36 @@ impl CastleApp {
         mention: Option<&MentionTarget<'_>>,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let line = || {
-            div()
-                .min_w_0()
-                .flex()
-                .flex_wrap()
-                .text_color(rgb(TEXT_SECONDARY))
-        };
+        let line = || div().min_w_0().flex().flex_wrap();
         let mut lines = Vec::new();
         let mut row = line();
         for (index, part) in parts.into_iter().enumerate() {
             row = match part {
                 Inline::Text(text) => row.child(text),
-                Inline::Strong(text) => row.child(
+                Inline::Strong(parts) => row.child(
                     div()
+                        .id(("strong", index))
+                        .min_w_0()
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb(TEXT))
-                        .child(text),
+                        .child(self.render_inline_row(
+                            parts,
+                            source_id,
+                            inside_canvas,
+                            mention,
+                            cx,
+                        )),
                 ),
-                Inline::Emphasis(text) => row.child(div().italic().child(text)),
-                Inline::Strike(text) => row.child(div().line_through().child(text)),
+                Inline::Emphasis(parts) => {
+                    row.child(div().id(("emphasis", index)).min_w_0().italic().child(
+                        self.render_inline_row(parts, source_id, inside_canvas, mention, cx),
+                    ))
+                }
+                Inline::Strike(parts) => {
+                    row.child(div().id(("strike", index)).min_w_0().line_through().child(
+                        self.render_inline_row(parts, source_id, inside_canvas, mention, cx),
+                    ))
+                }
                 Inline::Break => {
                     lines.push(row);
                     line()
@@ -637,6 +639,9 @@ impl CastleApp {
                         .text_color(rgb(TEXT))
                         .child(text),
                 ),
+                Inline::Image { alt, source } => {
+                    row.child(self.inline_image(source_id, &source, alt, inside_canvas))
+                }
                 Inline::InternalLink {
                     label,
                     note_id,
@@ -680,6 +685,7 @@ impl CastleApp {
                     let jump = mention
                         .filter(|mention| position == Some(mention.position))
                         .map(|mention| mention.scroll.clone());
+                    let label = self.render_inline_row(label, source_id, inside_canvas, None, cx);
                     let source_id = source_id.to_owned();
                     let link = markdown_link(id.clone(), inside_canvas)
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -703,6 +709,39 @@ impl CastleApp {
                     .enumerate()
                     .map(|(index, line)| div().id(("inline-line", index)).child(line)),
             )
+        }
+    }
+
+    fn inline_image(
+        &self,
+        source_id: &str,
+        source: &str,
+        alt: String,
+        inside_canvas: bool,
+    ) -> AnyElement {
+        let local = self
+            .library_state
+            .snapshot()
+            .and_then(|library| inline_image_path(library, source_id, source));
+        let caption = if alt.is_empty() {
+            source.to_owned()
+        } else {
+            alt
+        };
+        let fallback = move || {
+            div()
+                .text_color(rgb(MUTED))
+                .child(caption.clone())
+                .into_any_element()
+        };
+        if let Some(path) = local {
+            img(path)
+                .max_w_full()
+                .when(inside_canvas, |image| image.max_h(px(300.)))
+                .with_fallback(fallback)
+                .into_any_element()
+        } else {
+            fallback()
         }
     }
 
@@ -955,6 +994,19 @@ fn asset_kind(path: &str) -> Option<NoteAssetKind> {
     NoteAssetKind::from_path(&percent_decode_str(path).decode_utf8().ok()?)
 }
 
+fn inline_image_path(
+    library: &AppSnapshot,
+    source_id: &str,
+    source: &str,
+) -> Option<std::path::PathBuf> {
+    let source_file = reader_note(library, source_id).map_or("", |note| note.source_file.as_str());
+    let route = asset_route(source_file, source)?;
+    if asset_kind(&route) != Some(NoteAssetKind::Image) {
+        return None;
+    }
+    library.asset_path(&route)
+}
+
 fn asset_route(source_file: &str, raw: &str) -> Option<String> {
     let raw = raw.trim();
     let raw = raw
@@ -1161,17 +1213,20 @@ mod asset_tests {
         use std::{fs, path::Path, time::Duration};
 
         fn anchors(blocks: &[Block], result: &mut Vec<LinkPosition>) {
-            let collect = |parts: &[Inline], result: &mut Vec<LinkPosition>| {
+            fn collect(parts: &[Inline], result: &mut Vec<LinkPosition>) {
                 for part in parts {
-                    if let Inline::Link {
-                        position: Some(position),
-                        ..
-                    } = part
-                    {
-                        result.push(*position);
+                    match part {
+                        Inline::Link {
+                            position: Some(position),
+                            ..
+                        } => result.push(*position),
+                        Inline::Strong(parts) | Inline::Emphasis(parts) | Inline::Strike(parts) => {
+                            collect(parts, result);
+                        }
+                        _ => {}
                     }
                 }
-            };
+            }
             for block in blocks {
                 match block {
                     Block::Paragraph(parts) | Block::Heading { parts, .. } => {
@@ -1202,7 +1257,7 @@ mod asset_tests {
             "---\ntitle: Source\n---\n\nZażółć 😀 [first](target.md) [second](target.md).\n\n\
              > - [quoted](target.md)\n\n\
              | Column |\n| --- |\n| [cell](target.md) |\n\n\
-             ## [heading](target.md)\n",
+             ## [heading](target.md)\n\n**A *[formatted](target.md) link***\n",
         )
         .unwrap();
         let (_session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
@@ -1221,7 +1276,7 @@ mod asset_tests {
         let target = snapshot.note_content("notes/target").unwrap();
         let group = &target.backlinks[0];
         assert_eq!(group.source_note_id, source.id);
-        assert_eq!(group.occurrences.len(), 5);
+        assert_eq!(group.occurrences.len(), 6);
         assert_eq!(group.occurrences[0].anchor_id, "link-occurrence-1-11");
         let mut rendered = Vec::new();
         anchors(&markdown::parse(&source.content), &mut rendered);
@@ -1244,6 +1299,8 @@ mod asset_tests {
         let library = temporary.path().join("library");
         fs::create_dir_all(library.join("notes/Trips")).unwrap();
         fs::write(library.join("notes/Trips/brief.md"), "# Brief\n").unwrap();
+        let image = library.join("notes/Trips/City map.png");
+        image::RgbImage::new(1, 1).save(&image).unwrap();
         fs::write(
             library.join("notes/Read me.md"),
             "# Read me\n\n## Next steps\n\nWhat to do next.\n",
@@ -1298,6 +1355,15 @@ mod asset_tests {
             resolve_reader_link(&snapshot, &source.id, "../Missing.md"),
             ReaderLink::Unresolved
         );
+        assert_eq!(
+            inline_image_path(&snapshot, &source.id, "./City%20map.png"),
+            Some(image.canonicalize().unwrap()),
+        );
+        assert_eq!(
+            inline_image_path(&snapshot, "", "/notes/Trips/City map.png"),
+            Some(image.canonicalize().unwrap()),
+        );
+        assert!(inline_image_path(&snapshot, &source.id, "../City%20map.png").is_none());
     }
 
     #[test]
