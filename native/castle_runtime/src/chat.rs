@@ -1,10 +1,11 @@
+mod audit;
 mod codex;
+pub use audit::{
+    CHAT_AUDIT_RETENTION, ChatAudit, ChatAuditEntry, ChatOutcome, ChatProviderKind, ChatRun,
+};
 pub use codex::CodexProvider;
 
-use std::{
-    collections::HashSet,
-    sync::atomic::{AtomicBool, Ordering},
-};
+use std::collections::HashSet;
 
 use anyhow::{Result, ensure};
 use castle_index::{KnowledgeIndex, NoteContext, NoteContextRequest, SearchMode, SearchRequest};
@@ -48,9 +49,9 @@ impl LibraryClient {
         &self,
         snapshot: &AppSnapshot,
         request: ChatRequest,
-        cancelled: &AtomicBool,
+        run: &ChatRun,
     ) -> Result<ChatAnswer> {
-        let sources = self.chat_sources(snapshot, &request, cancelled)?;
+        let sources = self.chat_sources(snapshot, &request, run)?;
         Ok(summarize(request.question.trim(), sources))
     }
 
@@ -60,10 +61,10 @@ impl LibraryClient {
         request: ChatRequest,
         provider: &CodexProvider,
         consent: ExternalConsent,
-        cancelled: &AtomicBool,
+        run: &ChatRun,
     ) -> Result<ChatAnswer> {
         ensure!(consent == ExternalConsent::Granted, "Request wasn’t sent.");
-        let sources = self.chat_sources(snapshot, &request, cancelled)?;
+        let sources = self.chat_sources(snapshot, &request, run)?;
         let passages = sources
             .iter()
             .enumerate()
@@ -79,7 +80,7 @@ impl LibraryClient {
             "question": request.question.trim(),
             "sources": passages,
         }))?;
-        let text = provider.answer(payload, cancelled)?;
+        let text = provider.answer(payload, run)?;
         Ok(cite_external_answer(text, sources))
     }
 
@@ -87,7 +88,7 @@ impl LibraryClient {
         &self,
         snapshot: &AppSnapshot,
         request: &ChatRequest,
-        cancelled: &AtomicBool,
+        run: &ChatRun,
     ) -> Result<Vec<NoteContext>> {
         let question = request.question.trim();
         ensure!(
@@ -102,14 +103,14 @@ impl LibraryClient {
             snapshot.epoch() == self.epoch(),
             "The library changed before chat started."
         );
-        check_cancelled(cancelled)?;
+        check_cancelled(run)?;
         let sources = if request.search_library || !request.attached_note_ids.is_empty() {
             self.search
-                .with_index(snapshot, |index| retrieve(index, request, cancelled))?
+                .with_index(snapshot, |index| retrieve(index, request, run))?
         } else {
             Vec::new()
         };
-        check_cancelled(cancelled)?;
+        check_cancelled(run)?;
         Ok(sources)
     }
 }
@@ -117,7 +118,7 @@ impl LibraryClient {
 fn retrieve(
     index: &impl KnowledgeIndex,
     request: &ChatRequest,
-    cancelled: &AtomicBool,
+    run: &ChatRun,
 ) -> Result<Vec<NoteContext>> {
     let mut sources = Vec::new();
     let mut seen = HashSet::new();
@@ -130,7 +131,8 @@ fn retrieve(
         if !seen.insert(note.clone()) {
             continue;
         }
-        check_cancelled(cancelled)?;
+        check_cancelled(run)?;
+        run.record_read();
         let context = index.read_note(NoteContextRequest {
             note_id: note.clone(),
             start_line: None,
@@ -139,11 +141,13 @@ fn retrieve(
         })?;
         bytes += context.markdown.len();
         sources.push(context);
+        run.record_source();
         tools += 1;
     }
     if request.search_library && sources.len() < MAX_CHAT_SOURCES && bytes < MAX_CHAT_CONTEXT_BYTES
     {
-        check_cancelled(cancelled)?;
+        check_cancelled(run)?;
+        run.record_search();
         let matches = index.search(SearchRequest {
             query: request.question.clone(),
             mode: SearchMode::Hybrid,
@@ -163,7 +167,8 @@ fn retrieve(
             if !seen.insert(result.note_id.clone()) {
                 continue;
             }
-            check_cancelled(cancelled)?;
+            check_cancelled(run)?;
+            run.record_read();
             let context = index.read_note(NoteContextRequest {
                 note_id: result.note_id,
                 start_line: Some(result.start_line),
@@ -172,17 +177,15 @@ fn retrieve(
             })?;
             bytes += context.markdown.len();
             sources.push(context);
+            run.record_source();
             tools += 1;
         }
     }
     Ok(sources)
 }
 
-fn check_cancelled(cancelled: &AtomicBool) -> Result<()> {
-    ensure!(
-        !cancelled.load(Ordering::Acquire),
-        "Castle chat was cancelled."
-    );
+fn check_cancelled(run: &ChatRun) -> Result<()> {
+    ensure!(!run.is_cancelled(), "Castle chat was cancelled.");
     Ok(())
 }
 
@@ -314,24 +317,34 @@ mod tests {
             search_library,
         };
         let client = session.client();
-        let cancelled = AtomicBool::new(false);
+        let audit = ChatAudit::default();
+        let empty_run = audit.begin(ChatProviderKind::Local);
         let empty = client
-            .local_chat(&snapshot, request(&[], false), &cancelled)
+            .local_chat(&snapshot, request(&[], false), &empty_run)
             .unwrap();
+        empty_run.complete(0, 0);
         assert!(empty.citations.is_empty());
         assert!(!empty.text.contains("nine tokens"));
 
+        let selected_run = audit.begin(ChatProviderKind::Local);
         let selected = client
-            .local_chat(&snapshot, request(&["notes/selected"], false), &cancelled)
+            .local_chat(
+                &snapshot,
+                request(&["notes/selected"], false),
+                &selected_run,
+            )
             .unwrap();
+        selected_run.complete(selected.citations.len(), 0);
         assert!(selected.text.contains("Selected-only detail."));
         assert!(!selected.text.contains("nine tokens"));
         assert_eq!(selected.citations[0].note_id, "notes/selected");
         assert!(!selected.citations[0].source_revision.is_empty());
 
+        let searched_run = audit.begin(ChatProviderKind::Local);
         let searched = client
-            .local_chat(&snapshot, request(&["notes/selected"], true), &cancelled)
+            .local_chat(&snapshot, request(&["notes/selected"], true), &searched_run)
             .unwrap();
+        searched_run.complete(searched.citations.len(), 0);
         assert!(searched.text.contains("nine tokens"));
         assert!(
             searched
@@ -340,10 +353,18 @@ mod tests {
                 .any(|citation| citation.note_id == "notes/budget")
         );
         assert_eq!(searched.citations[0].note_id, "notes/selected");
+        let entries = audit.entries();
+        assert_eq!(entries[0].search_calls, 1);
+        assert_eq!(entries[0].read_calls, 2);
+        assert_eq!(entries[0].source_count, 2);
+        assert_eq!(entries[1].search_calls, 0);
+        assert_eq!(entries[1].read_calls, 1);
+        assert_eq!(entries[2].read_calls, 0);
 
         #[cfg(unix)]
         check_external_scope(&client, &snapshot, temporary.path(), &request);
-        cancelled.store(true, Ordering::Release);
+        let cancelled = audit.begin(ChatProviderKind::Local);
+        cancelled.cancel();
         assert!(
             client
                 .local_chat(&snapshot, request(&[], true), &cancelled)
@@ -369,7 +390,8 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"E
         fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
         let provider = CodexProvider::from_path(fake).unwrap();
         let payload = directory.join("fake-codex.input");
-        let cancelled = AtomicBool::new(false);
+        let audit = ChatAudit::default();
+        let denied = audit.begin(ChatProviderKind::Codex);
         assert!(
             client
                 .external_chat(
@@ -377,12 +399,14 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"E
                     request(&["notes/selected"], true),
                     &provider,
                     ExternalConsent::Denied,
-                    &cancelled
+                    &denied
                 )
                 .is_err()
         );
+        denied.cancel();
         assert!(!payload.exists());
-        cancelled.store(true, Ordering::Release);
+        let cancelled = audit.begin(ChatProviderKind::Codex);
+        cancelled.cancel();
         assert!(
             client
                 .external_chat(
@@ -395,7 +419,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"E
                 .is_err()
         );
         assert!(!payload.exists());
-        cancelled.store(false, Ordering::Release);
+        let approved = audit.begin(ChatProviderKind::Codex);
 
         let answer = client
             .external_chat(
@@ -403,12 +427,25 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"E
                 request(&["notes/selected"], false),
                 &provider,
                 ExternalConsent::Granted,
-                &cancelled,
+                &approved,
             )
             .unwrap();
         assert_eq!(answer.citations[0].handle, "C1");
         assert_eq!(answer.citations[0].note_id, "notes/selected");
         assert_eq!(answer.unsupported_citation_handles, ["C7"]);
+        approved.record_response(answer.text.chars().count());
+        approved.complete(
+            answer.citations.len(),
+            answer.unsupported_citation_handles.len(),
+        );
+        let audit = audit.entries();
+        assert!(audit[0].external_dispatch);
+        assert_eq!(audit[0].outcome, ChatOutcome::Completed);
+        assert!(
+            audit[1..]
+                .iter()
+                .all(|entry| !entry.external_dispatch && entry.read_calls == 0)
+        );
         let input: serde_json::Value = serde_json::from_slice(&fs::read(payload).unwrap()).unwrap();
         assert_eq!(input["question"], "juniper budget");
         assert_eq!(input["sources"].as_array().unwrap().len(), 1);

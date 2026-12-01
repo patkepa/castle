@@ -53,7 +53,8 @@ pub use castle_core::{
 pub use castle_core::{locale_compare, normalize_search_text, read_person_fields};
 pub use castle_index::{SearchRequest, SearchResponse};
 pub use chat::{
-    ChatAnswer, ChatCitation, ChatRequest, CodexProvider, ExternalConsent, MAX_CHAT_CONTEXT_BYTES,
+    CHAT_AUDIT_RETENTION, ChatAnswer, ChatAudit, ChatAuditEntry, ChatCitation, ChatOutcome,
+    ChatProviderKind, ChatRequest, ChatRun, CodexProvider, ExternalConsent, MAX_CHAT_CONTEXT_BYTES,
     MAX_CHAT_SOURCES,
 };
 pub use library_registry::{LibraryRegistry, RecentLibrary};

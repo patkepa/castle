@@ -3,11 +3,11 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::atomic::AtomicBool,
     thread,
     time::{Duration, Instant},
 };
 
+use super::ChatRun;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 
@@ -85,12 +85,12 @@ impl CodexProvider {
         Some(Self { executable })
     }
 
-    pub(super) fn answer(&self, payload: Vec<u8>, cancelled: &AtomicBool) -> Result<String> {
-        self.run(payload, cancelled, TIMEOUT)
+    pub(super) fn answer(&self, payload: Vec<u8>, run: &ChatRun) -> Result<String> {
+        self.run(payload, run, TIMEOUT)
     }
 
-    fn run(&self, payload: Vec<u8>, cancelled: &AtomicBool, timeout: Duration) -> Result<String> {
-        super::check_cancelled(cancelled)?;
+    fn run(&self, payload: Vec<u8>, run: &ChatRun, timeout: Duration) -> Result<String> {
+        super::check_cancelled(run)?;
         let workspace =
             tempfile::tempdir().context("Could not create Castle's temporary chat workspace.")?;
         let workspace_path = workspace.path().canonicalize()?;
@@ -143,8 +143,8 @@ impl CodexProvider {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        super::check_cancelled(cancelled)?;
-        let mut child = command.spawn().context("Could not start the Codex CLI.")?;
+        let mut child =
+            run.start_dispatch(|| command.spawn().context("Could not start the Codex CLI."))?;
         let mut stdin = child.stdin.take().expect("piped Codex stdin");
         let stdout = child.stdout.take().expect("piped Codex stdout");
 
@@ -153,7 +153,7 @@ impl CodexProvider {
             let reader = scope.spawn(move || read_answer(stdout));
             let started = Instant::now();
             let result = loop {
-                if let Err(error) = super::check_cancelled(cancelled) {
+                if let Err(error) = super::check_cancelled(run) {
                     break Err(error);
                 }
                 if started.elapsed() >= timeout {
@@ -180,7 +180,7 @@ impl CodexProvider {
             let answer = reader
                 .join()
                 .map_err(|_| anyhow::anyhow!("Could not read the Codex response."))??;
-            super::check_cancelled(cancelled)?;
+            super::check_cancelled(run)?;
             Ok(answer)
         })
     }
@@ -264,11 +264,11 @@ malformed line
         fs::write(&fake, "#!/bin/sh\nwhile :; do :; done\n").unwrap();
         fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
         let provider = CodexProvider::from_path(fake).unwrap();
-        let result = provider.run(
-            Vec::new(),
-            &AtomicBool::new(false),
-            Duration::from_millis(80),
-        );
+        let audit = super::super::ChatAudit::default();
+        let run = audit.begin(super::super::ChatProviderKind::Codex);
+        let result = provider.run(Vec::new(), &run, Duration::from_millis(80));
+        run.fail();
+        assert!(audit.entries()[0].external_dispatch);
         assert_eq!(
             result.unwrap_err().to_string(),
             "The Codex request timed out."

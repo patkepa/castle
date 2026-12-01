@@ -211,9 +211,13 @@ system confirmation before retrieving or sending the selected context.
 The confirmation defaults to Cancel. A fake provider verified that
 denied and cancelled requests never launch it, approved requests use
 the selected scope, unknown citation handles stay unlinked, and a
-stalled child is stopped. Live Codex authentication and request
-verification, audit diagnostics, mention and command pickers, and
-packaged-app comparisons remain open.
+stalled child is stopped. The chat sidebar's Audit view records provider,
+outcome, timing, dispatch state, and source, citation, response, and tool
+counts in memory. It retains up to 100 finished requests, keeps active
+requests when clearing finished entries, and resets on library switch.
+Live Codex authentication and request verification, Knowledge Insights
+integration, mention and command pickers, and packaged-app comparisons
+remain open.
 
 ## 3. Verify and cut over
 

@@ -1,14 +1,10 @@
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
+mod audit;
+
+use std::time::Duration;
 
 use castle_runtime::{
-    ChatCitation, ChatRequest, CodexProvider, ExternalConsent, MAX_CHAT_CONTEXT_BYTES,
-    MAX_CHAT_SOURCES,
+    ChatAudit, ChatCitation, ChatProviderKind, ChatRequest, ChatRun, CodexProvider,
+    ExternalConsent, MAX_CHAT_CONTEXT_BYTES, MAX_CHAT_SOURCES,
 };
 use gpui::{
     Context, Div, Entity, Focusable, FontWeight, ScrollHandle, Stateful, Window, div, prelude::*,
@@ -29,7 +25,9 @@ pub(super) struct AiChat {
     attached: Vec<(String, String)>,
     search_library: bool,
     messages: Vec<Exchange>,
-    active: Option<Arc<AtomicBool>>,
+    active: Option<ChatRun>,
+    audit: ChatAudit,
+    show_audit: bool,
     external_provider: Option<CodexProvider>,
     waiting_for_consent: bool,
     scroll: ScrollHandle,
@@ -53,6 +51,8 @@ impl AiChat {
             search_library: false,
             messages: Vec::new(),
             active: None,
+            audit: ChatAudit::default(),
+            show_audit: false,
             external_provider: CodexProvider::discover(),
             waiting_for_consent: false,
             scroll: ScrollHandle::new(),
@@ -62,7 +62,7 @@ impl AiChat {
     fn cancel(&mut self) {
         self.waiting_for_consent = false;
         if let Some(active) = self.active.take() {
-            active.store(true, Ordering::Release);
+            active.cancel();
             if let Some(message) = self.messages.last_mut() {
                 message.answer.push_str(if message.answer.is_empty() {
                     "Cancelled."
@@ -79,6 +79,8 @@ impl AiChat {
         self.attached.clear();
         self.messages.clear();
         self.search_library = false;
+        self.show_audit = false;
+        self.audit = ChatAudit::default();
         self.scroll = ScrollHandle::new();
         self.draft.update(cx, |draft, cx| draft.clear(cx));
     }
@@ -87,7 +89,7 @@ impl AiChat {
 impl Drop for AiChat {
     fn drop(&mut self) {
         if let Some(active) = &self.active {
-            active.store(true, Ordering::Release);
+            active.cancel();
         }
     }
 }
@@ -117,7 +119,11 @@ impl CastleApp {
     }
 
     fn start_ai_chat(&mut self, _: &SubmitAiChat, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.ai_chat.open || self.ai_chat.active.is_some() || self.search_palette.is_some() {
+        if !self.ai_chat.open
+            || self.ai_chat.show_audit
+            || self.ai_chat.active.is_some()
+            || self.search_palette.is_some()
+        {
             return;
         }
         let question = self.ai_chat.draft.read(cx).text().trim().to_owned();
@@ -149,9 +155,14 @@ impl CastleApp {
             unsupported_citation_handles: Vec::new(),
         });
         self.ai_chat.scroll.scroll_to_bottom();
-        let active = Arc::new(AtomicBool::new(false));
-        self.ai_chat.active = Some(active.clone());
         let provider = self.ai_chat.external_provider.clone();
+        let provider_kind = if provider.is_some() {
+            ChatProviderKind::Codex
+        } else {
+            ChatProviderKind::Local
+        };
+        let active = self.ai_chat.audit.begin(provider_kind);
+        self.ai_chat.active = Some(active.clone());
         let prompt = provider.as_ref().map(|_| {
             self.ai_chat.waiting_for_consent = true;
             let detail = external_scope(&request);
@@ -170,12 +181,13 @@ impl CastleApp {
                                 .ai_chat
                                 .active
                                 .as_ref()
-                                .is_some_and(|request| Arc::ptr_eq(request, &active))
+                                .is_some_and(|request| request.same_request(&active))
                         {
                             return false;
                         }
                         this.ai_chat.waiting_for_consent = false;
                         if !approved {
+                            active.cancel();
                             this.update_ai_exchange(&active, cx, |message| {
                                 message.answer = "Request wasn’t sent.".into();
                             });
@@ -207,7 +219,7 @@ impl CastleApp {
             match result {
                 Ok(answer) => {
                     let mut characters = answer.text.chars().peekable();
-                    while characters.peek().is_some() && !active.load(Ordering::Acquire) {
+                    while characters.peek().is_some() && !active.is_cancelled() {
                         let chunk = characters
                             .by_ref()
                             .take(if external { 96 } else { 48 })
@@ -217,9 +229,13 @@ impl CastleApp {
                                 if this.library_state.active_epoch() != Some(epoch) {
                                     return false;
                                 }
-                                this.update_ai_exchange(&active, cx, |message| {
+                                let applied = this.update_ai_exchange(&active, cx, |message| {
                                     message.answer.push_str(&chunk)
-                                })
+                                });
+                                if applied {
+                                    active.record_response(chunk.chars().count());
+                                }
+                                applied
                             })
                             .unwrap_or(false);
                         if !accepted {
@@ -230,11 +246,14 @@ impl CastleApp {
                         }
                     }
                     let _ = this.update(cx, |this, cx| {
+                        let cited = answer.citations.len();
+                        let unsupported = answer.unsupported_citation_handles.len();
                         if this.update_ai_exchange(&active, cx, |message| {
                             message.citations = answer.citations;
                             message.unsupported_citation_handles =
                                 answer.unsupported_citation_handles;
                         }) {
+                            active.complete(cited, unsupported);
                             this.ai_chat.active = None;
                         }
                     });
@@ -244,6 +263,7 @@ impl CastleApp {
                         if this.update_ai_exchange(&active, cx, |message| {
                             message.answer = format!("{error:#}")
                         }) {
+                            active.fail();
                             this.ai_chat.active = None;
                         }
                     });
@@ -256,7 +276,7 @@ impl CastleApp {
 
     fn update_ai_exchange(
         &mut self,
-        active: &Arc<AtomicBool>,
+        active: &ChatRun,
         cx: &mut Context<Self>,
         update: impl FnOnce(&mut Exchange),
     ) -> bool {
@@ -264,7 +284,7 @@ impl CastleApp {
             .ai_chat
             .active
             .as_ref()
-            .is_some_and(|request| Arc::ptr_eq(request, active))
+            .is_some_and(|request| request.same_request(active))
         {
             return false;
         }
@@ -299,11 +319,30 @@ impl CastleApp {
             .items_center()
             .justify_between()
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Castle chat"))
-            .child(button("close-ai-chat", "Close").on_click(cx.listener(
-                |this, _, window, cx| {
-                    this.close_ai_chat(window, cx);
-                },
-            )));
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        button(
+                            "ai-audit-toggle",
+                            if self.ai_chat.show_audit {
+                                "Back to chat"
+                            } else {
+                                "Audit"
+                            },
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.ai_chat.show_audit = !this.ai_chat.show_audit;
+                            cx.notify();
+                        })),
+                    )
+                    .child(button("close-ai-chat", "Close").on_click(cx.listener(
+                        |this, _, window, cx| {
+                            this.close_ai_chat(window, cx);
+                        },
+                    ))),
+            );
         let attachments = div().flex().flex_wrap().gap_2().children(
             self.ai_chat
                 .attached
@@ -352,41 +391,46 @@ impl CastleApp {
                 "OpenAI Codex · Confirm before sending"
             } else {
                 "Local retrieval · Sources stay on this device"
-            }))
-            .child(self.render_ai_messages(cx))
-            .when_some(current_note, |panel, note| {
-                let attached = self.ai_chat.attached.iter().any(|(id, _)| id == &note.id);
-                let label = if attached {
-                    "Remove current note"
-                } else {
-                    "Attach current note"
-                };
-                let id = note.id.clone();
-                let title = note.title.clone();
-                panel.child(button("ai-attach-note", label).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        let selected = &mut this.ai_chat.attached;
-                        if let Some(index) =
-                            selected.iter().position(|(existing, _)| existing == &id)
-                        {
-                            selected.remove(index);
-                        } else if selected.len() < 10 {
-                            selected.push((id.clone(), title.clone()));
-                        }
-                        cx.notify();
-                    },
-                )))
-            })
-            .when(!self.ai_chat.attached.is_empty(), |panel| {
-                panel.child(attachments)
-            })
-            .child(
-                div()
-                    .h(px(76.))
-                    .flex_none()
-                    .child(self.ai_chat.draft.clone()),
-            )
-            .child(self.render_ai_controls(available, cx));
+            }));
+        let panel = if self.ai_chat.show_audit {
+            panel.child(self.render_ai_audit(cx))
+        } else {
+            panel
+                .child(self.render_ai_messages(cx))
+                .when_some(current_note, |panel, note| {
+                    let attached = self.ai_chat.attached.iter().any(|(id, _)| id == &note.id);
+                    let label = if attached {
+                        "Remove current note"
+                    } else {
+                        "Attach current note"
+                    };
+                    let id = note.id.clone();
+                    let title = note.title.clone();
+                    panel.child(button("ai-attach-note", label).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            let selected = &mut this.ai_chat.attached;
+                            if let Some(index) =
+                                selected.iter().position(|(existing, _)| existing == &id)
+                            {
+                                selected.remove(index);
+                            } else if selected.len() < 10 {
+                                selected.push((id.clone(), title.clone()));
+                            }
+                            cx.notify();
+                        },
+                    )))
+                })
+                .when(!self.ai_chat.attached.is_empty(), |panel| {
+                    panel.child(attachments)
+                })
+                .child(
+                    div()
+                        .h(px(76.))
+                        .flex_none()
+                        .child(self.ai_chat.draft.clone()),
+                )
+                .child(self.render_ai_controls(available, cx))
+        };
         div()
             .absolute()
             .inset_0()
