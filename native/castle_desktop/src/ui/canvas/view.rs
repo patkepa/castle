@@ -11,6 +11,7 @@ use gpui::{
 use percent_encoding::percent_decode_str;
 use url::Url;
 
+use super::web_preview::PreviewKey;
 use super::{CastleApp, MediaPlacement, OpenCanvas, canvas_button, canvas_file_name, field_for};
 use crate::ui::actions::{CanvasRedo, CanvasUndo};
 use crate::{route::Route, theme::*};
@@ -75,7 +76,7 @@ impl CanvasViewport {
     }
 }
 
-fn canvas_web_url(raw: &str) -> Option<Url> {
+pub(super) fn canvas_web_url(raw: &str) -> Option<Url> {
     let raw = raw.trim();
     let has_scheme = raw.split_once("://").is_some_and(|(prefix, _)| {
         let mut bytes = prefix.bytes();
@@ -849,6 +850,13 @@ impl CastleApp {
                                 )
                             },
                         ),
+                )
+            })
+            .when(node.kind == CanvasNodeKind::Link, |card| {
+                card.child(
+                    active
+                        .web_previews
+                        .render(PreviewKey::for_card(node).as_ref()),
                 )
             })
             .when_some(markdown, |card, (text, source_id)| {

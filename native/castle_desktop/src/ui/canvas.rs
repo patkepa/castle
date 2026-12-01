@@ -3,6 +3,7 @@ mod markdown;
 mod media;
 mod standalone;
 mod view;
+mod web_preview;
 
 use std::{collections::VecDeque, path::PathBuf, time::Duration};
 
@@ -22,6 +23,7 @@ use super::{
 use crate::{route::Route, theme::*};
 use media::MediaPlacement;
 use view::{CanvasViewport, Drag};
+use web_preview::WebPreviews;
 
 pub(super) struct CanvasState {
     files: Vec<ManagedCanvas>,
@@ -46,6 +48,7 @@ struct OpenCanvas {
     selected_edge: Option<String>,
     value: Option<Entity<TextInput>>,
     viewport: CanvasViewport,
+    web_previews: WebPreviews,
     scroll: ScrollHandle,
     drag: Option<Drag>,
     media_placement: Option<MediaPlacement>,
@@ -107,6 +110,7 @@ impl OpenCanvas {
             selected_edge: None,
             value: None,
             viewport,
+            web_previews: WebPreviews::default(),
             scroll: ScrollHandle::new(),
             drag: None,
             media_placement: None,
@@ -293,6 +297,7 @@ impl CastleApp {
                         this.canvas.creating = false;
                         this.canvas.name.update(cx, |input, cx| input.clear(cx));
                         this.refresh_canvas_catalog(cx);
+                        this.refresh_canvas_web_previews(cx);
                     }
                     Err(error) => this.canvas.error = Some(format!("{error:#}")),
                 }
@@ -349,6 +354,7 @@ impl CastleApp {
         };
         active.change = active.change.wrapping_add(1);
         self.schedule_canvas_save(cx);
+        self.refresh_canvas_web_previews(cx);
         cx.notify();
     }
 

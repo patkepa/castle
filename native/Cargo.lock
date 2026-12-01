@@ -1065,8 +1065,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "castle-runtime",
+ "cc",
  "chrono",
+ "futures-channel",
  "gpui",
+ "image",
  "percent-encoding",
  "regex",
  "tempfile",

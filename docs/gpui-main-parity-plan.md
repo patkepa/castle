@@ -105,8 +105,13 @@ coordinates. Text cards and linked note cards render scrollable Markdown.
 Double-clicking a note card opens the reader at the referenced heading,
 a link card opens the browser, and a text or group card focuses its
 inspector field. Tests cover URL normalization and decoded note anchors.
-The embedded web preview still needs an isolated, pointer-passive page
-surface. Side-by-side interaction testing remains open.
+The GPUI macOS link card requests a snapshot from a nonpersistent
+WebKit session and draws it inside the card so Canvas retains pointer
+input. The native bridge rejects local URLs and cancels download
+navigation. The workspace sandbox terminated the WebKit content process
+during the fixture smoke test. Packaged-app page capture, live page
+updates, other platforms, and side-by-side interaction testing remain
+open.
 
 ## 3. Verify and cut over
 

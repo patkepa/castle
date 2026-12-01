@@ -18,3 +18,10 @@ tempfile.workspace = true
 ureq = { version = "3.3.0", default-features = false, features = ["rustls"] }
 url = "2.5.8"
 unicode-segmentation.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+futures-channel = "0.3"
+image.workspace = true
+
+[build-dependencies]
+cc = "1"

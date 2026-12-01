@@ -427,10 +427,14 @@ impl CastleApp {
         if self.route == Route::RelationshipGraph {
             self.people.reset(cx);
         }
-        if self.route == Route::Canvas {
+        let was_canvas = self.route == Route::Canvas;
+        if was_canvas {
             self.stop_canvas_media_placement();
         }
         self.route = route;
+        if was_canvas || self.route == Route::Canvas {
+            self.refresh_canvas_web_previews(cx);
+        }
         self.stash.reset_list();
         self.library_selection = 0;
         self.search_input.update(cx, |input, cx| input.clear(cx));
