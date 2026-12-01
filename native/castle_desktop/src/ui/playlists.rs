@@ -287,6 +287,7 @@ impl CastleApp {
     ) {
         if !self.start_inline_playlist_entry(folder, id, video, cx) {
             cx.open_url(video.url.as_str());
+            cx.notify();
         }
     }
 
@@ -308,11 +309,7 @@ impl CastleApp {
                 cx,
             );
         }
-        PROVIDER_PLAYBACK_AVAILABLE
-            && video
-                .kind
-                .provider_url()
-                .is_some_and(|url| self.start_provider_playback(folder, id, &url, cx))
+        PROVIDER_PLAYBACK_AVAILABLE && self.start_provider_playback(folder, id, &video.kind, cx)
     }
 
     fn render_playlist_tiles(
@@ -408,6 +405,8 @@ impl CastleApp {
         let direct = NATIVE_PLAYBACK_AVAILABLE && entry.video.kind == VideoKind::Direct;
         let inline =
             direct || (PROVIDER_PLAYBACK_AVAILABLE && entry.video.kind != VideoKind::Direct);
+        let tracks_progress = direct
+            || (PROVIDER_PLAYBACK_AVAILABLE && matches!(entry.video.kind, VideoKind::YouTube(_)));
         let playback = self.render_playlist_playback(folder, &entry.id, cx);
         let poster = playback
             .is_none()
@@ -443,7 +442,7 @@ impl CastleApp {
                         "playlist-play-video",
                         if playback.is_some() {
                             "Reload video"
-                        } else if direct && self.playlist_resume_seconds(&entry.id) > 0 {
+                        } else if tracks_progress && self.playlist_resume_seconds(&entry.id) > 0 {
                             "Resume video"
                         } else {
                             "Play video"
@@ -456,10 +455,11 @@ impl CastleApp {
                 )
             })
             .when(
-                NATIVE_PLAYBACK_AVAILABLE
-                    && all
-                        .iter()
-                        .any(|entry| entry.video.kind == VideoKind::Direct),
+                all.iter().any(|entry| match entry.video.kind {
+                    VideoKind::Direct => NATIVE_PLAYBACK_AVAILABLE,
+                    VideoKind::YouTube(_) => PROVIDER_PLAYBACK_AVAILABLE,
+                    VideoKind::Embed(_) => false,
+                }),
                 |toolbar| {
                     toolbar.child(
                         playlist_button(

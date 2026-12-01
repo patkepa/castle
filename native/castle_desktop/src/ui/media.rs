@@ -67,12 +67,18 @@ impl VideoKind {
         }
     }
 
-    pub(super) fn provider_url(&self) -> Option<Url> {
+    pub(super) fn provider_url(&self, resume: u64) -> Option<Url> {
         match self {
             Self::YouTube(id) => {
                 let mut url = Url::parse("https://www.youtube-nocookie.com/embed/").ok()?;
                 url.path_segments_mut().ok()?.pop_if_empty().push(id);
-                url.query_pairs_mut().append_pair("autoplay", "1");
+                url.query_pairs_mut()
+                    .append_pair("enablejsapi", "1")
+                    .append_pair("playsinline", "1");
+                if resume > 0 {
+                    url.query_pairs_mut()
+                        .append_pair("start", &resume.to_string());
+                }
                 Some(url)
             }
             Self::Embed(url) => Some(url.clone()),
@@ -225,10 +231,21 @@ mod tests {
              https://cdn.example.com/video.mp4",
         );
         assert_eq!(
-            videos[0].kind.provider_url().unwrap().as_str(),
-            "https://www.youtube-nocookie.com/embed/fNk_zzaMoSs?autoplay=1"
+            videos[0].kind.provider_url(23).unwrap().as_str(),
+            "https://www.youtube-nocookie.com/embed/fNk_zzaMoSs?enablejsapi=1&playsinline=1&start=23"
         );
-        assert_eq!(videos[1].kind.provider_url().as_ref(), Some(&videos[1].url));
-        assert!(videos[2].kind.provider_url().is_none());
+        assert_eq!(
+            videos[1].kind.provider_url(23).as_ref(),
+            Some(&videos[1].url)
+        );
+        assert!(videos[2].kind.provider_url(23).is_none());
+        assert!(
+            videos[0]
+                .kind
+                .provider_url(0)
+                .unwrap()
+                .query_pairs()
+                .all(|(key, _)| key != "start")
+        );
     }
 }

@@ -1,9 +1,61 @@
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
+#include <math.h>
 
 typedef struct {
     double x, y, width, height;
 } CastlePlayerRect;
+
+typedef struct {
+    double position, duration;
+    uint32_t status, completions;
+} CastlePlayerSnapshot;
+
+typedef NS_ENUM(uint32_t, CastlePlayerStatus) {
+    CastlePlayerLoading,
+    CastlePlayerReady,
+    CastlePlayerFailed,
+};
+
+static NSString *const playbackChannel = @"castleYouTubePlayback";
+
+@interface CastleYouTubePlayback : NSObject <WKScriptMessageHandler>
+@property(nonatomic) CastlePlayerSnapshot snapshot;
+@end
+
+@implementation CastleYouTubePlayback
+- (void)userContentController:(WKUserContentController *)controller
+      didReceiveScriptMessage:(WKScriptMessage *)message {
+    if (!message.frameInfo.isMainFrame || ![message.body isKindOfClass:NSDictionary.class]) {
+        return;
+    }
+    NSDictionary *body = message.body;
+    NSString *event = body[@"event"];
+    if (![event isKindOfClass:NSString.class] || self.snapshot.status == CastlePlayerFailed) {
+        return;
+    }
+    CastlePlayerSnapshot snapshot = self.snapshot;
+    if ([event isEqualToString:@"ready"]) {
+        snapshot.status = CastlePlayerReady;
+    } else if ([event isEqualToString:@"error"]) {
+        snapshot.status = CastlePlayerFailed;
+    } else if ([event isEqualToString:@"progress"] || [event isEqualToString:@"ended"]) {
+        NSNumber *position = body[@"position"];
+        NSNumber *duration = body[@"duration"];
+        if ([position isKindOfClass:NSNumber.class] && [duration isKindOfClass:NSNumber.class] &&
+            isfinite(position.doubleValue) && isfinite(duration.doubleValue) &&
+            position.doubleValue >= 0 && duration.doubleValue > 0) {
+            snapshot.duration = duration.doubleValue;
+            snapshot.position = MIN(position.doubleValue, snapshot.duration);
+        }
+        if ([event isEqualToString:@"ended"]) {
+            snapshot.completions += 1;
+            snapshot.position = snapshot.duration;
+        }
+    }
+    self.snapshot = snapshot;
+}
+@end
 
 @interface CastlePlayerClipView : NSView
 @end
@@ -18,7 +70,11 @@ typedef struct {
 @property(nonatomic, strong) WKWebView *view;
 @property(nonatomic, strong) NSURL *origin;
 @property(nonatomic, strong) WKNavigation *navigation;
-@property(nonatomic) uint32_t status;
+@property(nonatomic, strong) CastleYouTubePlayback *youtube;
+@property(nonatomic) CastlePlayerStatus navigationStatus;
+@property(nonatomic) BOOL autoplayVisible;
+- (CastlePlayerSnapshot)snapshot;
+- (void)setAutoplayVisibility:(BOOL)visible;
 - (void)close;
 @end
 
@@ -36,10 +92,35 @@ static BOOL isBlankURL(NSURL *url) {
 }
 
 @implementation CastlePlaylistWebPlayer
+- (void)publishAutoplayVisibility {
+    if (self.youtube && self.navigationStatus == CastlePlayerReady) {
+        NSString *script = self.autoplayVisible
+            ? @"window.castleVideoVisible = true; window.castlePlayWhenReady?.();"
+            : @"window.castleVideoVisible = false;";
+        [self.view evaluateJavaScript:script completionHandler:nil];
+    }
+}
+
+- (void)setAutoplayVisibility:(BOOL)visible {
+    if (visible != self.autoplayVisible) {
+        self.autoplayVisible = visible;
+        [self publishAutoplayVisibility];
+    }
+}
+
+- (CastlePlayerSnapshot)snapshot {
+    CastlePlayerSnapshot snapshot = self.youtube ? self.youtube.snapshot : (CastlePlayerSnapshot){0};
+    if (!self.youtube || self.navigationStatus == CastlePlayerFailed) {
+        snapshot.status = self.navigationStatus;
+    }
+    return snapshot;
+}
+
 - (void)close {
     self.view.navigationDelegate = nil;
     self.view.UIDelegate = nil;
     [self.view stopLoading];
+    [self.view.configuration.userContentController removeScriptMessageHandlerForName:playbackChannel];
     [self.view removeFromSuperview];
     [self.clip removeFromSuperview];
     self.view = nil;
@@ -51,7 +132,7 @@ static BOOL isBlankURL(NSURL *url) {
     decisionHandler:(void (^)(WKNavigationActionPolicy))decision {
     NSURL *url = action.request.URL;
     BOOL allowed = action.targetFrame != nil && (action.targetFrame.isMainFrame
-        ? self.status == 0 && action.navigationType == WKNavigationTypeOther &&
+        ? self.navigationStatus == CastlePlayerLoading && action.navigationType == WKNavigationTypeOther &&
             (isBlankURL(url) || [url isEqual:self.origin])
         : isBlankURL(url) || isEmbeddedURL(url, self.origin));
     if (@available(macOS 11.3, *)) {
@@ -69,33 +150,35 @@ static BOOL isBlankURL(NSURL *url) {
     BOOL allowed = response.canShowMIMEType &&
                    ![disposition.lowercaseString hasPrefix:@"attachment"] &&
                    (response.isForMainFrame
-                       ? self.status == 0 && (isBlankURL(resource.URL) || [resource.URL isEqual:self.origin])
+                       ? self.navigationStatus == CastlePlayerLoading &&
+                           (isBlankURL(resource.URL) || [resource.URL isEqual:self.origin])
                        : isEmbeddedURL(resource.URL, self.origin));
     decision(allowed ? WKNavigationResponsePolicyAllow : WKNavigationResponsePolicyCancel);
 }
 
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
     if (navigation == self.navigation) {
-        self.status = 1;
+        self.navigationStatus = CastlePlayerReady;
+        [self publishAutoplayVisibility];
     }
 }
 
 - (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation
     withError:(NSError *)error {
     if (navigation == self.navigation) {
-        self.status = 2;
+        self.navigationStatus = CastlePlayerFailed;
     }
 }
 
 - (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation
     withError:(NSError *)error {
     if (navigation == self.navigation) {
-        self.status = 2;
+        self.navigationStatus = CastlePlayerFailed;
     }
 }
 
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
-    self.status = 2;
+    self.navigationStatus = CastlePlayerFailed;
 }
 
 - (void)webView:(WKWebView *)webView requestMediaCapturePermissionForOrigin:(WKSecurityOrigin *)origin
@@ -113,7 +196,7 @@ static BOOL isBlankURL(NSURL *url) {
 #endif
 @end
 
-void *castle_playlist_web_player_open(const char *source) {
+void *castle_playlist_web_player_open(const char *source, const char *youtubeScript) {
     NSURL *url = [NSURL URLWithString:[NSString stringWithUTF8String:source]];
     if (!isWebURL(url) || !NSThread.isMainThread) {
         return NULL;
@@ -127,6 +210,23 @@ void *castle_playlist_web_player_open(const char *source) {
     configuration.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
     configuration.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
     CastlePlaylistWebPlayer *player = [CastlePlaylistWebPlayer new];
+    if (youtubeScript != NULL) {
+        if (![url.scheme isEqualToString:@"https"] || ![url.host isEqualToString:@"www.youtube-nocookie.com"] ||
+            url.port != nil || ![url.path hasPrefix:@"/embed/"]) {
+            return NULL;
+        }
+        NSURLComponents *parts = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
+        NSString *originValue = [NSString stringWithFormat:@"https://%@", origin.host];
+        NSURLQueryItem *identity = [NSURLQueryItem queryItemWithName:@"origin" value:originValue];
+        parts.queryItems = [(parts.queryItems ?: @[]) arrayByAddingObject:identity];
+        url = parts.URL;
+        player.youtube = [CastleYouTubePlayback new];
+        [configuration.userContentController addScriptMessageHandler:player.youtube name:playbackChannel];
+        WKUserScript *script = [[WKUserScript alloc] initWithSource:[NSString stringWithUTF8String:youtubeScript]
+                                                   injectionTime:WKUserScriptInjectionTimeAtDocumentEnd
+                                                forMainFrameOnly:YES];
+        [configuration.userContentController addUserScript:script];
+    }
     player.origin = origin;
     player.clip = [[CastlePlayerClipView alloc] initWithFrame:NSZeroRect];
     player.clip.hidden = YES;
@@ -145,7 +245,8 @@ void *castle_playlist_web_player_open(const char *source) {
         @"<!doctype html><meta charset=utf-8>"
          "<style>html,body,iframe{width:100%%;height:100%%;margin:0;border:0;background:#000}"
          "iframe{display:block}</style>"
-         "<iframe title=\"Video player\" src=\"%@\" sandbox=\"allow-scripts allow-same-origin allow-presentation\" "
+         "<iframe id=\"castle-video\" title=\"Video player\" src=\"%@\" "
+         "sandbox=\"allow-scripts allow-same-origin allow-presentation\" "
          "allow=\"autoplay; encrypted-media; fullscreen; picture-in-picture\" allowfullscreen "
          "referrerpolicy=\"strict-origin-when-cross-origin\"></iframe>", escaped];
     player.navigation = [player.view loadHTMLString:html baseURL:origin];
@@ -157,8 +258,11 @@ void castle_playlist_web_player_place(void *handle, void *parent, CastlePlayerRe
     if (player.clip == nil) {
         return;
     }
-    if (parent == NULL || visible.width <= 0 || visible.height <= 0 || player.status == 2) {
+    BOOL enoughSpace = !player.youtube || (full.width >= 200 && full.height >= 200);
+    if (parent == NULL || visible.width <= 0 || visible.height <= 0 || !enoughSpace ||
+        player.snapshot.status == CastlePlayerFailed) {
         player.clip.hidden = YES;
+        [player setAutoplayVisibility:NO];
         return;
     }
     NSView *host = (__bridge NSView *)parent;
@@ -171,10 +275,13 @@ void castle_playlist_web_player_place(void *handle, void *parent, CastlePlayerRe
                                    visible.width, visible.height);
     player.view.frame = NSMakeRect(full.x - visible.x, full.y - visible.y, full.width, full.height);
     player.clip.hidden = NO;
+    BOOL windowVisible = host.window.isVisible && !host.window.isMiniaturized;
+    [player setAutoplayVisibility:windowVisible &&
+        visible.width * visible.height > full.width * full.height / 2];
 }
 
-uint32_t castle_playlist_web_player_status(void *handle) {
-    return ((__bridge CastlePlaylistWebPlayer *)handle).status;
+CastlePlayerSnapshot castle_playlist_web_player_snapshot(void *handle) {
+    return [(__bridge CastlePlaylistWebPlayer *)handle snapshot];
 }
 
 void castle_playlist_web_player_close(void *handle) {

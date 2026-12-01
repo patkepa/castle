@@ -225,7 +225,7 @@ impl CastleApp {
         self.playback.generation = self.playback.generation.wrapping_add(1);
         self.playback.tick = None;
         if let Some(provider) = self.playback.provider.take() {
-            provider.close();
+            provider.finish(self);
         }
         if let Some(session) = self.playback.session.take() {
             if let Some(image) = session.image {

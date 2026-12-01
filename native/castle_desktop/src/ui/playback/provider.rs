@@ -1,10 +1,10 @@
 use std::time::{Duration, Instant};
 
 use gpui::{AnyElement, Context, div, prelude::*, px, rgb};
-use url::Url;
 
 use super::{CastleApp, PlaylistFolder, player_button};
 use crate::theme::*;
+use crate::ui::media::VideoKind;
 
 pub(in crate::ui) const AVAILABLE: bool = cfg!(target_os = "macos");
 
@@ -15,17 +15,51 @@ enum Status {
     Failed,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Snapshot {
+    position: f64,
+    duration: f64,
+    status: u32,
+    completions: u32,
+}
+
+impl Snapshot {
+    fn status(self) -> Status {
+        match self.status {
+            0 => Status::Loading,
+            1 => Status::Ready,
+            _ => Status::Failed,
+        }
+    }
+
+    fn progress_changed(self, previous: Self) -> bool {
+        self.position as u64 != previous.position as u64
+            || self.duration as u64 != previous.duration as u64
+            || self.completions != previous.completions
+    }
+}
+
 pub(super) struct Session {
     pub(super) folder: PlaylistFolder,
     pub(super) entry: String,
     player: platform::Player,
     status: Status,
+    snapshot: Snapshot,
     started: Instant,
 }
 
 impl Session {
-    pub(super) fn close(self) {
+    pub(super) fn finish(self, app: &mut CastleApp) {
+        let current = self.player.snapshot();
         self.player.close();
+        app.record_playlist_progress(
+            &self.entry,
+            current.position,
+            current.duration,
+            current.completions != self.snapshot.completions,
+            true,
+        );
     }
 }
 
@@ -34,18 +68,23 @@ impl CastleApp {
         &mut self,
         folder: &PlaylistFolder,
         entry: &str,
-        url: &Url,
+        kind: &VideoKind,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(player) = platform::Player::open(url) else {
+        self.stop_playback(cx);
+        let Some(url) = kind.provider_url(self.playlist_resume_seconds(entry)) else {
             return false;
         };
-        self.stop_playback(cx);
+        let Some(player) = platform::Player::open(&url, matches!(kind, VideoKind::YouTube(_)))
+        else {
+            return false;
+        };
         self.playback.provider = Some(Session {
             folder: folder.clone(),
             entry: entry.to_owned(),
             player,
             status: Status::Loading,
+            snapshot: Snapshot::default(),
             started: Instant::now(),
         });
         let generation = self.playback.generation;
@@ -71,7 +110,8 @@ impl CastleApp {
         let Some(session) = self.playback.provider.as_mut() else {
             return false;
         };
-        let mut status = session.player.status();
+        let current = session.player.snapshot();
+        let mut status = current.status();
         if status == Status::Loading && session.started.elapsed() > Duration::from_secs(20) {
             status = Status::Failed;
         }
@@ -81,6 +121,18 @@ impl CastleApp {
         }
         if status == Status::Failed {
             session.player.close();
+        }
+        let ended = current.completions != session.snapshot.completions;
+        let report = current
+            .progress_changed(session.snapshot)
+            .then(|| (session.folder.clone(), session.entry.clone()));
+        session.snapshot = current;
+        if let Some((folder, entry)) = report {
+            self.record_playlist_progress(&entry, current.position, current.duration, ended, ended);
+            cx.notify();
+            if ended {
+                self.playlist_playback_ended(&folder, &entry, cx);
+            }
         }
         status != Status::Failed
     }
@@ -162,7 +214,7 @@ mod platform {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use url::Url;
 
-    use super::Status;
+    use super::Snapshot;
 
     #[repr(C)]
     #[derive(Default)]
@@ -185,14 +237,17 @@ mod platform {
     }
 
     unsafe extern "C" {
-        fn castle_playlist_web_player_open(url: *const c_char) -> *mut c_void;
+        fn castle_playlist_web_player_open(
+            url: *const c_char,
+            youtube_script: *const c_char,
+        ) -> *mut c_void;
         fn castle_playlist_web_player_place(
             player: *mut c_void,
             parent: *mut c_void,
             full: Rect,
             visible: Rect,
         );
-        fn castle_playlist_web_player_status(player: *mut c_void) -> u32;
+        fn castle_playlist_web_player_snapshot(player: *mut c_void) -> Snapshot;
         fn castle_playlist_web_player_close(player: *mut c_void);
         fn castle_playlist_web_player_release(player: *mut c_void);
     }
@@ -210,9 +265,17 @@ mod platform {
     pub(super) struct Player(Rc<Handle>);
 
     impl Player {
-        pub(super) fn open(url: &Url) -> Option<Self> {
+        pub(super) fn open(url: &Url, youtube: bool) -> Option<Self> {
             let url = CString::new(url.as_str()).ok()?;
-            let pointer = NonNull::new(unsafe { castle_playlist_web_player_open(url.as_ptr()) })?;
+            let script = youtube
+                .then(|| CString::new(include_str!("../../../platform/macos/playlist_youtube.js")))
+                .transpose()
+                .ok()?;
+            let script = script
+                .as_ref()
+                .map_or(std::ptr::null(), |text| text.as_ptr());
+            let pointer =
+                NonNull::new(unsafe { castle_playlist_web_player_open(url.as_ptr(), script) })?;
             Some(Self(Rc::new(Handle { pointer })))
         }
 
@@ -231,12 +294,8 @@ mod platform {
             };
         }
 
-        pub(super) fn status(&self) -> Status {
-            match unsafe { castle_playlist_web_player_status(self.0.pointer.as_ptr()) } {
-                0 => Status::Loading,
-                1 => Status::Ready,
-                _ => Status::Failed,
-            }
+        pub(super) fn snapshot(&self) -> Snapshot {
+            unsafe { castle_playlist_web_player_snapshot(self.0.pointer.as_ptr()) }
         }
 
         pub(super) fn surface(&self) -> AnyElement {
@@ -275,12 +334,12 @@ mod platform {
     use gpui::{AnyElement, div, prelude::*};
     use url::Url;
 
-    use super::Status;
+    use super::Snapshot;
 
     pub(super) struct Player;
 
     impl Player {
-        pub(super) fn open(_: &Url) -> Option<Self> {
+        pub(super) fn open(_: &Url, _: bool) -> Option<Self> {
             None
         }
 
@@ -288,8 +347,11 @@ mod platform {
 
         pub(super) fn hide(&self) {}
 
-        pub(super) fn status(&self) -> Status {
-            Status::Failed
+        pub(super) fn snapshot(&self) -> Snapshot {
+            Snapshot {
+                status: 2,
+                ..Snapshot::default()
+            }
         }
 
         pub(super) fn surface(&self) -> AnyElement {

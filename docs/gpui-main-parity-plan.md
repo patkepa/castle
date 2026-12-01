@@ -161,10 +161,15 @@ YouTube image host during the live smoke test. The macOS queue can mount
 YouTube and provider iframes in a nonpersistent WebKit view. It keeps
 reload and browser controls available and removes the view when playback
 closes or moves to another entry. A native smoke test covered rejected
-URLs, placement, clipping, hiding, and removal. WebKit failed to run its
-content process in the workspace sandbox. Packaged-app playback,
-YouTube progress, resume and automatic queue advance, and cross-platform
-UI verification remain open.
+URLs, placement, clipping, hiding, and removal. YouTube uses the IFrame
+Player API to feed progress and completion into the same queue and
+per-library progress store as direct video. Reopening a YouTube entry
+starts from its saved position when it qualifies for resume. Automatic
+play begins when the player is ready and more than half of it is visible.
+Scripted fixtures cover progress, pause, replay, and message validation.
+WebKit failed to run its content process in the workspace sandbox.
+Live embedded playback, packaged-app playback, and cross-platform UI
+verification remain open.
 
 ## 3. Verify and cut over
 
