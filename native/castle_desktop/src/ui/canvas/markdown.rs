@@ -2,11 +2,14 @@ use castle_runtime::AppSnapshot;
 use gpui::{AnyElement, Context, Div, FontWeight, Stateful, div, prelude::*, px, rgb};
 use std::{collections::HashMap, rc::Rc};
 
-use super::CastleApp;
+use super::{
+    CastleApp,
+    structured::{BoardRows, Cell, MarkdownLayout, RowKind},
+};
 use crate::{
     theme::*,
     ui::{
-        markdown::{self, Block},
+        markdown::{self, Block, Inline, TableAlignment},
         media::markdown_image::local_markdown_image,
         notes::{
             footnotes::{self, FootnoteNavigation, FootnoteScroll},
@@ -60,7 +63,8 @@ impl CastleApp {
     ) -> AnyElement {
         let zoom = self.canvas.zoom();
         let scale = |size| px((size * zoom) as f32);
-        let content_width = scale((card_inner_width - 32.).max(0.));
+        let width = px((card_inner_width - 32.).max(0.) as f32);
+        let content_width = width * zoom as f32;
         let footnotes =
             matches!(blocks.last(), Some(Block::Footnotes(_))).then(FootnoteNavigation::default);
         let content = div()
@@ -88,7 +92,7 @@ impl CastleApp {
                 state.reset(blocks.len());
             }
             let source_id = source_id.to_owned();
-            let render = cx.processor(move |this, index: usize, _, cx| {
+            let render = cx.processor(move |this, index: usize, window, cx| {
                 let Some(library) = this.library_state.snapshot() else {
                     return div().into_any_element();
                 };
@@ -97,7 +101,12 @@ impl CastleApp {
                         &blocks[index],
                         &source_id,
                         library,
-                        zoom,
+                        MarkdownLayout {
+                            zoom,
+                            width,
+                            measuring: false,
+                            text: window.text_system(),
+                        },
                         None,
                         cx,
                     )
@@ -116,14 +125,46 @@ impl CastleApp {
                 .child(gpui::list(state, render).flex_1().min_h_0().w_full())
                 .into_any_element();
         }
-        let content = content.children(self.canvas_markdown_children(
-            &blocks,
-            source_id,
-            library,
+        let layout = MarkdownLayout {
             zoom,
-            footnotes.as_ref(),
-            cx,
-        ));
+            width,
+            measuring: false,
+            text: window.text_system(),
+        };
+        let content = if blocks
+            .iter()
+            .any(|block| matches!(block, Block::List { .. } | Block::Table { .. }))
+        {
+            let rows = blocks
+                .iter()
+                .map(|block| {
+                    vec![Cell::new(layout, px(0.), |cell| {
+                        self.render_canvas_markdown_block(
+                            block,
+                            source_id,
+                            library,
+                            cell,
+                            footnotes.as_ref(),
+                            cx,
+                        )
+                    })]
+                })
+                .collect();
+            content.child(BoardRows {
+                kind: RowKind::Note,
+                zoom,
+                rows,
+            })
+        } else {
+            content.children(self.canvas_markdown_children(
+                &blocks,
+                source_id,
+                library,
+                layout,
+                footnotes.as_ref(),
+                cx,
+            ))
+        };
         if let Some(navigation) = footnotes {
             FootnoteScroll {
                 content,
@@ -140,7 +181,7 @@ impl CastleApp {
         blocks: &[Block],
         source_id: &str,
         library: &AppSnapshot,
-        zoom: f64,
+        layout: MarkdownLayout,
         footnotes: Option<&FootnoteNavigation>,
         cx: &mut Context<Self>,
     ) -> Vec<Stateful<Div>> {
@@ -148,7 +189,7 @@ impl CastleApp {
             .iter()
             .enumerate()
             .map(|(index, block)| {
-                self.render_canvas_markdown_block(block, source_id, library, zoom, footnotes, cx)
+                self.render_canvas_markdown_block(block, source_id, library, layout, footnotes, cx)
                     .id(("canvas-markdown-block", index))
                     .debug_selector(move || format!("canvas-markdown-block-{index}"))
                     .flex_none()
@@ -161,10 +202,11 @@ impl CastleApp {
         block: &Block,
         source_id: &str,
         library: &AppSnapshot,
-        zoom: f64,
+        layout: MarkdownLayout,
         footnotes: Option<&FootnoteNavigation>,
         cx: &mut Context<Self>,
     ) -> Div {
+        let zoom = layout.zoom;
         let scale = |size| px((size * zoom) as f32);
         match block {
             Block::Heading { level, parts, .. } => div()
@@ -179,45 +221,74 @@ impl CastleApp {
                 ))
                 .text_color(rgb(TEXT))
                 .child(
-                    self.canvas_inline_row(parts.clone(), source_id, footnotes, cx)
+                    self.canvas_inline_row(parts.clone(), source_id, footnotes, zoom, cx)
                         .text_color(rgb(TEXT)),
                 ),
             Block::Paragraph(parts) => {
-                self.canvas_inline_row(parts.clone(), source_id, footnotes, cx)
+                self.canvas_inline_row(parts.clone(), source_id, footnotes, zoom, cx)
             }
             Block::Quote(blocks) => div()
                 .pl(scale(7.))
                 .border_l(scale(2.))
                 .border_color(rgb(ACCENT))
-                .children(
-                    self.canvas_markdown_children(blocks, source_id, library, zoom, footnotes, cx),
-                ),
+                .children(self.canvas_markdown_children(
+                    blocks,
+                    source_id,
+                    library,
+                    layout.inset(px(9.)),
+                    footnotes,
+                    cx,
+                )),
             Block::List { start, items } => {
-                div()
-                    .flex()
-                    .flex_col()
-                    .pl(scale(8.))
-                    .children(items.iter().enumerate().map(|(index, item)| {
-                        div()
-                            .id(("canvas-markdown-list-item", index))
-                            .flex()
-                            .items_start()
-                            .gap(scale(5.))
-                            .child(div().flex_none().child(super::CanvasText::new(
-                                markdown::list_marker_label(*start, index, item.checked),
-                                zoom,
-                            )))
-                            .child(div().min_w_0().flex_1().flex().flex_col().children(
-                                self.canvas_markdown_children(
-                                    &item.blocks,
-                                    source_id,
-                                    library,
-                                    zoom,
-                                    footnotes,
-                                    cx,
-                                ),
-                            ))
-                    }))
+                let rows = items
+                    .iter()
+                    .enumerate()
+                    .map(|(index, item)| {
+                        let marker = markdown::list_marker_label(*start, index, item.checked);
+                        let run = gpui::TextStyle::default().to_run(marker.len());
+                        let marker_width = layout
+                            .text
+                            .shape_line(marker.clone().into(), px(12.), &[run], None)
+                            .width
+                            .ceil();
+                        let body_left = px(13.) + marker_width;
+                        let body = match item.blocks.as_slice() {
+                            [Block::Paragraph(parts)] => plain_text(parts),
+                            _ => None,
+                        };
+                        vec![
+                            Cell::new(
+                                MarkdownLayout {
+                                    width: marker_width,
+                                    ..layout
+                                },
+                                px(8.),
+                                |cell| {
+                                    div().child(super::CanvasText::new(marker.clone(), cell.zoom))
+                                },
+                            )
+                            .plain(Some(&marker), gpui::TextAlign::Left),
+                            Cell::new(layout.inset(body_left), body_left, |cell| {
+                                div().min_w_0().flex().flex_col().children(
+                                    self.canvas_markdown_children(
+                                        &item.blocks,
+                                        source_id,
+                                        library,
+                                        cell,
+                                        footnotes,
+                                        cx,
+                                    ),
+                                )
+                            })
+                            .plain(body, gpui::TextAlign::Left),
+                        ]
+                    })
+                    .collect();
+                div().child(BoardRows {
+                    kind: RowKind::List,
+                    zoom,
+                    rows,
+                })
             }
             Block::Code { code, .. } => div()
                 .p(scale(6.))
@@ -228,29 +299,50 @@ impl CastleApp {
                 alignments,
                 headers,
                 rows,
-            } => div().children(std::iter::once(headers).chain(rows).enumerate().map(
-                |(row, cells)| {
-                    div()
-                        .id(("canvas-markdown-table-row", row))
-                        .flex()
-                        .border_b(scale(1.))
-                        .border_color(rgb(LINE))
-                        .children(cells.iter().enumerate().map(|(column, cell)| {
-                            div()
-                                .id(("canvas-markdown-table-cell", column))
-                                .min_w_0()
-                                .flex_1()
-                                .p(scale(4.))
-                                .when(row == 0, |cell| cell.font_weight(FontWeight::SEMIBOLD))
-                                .child(alignments[column].layout_cell(self.canvas_inline_row(
-                                    cell.clone(),
-                                    source_id,
-                                    footnotes,
-                                    cx,
-                                )))
-                        }))
-                },
-            )),
+            } => {
+                let rows = std::iter::once(headers)
+                    .chain(rows)
+                    .enumerate()
+                    .map(|(row, cells)| {
+                        let width = layout.width / cells.len().max(1) as f32;
+                        let content = MarkdownLayout { width, ..layout }.inset(px(8.));
+                        cells
+                            .iter()
+                            .enumerate()
+                            .map(|(column, parts)| {
+                                Cell::new(content, width * column as f32 + px(4.), |cell| {
+                                    div()
+                                        .when(row == 0, |cell| {
+                                            cell.font_weight(FontWeight::SEMIBOLD)
+                                        })
+                                        .child(alignments[column].layout_cell(
+                                            self.canvas_inline_row(
+                                                parts.clone(),
+                                                source_id,
+                                                footnotes,
+                                                cell.zoom,
+                                                cx,
+                                            ),
+                                        ))
+                                })
+                                .plain(
+                                    plain_text(parts),
+                                    match alignments[column] {
+                                        TableAlignment::Center => gpui::TextAlign::Center,
+                                        TableAlignment::Right => gpui::TextAlign::Right,
+                                        _ => gpui::TextAlign::Left,
+                                    },
+                                )
+                            })
+                            .collect()
+                    })
+                    .collect();
+                div().child(BoardRows {
+                    kind: RowKind::Table,
+                    zoom,
+                    rows,
+                })
+            }
             Block::Image { alt, source } => {
                 if let Some(image) =
                     self.render_markdown_web_image(source, alt, Some(scale(300.)), cx)
@@ -274,13 +366,23 @@ impl CastleApp {
             }
             Block::Footnotes(notes) => {
                 footnotes::render_section(notes.clone(), footnotes, true, |blocks| {
-                    self.canvas_markdown_children(&blocks, source_id, library, zoom, footnotes, cx)
-                        .into_iter()
-                        .map(IntoElement::into_any_element)
-                        .collect()
+                    self.canvas_markdown_children(
+                        &blocks, source_id, library, layout, footnotes, cx,
+                    )
+                    .into_iter()
+                    .map(IntoElement::into_any_element)
+                    .collect()
                 })
             }
             Block::Rule => div().border_t(scale(1.)).border_color(rgb(LINE)),
         }
+    }
+}
+
+fn plain_text(parts: &[Inline]) -> Option<&str> {
+    match parts {
+        [Inline::Text(text)] => Some(text),
+        [] => Some(""),
+        _ => None,
     }
 }

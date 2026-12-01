@@ -21,7 +21,56 @@ pub(super) struct RowImage {
     height: Pixels,
 }
 
+/// Baselines of wrapped visual rows in board coordinates.
+pub(super) fn row_origins(
+    line: &WrappedLine,
+    width: Pixels,
+    height: Pixels,
+    align: gpui::TextAlign,
+) -> impl Iterator<Item = Point<Pixels>> + '_ {
+    let layout = &line.unwrapped_layout;
+    let baseline = (height + line.ascent() - line.descent()) / 2.;
+    let mut start = px(0.);
+    line.wrap_boundaries
+        .iter()
+        .map(|b| layout.runs[b.run_ix].glyphs[b.glyph_ix].position.x)
+        .chain([layout.width])
+        .enumerate()
+        .map(move |(row, end)| {
+            let free = width - (end - start);
+            start = end;
+            let x = match align {
+                gpui::TextAlign::Left => px(0.),
+                gpui::TextAlign::Center => free / 2.,
+                gpui::TextAlign::Right => free,
+            };
+            point(x, baseline + height * row as f32)
+        })
+}
+
 impl RowImage {
+    pub(super) fn overlay(
+        &self,
+        dst: &mut RgbaImage,
+        origin: Point<Pixels>,
+        density: f32,
+    ) -> Option<()> {
+        let size = self.image.size(0);
+        let src = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(
+            size.width.0 as u32,
+            size.height.0 as u32,
+            self.image.as_bytes(0)?,
+        )?;
+        let pos = origin + self.offset;
+        image::imageops::overlay(
+            dst,
+            &src,
+            (f32::from(pos.x) * density).round() as i64,
+            (f32::from(pos.y) * density).round() as i64,
+        );
+        Some(())
+    }
+
     #[cfg(all(test, target_os = "macos"))]
     pub(super) fn image(&self) -> &RenderImage {
         &self.image

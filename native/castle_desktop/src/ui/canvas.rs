@@ -1,3 +1,5 @@
+mod structured;
+mod structured_ink;
 mod text_raster;
 pub(crate) use text_raster::CanvasTextRaster;
 mod text;

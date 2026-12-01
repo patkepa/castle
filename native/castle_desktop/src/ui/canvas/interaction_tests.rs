@@ -11,10 +11,24 @@ fn canvas_window(
     &mut gpui::VisualTestContext,
     tempfile::TempDir,
 ) {
+    canvas_fixture(cx, false)
+}
+
+fn canvas_fixture(
+    cx: &mut TestAppContext,
+    use_atlas: bool,
+) -> (
+    Entity<CastleApp>,
+    &mut gpui::VisualTestContext,
+    tempfile::TempDir,
+) {
     let dir = tempfile::tempdir().unwrap();
     let library = dir.path().join("library");
     fs::create_dir(&library).unwrap();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    if use_atlas {
+        copy_fixture(&repo.join("examples/library"), &library);
+    }
     let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
         &library,
         &repo,
@@ -22,6 +36,14 @@ fn canvas_window(
     ));
     let ready = loop {
         let event = events.recv_timeout(Duration::from_secs(30)).unwrap();
+        if let RuntimeEvent::ServiceStatus { status, .. } = &event {
+            assert_ne!(
+                status.kind,
+                castle_runtime::ServiceStatusKind::Unavailable,
+                "{}",
+                status.message
+            );
+        }
         if matches!(event, RuntimeEvent::LibraryReady { .. }) {
             break event;
         }
@@ -62,6 +84,19 @@ fn canvas_window(
     });
     let app = content.expect("Castle window content");
     (app, cx, dir)
+}
+
+fn copy_fixture(source: &Path, target: &Path) {
+    fs::create_dir_all(target).unwrap();
+    for entry in fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        let destination = target.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_fixture(&entry.path(), &destination);
+        } else {
+            fs::copy(entry.path(), destination).unwrap();
+        }
+    }
 }
 
 fn position(
@@ -287,6 +322,66 @@ fn fractional_zoom_preserves_each_wrap_and_glyph_position(cx: &mut TestAppContex
         assert_eq!(positions.len(), expected_positions.len());
         for (x, expected) in positions.iter().zip(expected_positions.iter()) {
             assert!((*x - *expected).abs() < px(0.001), "glyph moved at {zoom}x");
+        }
+    }
+}
+
+#[gpui::test]
+fn atlas_tables_and_numbered_lists_keep_board_row_positions(cx: &mut TestAppContext) {
+    verify_atlas_groups(cx, false);
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn atlas_tables_and_numbered_lists_scale_as_one_image_with_core_text(cx: &mut TestAppContext) {
+    let fonts = std::sync::Arc::new(gpui_apple::AppleTextSystem::new());
+    let mut native =
+        TestAppContext::build_with_text_system(cx.dispatcher.clone(), None, fonts.clone());
+    native.update(|cx| cx.set_global(CanvasTextRaster::new(fonts)));
+    verify_atlas_groups(&mut native, true);
+}
+
+fn verify_atlas_groups(cx: &mut TestAppContext, raster: bool) {
+    let table_path = "notes/research/third_places.md";
+    let list_path = "projects/neighborhood_atlas/research_plan.md";
+    let (app, cx, _fixture) = canvas_fixture(cx, true);
+    for (path, width, last_row) in [
+        (table_path, 580, "canvas-structured-row-4"),
+        (list_path, 260, "canvas-structured-row-2"),
+    ] {
+        app.update(cx, |this, _| {
+            let active = this.canvas.active.as_mut().unwrap();
+            active.document.data.nodes.truncate(1);
+            active.document.data.edges.clear();
+            let card = &mut active.document.data.nodes[0];
+            card.width = width;
+            card.height = 500;
+            card.kind = castle_runtime::CanvasNodeKind::File;
+            card.set_text("file", path);
+        });
+        let mut baseline = None;
+        for zoom in [1., 0.235, 0.37, 0.49, 0.504, 0.713, 0.93, 1.12] {
+            app.update(cx, |this, cx| {
+                let active = this.canvas.active.as_mut().unwrap();
+                active.initial_fit = false;
+                active.viewport = CanvasViewport { x: 0., y: 0., zoom };
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let first = cx.debug_bounds("canvas-markdown-block-0").unwrap();
+            let separation = if raster {
+                let image = cx
+                    .debug_bounds("canvas-structured-image")
+                    .expect("the sample should paint one texture for the whole table or list");
+                image.origin.y + image.size.height - first.origin.y
+            } else {
+                cx.debug_bounds(last_row).unwrap().origin.y - first.origin.y
+            };
+            let expected = *baseline.get_or_insert(separation) * zoom as f32;
+            assert!(
+                (separation - expected).abs() <= px(1.),
+                "row moved at {zoom}x: {separation:?}, expected {expected:?}"
+            );
         }
     }
 }

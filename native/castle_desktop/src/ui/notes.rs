@@ -627,7 +627,7 @@ impl CastleApp {
         inline: InlineNavigation<'_>,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        self.render_inline_row(parts, source_id, false, inline, cx)
+        self.render_inline_row(parts, source_id, None, inline, cx)
             .text_color(rgb(TEXT_SECONDARY))
     }
 
@@ -636,12 +636,13 @@ impl CastleApp {
         parts: Vec<Inline>,
         source_id: &str,
         footnotes: Option<&FootnoteNavigation>,
+        zoom: f64,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         self.render_inline_row(
             parts,
             source_id,
-            true,
+            Some(zoom),
             InlineNavigation {
                 mention: None,
                 footnotes,
@@ -655,16 +656,18 @@ impl CastleApp {
         &self,
         parts: Vec<Inline>,
         source_id: &str,
-        inside_canvas: bool,
+        canvas_zoom: Option<f64>,
         inline: InlineNavigation<'_>,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        let inside_canvas = canvas_zoom.is_some();
+        let zoom = canvas_zoom.unwrap_or(1.);
         if inside_canvas && let [Inline::Text(text)] = parts.as_slice() {
             return div()
                 .min_w_0()
                 .max_w_full()
                 .whitespace_normal()
-                .child(CanvasText::new(text.clone(), self.canvas.zoom()));
+                .child(CanvasText::new(text.clone(), zoom));
         }
         let line = || div().min_w_0().flex().flex_wrap();
         let mut lines = Vec::new();
@@ -676,7 +679,7 @@ impl CastleApp {
                         .min_w_0()
                         .max_w_full()
                         .whitespace_normal()
-                        .child(CanvasText::new(text, self.canvas.zoom())),
+                        .child(CanvasText::new(text, zoom)),
                 ),
                 Inline::Text(text) => row.child(text),
                 Inline::Strong(parts) => row.child(
@@ -685,19 +688,19 @@ impl CastleApp {
                         .min_w_0()
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb(TEXT))
-                        .child(self.render_inline_row(parts, source_id, inside_canvas, inline, cx)),
+                        .child(self.render_inline_row(parts, source_id, canvas_zoom, inline, cx)),
                 ),
                 Inline::Emphasis(parts) => {
                     row.child(
                         div().id(("emphasis", index)).min_w_0().italic().child(
-                            self.render_inline_row(parts, source_id, inside_canvas, inline, cx),
+                            self.render_inline_row(parts, source_id, canvas_zoom, inline, cx),
                         ),
                     )
                 }
                 Inline::Strike(parts) => {
                     row.child(
                         div().id(("strike", index)).min_w_0().line_through().child(
-                            self.render_inline_row(parts, source_id, inside_canvas, inline, cx),
+                            self.render_inline_row(parts, source_id, canvas_zoom, inline, cx),
                         ),
                     )
                 }
@@ -722,7 +725,7 @@ impl CastleApp {
                         .text_sm()
                         .text_color(rgb(TEXT))
                         .child(if inside_canvas {
-                            CanvasText::new(text, self.canvas.zoom()).into_any_element()
+                            CanvasText::new(text, zoom).into_any_element()
                         } else {
                             text.into_any_element()
                         }),
@@ -732,7 +735,7 @@ impl CastleApp {
                         .id(("inline-image", index))
                         .min_w_0()
                         .max_w_full()
-                        .child(self.inline_image(source_id, &source, alt, inside_canvas, cx)),
+                        .child(self.inline_image(source_id, &source, alt, canvas_zoom, cx)),
                 ),
                 Inline::InternalLink {
                     label,
@@ -757,7 +760,7 @@ impl CastleApp {
                             )
                         }))
                         .child(if inside_canvas {
-                            CanvasText::new(label, self.canvas.zoom()).into_any_element()
+                            CanvasText::new(label, zoom).into_any_element()
                         } else {
                             label.into_any_element()
                         });
@@ -785,7 +788,7 @@ impl CastleApp {
                     let label = self.render_inline_row(
                         label,
                         source_id,
-                        inside_canvas,
+                        canvas_zoom,
                         InlineNavigation::default(),
                         cx,
                     );
@@ -820,10 +823,10 @@ impl CastleApp {
         source_id: &str,
         source: &str,
         alt: String,
-        inside_canvas: bool,
+        canvas_zoom: Option<f64>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let max_height = inside_canvas.then(|| px((300. * self.canvas.zoom()) as f32));
+        let max_height = canvas_zoom.map(|zoom| px((300. * zoom) as f32));
         if let Some(image) = self.render_markdown_web_image(source, &alt, max_height, cx) {
             return image.into_any_element();
         }

@@ -1,6 +1,6 @@
 //! Text is shaped in board coordinates. Projecting the existing glyphs preserves
 //! both their advances and the break chosen between two adjacent words.
-use super::text_raster::{CanvasTextRaster, RowImage};
+use super::text_raster::{CanvasTextRaster, RowImage, row_origins};
 use gpui::{
     App, AvailableSpace, BorrowAppContext, Bounds, Element, ElementId, GlobalElementId, Hsla,
     InspectorElementId, LayoutId, LineLayout, Pixels, SharedString, Size, Style, TextAlign,
@@ -199,28 +199,18 @@ impl Element for CanvasText {
         let mut origin = bounds.origin;
         for (line, sprites) in lines.iter().zip(&state.sprites) {
             if let Some(rows) = sprites {
-                let baseline =
-                    (state.line_height + (line.ascent() - line.descent()) * self.zoom) / 2.;
-                let layout = &line.unwrapped_layout;
-                let ends = line
-                    .wrap_boundaries
-                    .iter()
-                    .map(|b| layout.runs[b.run_ix].glyphs[b.glyph_ix].position.x)
-                    .chain([layout.width]);
-                let mut start = px(0.);
-                for (row, end) in rows.iter().zip(ends) {
+                let offsets = row_origins(
+                    line,
+                    bounds.size.width / self.zoom,
+                    state.line_height / self.zoom,
+                    state.align,
+                );
+                for (row, offset) in rows.iter().zip(offsets) {
                     if let Some(image) = row {
-                        let space = bounds.size.width - (end - start) * self.zoom;
-                        let offset = match state.align {
-                            TextAlign::Left => px(0.),
-                            TextAlign::Center => space / 2.,
-                            TextAlign::Right => space,
-                        };
-                        image.paint(origin + gpui::point(offset, baseline), self.zoom, window);
+                        image.paint(origin + offset * self.zoom, self.zoom, window);
                     }
-                    origin.y += state.line_height;
-                    start = end;
                 }
+                origin.y += state.line_height * rows.len() as f32;
                 continue;
             }
             let _ = line.paint_background(
@@ -280,7 +270,9 @@ fn fractional_zooms_paint_the_same_core_text_row_images(cx: &mut gpui::TestAppCo
                     image
                         .as_bytes(0)
                         .unwrap()
-                        .chunks_exact(4)
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
                         .any(|pixel| pixel[3] > 0)
                 );
                 image.id
