@@ -31,7 +31,10 @@ impl FocusRegions {
 
 impl CastleApp {
     fn focus_regions_available(&self) -> bool {
-        self.search_palette.is_none() && !self.view_settings.open && !self.library_chooser_visible
+        self.search_palette.is_none()
+            && !self.view_settings.open
+            && !self.library_chooser_visible
+            && !self.ai_chat.open
     }
 
     pub(super) fn focus_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {

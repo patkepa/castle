@@ -253,7 +253,8 @@ impl CastleApp {
     ) -> AnyElement {
         let visible = !self.library_chooser_visible
             && self.search_palette.is_none()
-            && !self.view_settings.open;
+            && !self.view_settings.open
+            && !self.ai_chat.open;
         div()
             .id("web-video-player")
             .flex()

@@ -218,6 +218,7 @@ impl CastleApp {
                         settings_section("Shortcuts")
                             .child(shortcut_row("Search", "⌘ / Ctrl + K"))
                             .child(shortcut_row("Sidebar", "⌘ / Ctrl + B"))
+                            .child(shortcut_row("Castle AI", "⌘ / Ctrl + Shift + B"))
                             .child(shortcut_row("Focus sidebar", "F6"))
                             .child(shortcut_row("Move focus region", "⇧ + ← / →")),
                     ),

@@ -64,8 +64,8 @@ Search, Sidebar, and the focus-region shortcuts. F6 and Shift+Left focus
 the current sidebar destination when visible, with Home as the fallback
 for hidden workspace tabs. Shift+Right restores the prior content focus
 when it is still mounted. These shortcuts leave text fields and open
-overlays alone. The Castle AI shortcut and packaged-app menu and
-sidebar interaction checks remain open.
+overlays alone. Packaged-app menu and sidebar interaction checks
+remain open.
 
 GPUI Calendar includes day, week, month, and year views, scheduled tasks,
 recurring events, and event details. Its structured form creates and edits
@@ -200,6 +200,14 @@ fullscreen state, cancellation during entry, and re-entry during exit.
 WebKit failed to run its content process in the workspace sandbox.
 Packaged fullscreen interactions, live embedded playback, and
 cross-platform UI verification remain open.
+
+GPUI Castle chat opens from the navbar and the Castle AI shortcut.
+Local retrieval supports explicitly attached notes, opt-in library
+search, incremental output, clickable source citations, cancellation,
+and in-memory conversation clearing. The runtime checks that citations
+and excerpts come from the same library snapshot. External provider
+configuration, confirmation, audit diagnostics, mention and command
+pickers, and packaged-app comparisons remain open.
 
 ## 3. Verify and cut over
 

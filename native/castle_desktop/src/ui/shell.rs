@@ -3,7 +3,7 @@ use gpui::{Context, Render, Window, deferred, div, prelude::*, rgb};
 use super::{
     CastleApp,
     actions::{
-        FocusNext, FocusPrevious, FocusRegionLeft, FocusRegionRight, FocusSidebar,
+        FocusNext, FocusPrevious, FocusRegionLeft, FocusRegionRight, FocusSidebar, ToggleAiChat,
         TogglePlaylistFullscreen, ToggleSidebar,
     },
 };
@@ -18,7 +18,10 @@ impl Render for CastleApp {
         self.ensure_sheets(cx);
         self.reconcile_playlist_note_panel();
         self.sync_view_settings(window);
-        if self.search_palette.is_some() || self.library_chooser_visible || self.view_settings.open
+        if self.search_palette.is_some()
+            || self.library_chooser_visible
+            || self.view_settings.open
+            || self.ai_chat.open
         {
             self.hide_provider_player();
         }
@@ -61,6 +64,9 @@ impl Render for CastleApp {
             .on_action(cx.listener(Self::find_previous_action))
             .when(fullscreen.is_none(), |shell| {
                 shell
+                    .on_action(cx.listener(|this, _: &ToggleAiChat, window, cx| {
+                        this.toggle_ai_chat(window, cx);
+                    }))
                     .on_action(cx.listener(|this, _: &FocusSidebar, window, cx| {
                         this.focus_sidebar(window, cx);
                     }))
@@ -105,5 +111,9 @@ impl Render for CastleApp {
         .when(self.view_settings.open, |shell| {
             shell.child(deferred(self.render_view_settings(cx)))
         })
+        .when(
+            self.ai_chat.open && !self.library_chooser_visible,
+            |shell| shell.child(deferred(self.render_ai_chat(cx))),
+        )
     }
 }

@@ -69,6 +69,7 @@ impl CastleApp {
         if self.library_state.snapshot().is_none() || self.library_chooser_visible {
             return;
         }
+        self.close_ai_chat(window, cx);
         let input = cx.new(|cx| {
             TextInput::new(
                 cx,

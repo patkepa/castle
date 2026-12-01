@@ -505,6 +505,8 @@ impl CastleApp {
             self.close_search_palette(window, cx);
         } else if self.view_settings.open {
             self.close_view_settings(window, cx);
+        } else if self.ai_chat.open {
+            self.close_ai_chat(window, cx);
         } else if self.editor.is_some() {
             self.request_close_editor(cx);
         } else if self.note_placement.is_some() {

@@ -1,4 +1,5 @@
 mod actions;
+mod ai_chat;
 mod calendar;
 mod canvas;
 mod editor;
@@ -79,6 +80,7 @@ pub struct CastleApp {
     search_input: Entity<TextInput>,
     search_palette: Option<search_palette::SearchPalette>,
     view_settings: view_settings::ViewSettings,
+    ai_chat: ai_chat::AiChat,
     editor: Option<editor::NoteEditor>,
     allow_close: bool,
     shell_focus: FocusHandle,
@@ -163,6 +165,7 @@ impl CastleApp {
             search_input,
             search_palette: None,
             view_settings: view_settings::ViewSettings::new(cx),
+            ai_chat: ai_chat::AiChat::new(cx),
             editor: None,
             allow_close: false,
             shell_focus: cx.focus_handle(),
@@ -356,6 +359,7 @@ impl CastleApp {
         self.projects.reset(cx);
         self.people.reset(cx);
         self.stash.reset(cx);
+        self.ai_chat.reset(cx);
         self.shortcut_collection = None;
         self.note_history = note_navigation::NoteHistory::default();
         self.note_history_open = false;
@@ -844,7 +848,7 @@ impl CastleApp {
             .child(self.render_breadcrumb(cx))
             .child(div().flex_1())
             .child(self.search_button(cx))
-            .child(self.chrome_button("chat", "Castle AI"))
+            .child(self.render_ai_chat_trigger(cx))
             .child(self.render_view_settings_trigger(cx))
     }
 

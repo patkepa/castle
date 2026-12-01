@@ -112,6 +112,14 @@ impl LibrarySearch {
         snapshot: &AppSnapshot,
         request: SearchRequest,
     ) -> Result<SearchResponse> {
+        self.with_index(snapshot, |index| index.search(request))
+    }
+
+    pub(super) fn with_index<T>(
+        &self,
+        snapshot: &AppSnapshot,
+        operation: impl FnOnce(&TursoKnowledgeIndex) -> Result<T>,
+    ) -> Result<T> {
         ensure!(
             snapshot.epoch() == self.epoch,
             "The library changed before search could start."
@@ -130,7 +138,7 @@ impl LibrarySearch {
                 "A newer library snapshot is indexed."
             );
             if snapshot.sequence == published.sequence {
-                return published.index.search(request);
+                return operation(&published.index);
             }
         }
 
@@ -151,7 +159,7 @@ impl LibrarySearch {
             publisher.publish(&projection)?;
         }
         let index = TursoKnowledgeIndex::open(&publisher)?;
-        let response = index.search(request);
+        let response = operation(&index);
         *current = Some(PublishedIndex {
             sequence: snapshot.sequence,
             publisher,

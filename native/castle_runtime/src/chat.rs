@@ -1,0 +1,253 @@
+use std::{
+    collections::HashSet,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+use anyhow::{Result, ensure};
+use castle_index::{KnowledgeIndex, NoteContext, NoteContextRequest, SearchMode, SearchRequest};
+
+use crate::{AppSnapshot, LibraryClient};
+
+const MAX_SOURCES: usize = 8;
+const MAX_CONTEXT_BYTES: usize = 32_000;
+const MAX_TOOL_CALLS: usize = 12;
+
+pub struct ChatRequest {
+    pub question: String,
+    pub current_note_id: Option<String>,
+    pub attached_note_ids: Vec<String>,
+    pub search_library: bool,
+}
+
+pub struct ChatAnswer {
+    pub text: String,
+    pub citations: Vec<ChatCitation>,
+}
+
+pub struct ChatCitation {
+    pub note_id: String,
+    pub title: String,
+    pub start_line: usize,
+    pub end_line: usize,
+    pub source_revision: String,
+}
+
+impl LibraryClient {
+    pub fn local_chat(
+        &self,
+        snapshot: &AppSnapshot,
+        request: ChatRequest,
+        cancelled: &AtomicBool,
+    ) -> Result<ChatAnswer> {
+        let question = request.question.trim();
+        ensure!(
+            !question.is_empty() && question.encode_utf16().count() <= 8_000,
+            "Enter a question of up to 8,000 characters."
+        );
+        ensure!(
+            request.attached_note_ids.len() <= 10,
+            "Castle chat accepts up to ten attached notes."
+        );
+        ensure!(
+            snapshot.epoch() == self.epoch(),
+            "The library changed before chat started."
+        );
+        check_cancelled(cancelled)?;
+        let sources = if request.search_library || !request.attached_note_ids.is_empty() {
+            self.search
+                .with_index(snapshot, |index| retrieve(index, &request, cancelled))?
+        } else {
+            Vec::new()
+        };
+        check_cancelled(cancelled)?;
+        Ok(summarize(question, sources))
+    }
+}
+
+fn retrieve(
+    index: &impl KnowledgeIndex,
+    request: &ChatRequest,
+    cancelled: &AtomicBool,
+) -> Result<Vec<NoteContext>> {
+    let mut sources = Vec::new();
+    let mut seen = HashSet::new();
+    let mut bytes = 0;
+    let mut tools = 0;
+    for note in &request.attached_note_ids {
+        if sources.len() == MAX_SOURCES || bytes >= MAX_CONTEXT_BYTES {
+            break;
+        }
+        if !seen.insert(note.clone()) {
+            continue;
+        }
+        check_cancelled(cancelled)?;
+        let context = index.read_note(NoteContextRequest {
+            note_id: note.clone(),
+            start_line: None,
+            end_line: None,
+            max_bytes: Some(8_192.min(MAX_CONTEXT_BYTES - bytes)),
+        })?;
+        bytes += context.markdown.len();
+        sources.push(context);
+        tools += 1;
+    }
+    if request.search_library && sources.len() < MAX_SOURCES && bytes < MAX_CONTEXT_BYTES {
+        check_cancelled(cancelled)?;
+        let matches = index.search(SearchRequest {
+            query: request.question.clone(),
+            mode: SearchMode::Hybrid,
+            attached_note_ids: request.attached_note_ids.clone(),
+            current_note_id: request.current_note_id.clone(),
+            limit: Some(MAX_SOURCES * 2),
+            ..SearchRequest::default()
+        })?;
+        tools += 1;
+        for result in matches.results {
+            if sources.len() == MAX_SOURCES || bytes >= MAX_CONTEXT_BYTES || tools == MAX_TOOL_CALLS
+            {
+                break;
+            }
+            if !seen.insert(result.note_id.clone()) {
+                continue;
+            }
+            check_cancelled(cancelled)?;
+            let context = index.read_note(NoteContextRequest {
+                note_id: result.note_id,
+                start_line: Some(result.start_line),
+                end_line: Some(result.end_line),
+                max_bytes: Some(4_096.min(MAX_CONTEXT_BYTES - bytes)),
+            })?;
+            bytes += context.markdown.len();
+            sources.push(context);
+            tools += 1;
+        }
+    }
+    Ok(sources)
+}
+
+fn check_cancelled(cancelled: &AtomicBool) -> Result<()> {
+    ensure!(
+        !cancelled.load(Ordering::Acquire),
+        "Castle chat was cancelled."
+    );
+    Ok(())
+}
+
+fn summarize(question: &str, sources: Vec<NoteContext>) -> ChatAnswer {
+    if sources.is_empty() {
+        return ChatAnswer {
+            text: "I couldn’t find supporting Castle context for that question. Try naming a note, person, project, or a more specific phrase.".into(),
+            citations: Vec::new(),
+        };
+    }
+    let count = sources.len();
+    let noun = if count == 1 { "source" } else { "sources" };
+    let mut text = format!("I found {count} relevant Castle {noun} for “{question}”.");
+    let mut citations = Vec::new();
+    for (index, source) in sources.into_iter().take(5).enumerate() {
+        let excerpt = source
+            .markdown
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut characters = excerpt.chars();
+        let preview = characters.by_ref().take(420).collect::<String>();
+        let ellipsis = if characters.next().is_some() {
+            "…"
+        } else {
+            ""
+        };
+        let handle = index + 1;
+        text.push_str(&format!(
+            "\n\n- {}: {preview}{ellipsis} [C{handle}]",
+            source.title
+        ));
+        citations.push(ChatCitation {
+            note_id: source.note_id,
+            title: source.title,
+            start_line: source.start_line,
+            end_line: source.end_line,
+            source_revision: source.source_revision,
+        });
+    }
+    text.push_str("\n\nThis is a local retrieval summary, not a model-generated interpretation.");
+    ChatAnswer { text, citations }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{LibrarySession, LibrarySessionOptions, RuntimeEvent};
+    use std::{fs, path::Path, time::Duration};
+
+    #[test]
+    fn local_chat_reads_only_the_requested_scope_and_cites_the_snapshot() {
+        let temporary = tempfile::tempdir().unwrap();
+        let library = temporary.path().join("library");
+        fs::create_dir_all(library.join("notes")).unwrap();
+        fs::write(
+            library.join("notes/selected.md"),
+            "# Selected\n\nSelected-only detail.\n",
+        )
+        .unwrap();
+        fs::write(
+            library.join("notes/budget.md"),
+            "# Juniper budget\n\nThe juniper budget is nine tokens.\n",
+        )
+        .unwrap();
+        let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
+            &library,
+            repository,
+            temporary.path().join("cache"),
+        ));
+        let snapshot = loop {
+            if let RuntimeEvent::LibraryReady { snapshot, .. } =
+                events.recv_timeout(Duration::from_secs(30)).unwrap()
+            {
+                break snapshot;
+            }
+        };
+        let request = |attached_note_ids: &[&str], search_library| ChatRequest {
+            question: "juniper budget".into(),
+            current_note_id: Some("notes/budget".into()),
+            attached_note_ids: attached_note_ids.iter().map(|id| (*id).into()).collect(),
+            search_library,
+        };
+        let client = session.client();
+        let cancelled = AtomicBool::new(false);
+        let empty = client
+            .local_chat(&snapshot, request(&[], false), &cancelled)
+            .unwrap();
+        assert!(empty.citations.is_empty());
+        assert!(!empty.text.contains("nine tokens"));
+
+        let selected = client
+            .local_chat(&snapshot, request(&["notes/selected"], false), &cancelled)
+            .unwrap();
+        assert!(selected.text.contains("Selected-only detail."));
+        assert!(!selected.text.contains("nine tokens"));
+        assert_eq!(selected.citations[0].note_id, "notes/selected");
+        assert!(!selected.citations[0].source_revision.is_empty());
+
+        let searched = client
+            .local_chat(&snapshot, request(&["notes/selected"], true), &cancelled)
+            .unwrap();
+        assert!(searched.text.contains("nine tokens"));
+        assert!(
+            searched
+                .citations
+                .iter()
+                .any(|citation| citation.note_id == "notes/budget")
+        );
+        assert_eq!(searched.citations[0].note_id, "notes/selected");
+
+        cancelled.store(true, Ordering::Release);
+        assert!(
+            client
+                .local_chat(&snapshot, request(&[], true), &cancelled)
+                .is_err()
+        );
+        session.shutdown();
+    }
+}
