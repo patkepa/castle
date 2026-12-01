@@ -63,6 +63,7 @@ pub use relationship_views::{
     RelationshipEdge, RelationshipEdgeKind, RelationshipNode, RelationshipNodeKind,
     RelationshipView, RelationshipViews,
 };
+pub use search::KnowledgeInsights;
 pub use view_preferences::{
     LibraryViewMode, SidebarNoteView, UpdateViewPreference, ViewPreferences,
 };
@@ -689,6 +690,10 @@ impl LibraryClient {
 
     pub fn search(&self, snapshot: &AppSnapshot, request: SearchRequest) -> Result<SearchResponse> {
         self.search.search(snapshot, request)
+    }
+
+    pub fn knowledge_insights(&self, snapshot: &AppSnapshot) -> Result<KnowledgeInsights> {
+        self.search.knowledge_insights(snapshot)
     }
 
     pub fn update_view_preference(&self, update: UpdateViewPreference) -> Result<()> {
@@ -1883,6 +1888,8 @@ mod tests {
         };
         let first = client.search(&initial, request.clone()).unwrap();
         assert!(first.results.is_empty());
+        let initial_insights = client.knowledge_insights(&initial).unwrap();
+        assert_eq!(initial_insights.overview.generation, first.generation);
         assert_eq!(
             client.search(&initial, request.clone()).unwrap().generation,
             first.generation
@@ -1901,7 +1908,14 @@ mod tests {
                 break snapshot;
             }
         };
+        let insights = client.knowledge_insights(&updated).unwrap();
+        assert_eq!(
+            insights.overview.notes.total,
+            initial_insights.overview.notes.total + 1
+        );
+        assert!(!insights.semantic_available);
         let response = client.search(&updated, request.clone()).unwrap();
+        assert_eq!(insights.overview.generation, response.generation);
         assert_ne!(response.generation, first.generation);
         assert_eq!(response.results[0].note_id, created.note_id);
         assert_eq!(response.results[0].route, "/note/notes/cobalt_chevron");
@@ -1910,6 +1924,7 @@ mod tests {
             created.note_id
         );
         assert!(client.search(&initial, request.clone()).is_err());
+        assert!(client.knowledge_insights(&initial).is_err());
         let from_another_session =
             AppSnapshot::new(SessionEpoch::next(), Arc::clone(&updated.compilation));
         assert!(
@@ -1919,6 +1934,7 @@ mod tests {
         );
         session.shutdown();
         assert!(client.search(&updated, request).is_err());
+        assert!(client.knowledge_insights(&updated).is_err());
     }
 
     #[test]

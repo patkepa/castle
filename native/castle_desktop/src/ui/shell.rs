@@ -16,6 +16,7 @@ impl Render for CastleApp {
         self.animate_people_graph(window);
         self.ensure_canvas_catalog(cx);
         self.ensure_sheets(cx);
+        self.ensure_knowledge_insights(cx);
         self.reconcile_playlist_note_panel();
         self.sync_view_settings(window);
         if self.search_palette.is_some()

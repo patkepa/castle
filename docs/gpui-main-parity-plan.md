@@ -219,8 +219,15 @@ The composer supports fuzzy `@` note mentions and the local
 `/attach-current`, `/search`, `/summarize`, and `/clear` commands.
 Picker navigation stays inside chat, and attaching a note leaves
 library-wide search under its separate toggle. Live Codex authentication
-and request verification, Knowledge Insights integration, and
-packaged-app comparisons remain open.
+and request verification and packaged-app comparisons remain open.
+
+Knowledge Insights opens from View settings in GPUI. The Electron tree
+contains the diagnostics component and a render fixture. The GPUI page
+shows counts from the active library's search-index generation, entity
+statuses, semantic-index availability, and the same session audit as
+Castle chat. Refresh retries the current snapshot, and library changes
+invalidate the previous result. Embedding runtime metrics, search
+agreement diagnostics, and packaged UI verification remain open.
 
 ## 3. Verify and cut over
 

@@ -9,8 +9,8 @@ use std::{
 use anyhow::{Result, anyhow, ensure};
 use castle_core::{build_index_projection, locale_compare, normalize_search_text};
 use castle_index::{
-    IndexPublisher, IndexPublisherOptions, KnowledgeIndex, SearchRequest, SearchResponse,
-    TursoKnowledgeIndex, create_library_key,
+    IndexPublisher, IndexPublisherOptions, KnowledgeIndex, KnowledgeOverview, SearchRequest,
+    SearchResponse, TursoKnowledgeIndex, create_library_key,
 };
 
 use crate::{AppSnapshot, CatalogNote, SessionEpoch};
@@ -20,6 +20,12 @@ pub(super) struct LibrarySearch {
     indexes_root: PathBuf,
     retired: AtomicBool,
     generation: Mutex<Option<PublishedIndex>>,
+}
+
+#[derive(Debug)]
+pub struct KnowledgeInsights {
+    pub overview: KnowledgeOverview,
+    pub semantic_available: bool,
 }
 
 impl AppSnapshot {
@@ -113,6 +119,15 @@ impl LibrarySearch {
         request: SearchRequest,
     ) -> Result<SearchResponse> {
         self.with_index(snapshot, |index| index.search(request))
+    }
+
+    pub(super) fn knowledge_insights(&self, snapshot: &AppSnapshot) -> Result<KnowledgeInsights> {
+        self.with_index(snapshot, |index| {
+            Ok(KnowledgeInsights {
+                overview: index.knowledge_overview()?,
+                semantic_available: index.metadata().semantic_available,
+            })
+        })
     }
 
     pub(super) fn with_index<T>(

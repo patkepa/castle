@@ -8,6 +8,7 @@ mod focus_regions;
 mod folder_removal;
 mod home;
 pub(crate) mod icons;
+mod knowledge_insights;
 mod library;
 mod library_creation;
 mod markdown;
@@ -82,6 +83,7 @@ pub struct CastleApp {
     search_palette: Option<search_palette::SearchPalette>,
     view_settings: view_settings::ViewSettings,
     ai_chat: ai_chat::AiChat,
+    knowledge_insights: knowledge_insights::InsightsState,
     editor: Option<editor::NoteEditor>,
     allow_close: bool,
     shell_focus: FocusHandle,
@@ -167,6 +169,7 @@ impl CastleApp {
             search_palette: None,
             view_settings: view_settings::ViewSettings::new(cx),
             ai_chat: ai_chat::AiChat::new(cx),
+            knowledge_insights: knowledge_insights::InsightsState::default(),
             editor: None,
             allow_close: false,
             shell_focus: cx.focus_handle(),
@@ -361,6 +364,7 @@ impl CastleApp {
         self.people.reset(cx);
         self.stash.reset(cx);
         self.ai_chat.reset(cx);
+        self.knowledge_insights = knowledge_insights::InsightsState::default();
         self.shortcut_collection = None;
         self.note_history = note_navigation::NoteHistory::default();
         self.note_history_open = false;
@@ -1409,6 +1413,7 @@ impl CastleApp {
             Route::Sheet(_) | Route::SheetLibrary(_) => self.render_sheets(cx),
             Route::Projects => self.render_projects(library, cx).into_any_element(),
             Route::RelationshipGraph => self.render_people(library, cx).into_any_element(),
+            Route::KnowledgeInsights => self.render_knowledge_insights(cx).into_any_element(),
             Route::Calendar { .. } => self.render_calendar(library, cx).into_any_element(),
             Route::NotFound => div()
                 .p_8()

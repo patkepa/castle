@@ -190,14 +190,31 @@ impl CastleApp {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("View settings"),
                     )
-                    .child(settings_section("Library").child(
-                        setting_row("view-switch-library", "Switch library").on_click(cx.listener(
-                            |this, _, window, cx| {
-                                this.close_view_settings(window, cx);
-                                this.show_library_chooser(cx);
-                            },
-                        )),
-                    ))
+                    .child(
+                        settings_section("Library")
+                            .child(
+                                setting_row("view-switch-library", "Switch library").on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.close_view_settings(window, cx);
+                                        this.show_library_chooser(cx);
+                                    }),
+                                ),
+                            )
+                            .when(self.library_state.snapshot().is_some(), |section| {
+                                section.child(
+                                    setting_row("view-knowledge-insights", "Knowledge Insights")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.close_view_settings(window, cx);
+                                            this.follow_reader_route(
+                                                Route::KnowledgeInsights,
+                                                None,
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                            }),
+                    )
                     .child(interface)
                     .child(tabs)
                     .child(notes)

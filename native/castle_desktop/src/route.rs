@@ -40,6 +40,7 @@ pub(crate) enum Route {
     Canvas,
     Projects,
     RelationshipGraph,
+    KnowledgeInsights,
     SheetLibrary(Vec<String>),
     Sheet(Vec<String>),
     NotFound,
@@ -97,6 +98,7 @@ impl Route {
             (Some("canvas"), None) => Self::Canvas,
             (Some("projects"), None) => Self::Projects,
             (Some("relationship-graph"), None) => Self::RelationshipGraph,
+            (Some("knowledge-insights"), None) => Self::KnowledgeInsights,
             (Some("sheets"), None) => Self::SheetLibrary(Vec::new()),
             (Some("sheet"), Some(file)) => {
                 Self::Sheet(std::iter::once(file).chain(segments).map(decode).collect())
@@ -118,6 +120,7 @@ impl Route {
             Self::Canvas => "canvas",
             Self::Projects => "projects",
             Self::RelationshipGraph => "people",
+            Self::KnowledgeInsights => "knowledge-insights",
             Self::SheetLibrary(_) | Self::Sheet(_) => "sheets",
             Self::NotFound => "",
         }
@@ -133,6 +136,7 @@ impl Route {
             Self::Canvas => "Canvas",
             Self::Projects => "Projects",
             Self::RelationshipGraph => "Relationship graph",
+            Self::KnowledgeInsights => "Knowledge Insights",
             Self::SheetLibrary(_) | Self::Sheet(_) => "Sheets",
             Self::NotFound => "Page not found",
         }
@@ -178,6 +182,7 @@ mod tests {
             }
         );
         assert_eq!(route("/relationship-graph"), Route::RelationshipGraph);
+        assert_eq!(route("/knowledge-insights"), Route::KnowledgeInsights);
         assert_eq!(
             route("/calendar?date=2026-12-01&event=calendar%20event#week"),
             Route::Calendar {

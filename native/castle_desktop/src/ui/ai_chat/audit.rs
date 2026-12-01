@@ -6,7 +6,7 @@ use super::{CastleApp, button};
 use crate::theme::*;
 
 impl CastleApp {
-    pub(super) fn render_ai_audit(&self, cx: &mut Context<Self>) -> Div {
+    pub(in crate::ui) fn render_ai_audit(&self, cx: &mut Context<Self>) -> Div {
         let entries = self.ai_chat.audit.entries();
         let active = entries
             .iter()
@@ -23,6 +23,9 @@ impl CastleApp {
             .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
                 "Memory only · {active} active · {completed} of {CHAT_AUDIT_RETENTION} finished requests"
             )))
+            .child(div().text_xs().text_color(rgb(MUTED)).child(
+                "Audit entries are cleared when you switch libraries or close Castle.",
+            ))
             .when(completed > 0, |audit| {
                 audit.child(div().child(button("clear-ai-audit", "Clear finished").on_click(
                     cx.listener(|this, _, _, cx| {
