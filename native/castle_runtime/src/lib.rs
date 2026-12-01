@@ -4,6 +4,7 @@ mod playlist_state;
 mod relationship_views;
 mod search;
 mod task_order;
+mod task_projects;
 mod view_preferences;
 
 use std::{
@@ -66,6 +67,9 @@ pub use relationship_views::{
 };
 pub use search::KnowledgeInsights;
 pub use task_order::{TaskDropEdge, TaskMoveTarget, compare_task_order};
+pub use task_projects::{
+    TaskProjectChange, TaskProjectFolder, TaskProjectTab, ordered_task_project_ids,
+};
 pub use view_preferences::{
     LibraryViewMode, SidebarNoteView, TaskViewMode, UpdateViewPreference, ViewPreferences,
 };
@@ -508,6 +512,10 @@ type RuntimeResult<T> = std::result::Result<T, String>;
 type Reply<T> = mpsc::Sender<RuntimeResult<T>>;
 
 enum LibraryCommand {
+    OrganizeTaskProjects {
+        change: TaskProjectChange,
+        reply: Reply<()>,
+    },
     SaveSheet {
         path: String,
         revision: String,
@@ -650,6 +658,10 @@ pub struct LibraryClient {
 }
 
 impl LibraryClient {
+    pub fn organize_task_projects(&self, change: TaskProjectChange) -> Result<()> {
+        self.request(|reply| LibraryCommand::OrganizeTaskProjects { change, reply })
+    }
+
     pub fn save_sheet(
         &self,
         path: String,
@@ -1160,6 +1172,28 @@ fn run_library_session(
 
     while let Ok(command) = commands.recv() {
         match command {
+            LibraryCommand::OrganizeTaskProjects { change, reply } => {
+                let compilation = service.publication_compilation();
+                let projects = compilation
+                    .knowledge_base
+                    .projects
+                    .iter()
+                    .map(|project| project.id.as_str())
+                    .collect::<Vec<_>>();
+                let result =
+                    view_preferences::organize_task_projects(&library_root, &projects, change)
+                        .and_then(|preferences| {
+                            events
+                                .send(RuntimeEvent::ViewPreferencesChanged {
+                                    epoch,
+                                    preferences: Ok(preferences),
+                                })
+                                .map_err(|_| {
+                                    anyhow!("The library closed while publishing its project tabs.")
+                                })
+                        });
+                send_reply(reply, result);
+            }
             LibraryCommand::UpdateViewPreference(update) => {
                 let preferences = view_preferences::update(&library_root, update)
                     .map_err(|error| format!("{error:#}"));
@@ -2386,6 +2420,50 @@ mod tests {
                 RuntimeEvent::ServiceStatus { .. }
                 | RuntimeEvent::ViewPreferencesChanged { .. } => {}
                 RuntimeEvent::LibraryReady { .. } => panic!("received two ready snapshots"),
+            }
+        }
+        session.shutdown();
+    }
+
+    #[test]
+    fn organizes_new_projects_in_the_active_library_session() {
+        let temporary = tempfile::tempdir().unwrap();
+        let library = temporary.path().join("library");
+        fs::create_dir_all(library.join("notes")).unwrap();
+        fs::write(library.join("notes/welcome.md"), "# Welcome\n").unwrap();
+        let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
+            &library,
+            temporary.path(),
+            temporary.path().join("cache"),
+        ));
+        receive_ready(&events);
+        let client = session.client();
+        let create = || {
+            client
+                .run_creation_action(CastleCreation::CreateProject("Mój Nowy Projekt".into()))
+                .unwrap()
+                .note_id
+        };
+        let first = create();
+        let second = create();
+        assert_eq!(first, "project_mój_nowy_projekt");
+        assert_eq!(second, "project_mój_nowy_projekt_2");
+        client
+            .organize_task_projects(TaskProjectChange::CreateFolder {
+                title: "Work".into(),
+                project_ids: vec![first.clone(), second.clone()],
+            })
+            .unwrap();
+        loop {
+            if let RuntimeEvent::ViewPreferencesChanged { preferences, .. } =
+                events.recv_timeout(Duration::from_secs(10)).unwrap()
+            {
+                let preferences = preferences.unwrap();
+                assert_eq!(
+                    preferences.task_project_folders[0].project_ids,
+                    [first, second]
+                );
+                break;
             }
         }
         session.shutdown();

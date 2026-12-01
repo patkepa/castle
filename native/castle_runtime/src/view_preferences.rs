@@ -10,6 +10,8 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::task_projects::{self, TaskProjectChange, TaskProjectFolder};
+
 const DEFAULT_SETTINGS: &str = r#"# Castle interface preferences. This file is local to this library.
 schema_version = 1
 sidebar_collapsed = false
@@ -64,6 +66,10 @@ pub struct ViewPreferences {
     pub task_view_mode: TaskViewMode,
     #[serde(default)]
     pub task_groups: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub task_project_folders: Vec<TaskProjectFolder>,
+    #[serde(default)]
+    pub task_project_order: Vec<String>,
     pub sidebar_note_view: SidebarNoteView,
     pub pinned_note_ids: Vec<String>,
     #[serde(default)]
@@ -87,6 +93,8 @@ impl Default for ViewPreferences {
             library_view_mode: LibraryViewMode::default(),
             task_view_mode: TaskViewMode::default(),
             task_groups: BTreeMap::new(),
+            task_project_folders: Vec::new(),
+            task_project_order: Vec::new(),
             sidebar_note_view: SidebarNoteView::default(),
             pinned_note_ids: Vec::new(),
             pinned_folder_routes: Vec::new(),
@@ -113,6 +121,36 @@ pub enum UpdateViewPreference {
 
 pub(super) fn read(library: &Path) -> Result<ViewPreferences> {
     parse(&read_document(library)?)
+}
+
+pub(super) fn organize_task_projects(
+    library: &Path,
+    projects: &[&str],
+    change: TaskProjectChange,
+) -> Result<ViewPreferences> {
+    let source = read_document(library)?;
+    let current = parse(&source)?;
+    let mut folders = current.task_project_folders.clone();
+    let mut order = current.task_project_order.clone();
+    task_projects::apply_change(&mut folders, &mut order, projects, change)?;
+    let mut next = source.clone();
+    if folders != current.task_project_folders {
+        next = replace_setting(
+            &next,
+            "",
+            "task_project_folders",
+            &serde_json::to_string(&folders)?,
+        )?;
+    }
+    if order != current.task_project_order {
+        next = replace_setting(
+            &next,
+            "",
+            "task_project_order",
+            &serde_json::to_string(&order)?,
+        )?;
+    }
+    publish(library, &source, &next)
 }
 
 pub(super) fn update(library: &Path, update: UpdateViewPreference) -> Result<ViewPreferences> {
@@ -351,6 +389,8 @@ fn parse(source: &str) -> Result<ViewPreferences> {
                 | "hidden_navigation_tabs"
                 | "library_view_mode"
                 | "task_view_mode"
+                | "task_project_folders"
+                | "task_project_order"
                 | "sidebar_note_view"
                 | "pinned_note_ids"
                 | "pinned_folder_routes"
@@ -380,10 +420,24 @@ fn parse(source: &str) -> Result<ViewPreferences> {
         &mut preferences.hidden_navigation_tabs,
         &mut preferences.pinned_note_ids,
         &mut preferences.pinned_folder_routes,
+        &mut preferences.task_project_order,
     ] {
         let mut seen = HashSet::new();
         entries.retain(|entry| seen.insert(entry.clone()));
     }
+    let mut groups = HashSet::new();
+    let mut membership = HashSet::new();
+    preferences.task_project_folders.retain_mut(|folder| {
+        folder.id = folder.id.trim().to_owned();
+        folder.title = folder.title.trim().to_owned();
+        if folder.id.is_empty() || folder.title.is_empty() || !groups.insert(folder.id.clone()) {
+            return false;
+        }
+        folder
+            .project_ids
+            .retain(|id| membership.insert(id.clone()));
+        true
+    });
     Ok(preferences)
 }
 
@@ -405,6 +459,82 @@ fn assignment(line: &str) -> Option<(Cow<'_, str>, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{TaskDropEdge, TaskProjectTab};
+
+    #[test]
+    fn organizes_projects_in_electrons_settings_without_overwriting_other_preferences() {
+        let library = tempfile::tempdir().unwrap();
+        update(library.path(), UpdateViewPreference::ToggleReadingProgress).unwrap();
+        let known = ["project_a", "project_b", "project_c", "project_d"];
+        let apply = |change| organize_task_projects(library.path(), &known, change).unwrap();
+        let project = |id: &str| TaskProjectTab::Project(id.into());
+        let folder = |id: &str| TaskProjectTab::Folder(id.into());
+        let reorder = |item, target, edge| TaskProjectChange::Move { item, target, edge };
+
+        let ordered = apply(reorder(
+            project("project_a"),
+            project("project_c"),
+            TaskDropEdge::After,
+        ));
+        assert_eq!(
+            ordered.task_project_order,
+            ["project_b", "project_c", "project_a", "project_d"]
+        );
+        let folder_a = apply(TaskProjectChange::CreateFolder {
+            title: "Mój projekt".into(),
+            project_ids: vec!["project_a".into(), "project_b".into()],
+        })
+        .task_project_folders[0]
+            .id
+            .clone();
+        assert_eq!(folder_a, "task_folder_mój_projekt");
+        let folder_b = apply(TaskProjectChange::CreateFolder {
+            title: "Mój projekt".into(),
+            project_ids: vec!["project_c".into()],
+        })
+        .task_project_folders[1]
+            .id
+            .clone();
+        assert_eq!(folder_b, "task_folder_mój_projekt_2");
+        let reordered = apply(reorder(
+            folder(&folder_b),
+            folder(&folder_a),
+            TaskDropEdge::Before,
+        ));
+        assert_eq!(reordered.task_project_folders[0].id, folder_b);
+        let moved = apply(reorder(
+            project("project_b"),
+            folder(&folder_b),
+            TaskDropEdge::After,
+        ));
+        assert_eq!(
+            moved.task_project_folders[0].project_ids,
+            ["project_c", "project_b"]
+        );
+        assert_eq!(moved.task_project_folders[1].project_ids, ["project_a"]);
+        let within_folder = apply(reorder(
+            project("project_b"),
+            project("project_c"),
+            TaskDropEdge::Before,
+        ));
+        assert_eq!(
+            within_folder.task_project_folders[0].project_ids,
+            ["project_b", "project_c"]
+        );
+
+        apply(TaskProjectChange::RenameFolder {
+            id: folder_b,
+            title: "Review".into(),
+        });
+        let removed = apply(TaskProjectChange::RemoveFolder { id: folder_a });
+        assert!(!removed.reading_progress);
+        assert_eq!(removed.task_project_folders[0].title, "Review");
+        assert_eq!(removed.task_project_folders.len(), 1);
+        assert_eq!(removed.task_project_order, ordered.task_project_order);
+        assert_eq!(read(library.path()).unwrap(), removed);
+        let settings = fs::read_to_string(library.path().join(".castle/settings.toml")).unwrap();
+        assert!(settings.contains(r#""projectIds":["project_b","project_c"]"#));
+    }
 
     #[test]
     fn task_group_and_view_settings_round_trip_without_rewriting_other_tables() {

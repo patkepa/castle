@@ -50,7 +50,15 @@ impl CastleApp {
         self.tasks
             .workspace
             .as_deref()
-            .filter(|id| library.projects.iter().any(|project| project.id == *id))
+            .filter(|id| {
+                library.projects.iter().any(|project| project.id == *id)
+                    || self
+                        .tasks
+                        .project_tabs
+                        .pending_project
+                        .as_ref()
+                        .is_some_and(|(pending, _)| pending == id)
+            })
             .unwrap_or(PERSONAL)
     }
 
@@ -93,12 +101,24 @@ impl CastleApp {
     }
 
     pub(in crate::ui) fn reconcile_task_selection(&mut self, cx: &mut Context<Self>) {
-        if !self.route.is_tasks() || self.tasks.form.is_some() {
+        if !self.route.is_tasks() {
             return;
         }
         let Some(library) = self.library_state.snapshot() else {
             return;
         };
+        if self
+            .tasks
+            .project_tabs
+            .pending_project
+            .as_ref()
+            .is_some_and(|(id, _)| library.projects.iter().any(|project| project.id == *id))
+        {
+            self.tasks.project_tabs.pending_project = None;
+        }
+        if self.tasks.form.is_some() {
+            return;
+        }
         if self.tasks.workspace.is_some() && self.task_workspace(library) == PERSONAL {
             self.tasks.workspace = None;
             self.tasks.group = TaskGroup::All;
@@ -115,49 +135,6 @@ impl CastleApp {
                 .first()
                 .map(|task| SelectedTask::new(task.id.clone(), cx));
         }
-    }
-
-    pub(super) fn render_task_workspaces(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let library = self.library_state.snapshot();
-        let selected = library.map_or(PERSONAL, |library| self.task_workspace(library));
-        let entries = std::iter::once((PERSONAL, "Personal")).chain(
-            library
-                .into_iter()
-                .flat_map(|library| library.projects.iter())
-                .map(|project| (project.id.as_str(), project.title.as_str())),
-        );
-        div()
-            .id("task-workspaces")
-            .flex()
-            .flex_none()
-            .overflow_x_scroll()
-            .items_center()
-            .gap_1()
-            .px_3()
-            .py_1()
-            .bg(rgb(NAV))
-            .border_b_1()
-            .border_color(rgb(LINE))
-            .children(entries.map(|(id, title)| {
-                let active = id == selected;
-                let workspace = (id != PERSONAL).then(|| id.to_owned());
-                selectable(format!("task-workspace-{id}"), active)
-                    .flex_none()
-                    .child(title.to_owned())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.tasks.workspace == workspace || !this.can_leave_task_form(cx) {
-                            return;
-                        }
-                        this.tasks.form = None;
-                        this.tasks.group_draft = None;
-                        this.tasks.workspace.clone_from(&workspace);
-                        this.tasks.group = TaskGroup::All;
-                        this.tasks.filter = None;
-                        this.task_search_input
-                            .update(cx, |input, cx| input.clear(cx));
-                        this.reset_task_selection(cx);
-                    }))
-            }))
     }
 
     pub(super) fn render_task_groups(
@@ -463,7 +440,7 @@ enum ListMove {
     Step(isize),
 }
 
-fn selectable(id: String, selected: bool) -> Stateful<Div> {
+pub(super) fn selectable(id: String, selected: bool) -> Stateful<Div> {
     div()
         .id(SharedString::from(id))
         .tab_index(0)

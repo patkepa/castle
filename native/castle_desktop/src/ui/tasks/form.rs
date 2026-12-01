@@ -291,6 +291,9 @@ impl CastleApp {
     }
 
     pub(in crate::ui) fn submit_task_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.submit_project_tab_if_focused(window, cx) {
+            return;
+        }
         if self
             .tasks
             .group_draft

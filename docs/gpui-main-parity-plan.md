@@ -114,8 +114,11 @@ task and dropping onto a status to append it. Alt+Up or Alt+Down moves
 within a status, and Alt+Left or Alt+Right moves to an adjacent status.
 The library worker resolves placement against current tasks, including
 tasks hidden by filters, and checks the dragged source revision before
-saving. Planner, project-tab organization, and packaged interaction
-comparison remain open.
+saving. The project tabs can create projects through Castle's shared
+creation service, group selected projects into folders, rename and
+remove folders, and reorder tabs and folder members by dragging.
+Project folders and tab order use the same per-library settings as
+Electron. Interactive verification of these planning flows remains open.
 
 GPUI Calendar includes day, week, month, and year views, scheduled tasks,
 recurring events, and event details. Its structured form creates and edits

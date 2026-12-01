@@ -2,6 +2,7 @@ mod browser;
 mod form;
 mod ordering;
 mod presentation;
+mod workspaces;
 
 use std::collections::HashSet;
 
@@ -32,6 +33,7 @@ pub(super) struct TasksState {
     group_draft: Option<Entity<TextInput>>,
     hide_completed: bool,
     list_scroll: ScrollHandle,
+    project_tabs: workspaces::ProjectTabsState,
 }
 
 enum TaskEdit {
@@ -655,6 +657,9 @@ impl CastleApp {
     }
 
     pub(super) fn close_task_overlays(&mut self, cx: &mut Context<Self>) {
+        if self.dismiss_project_tab_overlay(cx) {
+            return;
+        }
         if self.tasks.group_draft.take().is_some() {
             cx.notify();
             return;
