@@ -1,5 +1,7 @@
 use castle_runtime::github_slug;
 
+const MAX_CONTAINER_DEPTH: usize = 64;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Block {
     Heading {
@@ -9,9 +11,11 @@ pub(super) enum Block {
         id: String,
     },
     Paragraph(Vec<Inline>),
-    BulletList(Vec<Vec<Inline>>),
-    OrderedList(Vec<Vec<Inline>>),
-    Quote(Vec<Inline>),
+    List {
+        start: Option<usize>,
+        items: Vec<ListItem>,
+    },
+    Quote(Vec<Block>),
     Code {
         language: String,
         code: String,
@@ -28,11 +32,34 @@ pub(super) enum Block {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ListItem {
+    pub(super) checked: Option<bool>,
+    pub(super) blocks: Vec<Block>,
+}
+
+pub(super) fn list_marker_label(
+    start: Option<usize>,
+    index: usize,
+    checked: Option<bool>,
+) -> String {
+    let number = start.map(|start| format!("{}.", start.saturating_add(index)));
+    match (number, checked) {
+        (Some(number), Some(checked)) => format!("{number} {}", if checked { "☑" } else { "☐" }),
+        (Some(number), None) => number,
+        (None, Some(true)) => "☑".into(),
+        (None, Some(false)) => "☐".into(),
+        (None, None) => "•".into(),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Inline {
     Text(String),
     Strong(String),
     Emphasis(String),
+    Strike(String),
     Code(String),
+    Break,
     Link {
         label: String,
         target: String,
@@ -44,124 +71,318 @@ pub(super) enum Inline {
     },
 }
 
+#[derive(Clone, Copy)]
+struct Line<'a> {
+    number: usize,
+    text: &'a str,
+}
+
+impl<'a> Line<'a> {
+    fn with_text(self, text: &'a str) -> Self {
+        Self { text, ..self }
+    }
+}
+
 pub(super) fn parse(markdown: &str) -> Vec<Block> {
-    let lines = markdown.lines().collect::<Vec<_>>();
+    let lines = markdown
+        .lines()
+        .enumerate()
+        .map(|(index, text)| Line {
+            number: index + 1,
+            text,
+        })
+        .collect::<Vec<_>>();
+    parse_lines(&lines, MAX_CONTAINER_DEPTH)
+}
+
+fn parse_lines(lines: &[Line<'_>], depth: usize) -> Vec<Block> {
+    if depth == 0 {
+        return vec![Block::Paragraph(paragraph_parts(
+            lines.iter().map(|line| line.text),
+        ))];
+    }
     let mut blocks = Vec::new();
     let mut index = 0;
-    while index < lines.len() {
-        let line = lines[index].trim_end();
-        if line.trim().is_empty() {
+    while let Some(line) = lines.get(index).copied() {
+        let text = line.text.trim_end();
+        if text.trim().is_empty() {
             index += 1;
             continue;
         }
-
-        if let Some(fence) = line.trim_start().strip_prefix("```") {
-            let language = fence.trim().to_owned();
+        let block = if let Some((fence, count, info)) = fence_marker(text) {
             index += 1;
-            let mut code = Vec::new();
-            while index < lines.len() && !lines[index].trim_start().starts_with("```") {
-                code.push(lines[index]);
+            let indent = leading_spaces(text);
+            let mut rows = Vec::new();
+            while let Some(next) = lines.get(index) {
+                index += 1;
+                if fence_marker(next.text).is_some_and(|(marker, length, info)| {
+                    marker == fence && length >= count && info.is_empty()
+                }) {
+                    break;
+                }
+                let remove = leading_spaces(next.text).min(indent);
+                rows.push(&next.text[remove..]);
+            }
+            Block::Code {
+                language: info.split_whitespace().next().unwrap_or("").to_owned(),
+                code: rows.join("\n"),
+            }
+        } else if indented_code(text).is_some() {
+            let mut rows = Vec::new();
+            while let Some(next) = lines.get(index) {
+                if next.text.trim().is_empty() {
+                    rows.push("");
+                } else if let Some(code) = indented_code(next.text) {
+                    rows.push(code);
+                } else {
+                    break;
+                }
                 index += 1;
             }
-            index += usize::from(index < lines.len());
-            blocks.push(Block::Code {
-                language,
-                code: code.join("\n"),
-            });
-            continue;
-        }
-
-        if let Some((level, text)) = heading(line) {
-            blocks.push(Block::Heading {
-                line: index + 1,
-                level,
-                id: github_slug(text),
-                text: text.to_owned(),
-            });
+            while rows.last() == Some(&"") {
+                rows.pop();
+            }
+            Block::Code {
+                language: String::new(),
+                code: rows.join("\n"),
+            }
+        } else if let Some((level, title)) = heading(text) {
             index += 1;
-            continue;
-        }
-
-        if let Some((alt, source)) = image(line.trim()) {
-            blocks.push(Block::Image { alt, source });
-            index += 1;
-            continue;
-        }
-
-        if is_rule(line) {
-            blocks.push(Block::Rule);
-            index += 1;
-            continue;
-        }
-
-        if index + 1 < lines.len() && is_table_separator(lines[index + 1]) {
-            let headers = table_cells(line).into_iter().map(parse_inline).collect();
+            heading_block(line.number, level, title.to_owned())
+        } else if table_start(lines, index) {
+            let headers = table_cells(text).into_iter().map(parse_inline).collect();
             index += 2;
             let mut rows = Vec::new();
-            while index < lines.len()
-                && lines[index].contains('|')
-                && !lines[index].trim().is_empty()
-            {
+            while let Some(next) = lines.get(index).filter(|line| line.text.contains('|')) {
                 rows.push(
-                    table_cells(lines[index])
+                    table_cells(next.text)
                         .into_iter()
                         .map(parse_inline)
                         .collect(),
                 );
                 index += 1;
             }
-            blocks.push(Block::Table { headers, rows });
-            continue;
-        }
-
-        if bullet_text(line).is_some() {
-            let mut items = Vec::new();
-            while index < lines.len() {
-                let Some(text) = bullet_text(lines[index]) else {
+            Block::Table { headers, rows }
+        } else if let Some((alt, source)) = image(text.trim()) {
+            index += 1;
+            Block::Image { alt, source }
+        } else if is_rule(text) {
+            index += 1;
+            Block::Rule
+        } else if let Some(marker) = list_marker(text) {
+            parse_list(lines, &mut index, marker, depth - 1)
+        } else if quote_text(text).is_some() {
+            let mut quoted = Vec::new();
+            while let Some(next) = lines.get(index).copied() {
+                let Some(content) = quote_text(next.text) else {
                     break;
                 };
-                items.push(parse_inline(text));
+                quoted.push(next.with_text(content));
                 index += 1;
             }
-            blocks.push(Block::BulletList(items));
-            continue;
-        }
-
-        if ordered_text(line).is_some() {
-            let mut items = Vec::new();
-            while index < lines.len() {
-                let Some(text) = ordered_text(lines[index]) else {
+            Block::Quote(parse_lines(&quoted, depth - 1))
+        } else {
+            let mut paragraph = vec![text.trim()];
+            index += 1;
+            let mut level = None;
+            while let Some(next) = lines.get(index) {
+                if let Some(underline) = setext_level(next.text) {
+                    level = Some(underline);
+                    index += 1;
                     break;
-                };
-                items.push(parse_inline(text));
+                }
+                if next.text.trim().is_empty() || starts_block(lines, index) {
+                    break;
+                }
+                paragraph.push(next.text.trim());
                 index += 1;
             }
-            blocks.push(Block::OrderedList(items));
-            continue;
-        }
-
-        if let Some(text) = line.trim_start().strip_prefix('>') {
-            blocks.push(Block::Quote(parse_inline(text.trim_start())));
-            index += 1;
-            continue;
-        }
-
-        let mut paragraph = vec![line.trim()];
-        index += 1;
-        while index < lines.len() && !lines[index].trim().is_empty() && !starts_block(&lines, index)
-        {
-            paragraph.push(lines[index].trim());
-            index += 1;
-        }
-        blocks.push(Block::Paragraph(parse_inline(&paragraph.join(" "))));
+            if let Some(level) = level {
+                heading_block(line.number, level, paragraph.join(" "))
+            } else {
+                Block::Paragraph(paragraph_parts(paragraph.into_iter()))
+            }
+        };
+        blocks.push(block);
     }
     blocks
+}
+
+fn paragraph_parts<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<Inline> {
+    let mut parts = Vec::new();
+    let mut lines = lines.peekable();
+    while let Some(text) = lines.next() {
+        let hard_break = lines.peek().is_some()
+            && text.bytes().rev().take_while(|byte| *byte == b'\\').count() % 2 == 1;
+        parts.extend(parse_inline(if hard_break {
+            &text[..text.len() - 1]
+        } else {
+            text
+        }));
+        if lines.peek().is_some() {
+            parts.push(Inline::Break);
+        }
+    }
+    parts
+}
+
+fn heading_block(line: usize, level: usize, text: String) -> Block {
+    Block::Heading {
+        line,
+        level,
+        id: github_slug(&text),
+        text,
+    }
+}
+
+fn leading_spaces(text: &str) -> usize {
+    text.bytes().take_while(|byte| *byte == b' ').count()
+}
+
+fn trimmed_block(text: &str) -> Option<&str> {
+    let indent = leading_spaces(text);
+    (indent < 4).then(|| &text[indent..])
+}
+
+fn fence_marker(text: &str) -> Option<(u8, usize, &str)> {
+    let text = trimmed_block(text)?;
+    let marker = *text.as_bytes().first()?;
+    if !matches!(marker, b'`' | b'~') {
+        return None;
+    }
+    let count = text.bytes().take_while(|byte| *byte == marker).count();
+    let info = text[count..].trim();
+    (count >= 3 && (marker != b'`' || !info.contains('`'))).then_some((marker, count, info))
+}
+
+fn indented_code(text: &str) -> Option<&str> {
+    text.strip_prefix("    ")
+        .or_else(|| text.strip_prefix('\t'))
+}
+
+#[derive(Clone, Copy)]
+struct ListMarker<'a> {
+    delimiter: u8,
+    start: Option<usize>,
+    indent: usize,
+    content_indent: usize,
+    text: &'a str,
+}
+
+fn list_marker(text: &str) -> Option<ListMarker<'_>> {
+    let indent = leading_spaces(text);
+    let text = trimmed_block(text)?;
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    if digits > 9 {
+        return None;
+    }
+    let delimiter = *text.as_bytes().get(digits)?;
+    let start = if digits == 0 && matches!(delimiter, b'-' | b'+' | b'*') {
+        None
+    } else if digits > 0 && matches!(delimiter, b'.' | b')') {
+        Some(text[..digits].parse().ok()?)
+    } else {
+        return None;
+    };
+    let tail = &text[digits + 1..];
+    let whitespace = leading_spaces(tail);
+    if whitespace == 0 && !tail.is_empty() {
+        return None;
+    }
+    let padding = (1..=4)
+        .contains(&whitespace)
+        .then_some(whitespace)
+        .unwrap_or(1);
+    Some(ListMarker {
+        delimiter,
+        start,
+        indent,
+        content_indent: indent + digits + 1 + padding,
+        text: tail.get(padding..).unwrap_or_default(),
+    })
+}
+
+fn parse_list(lines: &[Line<'_>], index: &mut usize, first: ListMarker<'_>, depth: usize) -> Block {
+    let mut items = Vec::new();
+    while let Some(line) = lines.get(*index).copied() {
+        let Some(marker) = list_marker(line.text)
+            .filter(|marker| marker.indent == first.indent && marker.delimiter == first.delimiter)
+        else {
+            break;
+        };
+        let (checked, text) = task_marker(marker.text);
+        let mut item = vec![line.with_text(text)];
+        let mut separated = false;
+        *index += 1;
+        while let Some(next) = lines.get(*index).copied() {
+            if next.text.trim().is_empty() {
+                separated = true;
+                item.push(next.with_text(""));
+            } else if leading_spaces(next.text) >= marker.content_indent {
+                separated = false;
+                item.push(next.with_text(&next.text[marker.content_indent..]));
+            } else if !separated && list_marker(next.text).is_none() && !starts_block(lines, *index)
+            {
+                item.push(next);
+            } else {
+                break;
+            }
+            *index += 1;
+        }
+        items.push(ListItem {
+            checked,
+            blocks: parse_lines(&item, depth),
+        });
+    }
+    Block::List {
+        start: first.start,
+        items,
+    }
+}
+
+fn task_marker(text: &str) -> (Option<bool>, &str) {
+    for (marker, checked) in [("[ ]", false), ("[x]", true), ("[X]", true)] {
+        if let Some(tail) = text.strip_prefix(marker)
+            && (tail.is_empty() || tail.starts_with([' ', '\t']))
+        {
+            return (Some(checked), tail.trim_start());
+        }
+    }
+    (None, text)
+}
+
+fn quote_text(text: &str) -> Option<&str> {
+    let text = trimmed_block(text)?.strip_prefix('>')?;
+    Some(text.strip_prefix([' ', '\t']).unwrap_or(text))
+}
+
+fn setext_level(text: &str) -> Option<usize> {
+    let text = trimmed_block(text)?.trim_end();
+    let marker = *text.as_bytes().first()?;
+    if !matches!(marker, b'=' | b'-') || !text.bytes().all(|byte| byte == marker) {
+        return None;
+    }
+    Some(if marker == b'=' { 1 } else { 2 })
+}
+
+fn table_start(lines: &[Line<'_>], index: usize) -> bool {
+    lines[index].text.contains('|')
+        && lines
+            .get(index + 1)
+            .is_some_and(|line| is_table_separator(line.text))
 }
 
 pub(super) fn parse_inline(text: &str) -> Vec<Inline> {
     let mut result = Vec::new();
     let mut remaining = text;
     while !remaining.is_empty() {
+        if let Some(rest) = remaining.strip_prefix('\\')
+            && let Some(character) = rest.chars().next().filter(char::is_ascii_punctuation)
+        {
+            result.push(Inline::Text(character.to_string()));
+            remaining = &rest[character.len_utf8()..];
+            continue;
+        }
         if let Some(rest) = remaining.strip_prefix("[[")
             && let Some(end) = rest.find("]]")
         {
@@ -177,11 +398,24 @@ pub(super) fn parse_inline(text: &str) -> Vec<Inline> {
             remaining = &rest[end + 2..];
             continue;
         }
-        if let Some(rest) = remaining.strip_prefix("**")
-            && let Some(end) = rest.find("**")
-        {
-            result.push(Inline::Strong(rest[..end].to_owned()));
-            remaining = &rest[end + 2..];
+        let underscore_can_open = text[..text.len() - remaining.len()]
+            .chars()
+            .next_back()
+            .is_none_or(|character| !character.is_alphanumeric());
+        if let Some((inner, suffix)) = delimited(remaining, "**").or_else(|| {
+            if underscore_can_open {
+                delimited(remaining, "__")
+            } else {
+                None
+            }
+        }) {
+            result.push(Inline::Strong(inner.to_owned()));
+            remaining = suffix;
+            continue;
+        }
+        if let Some((inner, suffix)) = delimited(remaining, "~~") {
+            result.push(Inline::Strike(inner.to_owned()));
+            remaining = suffix;
             continue;
         }
         if let Some(rest) = remaining.strip_prefix('`')
@@ -214,71 +448,80 @@ pub(super) fn parse_inline(text: &str) -> Vec<Inline> {
             remaining = &rest[label_end + 3 + target_end..];
             continue;
         }
-        if let Some(rest) = remaining.strip_prefix('*')
-            && let Some(end) = rest.find('*')
-        {
-            result.push(Inline::Emphasis(rest[..end].to_owned()));
-            remaining = &rest[end + 1..];
+        if let Some((inner, suffix)) = delimited(remaining, "*").or_else(|| {
+            if underscore_can_open {
+                delimited(remaining, "_")
+            } else {
+                None
+            }
+        }) {
+            result.push(Inline::Emphasis(inner.to_owned()));
+            remaining = suffix;
             continue;
         }
 
         let advance = remaining.chars().next().unwrap().len_utf8();
-        let next = ["[[", "**", "`", "[", "*"]
-            .iter()
-            .filter_map(|marker| {
-                remaining[advance..]
-                    .find(marker)
-                    .map(|offset| offset + advance)
-            })
-            .min()
-            .unwrap_or(remaining.len());
+        let next = remaining[advance..]
+            .find(['`', '[', '*', '_', '~', '\\'])
+            .map_or(remaining.len(), |offset| offset + advance);
         result.push(Inline::Text(remaining[..next].to_owned()));
         remaining = &remaining[next..];
     }
     result
 }
 
-fn starts_block(lines: &[&str], index: usize) -> bool {
-    let line = lines[index];
-    line.trim_start().starts_with("```")
-        || heading(line).is_some()
-        || image(line.trim()).is_some()
-        || is_rule(line)
-        || bullet_text(line).is_some()
-        || ordered_text(line).is_some()
-        || line.trim_start().starts_with('>')
-        || index + 1 < lines.len() && is_table_separator(lines[index + 1])
+fn delimited<'a>(text: &'a str, marker: &str) -> Option<(&'a str, &'a str)> {
+    let rest = text.strip_prefix(marker)?;
+    let (inner, suffix) = rest.split_once(marker)?;
+    (!inner.is_empty() && inner.trim() == inner).then_some((inner, suffix))
+}
+
+fn starts_block(lines: &[Line<'_>], index: usize) -> bool {
+    let text = lines[index].text;
+    fence_marker(text).is_some()
+        || heading(text).is_some()
+        || image(text.trim()).is_some()
+        || is_rule(text)
+        || list_marker(text).is_some_and(|marker| marker.start.is_none_or(|start| start == 1))
+        || quote_text(text).is_some()
+        || table_start(lines, index)
 }
 
 fn heading(line: &str) -> Option<(usize, &str)> {
-    let trimmed = line.trim_start();
-    let level = trimmed
-        .chars()
-        .take_while(|character| *character == '#')
-        .count();
-    (1..=6)
-        .contains(&level)
-        .then(|| trimmed[level..].strip_prefix(' ').map(|text| (level, text)))
-        .flatten()
-}
-
-fn bullet_text(line: &str) -> Option<&str> {
-    let line = line.trim_start();
-    ["- ", "* ", "+ "]
-        .iter()
-        .find_map(|prefix| line.strip_prefix(prefix))
-}
-
-fn ordered_text(line: &str) -> Option<&str> {
-    let line = line.trim_start();
-    let digits = line.chars().take_while(char::is_ascii_digit).count();
-    (digits > 0)
-        .then(|| line[digits..].strip_prefix(". "))
-        .flatten()
+    let text = trimmed_block(line)?;
+    let level = text.bytes().take_while(|byte| *byte == b'#').count();
+    let tail = text.get(level..)?;
+    if !(1..=6).contains(&level) || (!tail.is_empty() && !tail.starts_with([' ', '\t'])) {
+        return None;
+    }
+    let label = tail.trim();
+    let without_closing = label.trim_end_matches('#');
+    let label = if without_closing.ends_with([' ', '\t']) || without_closing.is_empty() {
+        without_closing.trim_end()
+    } else {
+        label
+    };
+    Some((level, label))
 }
 
 fn is_rule(line: &str) -> bool {
-    matches!(line.trim(), "---" | "***" | "___")
+    let Some(text) = trimmed_block(line) else {
+        return false;
+    };
+    let mut markers = text
+        .chars()
+        .filter(|character| !character.is_ascii_whitespace());
+    let Some(first @ ('-' | '*' | '_')) = markers.next() else {
+        return false;
+    };
+    let mut count = 1;
+    for marker in markers {
+        if marker != first {
+            return false;
+        }
+        count += 1;
+    }
+    count >= 3
 }
 
 fn image(line: &str) -> Option<(String, String)> {
@@ -289,11 +532,22 @@ fn image(line: &str) -> Option<(String, String)> {
 }
 
 fn table_cells(line: &str) -> Vec<&str> {
-    line.trim()
-        .trim_matches('|')
-        .split('|')
-        .map(str::trim)
-        .collect()
+    let text = line.trim();
+    let text = text.strip_prefix('|').unwrap_or(text);
+    let mut cells = Vec::new();
+    let mut start = 0;
+    let mut escaped = false;
+    for (index, character) in text.char_indices() {
+        if character == '|' && !escaped {
+            cells.push(text[start..index].trim());
+            start = index + 1;
+        }
+        escaped = character == '\\' && !escaped;
+    }
+    if start < text.len() || cells.is_empty() {
+        cells.push(text[start..].trim());
+    }
+    cells
 }
 
 fn is_table_separator(line: &str) -> bool {
@@ -330,7 +584,7 @@ pub(super) fn relative_source(source_file: &str, path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Block, Inline, parse, parse_inline, relative_source};
+    use super::{Block, Inline, list_marker_label, parse, parse_inline, relative_source};
 
     #[test]
     fn parses_reader_structures_and_links() {
@@ -341,7 +595,7 @@ mod tests {
         assert!(
             matches!(&blocks[1], Block::Paragraph(parts) if parts.iter().any(|part| matches!(part, Inline::InternalLink { note_id, .. } if note_id == "note-two")))
         );
-        assert!(matches!(&blocks[2], Block::BulletList(items) if items.len() == 2));
+        assert!(matches!(&blocks[2], Block::List { start: None, items } if items.len() == 2));
         assert!(matches!(&blocks[3], Block::Table { rows, .. } if rows.len() == 1));
         assert!(matches!(&blocks[4], Block::Code { language, .. } if language == "rust"));
         assert!(matches!(&blocks[5], Block::Image { source, .. } if source.ends_with("map.png")));
@@ -360,5 +614,68 @@ mod tests {
             relative_source("notes/research/paper.md", "../café.md"),
             "notes/café.md"
         );
+    }
+
+    #[test]
+    fn preserves_nested_checklists_ordered_starts_and_quote_blocks() {
+        let blocks = parse(
+            "3. First item\n   - [x] Child\n     continued child\n   - [ ] Another child\n4. Second item\n\n> A quote\n>\n> > Nested quote\n>\n> - Quoted list\n\nEnd\n",
+        );
+        let Block::List { start, items } = &blocks[0] else {
+            panic!("{blocks:?}");
+        };
+        assert_eq!(*start, Some(3));
+        assert_eq!(items.len(), 2);
+        let Block::List {
+            start: None,
+            items: children,
+        } = &items[0].blocks[1]
+        else {
+            panic!("{items:?}");
+        };
+        assert_eq!(children.len(), 2);
+        assert_eq!(children[0].checked, Some(true));
+        assert_eq!(children[1].checked, Some(false));
+        assert_eq!(
+            children[0].blocks,
+            [Block::Paragraph(vec![
+                Inline::Text("Child".into()),
+                Inline::Break,
+                Inline::Text("continued child".into())
+            ])],
+        );
+        let Block::Quote(quoted) = &blocks[1] else {
+            panic!("{blocks:?}");
+        };
+        assert!(matches!(
+            quoted.as_slice(),
+            [Block::Paragraph(_), Block::Quote(_), Block::List { .. }]
+        ));
+        assert_eq!(list_marker_label(Some(3), 1, None), "4.");
+        assert_eq!(list_marker_label(None, 0, Some(false)), "☐");
+    }
+
+    #[test]
+    fn handles_breaks_setext_escapes_and_gfm_table_cells() {
+        let blocks = parse(
+            "Section title\n=============\n\nFirst line\nSecond line\\\nThird line\n\n| Key | Value |\n| --- | --- |\n| \\| | ~~old~~ |\n\n~~~rust\nlet value = 2;  \n~~~\n",
+        );
+        assert!(
+            matches!(&blocks[0], Block::Heading { line: 1, level: 1, id, .. } if id == "section-title")
+        );
+        assert!(
+            matches!(&blocks[1], Block::Paragraph(parts) if parts.iter().filter(|item| matches!(item, Inline::Break)).count() == 2
+            && !parts.contains(&Inline::Text("Second line\\".into())))
+        );
+        assert!(
+            matches!(&blocks[2], Block::Table { rows, .. } if rows == &vec![vec![vec![Inline::Text("|".into())], vec![Inline::Strike("old".into())]]])
+        );
+        assert!(
+            matches!(&blocks[3], Block::Code { language, code } if language == "rust" && code == "let value = 2;  ")
+        );
+        let content = parse_inline("snake_case_id __strong__ _emphasis_ \\*");
+        assert!(content.contains(&Inline::Strong("strong".into())));
+        assert!(content.contains(&Inline::Emphasis("emphasis".into())));
+        assert!(content.contains(&Inline::Text("*".into())));
     }
 }

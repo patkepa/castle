@@ -46,7 +46,9 @@ Run the packaged-app keyboard, accessibility, and latency checks for the existin
 
 GitHub's `main` was verified at `56726d4` on December 1, 2026. The local
 `experiment/gpui-main-integration` branch contains that revision through
-merge `1594557`. GPUI now has Home shortcuts, note history, shared layout
+merge `1594557`. The local `feat/gpui` implementation branch descends from
+that merge. The published `experiment/gpui` still points to `3d0d279`.
+GPUI now has Home shortcuts, note history, shared layout
 and pin settings, Markdown link and heading navigation, note and folder
 creation, folder removal, note moves and renames, indexed search, and
 Castle creation actions in the palette. The note reader shows progress
@@ -66,6 +68,13 @@ for hidden workspace tabs. Shift+Right restores the prior content focus
 when it is still mounted. These shortcuts leave text fields and open
 overlays alone. Packaged-app menu and sidebar interaction checks
 remain open.
+
+The note reader and Canvas cards share Markdown parsing for nested lists
+and quotes, ordered list starting values, read-only checklists, paragraph
+line breaks, and strikethrough. Parser fixtures cover these structures,
+Setext headings, escaped table pipes, and tilde fences. Full CommonMark
+and GFM coverage, rich link previews, and live comparison with the
+Electron reader remain open.
 
 Library folder and note tiles and the note reader now offer context
 actions by right-click or Shift+F10. Folder actions include copying the

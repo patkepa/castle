@@ -1,5 +1,5 @@
 use castle_runtime::AppSnapshot;
-use gpui::{AnyElement, Context, FontWeight, div, img, prelude::*, px, rgb};
+use gpui::{AnyElement, Context, Div, FontWeight, Stateful, div, img, prelude::*, px, rgb};
 
 use super::CastleApp;
 use crate::{
@@ -30,102 +30,132 @@ impl CastleApp {
             .gap(scale(6.))
             .text_size(font(12.))
             .line_height(font(18.))
-            .children(
-                markdown::parse(text)
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, block)| {
-                        let ordered = matches!(&block, Block::OrderedList(_));
-                        let body = match block {
-                            Block::Heading { level, text, .. } => div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_size(font(match level {
-                                    1 => 17.,
-                                    2 => 15.,
-                                    _ => 13.,
-                                }))
-                                .text_color(rgb(TEXT))
-                                .child(text),
-                            Block::Paragraph(parts) => self.canvas_inline_row(parts, source_id, cx),
-                            Block::Quote(parts) => div()
-                                .pl(scale(7.))
-                                .border_l_2()
-                                .border_color(rgb(ACCENT))
-                                .child(self.canvas_inline_row(parts, source_id, cx)),
-                            Block::BulletList(items) | Block::OrderedList(items) => {
-                                div().flex().flex_col().pl(scale(8.)).children(
-                                    items.into_iter().enumerate().map(|(index, parts)| {
-                                        let marker = if ordered {
-                                            format!("{}.", index + 1)
-                                        } else {
-                                            "•".into()
-                                        };
-                                        div()
-                                            .flex()
-                                            .items_start()
-                                            .gap(scale(5.))
-                                            .child(div().flex_none().child(marker))
-                                            .child(self.canvas_inline_row(parts, source_id, cx))
-                                    }),
-                                )
-                            }
-                            Block::Code { code, .. } => div()
-                                .p(scale(6.))
-                                .bg(rgb(NAV))
-                                .font_family("SFMono-Regular")
-                                .child(code),
-                            Block::Table { headers, rows } => div().children(
-                                std::iter::once(headers).chain(rows).enumerate().map(
-                                    |(row, cells)| {
-                                        div().flex().border_b_1().border_color(rgb(LINE)).children(
-                                            cells.into_iter().map(|cell| {
-                                                div()
-                                                    .min_w_0()
-                                                    .flex_1()
-                                                    .p(scale(4.))
-                                                    .when(row == 0, |cell| {
-                                                        cell.font_weight(FontWeight::SEMIBOLD)
-                                                    })
-                                                    .child(
-                                                        self.canvas_inline_row(cell, source_id, cx),
-                                                    )
-                                            }),
-                                        )
-                                    },
-                                ),
-                            ),
-                            Block::Image { alt, source } => {
-                                let asset = library.asset_path(&source).or_else(|| {
-                                    let path = source.strip_prefix("./").unwrap_or(&source);
-                                    if source.starts_with('/') || source.contains("://") {
-                                        return None;
-                                    }
-                                    if let Some(note) = library.note_by_id(source_id) {
-                                        let relative =
-                                            markdown::relative_source(&note.source_file, path);
-                                        library.asset_path(&format!("/{relative}"))
-                                    } else {
-                                        library.asset_path(&format!("/{path}"))
-                                    }
-                                });
-                                if let Some(path) = asset {
-                                    div().child(img(path).max_w_full().max_h(scale(300.)))
-                                } else {
-                                    div().text_color(rgb(MUTED)).child(if alt.is_empty() {
-                                        source
-                                    } else {
-                                        alt
-                                    })
-                                }
-                            }
-                            Block::Rule => div().border_t_1().border_color(rgb(LINE)),
-                        };
-                        div()
-                            .id(("canvas-markdown-block", index))
-                            .flex_none()
-                            .child(body)
-                    }),
-            )
+            .children(self.canvas_markdown_children(
+                markdown::parse(text),
+                source_id,
+                library,
+                zoom,
+                cx,
+            ))
             .into_any_element()
+    }
+
+    fn canvas_markdown_children(
+        &self,
+        blocks: Vec<Block>,
+        source_id: &str,
+        library: &AppSnapshot,
+        zoom: f64,
+        cx: &mut Context<Self>,
+    ) -> Vec<Stateful<Div>> {
+        blocks
+            .into_iter()
+            .enumerate()
+            .map(|(index, block)| {
+                div()
+                    .id(("canvas-markdown-block", index))
+                    .flex_none()
+                    .child(self.render_canvas_markdown_block(block, source_id, library, zoom, cx))
+            })
+            .collect()
+    }
+
+    fn render_canvas_markdown_block(
+        &self,
+        block: Block,
+        source_id: &str,
+        library: &AppSnapshot,
+        zoom: f64,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let scale = |size| px((size * zoom) as f32);
+        let font = |size: f64| px((size * zoom).clamp(7., 34.) as f32);
+        match block {
+            Block::Heading { level, text, .. } => div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(font(match level {
+                    1 => 17.,
+                    2 => 15.,
+                    _ => 13.,
+                }))
+                .text_color(rgb(TEXT))
+                .child(text),
+            Block::Paragraph(parts) => self.canvas_inline_row(parts, source_id, cx),
+            Block::Quote(blocks) => div()
+                .pl(scale(7.))
+                .border_l_2()
+                .border_color(rgb(ACCENT))
+                .children(self.canvas_markdown_children(blocks, source_id, library, zoom, cx)),
+            Block::List { start, items } => {
+                div()
+                    .flex()
+                    .flex_col()
+                    .pl(scale(8.))
+                    .children(items.into_iter().enumerate().map(|(index, item)| {
+                        div()
+                            .id(("canvas-markdown-list-item", index))
+                            .flex()
+                            .items_start()
+                            .gap(scale(5.))
+                            .child(div().flex_none().child(markdown::list_marker_label(
+                                start,
+                                index,
+                                item.checked,
+                            )))
+                            .child(div().min_w_0().flex_1().flex().flex_col().children(
+                                self.canvas_markdown_children(
+                                    item.blocks,
+                                    source_id,
+                                    library,
+                                    zoom,
+                                    cx,
+                                ),
+                            ))
+                    }))
+            }
+            Block::Code { code, .. } => div()
+                .p(scale(6.))
+                .bg(rgb(NAV))
+                .font_family("SFMono-Regular")
+                .child(code),
+            Block::Table { headers, rows } => {
+                div().children(std::iter::once(headers).chain(rows).enumerate().map(
+                    |(row, cells)| {
+                        div().flex().border_b_1().border_color(rgb(LINE)).children(
+                            cells.into_iter().map(|cell| {
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .p(scale(4.))
+                                    .when(row == 0, |cell| cell.font_weight(FontWeight::SEMIBOLD))
+                                    .child(self.canvas_inline_row(cell, source_id, cx))
+                            }),
+                        )
+                    },
+                ))
+            }
+            Block::Image { alt, source } => {
+                let asset = library.asset_path(&source).or_else(|| {
+                    let path = source.strip_prefix("./").unwrap_or(&source);
+                    if source.starts_with('/') || source.contains("://") {
+                        return None;
+                    }
+                    if let Some(note) = library.note_by_id(source_id) {
+                        let relative = markdown::relative_source(&note.source_file, path);
+                        library.asset_path(&format!("/{relative}"))
+                    } else {
+                        library.asset_path(&format!("/{path}"))
+                    }
+                });
+                if let Some(path) = asset {
+                    div().child(img(path).max_w_full().max_h(scale(300.)))
+                } else {
+                    div()
+                        .text_color(rgb(MUTED))
+                        .child(if alt.is_empty() { source } else { alt })
+                }
+            }
+            Block::Rule => div().border_t_1().border_color(rgb(LINE)),
+        }
     }
 }

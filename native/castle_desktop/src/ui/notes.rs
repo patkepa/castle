@@ -7,7 +7,7 @@ use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode
 
 use super::{
     CastleApp,
-    markdown::{self, Block, Inline},
+    markdown::{self, Block, Inline, ListItem},
     markdown_help,
     media::{NoteAssetKind, web_url},
     playback::{NATIVE_PLAYBACK_AVAILABLE, PlaybackOwner},
@@ -226,17 +226,18 @@ impl CastleApp {
                 .text_base()
                 .line_height(px(28.0))
                 .into_any_element(),
-            Block::Quote(parts) => div()
+            Block::Quote(blocks) => div()
                 .mt_6()
                 .pl_5()
                 .py_2()
                 .border_l_2()
                 .border_color(rgb(ACCENT))
                 .text_color(rgb(TEXT_SECONDARY))
-                .child(self.inline_row(parts, source_id, cx))
+                .children(self.render_markdown_children(blocks, source_id, library, cx))
                 .into_any_element(),
-            Block::BulletList(items) => self.render_markdown_list(items, false, source_id, cx),
-            Block::OrderedList(items) => self.render_markdown_list(items, true, source_id, cx),
+            Block::List { start, items } => {
+                self.render_markdown_list(items, start, source_id, library, cx)
+            }
             Block::Code { language, code } => div()
                 .mt_6()
                 .border_1()
@@ -416,15 +417,17 @@ impl CastleApp {
 
     fn render_markdown_list(
         &self,
-        items: Vec<Vec<Inline>>,
-        ordered: bool,
+        items: Vec<ListItem>,
+        start: Option<usize>,
         source_id: &str,
+        library: &AppSnapshot,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut list = div().mt_5().flex().flex_col().gap_2();
         for (item_index, item) in items.into_iter().enumerate() {
             list = list.child(
                 div()
+                    .id(("list-item", item_index))
                     .flex()
                     .items_start()
                     .gap_3()
@@ -435,16 +438,39 @@ impl CastleApp {
                             .w(px(22.0))
                             .flex_none()
                             .text_color(rgb(ACCENT_HOVER))
-                            .child(if ordered {
-                                format!("{}.", item_index + 1)
-                            } else {
-                                "•".into()
-                            }),
+                            .child(markdown::list_marker_label(start, item_index, item.checked)),
                     )
-                    .child(self.inline_row(item, source_id, cx)),
+                    .child(div().min_w_0().flex_1().flex().flex_col().gap_1().children(
+                        self.render_markdown_children(item.blocks, source_id, library, cx),
+                    )),
             );
         }
         list.into_any_element()
+    }
+
+    fn render_markdown_children(
+        &self,
+        blocks: Vec<Block>,
+        source_id: &str,
+        library: &AppSnapshot,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        blocks
+            .into_iter()
+            .enumerate()
+            .map(|(index, block)| {
+                let child = match block {
+                    Block::Paragraph(parts) => {
+                        self.inline_row(parts, source_id, cx).into_any_element()
+                    }
+                    other => self.render_markdown_block(other, index, None, source_id, library, cx),
+                };
+                div()
+                    .id(("markdown-child", index))
+                    .child(child)
+                    .into_any_element()
+            })
+            .collect()
     }
 
     fn table_row(
@@ -492,11 +518,15 @@ impl CastleApp {
         inside_canvas: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let mut row = div()
-            .min_w_0()
-            .flex()
-            .flex_wrap()
-            .text_color(rgb(TEXT_SECONDARY));
+        let line = || {
+            div()
+                .min_w_0()
+                .flex()
+                .flex_wrap()
+                .text_color(rgb(TEXT_SECONDARY))
+        };
+        let mut lines = Vec::new();
+        let mut row = line();
         for (index, part) in parts.into_iter().enumerate() {
             row = match part {
                 Inline::Text(text) => row.child(text),
@@ -507,6 +537,11 @@ impl CastleApp {
                         .child(text),
                 ),
                 Inline::Emphasis(text) => row.child(div().italic().child(text)),
+                Inline::Strike(text) => row.child(div().line_through().child(text)),
+                Inline::Break => {
+                    lines.push(row);
+                    line()
+                }
                 Inline::Code(text) => row.child(
                     div()
                         .mx_1()
@@ -551,7 +586,17 @@ impl CastleApp {
                 }
             };
         }
-        row
+        if lines.is_empty() {
+            row
+        } else {
+            lines.push(row);
+            div().min_w_0().flex().flex_col().children(
+                lines
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, line)| div().id(("inline-line", index)).child(line)),
+            )
+        }
     }
 
     pub(super) fn follow_reader_route(
