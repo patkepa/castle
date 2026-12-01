@@ -216,7 +216,7 @@ fn wheel_zoom_over_overflowing_text_preserves_its_position_in_the_card(cx: &mut 
         let active = this.canvas.active.as_mut().unwrap();
         active.document.data.nodes.truncate(1);
         active.document.data.edges.clear();
-        active.document.data.nodes[0].set_text("text", &"A paragraph of card text.\n\n".repeat(32));
+        active.document.data.nodes[0].set_text("text", "A paragraph of card text.\n\n".repeat(32));
         cx.notify();
     });
     cx.run_until_parked();
