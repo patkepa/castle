@@ -37,7 +37,7 @@ impl SessionLauncher {
             library,
             self.cache_root.clone(),
         )
-        .map(LibrarySession::spawn)
+        .map(|options| LibrarySession::spawn(options.with_local_embeddings()))
     }
 
     pub fn cache_root(&self) -> &Path {

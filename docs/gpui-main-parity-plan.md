@@ -226,8 +226,16 @@ contains the diagnostics component and a render fixture. The GPUI page
 shows counts from the active library's search-index generation, entity
 statuses, semantic-index availability, and the same session audit as
 Castle chat. Refresh retries the current snapshot, and library changes
-invalidate the previous result. Embedding runtime metrics, search
-agreement diagnostics, and packaged UI verification remain open.
+invalidate the previous result. GPUI prepares the shared on-device model
+and publishes the lexical index in the background when a library opens
+or changes. Semantic and hybrid runtime requests use the enriched
+generation when available and fall back to lexical search. The command
+palette requests lexical results, matching the Electron palette.
+Knowledge Insights reports model, dimensions, and scheduler metrics.
+A deterministic provider test covers fallback, adoption of an enriched
+generation without a Markdown edit, publication after an edit, and
+shutdown. Production model loading, search agreement diagnostics, and
+packaged UI verification remain open.
 
 ## 3. Verify and cut over
 

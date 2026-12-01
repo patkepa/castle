@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use castle_runtime::KnowledgeInsights;
+use castle_runtime::{EmbeddingRuntimeState, KnowledgeInsights};
 use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
 
 use super::{CastleApp, library::title_case, library_creation::button};
@@ -134,11 +134,6 @@ fn render_overview(insights: &KnowledgeInsights) -> Div {
             format!("{} min", overview.notes.reading_minutes),
         ),
     ];
-    let search_mode = if insights.semantic_available {
-        "Ready"
-    } else {
-        "Lexical fallback"
-    };
     div()
         .flex()
         .flex_col()
@@ -215,11 +210,74 @@ fn render_overview(insights: &KnowledgeInsights) -> Div {
                         )
                 })),
         )
-        .child(
-            panel()
-                .child(heading("Semantic index", false))
-                .child(search_mode),
-        )
+        .child(render_embeddings(insights))
+}
+
+fn render_embeddings(insights: &KnowledgeInsights) -> Div {
+    let search_mode = if insights.semantic_available {
+        "Ready"
+    } else {
+        "Lexical fallback"
+    };
+    let section = panel().child(heading("Multilingual embeddings", false));
+    let Some(embedding) = &insights.embedding else {
+        return section.child(format!("Semantic index · {search_mode}"));
+    };
+    let scheduler = embedding.scheduler.as_ref();
+    let runtime = match embedding.state {
+        EmbeddingRuntimeState::Preparing => "Preparing",
+        EmbeddingRuntimeState::Ready => "Ready",
+        EmbeddingRuntimeState::Scheduled => "Scheduled",
+        EmbeddingRuntimeState::Running => "Running",
+        EmbeddingRuntimeState::Failed => "Failed",
+        EmbeddingRuntimeState::Shutdown => "Shutdown",
+    };
+    let diagnostics = [
+        ("Runtime", runtime.to_owned()),
+        ("Model", embedding.provider.model.clone()),
+        ("Semantic index", search_mode.to_owned()),
+        ("Dimensions", embedding.provider.dimensions.to_string()),
+        (
+            "Cache hits",
+            scheduler
+                .map_or(0, |status| status.last_cache_hits)
+                .to_string(),
+        ),
+        (
+            "Generated",
+            scheduler
+                .map_or(0, |status| status.last_generated)
+                .to_string(),
+        ),
+        (
+            "Pending",
+            scheduler
+                .map_or(0, |status| status.last_pending)
+                .to_string(),
+        ),
+        (
+            "Retries",
+            scheduler
+                .map_or(0, |status| status.last_retries)
+                .to_string(),
+        ),
+    ];
+    let last_error = embedding
+        .last_error_class
+        .as_ref()
+        .or_else(|| scheduler.and_then(|status| status.last_error_class.as_ref()));
+    section
+        .child(div().flex().flex_wrap().gap_3().children(diagnostics.map(|(label, value)| {
+            div().min_w(px(130.)).flex_1().flex().flex_col().gap_1()
+                .child(div().text_xs().text_color(rgb(MUTED)).child(label))
+                .child(div().text_sm().child(value))
+        })))
+        .child(div().text_xs().text_color(rgb(MUTED)).child(
+            last_error.map_or_else(
+                || "Castle downloads the public model once. Note text and vectors stay in the local cache.".to_owned(),
+                |error| format!("{}. Lexical search is available.", title_case(error)),
+            )
+        ))
 }
 
 fn heading(label: impl Into<gpui::SharedString>, large: bool) -> Div {

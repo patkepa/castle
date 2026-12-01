@@ -1,4 +1,5 @@
 use std::{
+    path::Path,
     sync::{Arc, Mutex},
     thread,
 };
@@ -10,7 +11,8 @@ use serde::Serialize;
 use crate::{
     EmbeddingCache, EmbeddingEnricher, EmbeddingProvider, EmbeddingProviderMetadata,
     EmbeddingScheduler, EmbeddingSchedulerState, EmbeddingSchedulerStatus, EmbeddingSyncOptions,
-    IndexPublisher, QueryEmbedding,
+    IndexPublisher, LocalEmbeddingOptions, LocalEmbeddingProvider, QueryEmbedding,
+    local_embedding_metadata,
 };
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -57,6 +59,17 @@ pub struct EmbeddingRuntime {
 }
 
 impl EmbeddingRuntime {
+    pub fn start_local(publisher: IndexPublisher, knowledge_root: &Path) -> Result<Self> {
+        let options = LocalEmbeddingOptions::new(knowledge_root.join("models"));
+        Self::start(
+            publisher,
+            EmbeddingCache::new(knowledge_root.join("embedding_cache/embeddings.db")),
+            local_embedding_metadata(options.maximum_batch_size),
+            EmbeddingSyncOptions::default(),
+            move || Ok(Arc::new(LocalEmbeddingProvider::open(options)?)),
+        )
+    }
+
     /// Starts provider preparation on a detached background thread. Structural
     /// index publication and all Markdown operations remain independent of model
     /// download, loading, inference, or failure.

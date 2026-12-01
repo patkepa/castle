@@ -43,8 +43,8 @@ use castle_runtime::{
 };
 use gpui::{
     AnyElement, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement,
-    PathPromptOptions, ScrollHandle, ScrollStrategy, SharedString, UniformListScrollHandle, Window,
-    div, prelude::*, px, rgb, uniform_list,
+    PathPromptOptions, ScrollHandle, ScrollStrategy, SharedString, Task, UniformListScrollHandle,
+    Window, div, prelude::*, px, rgb, uniform_list,
 };
 
 use crate::{library_state::LibraryState, route::Route, theme::*};
@@ -84,6 +84,7 @@ pub struct CastleApp {
     view_settings: view_settings::ViewSettings,
     ai_chat: ai_chat::AiChat,
     knowledge_insights: knowledge_insights::InsightsState,
+    search_index_update: Option<Task<()>>,
     editor: Option<editor::NoteEditor>,
     allow_close: bool,
     shell_focus: FocusHandle,
@@ -170,6 +171,7 @@ impl CastleApp {
             view_settings: view_settings::ViewSettings::new(cx),
             ai_chat: ai_chat::AiChat::new(cx),
             knowledge_insights: knowledge_insights::InsightsState::default(),
+            search_index_update: None,
             editor: None,
             allow_close: false,
             shell_focus: cx.focus_handle(),
@@ -199,6 +201,9 @@ impl CastleApp {
         let previous_view_mode = self.view_mode();
         let content_changed = matches!(event, RuntimeEvent::ContentChanged { .. });
         if self.library_state.apply(event) {
+            if opened_library.is_some() || content_changed {
+                self.update_search_index(cx);
+            }
             if content_changed {
                 self.reconcile_playlist_playback(cx);
             }
@@ -221,6 +226,38 @@ impl CastleApp {
             }
             cx.notify();
         }
+    }
+
+    fn update_search_index(&mut self, cx: &mut Context<Self>) {
+        if self.search_index_update.is_some() {
+            return;
+        }
+        let (Some(client), Some(snapshot)) = (&self.client, self.library_state.snapshot()) else {
+            return;
+        };
+        let client = client.clone();
+        let snapshot = Arc::clone(snapshot);
+        let epoch = snapshot.epoch();
+        let sequence = snapshot.sequence();
+        let update = cx
+            .background_executor()
+            .spawn(async move { client.prepare_search_index(&snapshot) });
+        self.search_index_update = Some(cx.spawn(async move |this, cx| {
+            let _ = update.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.library_state.active_epoch() != Some(epoch) {
+                    return;
+                }
+                this.search_index_update = None;
+                if this
+                    .library_state
+                    .snapshot()
+                    .is_some_and(|snapshot| snapshot.sequence() != sequence)
+                {
+                    this.update_search_index(cx);
+                }
+            });
+        }));
     }
 
     fn remember_library(&self, library_root: PathBuf, cx: &mut Context<Self>) {
@@ -365,6 +402,7 @@ impl CastleApp {
         self.stash.reset(cx);
         self.ai_chat.reset(cx);
         self.knowledge_insights = knowledge_insights::InsightsState::default();
+        self.search_index_update = None;
         self.shortcut_collection = None;
         self.note_history = note_navigation::NoteHistory::default();
         self.note_history_open = false;

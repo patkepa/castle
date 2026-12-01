@@ -51,7 +51,7 @@ pub use castle_core::{
     SpreadsheetWorkbook, spreadsheet_column_label,
 };
 pub use castle_core::{locale_compare, normalize_search_text, read_person_fields};
-pub use castle_index::{SearchRequest, SearchResponse};
+pub use castle_index::{EmbeddingRuntimeState, SearchRequest, SearchResponse};
 pub use chat::{
     CHAT_AUDIT_RETENTION, ChatAnswer, ChatAudit, ChatAuditEntry, ChatCitation, ChatOutcome,
     ChatProviderKind, ChatRequest, ChatRun, CodexProvider, ExternalConsent, MAX_CHAT_CONTEXT_BYTES,
@@ -97,6 +97,7 @@ pub struct LibrarySessionOptions {
     pub library_root: PathBuf,
     pub repository_root: PathBuf,
     pub cache_root: PathBuf,
+    local_embeddings: bool,
 }
 
 impl LibrarySessionOptions {
@@ -109,7 +110,13 @@ impl LibrarySessionOptions {
             library_root: library_root.into(),
             repository_root: repository_root.into(),
             cache_root: cache_root.into(),
+            local_embeddings: false,
         }
+    }
+
+    pub fn with_local_embeddings(mut self) -> Self {
+        self.local_embeddings = true;
+        self
     }
 }
 
@@ -696,6 +703,10 @@ impl LibraryClient {
         self.search.knowledge_insights(snapshot)
     }
 
+    pub fn prepare_search_index(&self, snapshot: &AppSnapshot) -> Result<()> {
+        self.search.with_index(snapshot, |_| Ok(()))
+    }
+
     pub fn update_view_preference(&self, update: UpdateViewPreference) -> Result<()> {
         self.commands
             .try_send(LibraryCommand::UpdateViewPreference(update))
@@ -814,7 +825,8 @@ impl LibrarySession {
         let epoch = SessionEpoch::next();
         let search = Arc::new(search::LibrarySearch::new(
             epoch,
-            options.cache_root.join("knowledge/indexes"),
+            options.cache_root.join("knowledge"),
+            options.local_embeddings,
         ));
         let (command_sender, command_receiver) = mpsc::sync_channel(COMMAND_CAPACITY);
         let (event_sender, event_receiver) = mpsc::sync_channel(EVENT_CAPACITY);

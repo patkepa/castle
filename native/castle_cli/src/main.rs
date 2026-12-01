@@ -25,11 +25,10 @@ use castle_core::{
     write_incremental_note_resources, write_incremental_snapshot, write_snapshot,
 };
 use castle_index::{
-    CastleToolService, EmbeddingCache, EmbeddingProvider, EmbeddingRuntime, EmbeddingSyncOptions,
-    EntityKind, EntityQuery, IndexPublisher, IndexPublisherOptions, IndexStatus, KnowledgeIndex,
-    LocalEmbeddingOptions, LocalEmbeddingProvider, NoteContextRequest, RelatedNotesRequest,
-    SearchRequest, TursoKnowledgeIndex, create_library_key, local_embedding_metadata,
-    run_capability_probe,
+    CastleToolService, EmbeddingRuntime, EntityKind, EntityQuery, IndexPublisher,
+    IndexPublisherOptions, IndexStatus, KnowledgeIndex, LocalEmbeddingOptions,
+    LocalEmbeddingProvider, NoteContextRequest, RelatedNotesRequest, SearchRequest,
+    TursoKnowledgeIndex, create_library_key, run_capability_probe,
 };
 use clap::{Parser, Subcommand};
 use notify::{Event, EventKind, RecursiveMode, Watcher};
@@ -334,19 +333,8 @@ fn run_daemon(paths: DaemonPaths) -> Result<()> {
         indexes_root: cache_root.join("knowledge/indexes"),
         library_key: create_library_key(&library_root)?,
     })?);
-    let local_embedding_options = LocalEmbeddingOptions::new(cache_root.join("knowledge/models"));
-    let embedding_runtime = EmbeddingRuntime::start(
-        publisher.as_ref().clone(),
-        EmbeddingCache::new(cache_root.join("knowledge/embedding_cache/embeddings.db")),
-        local_embedding_metadata(local_embedding_options.maximum_batch_size),
-        EmbeddingSyncOptions::default(),
-        move || {
-            Ok(
-                Arc::new(LocalEmbeddingProvider::open(local_embedding_options)?)
-                    as Arc<dyn EmbeddingProvider>,
-            )
-        },
-    )?;
+    let embedding_runtime =
+        EmbeddingRuntime::start_local(publisher.as_ref().clone(), &cache_root.join("knowledge"))?;
     let service = Arc::new(Mutex::new(CastleService::open(ServiceOptions {
         library_root: library_root.clone(),
         repository_root: repository,
