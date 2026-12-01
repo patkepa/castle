@@ -75,7 +75,7 @@ impl CastleApp {
             .on_click(cx.listener(|this, _, window, cx| {
                 if !this.close_view_settings(window, cx) {
                     this.view_settings.open = true;
-                    this.view_settings.menu.focus(window);
+                    this.view_settings.menu.focus(window, cx);
                     cx.notify();
                 }
             }))
@@ -90,7 +90,7 @@ impl CastleApp {
             return false;
         }
         self.view_settings.open = false;
-        self.view_settings.trigger.focus(window);
+        self.view_settings.trigger.focus(window, cx);
         cx.notify();
         true
     }

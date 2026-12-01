@@ -375,7 +375,7 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         self.is_selecting = true;
         let index = self.index_for_position(line, event.position);
         if event.modifiers.shift {
@@ -928,7 +928,7 @@ impl gpui::Render for TextInput {
                             }),
                         )
                         .size_full()
-                        .track_scroll(self.scroll_handle.clone()),
+                        .track_scroll(&self.scroll_handle),
                     )
                     .into_any_element()
             }
@@ -947,14 +947,6 @@ struct LinePrepaintState {
     cursor: Option<PaintQuad>,
     selection: Option<PaintQuad>,
     matches: Vec<PaintQuad>,
-}
-
-impl IntoElement for TextLineElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for TextLineElement {
@@ -1142,8 +1134,15 @@ impl Element for TextLineElement {
             window.paint_quad(selection);
         }
         let line = prepaint.line.take().expect("text line must be shaped");
-        line.paint(bounds.origin, window.line_height(), window, cx)
-            .expect("Castle text line should paint");
+        line.paint(
+            bounds.origin,
+            window.line_height(),
+            gpui::TextAlign::Left,
+            None,
+            window,
+            cx,
+        )
+        .expect("Castle text line should paint");
         if focus_handle.is_focused(window)
             && let Some(cursor) = prepaint.cursor.take()
         {

@@ -121,7 +121,7 @@ impl CastleApp {
         }
         self.close_view_settings(window, cx);
         self.ai_chat.open = true;
-        window.focus(&self.ai_chat.draft.focus_handle(cx));
+        window.focus(&self.ai_chat.draft.focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -130,7 +130,7 @@ impl CastleApp {
             return false;
         }
         self.ai_chat.open = false;
-        self.focus_shell(window);
+        self.focus_shell(window, cx);
         cx.notify();
         true
     }

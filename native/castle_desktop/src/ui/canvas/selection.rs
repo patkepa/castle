@@ -262,9 +262,9 @@ impl CastleApp {
                             if active.details_open
                                 && let Some(input) = &active.value
                             {
-                                gpui::Focusable::focus_handle(input, cx).focus(window);
+                                gpui::Focusable::focus_handle(input, cx).focus(window, cx);
                             } else {
-                                active.focus.focus(window);
+                                active.focus.focus(window, cx);
                             }
                             cx.notify();
                         }

@@ -281,7 +281,7 @@ impl CastleApp {
         self.ai_chat
             .draft
             .update(cx, |input, cx| input.set_text_at_end(draft, cx));
-        window.focus(&self.ai_chat.draft.focus_handle(cx));
+        window.focus(&self.ai_chat.draft.focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -485,7 +485,7 @@ mod tests {
         let input = KeyContext::parse("CastleTextInput").unwrap();
         let plain_composer = KeyContext::parse("CastleAiComposer").unwrap();
         let picker = KeyContext::parse("CastleAiComposer CastleAiPicker").unwrap();
-        let keys = |stroke: &str, contexts: &[KeyContext]| {
+        let keys = |stroke: &'static str, contexts: &[KeyContext]| {
             keymap
                 .bindings_for_input(&[Keystroke::parse(stroke).unwrap()], contexts)
                 .0

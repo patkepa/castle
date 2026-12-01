@@ -36,7 +36,8 @@ The current implementation proves that a GPUI window can:
 - persist canonical recent-library paths atomically and surface missing folders
   as unavailable choices without blocking another library from opening.
 
-Run it from the repository root:
+The GPUI commands use the Rust stable toolchain through rustup. Install Rust
+1.100 or newer with `rustup update stable`. Run from the repository root:
 
 ```sh
 cargo xtask dev gpui
@@ -63,17 +64,8 @@ its desktop state and caches under `~/Library/Application Support/Castle/castle_
 Use `--cache` or the absolute `CASTLE_DESKTOP_DATA_ROOT` environment variable
 to select a different data directory.
 
-On macOS, GPUI compiles its own Metal shaders. If Xcode reports that the Metal
-toolchain is missing, install Apple's optional component once with:
-
-```sh
-xcodebuild -downloadComponent MetalToolchain
-```
-
-For local packaging without that component, pass `--runtime-shaders` to
-`cargo xtask package-gpui`. GPUI's first clean build also
-compiles a substantially larger dependency graph than Castle's existing core
-crates; incremental builds are much faster.
+GPUI Kit enables runtime Metal shaders for macOS builds. The package command
+continues to accept `--runtime-shaders` for existing build scripts.
 
 ## Current boundary
 

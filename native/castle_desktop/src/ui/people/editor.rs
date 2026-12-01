@@ -282,7 +282,7 @@ impl CastleApp {
             Some(LeavePersonEditor::View(mode)) => self.set_people_mode(mode, cx),
             Some(LeavePersonEditor::Close) | None => {}
         }
-        self.focus_shell(window);
+        self.focus_shell(window, cx);
         cx.notify();
     }
 
@@ -340,7 +340,7 @@ impl CastleApp {
                         let draft = Draft::new(fields, revision, cx);
                         draft.inputs[Field::Name as usize]
                             .focus_handle(cx)
-                            .focus(window);
+                            .focus(window, cx);
                         editor.draft = Some(draft);
                     }
                     Err(error) => editor.error = Some(format!("{error:#}")),
@@ -406,7 +406,7 @@ impl CastleApp {
                 match result {
                     Ok(_) => {
                         this.people.editor = None;
-                        this.focus_shell(window);
+                        this.focus_shell(window, cx);
                     }
                     Err(error) => {
                         editor.saving = false;
@@ -465,7 +465,7 @@ impl CastleApp {
                                             if this
                                                 .leave_person_editor(LeavePersonEditor::Close, cx)
                                             {
-                                                this.focus_shell(window);
+                                                this.focus_shell(window, cx);
                                             }
                                         }),
                                     ),
@@ -516,7 +516,7 @@ impl CastleApp {
                                                 if let Some(draft) = &editor.draft {
                                                     draft.inputs[Field::Name as usize]
                                                         .focus_handle(cx)
-                                                        .focus(window);
+                                                        .focus(window, cx);
                                                 }
                                                 cx.notify();
                                             }

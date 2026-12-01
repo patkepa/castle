@@ -236,7 +236,7 @@ impl CastleApp {
             };
             let input = cx.new(|cx| TextInput::new(cx, kind, label));
             cx.observe(&input, |_, _, cx| cx.notify()).detach();
-            window.focus(&input.focus_handle(cx));
+            window.focus(&input.focus_handle(cx), cx);
             input
         });
         let requires_input = input.is_some();
@@ -306,14 +306,14 @@ impl CastleApp {
                             let previous = this.route.clone();
                             this.navigate(route, cx);
                             if this.route != previous {
-                                this.focus_shell(window);
+                                this.focus_shell(window, cx);
                             }
                         }
                     }
                     Err(error) => {
                         active.error = Some(format!("{error:#}"));
                         if let Some(input) = &active.input {
-                            window.focus(&input.focus_handle(cx));
+                            window.focus(&input.focus_handle(cx), cx);
                         }
                     }
                 }
@@ -356,7 +356,7 @@ impl CastleApp {
                             |this, _, window, cx| {
                                 if let Some(palette) = &mut this.search_palette {
                                     palette.active_action = None;
-                                    window.focus(&palette.input.focus_handle(cx));
+                                    window.focus(&palette.input.focus_handle(cx), cx);
                                     this.refresh_palette_search(cx);
                                 }
                             },

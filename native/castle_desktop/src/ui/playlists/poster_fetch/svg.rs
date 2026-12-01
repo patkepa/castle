@@ -31,7 +31,7 @@ pub(super) fn decode(bytes: &[u8], thumbnail: Option<(u32, u32)>) -> Result<Arc<
         &mut pixmap.as_mut(),
     );
     let mut pixels = pixmap.take();
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
         let alpha = u16::from(pixel[3]);
         if (1..255).contains(&alpha) {

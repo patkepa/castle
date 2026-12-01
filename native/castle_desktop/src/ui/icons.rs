@@ -15,21 +15,27 @@ pub(crate) struct IconAssets;
 
 impl AssetSource for IconAssets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
-        Ok(asset(path).map(|(_, svg)| Cow::Borrowed(svg)))
+        if let Some((_, svg)) = asset(path) {
+            return Ok(Some(Cow::Borrowed(svg)));
+        }
+        gpui_kit::assets::Assets.load(path)
     }
 
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
+        let mut paths = gpui_kit::assets::Assets.list(path)?;
         let path = path.trim_end_matches('/');
-        Ok(ICONS
-            .iter()
-            .filter(|(key, _)| {
-                path.is_empty()
-                    || key
-                        .split_once('/')
-                        .is_some_and(|(directory, _)| directory == path)
-            })
-            .map(|(key, _)| SharedString::from(*key))
-            .collect())
+        paths.extend(
+            ICONS
+                .iter()
+                .filter(|(key, _)| {
+                    path.is_empty()
+                        || key
+                            .split_once('/')
+                            .is_some_and(|(directory, _)| directory == path)
+                })
+                .map(|(key, _)| SharedString::from(*key)),
+        );
+        Ok(paths)
     }
 }
 

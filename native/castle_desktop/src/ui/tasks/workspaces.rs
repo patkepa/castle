@@ -296,7 +296,7 @@ impl CastleApp {
                             button("cancel-task-project-editor", "Cancel").on_click(cx.listener(
                                 |this, _, window, cx| {
                                     this.dismiss_project_tab_overlay(cx);
-                                    this.focus_shell(window);
+                                    this.focus_shell(window, cx);
                                 },
                             )),
                         )
@@ -434,7 +434,7 @@ impl CastleApp {
             input.set_text(title, cx);
             input
         });
-        window.focus(&input.focus_handle(cx));
+        window.focus(&input.focus_handle(cx), cx);
         self.tasks.project_tabs.error = None;
         self.tasks.project_tabs.editor = Some(ProjectEditor { kind, input });
         cx.notify();

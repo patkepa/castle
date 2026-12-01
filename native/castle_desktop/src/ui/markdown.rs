@@ -483,10 +483,11 @@ fn list_marker(text: &str) -> Option<ListMarker<'_>> {
     if whitespace == 0 && !tail.is_empty() {
         return None;
     }
-    let padding = (1..=4)
-        .contains(&whitespace)
-        .then_some(whitespace)
-        .unwrap_or(1);
+    let padding = if (1..=4).contains(&whitespace) {
+        whitespace
+    } else {
+        1
+    };
     Some(ListMarker {
         delimiter,
         start,
@@ -782,8 +783,8 @@ impl Delimiter {
         let left = self.original_count;
         let right = closing.original_count;
         if (self.closes || closing.opens)
-            && (left + right) % 3 == 0
-            && (left % 3 != 0 || right % 3 != 0)
+            && (left + right).is_multiple_of(3)
+            && (!left.is_multiple_of(3) || !right.is_multiple_of(3))
         {
             return None;
         }

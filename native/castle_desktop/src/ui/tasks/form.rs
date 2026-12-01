@@ -8,6 +8,11 @@ use gpui::{
     prelude::*, px, rgb,
 };
 
+use gpui_kit::component::{
+    IndexPath, Sizable,
+    select::{Select, SelectEvent, SelectItem, SelectState},
+};
+
 use super::{
     CastleApp, TASK_STATUSES,
     presentation::{
@@ -40,11 +45,27 @@ enum Picker {
     People,
 }
 
+#[derive(Clone)]
+struct StatusOption(TaskStatus);
+
+impl SelectItem for StatusOption {
+    type Value = TaskStatus;
+
+    fn title(&self) -> SharedString {
+        readable_status(self.0).into()
+    }
+
+    fn value(&self) -> &TaskStatus {
+        &self.0
+    }
+}
+
 pub(super) struct TaskForm {
     original: [String; FIELDS.len()],
     inputs: [Entity<TextInput>; FIELDS.len()],
     original_choices: (TaskStatus, String, Vec<String>),
     status: TaskStatus,
+    status_picker: Entity<SelectState<Vec<StatusOption>>>,
     project: String,
     people: Vec<String>,
     editing: Option<(String, String)>,
@@ -57,6 +78,7 @@ impl TaskForm {
     fn new(
         fields: TaskFields,
         editing: Option<(String, String)>,
+        window: &mut Window,
         cx: &mut Context<CastleApp>,
     ) -> Self {
         let original = [
@@ -94,6 +116,27 @@ impl TaskForm {
             cx.observe(&input, |_, _, cx| cx.notify()).detach();
             input
         });
+        let selected = TASK_STATUSES
+            .iter()
+            .position(|status| *status == fields.status);
+        let status_picker = cx.new(|cx| {
+            SelectState::new(
+                TASK_STATUSES.map(StatusOption).to_vec(),
+                selected.map(|row| IndexPath::default().row(row)),
+                window,
+                cx,
+            )
+        });
+        cx.subscribe(&status_picker, |this, picker, event, cx| {
+            if let SelectEvent::Confirm(Some(status)) = event
+                && let Some(form) = this.editable_task_form()
+                && form.status_picker == picker
+            {
+                form.status = *status;
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             original,
             inputs,
@@ -103,6 +146,7 @@ impl TaskForm {
                 fields.people_ids.clone(),
             ),
             status: fields.status,
+            status_picker,
             project: fields.project_id,
             people: fields.people_ids,
             editing,
@@ -214,7 +258,7 @@ impl CastleApp {
         {
             self.tasks.selected = Some(SelectedTask::new(id.to_owned(), cx));
         }
-        self.focus_shell(window);
+        self.focus_shell(window, cx);
         cx.notify();
         true
     }
@@ -284,8 +328,8 @@ impl CastleApp {
                 None,
             )
         };
-        let form = TaskForm::new(fields, editing, cx);
-        window.focus(&form.inputs[0].focus_handle(cx));
+        let form = TaskForm::new(fields, editing, window, cx);
+        window.focus(&form.inputs[0].focus_handle(cx), cx);
         self.tasks.form = Some(form);
         cx.notify();
     }
@@ -372,7 +416,7 @@ impl CastleApp {
                         this.task_search_input
                             .update(cx, |input, cx| input.clear(cx));
                         this.tasks.selected = Some(SelectedTask::new(saved.task.id, cx));
-                        this.focus_shell(window);
+                        this.focus_shell(window, cx);
                     }
                     Err(error) => {
                         form.busy = false;
@@ -433,20 +477,14 @@ impl CastleApp {
                     .child("Status"),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .children(TASK_STATUSES.map(|status| {
-                        button(status.as_str(), readable_status(status))
-                            .when(form.status == status, |button| button.bg(rgb(ACTIVE)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(form) = this.editable_task_form() {
-                                    form.status = status;
-                                    cx.notify();
-                                }
-                            }))
-                    })),
+                div().h(px(32.)).flex_none().child(
+                    Select::new(&form.status_picker)
+                        .id("task-status")
+                        .accessibility_label("Task status")
+                        .small()
+                        .w_full()
+                        .disabled(form.busy),
+                ),
             )
             .child(self.render_task_relations(form, library, cx))
             .child(
@@ -467,7 +505,7 @@ impl CastleApp {
                         row.child(button("cancel-task-form", "Cancel").on_click(cx.listener(
                             |this, _, window, cx| {
                                 this.close_task_overlays(cx);
-                                this.focus_shell(window);
+                                this.focus_shell(window, cx);
                             },
                         )))
                     }),
@@ -631,7 +669,7 @@ impl CastleApp {
                         button("close-task-inspector", "Close").on_click(cx.listener(
                             |this, _, window, cx| {
                                 this.close_task_overlays(cx);
-                                this.focus_shell(window);
+                                this.focus_shell(window, cx);
                             },
                         )),
                     )
@@ -903,6 +941,137 @@ fn parse_fields(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn status_picker_cancels_confirms_and_saves_on_reopen(cx: &mut gpui::TestAppContext) {
+        use castle_desktop::SessionLauncher;
+        use castle_runtime::{LibrarySession, LibrarySessionOptions, RuntimeEvent};
+        use gpui_kit::test::TestWindowExt;
+        use std::{fs, path::Path, time::Duration};
+
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("library");
+        let cache = temp.path().join("cache");
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        fs::create_dir_all(library.join("tasks")).unwrap();
+        let path = library.join("tasks/explore_castle.md");
+        fs::write(
+            &path,
+            "---\ntype: task\nschema_version: 1\nid: task_explore_castle\ntitle: Explore Castle\nstatus: todo\nsort_order: 10\n---\n\n# Explore Castle\n",
+        )
+        .unwrap();
+        let open = || {
+            let (session, events) =
+                LibrarySession::spawn(LibrarySessionOptions::new(&library, &repo, &cache));
+            loop {
+                let event = events.recv_timeout(Duration::from_secs(30)).unwrap();
+                match &event {
+                    RuntimeEvent::LibraryReady { .. } => break (session, event, events),
+                    RuntimeEvent::ServiceStatus { status, .. } => assert_ne!(
+                        status.kind,
+                        castle_runtime::ServiceStatusKind::Unavailable,
+                        "{}",
+                        status.message
+                    ),
+                    _ => {}
+                }
+            }
+        };
+        let (session, ready, _events) = open();
+        cx.update(crate::theme::init_kit);
+        cx.update(crate::ui::bind_keys);
+        let mut content = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let app = cx.new(|cx| {
+                let mut app = CastleApp::new(
+                    SessionLauncher::new(&repo, &cache),
+                    Ok(vec![]),
+                    Ok(None),
+                    cx,
+                );
+                app.library_chooser_visible = false;
+                app.route = Route::Tasks;
+                app.library_state.activate(session.epoch());
+                app.library_state.apply(ready);
+                app.client = Some(session.client());
+                app.open_task_form(Some("task_explore_castle"), window, cx);
+                app
+            });
+            content = Some(app.clone());
+            gpui_kit::base::Root::new(app, window, cx)
+        });
+        let app = content.unwrap();
+        let picker = app.read_with(cx, |app, _| {
+            app.tasks.form.as_ref().unwrap().status_picker.clone()
+        });
+        let trigger = cx.update(|_, cx| picker.focus_handle(cx));
+        cx.update(|window, cx| {
+            window.resize(gpui::size(px(1240.), px(1000.)));
+            window.render_frame(cx);
+            let combo = window.find("task-status");
+            assert_eq!(combo.role(), Some(gpui::Role::ComboBox));
+            assert_eq!(combo.label(), Some("Task status"));
+            assert_eq!(combo.value(), Some("To do"));
+            window.click("input", cx);
+            let opened = window.find("task-status");
+            assert_eq!(
+                opened.expanded(),
+                Some(true),
+                "{opened:?}, input={:?}",
+                window.find("input")
+            );
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("task-status").expanded(), Some(true));
+        });
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| {
+            assert!(
+                trigger.is_focused(window),
+                "focus={:?}, combo={:?}",
+                window.focused(cx),
+                window.try_find("task-status")
+            );
+            assert_eq!(picker.read(cx).selected_value(), Some(&TaskStatus::Todo));
+            let form = app.read(cx).tasks.form.as_ref().unwrap();
+            assert!(!form.dirty(cx));
+            form.inputs
+                .last()
+                .unwrap()
+                .focus_handle(cx)
+                .focus(window, cx);
+        });
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, _| assert!(trigger.is_focused(window)));
+        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("down");
+        cx.simulate_keystrokes("enter");
+        cx.update(|window, cx| {
+            assert!(
+                trigger.is_focused(window),
+                "focus={:?}, combo={:?}",
+                window.focused(cx),
+                window.try_find("task-status")
+            );
+            assert_eq!(
+                app.read(cx).tasks.form.as_ref().unwrap().status,
+                TaskStatus::InProgress
+            );
+            app.update(cx, |app, cx| app.submit_task_form(window, cx));
+        });
+        cx.run_until_parked();
+        assert!(app.read_with(cx, |app, _| app.tasks.form.is_none()));
+        session.shutdown();
+        let (reopened, ready, _reopened_events) = open();
+        let RuntimeEvent::LibraryReady { snapshot, .. } = ready else {
+            unreachable!()
+        };
+        assert_eq!(snapshot.tasks[0].status, TaskStatus::InProgress);
+        reopened.shutdown();
+    }
 
     #[test]
     fn task_form_uses_electrons_reserved_tags_and_clears_time_without_a_date() {

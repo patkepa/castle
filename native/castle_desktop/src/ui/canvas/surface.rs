@@ -101,7 +101,7 @@ impl CastleApp {
             },
             move |bounds, hitbox, window, _| {
                 // Wheel zoom owns this gesture, including over scrollable card content.
-                window.on_mouse_event(move |event: &gpui::ScrollWheelEvent, phase, window, cx| {
+                window.on_mouse_event(move |event: &gpui::ScrollEvent, phase, window, cx| {
                     if phase != gpui::DispatchPhase::Capture || !hitbox.should_handle_scroll(window)
                     {
                         return;
@@ -256,7 +256,7 @@ impl CastleApp {
                                 {
                                     active.details_open = true;
                                     cx.notify();
-                                    gpui::Focusable::focus_handle(input, cx).focus(window);
+                                    gpui::Focusable::focus_handle(input, cx).focus(window, cx);
                                 }
                             },
                         ))
@@ -369,7 +369,7 @@ impl CastleApp {
                     if active.card_dialog.is_some() {
                         return;
                     }
-                    active.focus.focus(window);
+                    active.focus.focus(window, cx);
                     if active.tool.is_some() || event.modifiers.shift || active.space_pan {
                         this.begin_canvas_surface(event, window, cx);
                         return;
@@ -388,7 +388,7 @@ impl CastleApp {
                         {
                             active.details_open = true;
                             cx.notify();
-                            gpui::Focusable::focus_handle(input, cx).focus(window);
+                            gpui::Focusable::focus_handle(input, cx).focus(window, cx);
                         }
                     } else if event.click_count == 2 {
                         let center = active.canvas_world_point(Some(event.position));

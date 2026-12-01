@@ -164,7 +164,7 @@ impl CastleApp {
                         form.input
                             .update(cx, |input, cx| input.set_text(initial, cx));
                         if !this.library_chooser_visible {
-                            window.focus(&form.input.focus_handle(cx));
+                            window.focus(&form.input.focus_handle(cx), cx);
                         }
                     }
                     Err(error) => form.error = Some(format!("Could not open source: {error:#}")),
@@ -230,7 +230,7 @@ impl CastleApp {
         if self.note_placement.as_ref().is_some_and(|form| !form.busy) {
             self.note_placement = None;
             if !self.library_chooser_visible {
-                self.focus_shell(window);
+                self.focus_shell(window, cx);
             }
             cx.notify();
         }
@@ -309,7 +309,7 @@ impl CastleApp {
                     Err(error) => {
                         form.error = Some(format!("{error:#}"));
                         if !this.library_chooser_visible {
-                            window.focus(&form.input.focus_handle(cx));
+                            window.focus(&form.input.focus_handle(cx), cx);
                         }
                         cx.notify();
                     }

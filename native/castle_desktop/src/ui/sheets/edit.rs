@@ -77,7 +77,7 @@ impl CastleApp {
         if focus {
             self.focus_sheet_cell_editor(window, cx);
         } else {
-            self.focus_sheet_grid(window);
+            self.focus_sheet_grid(window, cx);
         }
         cx.notify();
     }

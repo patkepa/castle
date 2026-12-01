@@ -7,7 +7,7 @@ use std::{env, path::PathBuf};
 
 use castle_desktop::{SessionLauncher, parse_startup_options};
 use gpui::{
-    App, AppContext, Application, Bounds, PromptLevel, SharedString, TitlebarOptions, WindowBounds,
+    App, AppContext, Bounds, PromptLevel, SharedString, TitlebarOptions, WindowBounds,
     WindowOptions, px, size,
 };
 use ui::CastleApp;
@@ -44,33 +44,29 @@ fn main() {
         })
         .map_err(|error| SharedString::from(format!("{error:#}")));
 
-    let application = Application::new().with_assets(ui::icons::IconAssets);
+    let application = gpui_kit::application().with_assets(ui::icons::IconAssets);
     application.run(move |cx: &mut App| {
         #[cfg(target_os = "macos")]
         set_app_icon();
+        theme::init_kit(cx);
         ui::bind_keys(cx);
         let bounds = Bounds::centered(None, size(px(1240.0), px(800.0)), cx);
-        let window = cx
-            .open_window(
-                WindowOptions {
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("The Castle".into()),
-                        ..Default::default()
-                    }),
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+        let (window, view) = gpui_kit::open_window(
+            WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some("The Castle".into()),
                     ..Default::default()
-                },
-                |_, cx| cx.new(|cx| CastleApp::new(launcher, recent_libraries, runtime, cx)),
-            )
-            .expect("failed to open Castle's GPUI window");
-        let view = window
-            .update(cx, |_, _, cx| cx.entity())
-            .expect("failed to access Castle's root view");
-        window
-            .update(cx, |view, window, _| view.focus_shell(window))
-            .expect("failed to focus Castle's shell");
+                }),
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            },
+            cx,
+            |_, cx| cx.new(|cx| CastleApp::new(launcher, recent_libraries, runtime, cx)),
+        )
+        .expect("failed to open Castle's GPUI window");
         window
             .update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| view.focus_shell(window, cx));
                 let view = view.downgrade();
                 window.on_window_should_close(cx, move |window, cx| {
                     let Some(active_view) = view.upgrade() else {

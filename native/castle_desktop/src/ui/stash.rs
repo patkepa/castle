@@ -402,7 +402,7 @@ impl CastleApp {
                             .child(button("open-stash-note", "Open note").on_click(cx.listener(
                                 move |this, _, window, cx| {
                                     this.navigate(Route::Note(id.clone()), cx);
-                                    this.focus_shell(window);
+                                    this.focus_shell(window, cx);
                                 },
                             )))
                             .child(

@@ -39,21 +39,28 @@ fn canvas_window(
     )
     .unwrap();
     let document = CanvasDocument::open_local(&path).unwrap();
+    cx.update(gpui_kit::init);
     cx.update(crate::ui::bind_keys);
-    let (app, cx) = cx.add_window_view(|_, cx| {
-        let mut app = CastleApp::new(
-            SessionLauncher::new(repo, dir.path().join("cache")),
-            Ok(vec![]),
-            Ok(None),
-            cx,
-        );
-        app.library_chooser_visible = false;
-        app.library_state.activate(session.epoch());
-        app.library_state.apply(ready);
-        app.route = Route::Canvas;
-        app.canvas.active = Some(OpenCanvas::new(document, Some(path), cx.focus_handle()));
-        app
+    let mut content = None;
+    let (_root, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| {
+            let mut app = CastleApp::new(
+                SessionLauncher::new(repo, dir.path().join("cache")),
+                Ok(vec![]),
+                Ok(None),
+                cx,
+            );
+            app.library_chooser_visible = false;
+            app.library_state.activate(session.epoch());
+            app.library_state.apply(ready);
+            app.route = Route::Canvas;
+            app.canvas.active = Some(OpenCanvas::new(document, Some(path), cx.focus_handle()));
+            app
+        });
+        content = Some(view.clone());
+        gpui_kit::base::Root::new(view, window, cx)
     });
+    let app = content.expect("Castle window content");
     (app, cx, dir)
 }
 
@@ -192,7 +199,7 @@ fn canvas_marquee_group_resize_and_pointer_zoom(cx: &mut TestAppContext) {
         cx.read(|cx| app.read(cx).canvas.active.as_ref().unwrap().viewport.zoom)
     };
     let initial = zoom(cx);
-    cx.simulate_event(gpui::ScrollWheelEvent {
+    cx.simulate_event(gpui::ScrollEvent {
         position: pointer,
         delta: gpui::ScrollDelta::Pixels(point(px(0.), px(30.))),
         ..Default::default()
@@ -221,7 +228,7 @@ fn wheel_zoom_over_overflowing_text_preserves_its_position_in_the_card(cx: &mut 
     let initial_zoom = zoom(cx);
     let initial_inset = initial.y - position(&app, cx, 0, 0).y;
     for delta in [-40., 40.] {
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(gpui::ScrollEvent {
             position: pointer,
             delta: gpui::ScrollDelta::Pixels(point(px(0.), px(delta))),
             ..Default::default()

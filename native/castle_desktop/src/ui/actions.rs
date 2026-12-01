@@ -200,7 +200,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-s", SaveNote, Some("CastlePersonEditor")),
         KeyBinding::new("ctrl-s", SaveNote, Some("CastleSheets")),
         KeyBinding::new("ctrl-s", SaveNote, Some("CastleCanvas")),
-        KeyBinding::new("escape", Cancel, None),
+        KeyBinding::new("escape", Cancel, Some("Castle")),
     ]);
 }
 

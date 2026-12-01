@@ -2,7 +2,7 @@
 name = "castle-desktop"
 description = "Native GPUI desktop application for Castle"
 edition.workspace = true
-rust-version.workspace = true
+rust-version = "1.100"
 version.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -11,11 +11,12 @@ publish.workspace = true
 anyhow.workspace = true
 castle-runtime = { path = "../castle_runtime" }
 chrono.workspace = true
-gpui.workspace = true
+gpui = { package = "gpui-pre", version = "=0.3.15" }
+gpui-kit = { version = "=0.12.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
 image.workspace = true
 percent-encoding = "2.3.2"
 regex.workspace = true
-resvg = { version = "=0.45.1", default-features = false }
+resvg = { version = "=0.45.1", default-features = false, features = ["text", "system-fonts"] }
 tempfile.workspace = true
 ureq = { version = "3.3.0", default-features = false, features = ["rustls"] }
 unicase = "=2.9.0"
@@ -30,4 +31,4 @@ raw-window-handle = "0.6"
 cc = "1"
 
 [dev-dependencies]
-gpui = { workspace = true, features = ["test-support"] }
+gpui-kit = { version = "=0.12.0", default-features = false, features = ["test-support"] }

@@ -327,9 +327,7 @@ mod platform {
                 let mut pixels = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
                     .ok()?
                     .into_rgba8();
-                for pixel in pixels.chunks_exact_mut(4) {
-                    pixel.swap(0, 2);
-                }
+                crate::ui::media::image_decode::convert_to_bgra(&mut pixels);
                 Some(Arc::new(RenderImage::new([image::Frame::new(pixels)])))
             })
             .await

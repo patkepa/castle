@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Result, ensure};
 use gpui::{App, Asset, ImageSource, ImgResourceLoader, RenderImage, Resource, Window};
-use image::{AnimationDecoder, Frame, ImageDecoder, Limits, RgbaImage, codecs::png::PngDecoder};
+use image::{AnimationDecoder, ImageDecoder, Limits, RgbaImage, codecs::png::PngDecoder};
 
 pub(in crate::ui) const MAX_IMAGE_DIMENSION: u32 = 4096;
 const MAX_DECODED_BYTES: usize = 64 * 1024 * 1024;
@@ -40,6 +40,10 @@ impl Asset for LocalPngAnimation {
     type Source = Arc<Path>;
     type Output = Option<Arc<RenderImage>>;
 
+    #[expect(
+        clippy::manual_async_fn,
+        reason = "The Send future cannot capture the app context"
+    )]
     fn load(
         path: Self::Source,
         _: &mut App,
@@ -97,8 +101,8 @@ pub(in crate::ui) fn decode_animation(frames: image::Frames<'_>) -> Result<Arc<R
 }
 
 pub(in crate::ui) fn convert_to_bgra(pixels: &mut RgbaImage) {
-    for pixel in pixels.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
+    for pixel in pixels.pixels_mut() {
+        pixel.0.swap(0, 2);
     }
 }
 
@@ -128,7 +132,7 @@ mod tests {
 
     #[test]
     fn falls_back_to_a_still_when_an_animation_exceeds_the_frame_budget() {
-        let frame = Frame::new(RgbaImage::from_pixel(1, 1, image::Rgba([1, 2, 3, 255])));
+        let frame = image::Frame::new(RgbaImage::from_pixel(1, 1, image::Rgba([1, 2, 3, 255])));
         let frames = image::Frames::new(Box::new(
             (0..=MAX_ANIMATION_FRAMES).map(move |_| Ok(frame.clone())),
         ));

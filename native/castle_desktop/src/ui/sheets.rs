@@ -235,7 +235,7 @@ impl CastleApp {
             .key_context("CastleSheets")
             .on_action(cx.listener(|this, _: &ApplySheetCell, window, cx| {
                 if this.apply_sheet_cell(cx) {
-                    this.focus_sheet_grid(window);
+                    this.focus_sheet_grid(window, cx);
                 }
             }))
             .flex()
@@ -654,7 +654,7 @@ impl CastleApp {
                                             .collect::<Vec<_>>()
                                     }),
                                 )
-                                .track_scroll(self.sheets.grid.rows.clone())
+                                .track_scroll(&self.sheets.grid.rows)
                                 .flex_1()
                                 .min_h_0(),
                             ),

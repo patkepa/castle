@@ -127,7 +127,7 @@ impl CastleApp {
         project_button(id)
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.navigate(route.clone(), cx);
-                this.focus_shell(window);
+                this.focus_shell(window, cx);
             }))
             .child(title.into())
     }
@@ -258,7 +258,7 @@ impl CastleApp {
                 cx.stop_propagation();
                 if let Some(id) = &open {
                     this.navigate(Route::Note(id.clone()), cx);
-                    this.focus_shell(window);
+                    this.focus_shell(window, cx);
                 }
             }))
             .when(visible.is_empty(), |list| {
@@ -287,7 +287,7 @@ impl CastleApp {
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.projects.select(&id);
-                        this.projects.list_focus.focus(window);
+                        this.projects.list_focus.focus(window, cx);
                         cx.notify();
                     }))
                     .on_mouse_down(
@@ -295,7 +295,7 @@ impl CastleApp {
                         cx.listener(move |this, _, window, cx| {
                             this.projects.select(&context_id);
                             this.projects.actions_open = true;
-                            this.projects.list_focus.focus(window);
+                            this.projects.list_focus.focus(window, cx);
                             cx.notify();
                         }),
                     )
@@ -499,7 +499,7 @@ impl CastleApp {
                                         .gap_2()
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.navigate(route.clone(), cx);
-                                            this.focus_shell(window);
+                                            this.focus_shell(window, cx);
                                         }))
                                         .when_some(avatar, |button, path| {
                                             button.child(img(path).size(px(20.)).rounded_full())

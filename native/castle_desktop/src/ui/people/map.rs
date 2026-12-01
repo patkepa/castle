@@ -10,8 +10,8 @@ use std::{
 use castle_runtime::RelationshipView;
 use gpui::{
     AnyElement, Bounds, Context, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent,
-    Pixels, Point as UiPoint, ScrollWheelEvent, SharedString, canvas, div, img, prelude::*, px,
-    rgb, rgba,
+    Pixels, Point as UiPoint, ScrollEvent, SharedString, canvas, div, img, prelude::*, px, rgb,
+    rgba,
 };
 use url::Url;
 
@@ -233,7 +233,7 @@ impl CastleApp {
                     }
                 }),
             )
-            .on_scroll_wheel(cx.listener(move |this, event: &ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(move |this, event: &ScrollEvent, _, cx| {
                 let state = &mut this.people.map;
                 let delta = f32::from(event.delta.pixel_delta(px(24.)).y);
                 if delta.abs() < 1.
@@ -554,7 +554,7 @@ impl CastleApp {
                             .on_click(cx.listener(
                                 move |this, _, window, cx| {
                                     this.navigate(Route::Note(id.clone()), cx);
-                                    this.focus_shell(window);
+                                    this.focus_shell(window, cx);
                                 },
                             )),
                         )
