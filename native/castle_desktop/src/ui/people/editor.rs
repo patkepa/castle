@@ -11,9 +11,11 @@ use gpui::{
 
 use super::{Browser, CastleApp, Mode, muted, people_button, profile_section};
 use crate::{
-    route::Route,
     theme::*,
-    ui::text_input::{TextInput, TextInputKind},
+    ui::{
+        Navigation,
+        text_input::{TextInput, TextInputKind},
+    },
 };
 
 const ALIGNMENTS: [(&str, &str); 10] = [
@@ -84,7 +86,7 @@ impl Field {
 
 pub(in crate::ui) enum LeavePersonEditor {
     Close,
-    Route(Route),
+    Navigate(Navigation),
     Library(PathBuf),
     Select(String),
     View(Mode),
@@ -272,7 +274,9 @@ impl CastleApp {
     fn confirm_discard_person(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pending = self.people.editor.take().and_then(|editor| editor.pending);
         match pending {
-            Some(LeavePersonEditor::Route(route)) => self.navigate(route, cx),
+            Some(LeavePersonEditor::Navigate(navigation)) => {
+                self.navigate_with_history(navigation, cx);
+            }
             Some(LeavePersonEditor::Library(path)) => self.begin_library_switch(path, cx),
             Some(LeavePersonEditor::Select(id)) => self.select_relationship(&id, cx),
             Some(LeavePersonEditor::View(mode)) => self.set_people_mode(mode, cx),

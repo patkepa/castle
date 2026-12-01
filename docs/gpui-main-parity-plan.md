@@ -76,6 +76,14 @@ and Obsidian links and the record ID, moving, and renaming. The reader
 also offers editing and follows the new note ID after a move or rename.
 Open in new tab and interactive menu verification remain open.
 
+GPUI now keeps workspace and note-heading history within the active
+library. The navbar arrows, platform navigation shortcuts, and mouse
+navigation buttons traverse it. Revisiting a heading restores its
+anchor, and a new destination after going back starts a new branch of
+history. Move and rename replace the current note entry. The existing
+save and discard checks run before history advances. Navigation input
+and focus recovery still need packaged comparison.
+
 The macOS bundle chooses its data directory independently of the
 launch directory. Its first launch opens the chooser, an explicit
 library can be opened from a parent checkout, and relaunch restores

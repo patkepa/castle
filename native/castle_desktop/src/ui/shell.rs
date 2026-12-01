@@ -1,11 +1,14 @@
-use gpui::{Context, Render, Window, deferred, div, prelude::*, rgb};
+use gpui::{
+    Context, MouseButton, NavigationDirection, Render, Window, deferred, div, prelude::*, rgb,
+};
 
 use super::{
     CastleApp,
     actions::{
-        FocusNext, FocusPrevious, FocusRegionLeft, FocusRegionRight, FocusSidebar, ToggleAiChat,
-        TogglePlaylistFullscreen, ToggleSidebar,
+        FocusNext, FocusPrevious, FocusRegionLeft, FocusRegionRight, FocusSidebar, NavigateBack,
+        NavigateForward, ToggleAiChat, TogglePlaylistFullscreen, ToggleSidebar,
     },
+    route_history::HistoryDirection,
 };
 use crate::theme::{CANVAS, LINE, NAV, TEXT};
 
@@ -91,6 +94,24 @@ impl Render for CastleApp {
                     .on_action(cx.listener(Self::library_right))
                     .on_action(cx.listener(Self::open_selected))
                     .on_action(cx.listener(Self::keyboard_library_context))
+                    .on_action(cx.listener(|this, _: &NavigateBack, window, cx| {
+                        this.traverse_route_history(HistoryDirection::Back, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &NavigateForward, window, cx| {
+                        this.traverse_route_history(HistoryDirection::Forward, window, cx);
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Navigate(NavigationDirection::Back),
+                        cx.listener(|this, _, window, cx| {
+                            this.traverse_route_history(HistoryDirection::Back, window, cx);
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Navigate(NavigationDirection::Forward),
+                        cx.listener(|this, _, window, cx| {
+                            this.traverse_route_history(HistoryDirection::Forward, window, cx);
+                        }),
+                    )
             })
             .on_action(
                 cx.listener(|this, _: &TogglePlaylistFullscreen, window, cx| {

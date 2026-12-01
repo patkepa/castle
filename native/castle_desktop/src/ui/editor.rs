@@ -2,7 +2,7 @@ use castle_runtime::{SaveSourceInput, SourceDocument};
 use gpui::{AnyElement, Context, Entity, Focusable, FontWeight, Window, div, prelude::*, px, rgb};
 
 use super::{
-    CastleApp,
+    CastleApp, Navigation,
     actions::{Cancel, FindNext, FindPrevious, SaveNote, ToggleEdit},
     markdown_help,
     text_input::{TextInput, TextInputKind},
@@ -25,9 +25,10 @@ pub(super) struct NoteEditor {
     saved_markdown: String,
     buffer: Option<Entity<TextInput>>,
     pub(super) find_input: Option<Entity<TextInput>>,
-    phase: EditorPhase,
+    pub(super) phase: EditorPhase,
     pub(super) message: Option<String>,
     pub(super) confirm_discard: bool,
+    pub(super) pending_navigation: Option<Navigation>,
 }
 
 impl NoteEditor {
@@ -42,6 +43,7 @@ impl NoteEditor {
             phase: EditorPhase::Loading,
             message: None,
             confirm_discard: false,
+            pending_navigation: None,
         }
     }
 
@@ -165,6 +167,7 @@ impl CastleApp {
             phase: EditorPhase::Ready,
             message: None,
             confirm_discard: false,
+            pending_navigation: None,
         });
     }
 
@@ -199,6 +202,7 @@ impl CastleApp {
         editor.phase = EditorPhase::Saving;
         editor.message = Some("Saving…".into());
         editor.confirm_discard = false;
+        editor.pending_navigation = None;
         let background = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             let result = background.spawn(async move { client.save_source(input) }).await;
@@ -233,6 +237,7 @@ impl CastleApp {
         if dirty {
             if let Some(editor) = self.editor.as_mut() {
                 editor.confirm_discard = true;
+                editor.pending_navigation = None;
                 editor.message =
                     Some("You have unsaved changes. Save them or choose Discard draft.".into());
             }
@@ -243,7 +248,13 @@ impl CastleApp {
     }
 
     pub(super) fn discard_editor(&mut self, cx: &mut Context<Self>) {
-        self.editor = None;
+        if let Some(navigation) = self
+            .editor
+            .take()
+            .and_then(|editor| editor.pending_navigation)
+        {
+            self.navigate_with_history(navigation, cx);
+        }
         cx.notify();
     }
 
@@ -355,6 +366,7 @@ impl CastleApp {
                                     |this, cx| {
                                         if let Some(editor) = this.editor.as_mut() {
                                             editor.confirm_discard = false;
+                                            editor.pending_navigation = None;
                                             editor.message = None;
                                         }
                                         cx.notify();

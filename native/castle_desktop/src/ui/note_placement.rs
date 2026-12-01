@@ -297,7 +297,13 @@ impl CastleApp {
                             matches!(&this.route, Route::Note(id) if id == &form.note_id);
                         this.close_note_placement(window, cx);
                         if viewing_moved_note {
-                            this.follow_reader_route(Route::Note(moved.note_id), None, window, cx);
+                            this.navigate_with_history(
+                                super::Navigation::Replace(super::route_history::Destination {
+                                    route: Route::Note(moved.note_id),
+                                    heading: None,
+                                }),
+                                cx,
+                            );
                         }
                     }
                     Err(error) => {

@@ -1,0 +1,186 @@
+use gpui::{Context, Div, Stateful, Window, div, prelude::*, rgb};
+
+use super::CastleApp;
+use crate::{route::Route, theme::HOVER};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Destination {
+    pub(super) route: Route,
+    pub(super) heading: Option<String>,
+}
+
+#[derive(Clone)]
+pub(super) enum Navigation {
+    Push(Destination),
+    Replace(Destination),
+    Traverse(usize),
+}
+
+impl Navigation {
+    pub(super) fn push(route: Route, heading: Option<String>) -> Self {
+        Self::Push(Destination { route, heading })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum HistoryDirection {
+    Back,
+    Forward,
+}
+
+pub(super) struct RouteHistory {
+    entries: Vec<Destination>,
+    index: usize,
+}
+
+impl Default for RouteHistory {
+    fn default() -> Self {
+        Self {
+            entries: vec![Destination {
+                route: Route::Home,
+                heading: None,
+            }],
+            index: 0,
+        }
+    }
+}
+
+impl RouteHistory {
+    pub(super) fn destination<'a>(&'a self, navigation: &'a Navigation) -> Option<&'a Destination> {
+        match navigation {
+            Navigation::Push(destination) | Navigation::Replace(destination) => Some(destination),
+            Navigation::Traverse(index) => self.entries.get(*index),
+        }
+    }
+
+    pub(super) fn step(&self, direction: HistoryDirection) -> Option<Navigation> {
+        let index = match direction {
+            HistoryDirection::Back => self.index.checked_sub(1)?,
+            HistoryDirection::Forward => self.index + 1,
+        };
+        (index < self.entries.len()).then_some(Navigation::Traverse(index))
+    }
+
+    pub(super) fn current(&self) -> &Destination {
+        &self.entries[self.index]
+    }
+
+    pub(super) fn commit(&mut self, navigation: Navigation) {
+        match navigation {
+            Navigation::Push(destination) if self.current() != &destination => {
+                self.entries.truncate(self.index + 1);
+                self.entries.push(destination);
+                self.index += 1;
+            }
+            Navigation::Push(_) => {}
+            Navigation::Replace(destination) => self.entries[self.index] = destination,
+            Navigation::Traverse(index) => self.index = index,
+        }
+    }
+}
+
+impl CastleApp {
+    pub(super) fn traverse_route_history(
+        &mut self,
+        direction: HistoryDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.library_chooser_visible
+            || self.switching_library
+            || self.search_palette.is_some()
+            || self.view_settings.open
+            || self.library_context.is_some()
+            || self.ai_chat.open
+        {
+            return;
+        }
+        if let Some(navigation) = self.route_history.step(direction)
+            && self.navigate_with_history(navigation, cx)
+        {
+            self.focus_shell(window);
+        }
+    }
+
+    pub(super) fn render_route_history_buttons(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .gap_1()
+            .child(self.route_history_button("Back", "arrow-left", HistoryDirection::Back, cx))
+            .child(self.route_history_button(
+                "Forward",
+                "arrow-right",
+                HistoryDirection::Forward,
+                cx,
+            ))
+    }
+
+    fn route_history_button(
+        &self,
+        label: &'static str,
+        icon: &'static str,
+        direction: HistoryDirection,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let enabled = self.route_history.step(direction).is_some() && !self.library_chooser_visible;
+        self.chrome_button(icon, label)
+            .when(enabled, |button| {
+                button
+                    .tab_index(0)
+                    .focus(|style| style.bg(rgb(HOVER)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.traverse_route_history(direction, window, cx);
+                    }))
+            })
+            .when(!enabled, |button| button.opacity(0.45).cursor_default())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn traverses_workspaces_and_note_headings_and_branches_after_back() {
+        let mut history = RouteHistory::default();
+        let note = Route::Note("notes/example".into());
+        history.commit(Navigation::push(note.clone(), None));
+        history.commit(Navigation::push(note.clone(), Some("heading".into())));
+        history.commit(Navigation::push(Route::Projects, None));
+        let back = history.step(HistoryDirection::Back).unwrap();
+        assert_eq!(
+            history.destination(&back).unwrap().heading.as_deref(),
+            Some("heading")
+        );
+        assert_eq!(history.current().route, Route::Projects);
+        history.commit(back);
+
+        assert_eq!(history.current().route, note);
+        assert_eq!(history.current().heading.as_deref(), Some("heading"));
+        let back = history.step(HistoryDirection::Back).unwrap();
+        history.commit(back);
+        assert!(history.current().heading.is_none());
+        assert!(history.step(HistoryDirection::Forward).is_some());
+        history.commit(Navigation::push(Route::Tasks, None));
+        assert!(history.step(HistoryDirection::Forward).is_none());
+    }
+
+    #[test]
+    fn replacing_a_renamed_note_preserves_earlier_and_later_locations() {
+        let mut history = RouteHistory::default();
+        history.commit(Navigation::push(Route::Note("notes/old".into()), None));
+        history.commit(Navigation::push(Route::Tasks, None));
+        let back = history.step(HistoryDirection::Back).unwrap();
+        history.commit(back);
+        let renamed = Route::Note("notes/new".into());
+        history.commit(Navigation::Replace(Destination {
+            route: renamed.clone(),
+            heading: None,
+        }));
+        assert_eq!(history.current().route, renamed);
+        let back = history.step(HistoryDirection::Back).unwrap();
+        assert_eq!(history.destination(&back).unwrap().route, Route::Home);
+        let forward = history.step(HistoryDirection::Forward).unwrap();
+        assert_eq!(history.destination(&forward).unwrap().route, Route::Tasks);
+    }
+}

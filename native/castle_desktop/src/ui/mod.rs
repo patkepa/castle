@@ -23,6 +23,7 @@ mod playback;
 mod playlists;
 mod preferences;
 mod projects;
+mod route_history;
 mod search_palette;
 mod sheets;
 mod shell;
@@ -52,6 +53,7 @@ use crate::{library_state::LibraryState, route::Route, theme::*};
 use actions::FocusSearch;
 use icons::icon;
 use library::*;
+use route_history::{Navigation, RouteHistory};
 use text_input::{TextInput, TextInputKind};
 
 pub(crate) fn bind_keys(cx: &mut gpui::App) {
@@ -71,6 +73,7 @@ pub struct CastleApp {
     chooser_open: bool,
     switching_library: bool,
     route: Route,
+    route_history: RouteHistory,
     shortcut_collection: Option<String>,
     note_history: note_navigation::NoteHistory,
     note_history_open: bool,
@@ -165,6 +168,7 @@ impl CastleApp {
             chooser_open: false,
             switching_library: false,
             route: Route::Home,
+            route_history: RouteHistory::default(),
             shortcut_collection: None,
             note_history: note_navigation::NoteHistory::default(),
             note_history_open: false,
@@ -391,6 +395,7 @@ impl CastleApp {
         if self.has_dirty_editor(cx) {
             if let Some(editor) = self.editor.as_mut() {
                 editor.confirm_discard = true;
+                editor.pending_navigation = None;
                 editor.message =
                     Some("Discard or save this draft before switching libraries.".into());
             }
@@ -403,6 +408,7 @@ impl CastleApp {
         self.library_notice = None;
         self.library_state.begin_switch(&path.to_string_lossy());
         self.route = Route::Home;
+        self.route_history = RouteHistory::default();
         self.calendar = calendar::CalendarState::default();
         self.canvas.reset(cx);
         self.sheets = sheets::SheetsState::default();
@@ -475,36 +481,67 @@ impl CastleApp {
     }
 
     fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
+        self.navigate_with_history(Navigation::push(route, None), cx);
+    }
+
+    fn navigate_with_history(&mut self, navigation: Navigation, cx: &mut Context<Self>) -> bool {
         if matches!(self.route, Route::Calendar { .. }) && self.calendar.busy {
-            return;
+            return false;
         }
-        if self.route == route {
-            if let Route::Calendar { date, event } = route
+        let Some(destination) = self.route_history.destination(&navigation).cloned() else {
+            return false;
+        };
+        let route = destination.route;
+        let heading = destination.heading;
+        if self.route == route && self.route_history.current().heading == heading {
+            if let Route::Calendar { date, event } = &route
                 && (date.is_some() || event.is_some())
             {
-                self.calendar = calendar::CalendarState::live(date, event, cx);
-                cx.notify();
+                self.calendar = calendar::CalendarState::live(*date, event.clone(), cx);
             }
-            return;
+            if self.editor.is_none() {
+                self.pending_heading = heading;
+            }
+            self.route_history.commit(navigation);
+            cx.notify();
+            return true;
         }
         if !self.can_leave_canvas(cx) || !self.can_leave_sheet(cx) {
-            return;
+            return false;
+        }
+        if let Some(editor) = self.editor.as_mut()
+            && editor.phase == editor::EditorPhase::Saving
+        {
+            editor.message = Some("Wait for the note save to finish.".into());
+            cx.notify();
+            return false;
         }
         if self.people_has_editor()
-            && !self.leave_person_editor(people::LeavePersonEditor::Route(route.clone()), cx)
+            && !self
+                .leave_person_editor(people::LeavePersonEditor::Navigate(navigation.clone()), cx)
         {
-            return;
+            return false;
         }
         if self.has_dirty_editor(cx) {
             if let Some(editor) = self.editor.as_mut() {
                 editor.confirm_discard = true;
+                editor.pending_navigation = Some(navigation);
                 editor.message = Some("Save or discard this draft before leaving the note.".into());
             }
             cx.notify();
-            return;
+            return false;
         }
+        self.route_history.commit(navigation);
         self.editor = None;
         self.library_context = None;
+        if self.route == route {
+            if heading.is_none() {
+                self.note_scroll.set_offset(gpui::point(px(0.), px(0.)));
+            }
+            self.pending_heading = heading;
+            cx.notify();
+            return true;
+        }
         self.note_media_error = None;
         if self.route == Route::Home {
             self.shortcut_collection = None;
@@ -512,7 +549,7 @@ impl CastleApp {
         self.note_history_open = false;
         self.note_placement = None;
         self.note_scroll = ScrollHandle::new();
-        self.pending_heading = None;
+        self.pending_heading = heading;
         self.library_creation = None;
         self.folder_removal_error = None;
         if let Route::Note(note_id) = &route {
@@ -548,6 +585,7 @@ impl CastleApp {
         self.library_selection = 0;
         self.search_input.update(cx, |input, cx| input.clear(cx));
         cx.notify();
+        true
     }
 
     fn focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
@@ -905,6 +943,7 @@ impl CastleApp {
                             .group_hover("icon-button", |style| style.text_color(rgb(TEXT))),
                     ),
             )
+            .child(self.render_route_history_buttons(cx))
             .child(self.render_breadcrumb(cx))
             .child(div().flex_1())
             .child(self.search_button(cx))

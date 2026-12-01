@@ -562,15 +562,9 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) {
         let changed_route = self.route != route;
-        self.navigate(route.clone(), cx);
-        if self.route == route && self.editor.is_none() {
-            if changed_route {
-                self.focus_shell(window);
-            }
-            if heading.is_some() {
-                self.pending_heading = heading;
-                cx.notify();
-            }
+        if self.navigate_with_history(super::Navigation::push(route, heading), cx) && changed_route
+        {
+            self.focus_shell(window);
         }
     }
 
