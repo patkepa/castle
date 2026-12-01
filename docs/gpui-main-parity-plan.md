@@ -80,8 +80,10 @@ revision checks, with confirmation before discarding a draft. The Map view
 uses the compiled coordinates for shared address markers and city zones.
 It supports pan, zoom, fit, linked profiles, and switching between a
 person's locations. The OpenStreetMap basemap loads visible tiles and
-caches them locally. Live force simulation and side-by-side interaction
-testing remain open.
+caches them locally. The graph layout uses live repulsion and springs,
+keeps dragged nodes pinned, and reheats after filter changes. It supports
+pause, resume, fit, and zoom. Side-by-side interaction testing remains
+open.
 
 ## 3. Verify and cut over
 

@@ -7,28 +7,43 @@ use castle_runtime::{
 pub(super) struct RelationshipIndex<'a> {
     pub nodes: HashMap<&'a str, &'a RelationshipNode>,
     pub children: HashMap<&'a str, Vec<&'a RelationshipNode>>,
-    pub peers: HashMap<&'a str, HashSet<&'a str>>,
+    pub peers: HashSet<&'a str>,
+    pub note_links: usize,
 }
 
 impl<'a> RelationshipIndex<'a> {
-    pub fn new(view: &'a RelationshipView) -> Self {
+    pub fn new(view: &'a RelationshipView, hierarchy: bool, selected: Option<&str>) -> Self {
         let nodes = view
             .nodes
             .iter()
             .map(|node| (node.id.as_str(), node))
             .collect::<HashMap<_, _>>();
         let mut children = HashMap::<_, Vec<_>>::new();
-        let mut peers = HashMap::<_, HashSet<_>>::new();
-        for edge in &view.edges {
-            let (source, target) = (edge.source.as_str(), edge.target.as_str());
-            peers.entry(source).or_default().insert(target);
-            peers.entry(target).or_default().insert(source);
-            if matches!(
-                edge.kind,
-                Edge::Category | Edge::Company | Edge::Department | Edge::Person
-            ) && let Some(node) = nodes.get(target)
-            {
-                children.entry(source).or_default().push(*node);
+        let mut peers = HashSet::new();
+        let mut note_links = 0;
+        if hierarchy || selected.is_some() {
+            for edge in &view.edges {
+                let (source, target) = (edge.source.as_str(), edge.target.as_str());
+                let other = if selected == Some(source) {
+                    Some(target)
+                } else if selected == Some(target) {
+                    Some(source)
+                } else {
+                    None
+                };
+                if let Some(other) = other {
+                    peers.insert(other);
+                    note_links += usize::from(edge.kind == Edge::NoteLink);
+                }
+                if hierarchy
+                    && matches!(
+                        edge.kind,
+                        Edge::Category | Edge::Company | Edge::Department | Edge::Person
+                    )
+                    && let Some(node) = nodes.get(target)
+                {
+                    children.entry(source).or_default().push(*node);
+                }
             }
         }
         for children in children.values_mut() {
@@ -39,6 +54,7 @@ impl<'a> RelationshipIndex<'a> {
             nodes,
             children,
             peers,
+            note_links,
         }
     }
 

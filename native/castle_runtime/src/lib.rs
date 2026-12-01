@@ -45,8 +45,8 @@ pub use castle_core::{locale_compare, normalize_search_text, read_person_fields}
 pub use castle_index::{SearchRequest, SearchResponse};
 pub use library_registry::{LibraryRegistry, RecentLibrary};
 pub use relationship_views::{
-    RelationshipEdgeKind, RelationshipNode, RelationshipNodeKind, RelationshipView,
-    RelationshipViews,
+    RelationshipEdge, RelationshipEdgeKind, RelationshipNode, RelationshipNodeKind,
+    RelationshipView, RelationshipViews,
 };
 pub use view_preferences::{
     LibraryViewMode, SidebarNoteView, UpdateViewPreference, ViewPreferences,
@@ -190,6 +190,10 @@ impl AppSnapshot {
 
     pub fn epoch(&self) -> SessionEpoch {
         self.epoch
+    }
+
+    pub fn sequence(&self) -> u64 {
+        self.sequence
     }
 
     pub fn relationship_views(&self) -> Option<&RelationshipViews> {

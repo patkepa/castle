@@ -1,24 +1,27 @@
 mod editor;
 mod map;
 mod model;
+mod simulation;
 pub(super) use editor::LeavePersonEditor;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use castle_runtime::{
-    AppSnapshot, RelationshipEdgeKind as Edge, RelationshipNode, RelationshipNodeKind as Kind,
-    RelationshipView,
+    AppSnapshot, RelationshipEdge, RelationshipEdgeKind as Edge, RelationshipNode,
+    RelationshipNodeKind as Kind, RelationshipView,
 };
 use gpui::{
-    AnyElement, Context, Div, Entity, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent,
-    PathBuilder, Pixels, Point, ScrollHandle, SharedString, Stateful, canvas, div, img, point,
-    prelude::*, px, rgb,
+    AnyElement, Context, Div, Entity, FocusHandle, FontWeight, MouseButton, MouseDownEvent,
+    MouseMoveEvent, PathBuilder, Pixels, Point, ScrollHandle, ScrollWheelEvent, SharedString,
+    Stateful, Window, canvas, div, img, point, prelude::*, px, rgb,
 };
 use url::Url;
 
 use super::{
     CastleApp,
-    actions::OpenSelected,
+    actions::{
+        FitPeopleGraph, OpenSelected, TogglePeopleSimulation, ZoomInPeopleGraph, ZoomOutPeopleGraph,
+    },
     markdown,
     text_input::{TextInput, TextInputKind},
 };
@@ -54,6 +57,11 @@ pub(super) struct PeopleState {
     show_relations: bool,
     show_links: bool,
     graph_scroll: ScrollHandle,
+    graph_focus: FocusHandle,
+    simulation: simulation::Simulation,
+    simulation_running: bool,
+    simulation_key: Option<(u64, u64)>,
+    filter_revision: u64,
     profile_scroll: ScrollHandle,
     zoom: f32,
     pins: HashMap<String, (f32, f32)>,
@@ -91,6 +99,11 @@ impl PeopleState {
             show_relations: true,
             show_links: false,
             graph_scroll: ScrollHandle::new(),
+            graph_focus: cx.focus_handle().tab_stop(true),
+            simulation: simulation::Simulation::default(),
+            simulation_running: true,
+            simulation_key: None,
+            filter_revision: 0,
             profile_scroll: ScrollHandle::new(),
             zoom: 0.62,
             pins: HashMap::new(),
@@ -112,6 +125,7 @@ impl PeopleState {
         self.show_departments = false;
         self.show_relations = true;
         self.show_links = false;
+        self.simulation_running = true;
         self.graph_scroll = ScrollHandle::new();
         self.profile_scroll = ScrollHandle::new();
         self.zoom = 0.62;
@@ -123,16 +137,161 @@ impl PeopleState {
         self.grouping = grouping;
         self.excluded.clear();
         self.collapsed.clear();
-        self.pins.clear();
+        self.reset_simulation();
         self.drag = None;
     }
 
+    fn reset_simulation(&mut self) {
+        self.pins.clear();
+        self.simulation = simulation::Simulation::default();
+        self.simulation_key = None;
+    }
+
     fn graph_position(&self, node: &RelationshipNode) -> (f32, f32) {
-        self.pins.get(&node.id).copied().unwrap_or((node.x, node.y))
+        self.pins
+            .get(&node.id)
+            .copied()
+            .or_else(|| self.simulation.position(&node.id))
+            .unwrap_or((node.x, node.y))
+    }
+
+    fn graph_visible(&self) -> bool {
+        self.mode == Mode::Graph || (self.mode == Mode::Split && self.browser == Browser::Graph)
+    }
+
+    fn node_visible(&self, node: &RelationshipNode) -> bool {
+        visible_category(node, &self.excluded)
+            && (self.show_connections || matches!(node.kind, Kind::Root | Kind::Person))
+            && (self.show_departments || node.kind != Kind::Department)
+    }
+
+    fn graph_edges<'a>(
+        &self,
+        view: &'a RelationshipView,
+        visible: &HashSet<&'a str>,
+    ) -> Vec<(&'a str, &'a str, &'a RelationshipEdge)> {
+        let parents = view
+            .edges
+            .iter()
+            .filter(|edge| edge.kind == Edge::Department)
+            .map(|edge| (edge.target.as_str(), edge.source.as_str()))
+            .collect::<HashMap<_, _>>();
+        view.edges
+            .iter()
+            .filter_map(|edge| {
+                let draw = match edge.kind {
+                    Edge::PersonRelation => self.show_relations,
+                    Edge::NoteLink => self.show_links,
+                    Edge::Department => self.show_connections && self.show_departments,
+                    _ => self.show_connections,
+                };
+                let mut source = edge.source.as_str();
+                let target = edge.target.as_str();
+                if !self.show_departments && edge.kind == Edge::Person {
+                    source = parents.get(source).copied().unwrap_or(source);
+                }
+                (draw && visible.contains(source) && visible.contains(target))
+                    .then_some((source, target, edge))
+            })
+            .collect()
     }
 }
 
 impl CastleApp {
+    pub(super) fn animate_people_graph(&mut self, window: &mut Window) {
+        if self.route != Route::RelationshipGraph
+            || !self.people.graph_visible()
+            || self.library_chooser_visible
+            || self.library_state.error().is_some()
+            || self.search_palette.is_some()
+        {
+            return;
+        }
+        let Some(library) = self.library_state.snapshot() else {
+            return;
+        };
+        let key = (library.sequence(), self.people.filter_revision);
+        if self.people.simulation_key != Some(key) {
+            let Some(view) = library
+                .relationship_views()
+                .and_then(|graph| graph.views.get(self.people.grouping))
+            else {
+                return;
+            };
+            let visible = view
+                .nodes
+                .iter()
+                .filter(|node| self.people.node_visible(node))
+                .map(|node| node.id.as_str())
+                .collect::<HashSet<_>>();
+            let edges = self.people.graph_edges(view, &visible);
+            self.people.simulation.reconcile(
+                (view.width, view.height),
+                view.nodes
+                    .iter()
+                    .filter(|node| visible.contains(node.id.as_str())),
+                edges
+                    .into_iter()
+                    .map(|(from, to, edge)| (from, to, edge.kind)),
+            );
+            self.people.simulation_key = Some(key);
+        }
+        if self.people.simulation_running && self.people.simulation.active() {
+            let grabbed = match self.people.drag.as_ref().map(|drag| &drag.target) {
+                Some(DragTarget::Node { id, x, y }) => Some((id.as_str(), *x, *y)),
+                _ => None,
+            };
+            self.people.simulation.step(&self.people.pins, grabbed);
+            if self.people.simulation.active() {
+                window.request_animation_frame();
+            }
+        }
+    }
+
+    fn toggle_people_simulation(&mut self, cx: &mut Context<Self>) {
+        self.people.simulation_running = !self.people.simulation_running;
+        if self.people.simulation_running {
+            self.people.simulation.reheat();
+        }
+        cx.notify();
+    }
+
+    fn fit_people_graph(&mut self, cx: &mut Context<Self>) {
+        let Some(((left, top), (right, bottom))) = self.people.simulation.extent(&self.people.pins)
+        else {
+            return;
+        };
+        let size = self.people.graph_scroll.bounds().size;
+        let width = f32::from(size.width);
+        let height = f32::from(size.height);
+        let scale = ((width - 100.).max(40.) / (right - left).max(64.))
+            .min((height - 72.).max(40.) / (bottom - top).max(64.))
+            .clamp(0.15, 1.8);
+        self.people.zoom = scale;
+        self.people.graph_scroll.set_offset(point(
+            px((width / 2. - (left + right) * 0.5 * scale).min(0.)),
+            px((height / 2. - (top + bottom) * 0.5 * scale).min(0.)),
+        ));
+        cx.notify();
+    }
+
+    fn zoom_people_graph(&mut self, factor: f32, cx: &mut Context<Self>) {
+        let size = self.people.graph_scroll.bounds().size;
+        self.zoom_people_graph_at(factor, point(size.width / 2., size.height / 2.), cx);
+    }
+
+    fn zoom_people_graph_at(&mut self, factor: f32, anchor: Point<Pixels>, cx: &mut Context<Self>) {
+        let previous = self.people.zoom;
+        self.people.zoom = (previous * factor).clamp(0.15, 1.8);
+        let ratio = self.people.zoom / previous;
+        let old = self.people.graph_scroll.offset();
+        self.people.graph_scroll.set_offset(point(
+            px(0.).min(anchor.x + (old.x - anchor.x) * ratio),
+            px(0.).min(anchor.y + (old.y - anchor.y) * ratio),
+        ));
+        cx.notify();
+    }
+
     pub(super) fn escape_people(&mut self, cx: &mut Context<Self>) -> bool {
         if self.route != Route::RelationshipGraph {
             return false;
@@ -216,7 +375,9 @@ impl CastleApp {
                 )
                 .child(self.render_people_map(view, cx));
         }
-        let index = RelationshipIndex::new(view);
+        let hierarchy = self.people.mode == Mode::Hierarchy
+            || (self.people.mode == Mode::Split && self.people.browser == Browser::Tree);
+        let index = RelationshipIndex::new(view, hierarchy, self.people.selected.as_deref());
         let query = self.people.search.read(cx).text().trim().to_lowercase();
         let people = model::people(view, &self.people.excluded, &query);
         let selected = self
@@ -229,7 +390,7 @@ impl CastleApp {
                 if self.people.mode == Mode::Graph {
                     view.nodes
                         .iter()
-                        .find(|node| self.graph_node_visible(node) && matches_query(node, &query))
+                        .find(|node| self.people.node_visible(node) && matches_query(node, &query))
                 } else {
                     people.first().copied()
                 }
@@ -363,9 +524,8 @@ impl CastleApp {
                     .when(
                         mode == Mode::Split || selected.is_some() || self.people.editor.is_some(),
                         |workspace| {
-                            workspace.child(
-                                self.render_person_profile(library, view, &index, selected, cx),
-                            )
+                            workspace
+                                .child(self.render_person_profile(library, &index, selected, cx))
                         },
                     ),
             )
@@ -409,6 +569,7 @@ impl CastleApp {
                     } else {
                         this.people.excluded.clear();
                     }
+                    this.people.filter_revision += 1;
                     cx.notify();
                 })),
             )
@@ -423,6 +584,7 @@ impl CastleApp {
                 .border_color(rgb(parse_color(&category.color)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     toggle(&mut this.people.excluded, &key);
+                    this.people.filter_revision += 1;
                     cx.notify();
                 }))
             }));
@@ -438,6 +600,7 @@ impl CastleApp {
                         move |this, _, _, cx| {
                             let value = flag.get_mut(&mut this.people);
                             *value = !*value;
+                            this.people.filter_revision += 1;
                             cx.notify();
                         },
                     )),
@@ -445,12 +608,6 @@ impl CastleApp {
             }
         }
         filters
-    }
-
-    fn graph_node_visible(&self, node: &RelationshipNode) -> bool {
-        visible_category(node, &self.people.excluded)
-            && (self.people.show_connections || matches!(node.kind, Kind::Root | Kind::Person))
-            && (self.people.show_departments || node.kind != Kind::Department)
     }
 
     fn render_people_graph(
@@ -463,65 +620,42 @@ impl CastleApp {
         let visible = view
             .nodes
             .iter()
-            .filter(|node| self.graph_node_visible(node))
+            .filter(|node| self.people.node_visible(node))
             .map(|node| node.id.as_str())
             .collect::<HashSet<_>>();
-        let parents = view
-            .edges
-            .iter()
-            .filter(|edge| edge.kind == Edge::Department)
-            .map(|edge| (edge.target.as_str(), edge.source.as_str()))
-            .collect::<HashMap<_, _>>();
         let scale = self.people.zoom;
         let selected = self.people.selected.as_deref();
-        let lines = view
-            .edges
-            .iter()
-            .filter_map(|edge| {
-                let draw = match edge.kind {
-                    Edge::PersonRelation => self.people.show_relations,
-                    Edge::NoteLink => self.people.show_links,
-                    Edge::Department => {
-                        self.people.show_connections && self.people.show_departments
-                    }
-                    _ => self.people.show_connections,
-                };
-                let mut source = edge.source.as_str();
-                if !self.people.show_departments && edge.kind == Edge::Person {
-                    source = parents.get(source).copied().unwrap_or(source);
-                }
-                if !draw || !visible.contains(source) || !visible.contains(edge.target.as_str()) {
-                    return None;
-                }
-                let from = index.nodes.get(source)?;
-                let to = index.nodes.get(edge.target.as_str())?;
-                let active = Some(source) == selected || Some(edge.target.as_str()) == selected;
-                let color = if edge.color.is_empty() {
-                    if active { ACCENT_HOVER } else { LINE }
-                } else {
-                    parse_color(&edge.color)
-                };
-                let (x1, y1) = self.people.graph_position(from);
-                let (x2, y2) = self.people.graph_position(to);
-                Some((
-                    x1 * scale,
-                    y1 * scale,
-                    x2 * scale,
-                    y2 * scale,
-                    color,
-                    active,
-                ))
-            })
-            .collect::<Vec<_>>();
+        let mut lines = BTreeMap::<(bool, u32), Vec<_>>::new();
+        for (source, target, edge) in self.people.graph_edges(view, &visible) {
+            let (Some(from), Some(to)) = (index.nodes.get(source), index.nodes.get(target)) else {
+                continue;
+            };
+            let active = Some(source) == selected || Some(target) == selected;
+            let color = if edge.color.is_empty() {
+                if active { ACCENT_HOVER } else { LINE }
+            } else {
+                parse_color(&edge.color)
+            };
+            let (x1, y1) = self.people.graph_position(from);
+            let (x2, y2) = self.people.graph_position(to);
+            lines.entry((active, color)).or_default().push((
+                x1 * scale,
+                y1 * scale,
+                x2 * scale,
+                y2 * scale,
+            ));
+        }
         let width = px(view.width * scale);
         let height = px(view.height * scale);
         let edge_canvas = canvas(
             |_, _, _| (),
             move |bounds, (), window, _| {
-                for (x1, y1, x2, y2, color, active) in lines {
+                for ((active, color), group) in lines {
                     let mut path = PathBuilder::stroke(px(if active { 2. } else { 1. }));
-                    path.move_to(bounds.origin + point(px(x1), px(y1)));
-                    path.line_to(bounds.origin + point(px(x2), px(y2)));
+                    for (x1, y1, x2, y2) in group {
+                        path.move_to(bounds.origin + point(px(x1), px(y1)));
+                        path.line_to(bounds.origin + point(px(x2), px(y2)));
+                    }
                     if let Ok(path) = path.build() {
                         window.paint_path(path, rgb(color));
                     }
@@ -547,7 +681,7 @@ impl CastleApp {
                         let id = node.id.clone();
                         let drag_id = id.clone();
                         let (x, y) = self.people.graph_position(node);
-                        let radius = (node.radius * scale).clamp(3., 22.);
+                        let radius = (simulation::node_radius(node.kind) * scale).clamp(3., 22.);
                         let active = Some(node.id.as_str()) == selected;
                         let highlight = !query.is_empty() && matches_query(node, query);
                         div()
@@ -609,18 +743,33 @@ impl CastleApp {
             .child(
                 div()
                     .id("people-graph-scroller")
+                    .key_context("CastlePeopleGraph")
+                    .track_focus(&self.people.graph_focus)
+                    .on_action(cx.listener(|this, _: &TogglePeopleSimulation, _, cx| {
+                        this.toggle_people_simulation(cx)
+                    }))
+                    .on_action(
+                        cx.listener(|this, _: &FitPeopleGraph, _, cx| this.fit_people_graph(cx)),
+                    )
+                    .on_action(cx.listener(|this, _: &ZoomInPeopleGraph, _, cx| {
+                        this.zoom_people_graph(1.2, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &ZoomOutPeopleGraph, _, cx| {
+                        this.zoom_people_graph(0.84, cx)
+                    }))
                     .flex_1()
                     .min_h_0()
                     .overflow_scroll()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, event: &MouseDownEvent, _, _| {
+                        cx.listener(|this, event: &MouseDownEvent, window, _| {
                             if matches!(
                                 this.people.drag.as_ref().map(|drag| &drag.target),
                                 Some(DragTarget::Node { .. })
                             ) {
                                 return;
                             }
+                            this.people.graph_focus.focus(window);
                             this.people.drag = Some(GraphDrag {
                                 start: event.position,
                                 target: DragTarget::Background(this.people.graph_scroll.offset()),
@@ -651,6 +800,7 @@ impl CastleApp {
                                 let next_y = (*y + f32::from(distance.y) / scale)
                                     .clamp(0., f32::from(height) / scale);
                                 this.people.pins.insert(id.clone(), (next_x, next_y));
+                                this.people.simulation.reheat();
                             }
                         }
                         cx.notify();
@@ -679,6 +829,18 @@ impl CastleApp {
                             this.people.drag = None;
                         }),
                     )
+                    .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+                        let amount = f32::from(event.delta.pixel_delta(px(24.)).y);
+                        if amount.abs() > 0.5 {
+                            let anchor = event.position - this.people.graph_scroll.bounds().origin;
+                            this.zoom_people_graph_at(
+                                (amount * 0.006).exp().clamp(0.75, 1.33),
+                                anchor,
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        }
+                    }))
                     .track_scroll(&self.people.graph_scroll)
                     .child(graph),
             )
@@ -697,25 +859,48 @@ impl CastleApp {
                             .text_color(rgb(MUTED))
                             .child(format!("{} nodes", visible.len())),
                     )
+                    .child(muted(if !self.people.simulation_running {
+                        "Layout paused"
+                    } else if self.people.simulation.active() {
+                        "Layout running"
+                    } else {
+                        "Layout settled"
+                    }))
                     .child(div().flex_1())
                     .children(
-                        [("Zoom out", -0.15), ("Reset view", 0.), ("Zoom in", 0.15)].map(
-                            |(label, delta)| {
-                                people_button(label, label, false).on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        if delta == 0. {
-                                            this.people.zoom = 0.62;
-                                            this.people.pins.clear();
-                                            this.people.graph_scroll = ScrollHandle::new();
-                                        } else {
-                                            this.people.zoom =
-                                                (this.people.zoom + delta).clamp(0.35, 1.8);
-                                        }
-                                        cx.notify();
-                                    },
-                                ))
-                            },
+                        [("Zoom out", 0.84), ("Zoom in", 1.2)].map(|(label, factor)| {
+                            people_button(label, label, false).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.zoom_people_graph(factor, cx)
+                                }),
+                            )
+                        }),
+                    )
+                    .child(
+                        people_button("people-fit-graph", "Fit graph", false)
+                            .on_click(cx.listener(|this, _, _, cx| this.fit_people_graph(cx))),
+                    )
+                    .child(
+                        people_button("people-reset-layout", "Reset layout", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.people.reset_simulation();
+                                this.people.zoom = 0.62;
+                                this.people.graph_scroll = ScrollHandle::new();
+                                cx.notify();
+                            }),
                         ),
+                    )
+                    .child(
+                        people_button(
+                            "people-toggle-simulation",
+                            if self.people.simulation_running {
+                                "Pause simulation"
+                            } else {
+                                "Resume simulation"
+                            },
+                            self.people.simulation_running,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_people_simulation(cx))),
                     ),
             )
             .into_any_element()
@@ -872,7 +1057,6 @@ impl CastleApp {
     fn render_person_profile(
         &self,
         library: &AppSnapshot,
-        view: &RelationshipView,
         index: &RelationshipIndex<'_>,
         selected: Option<&RelationshipNode>,
         cx: &mut Context<Self>,
@@ -892,21 +1076,13 @@ impl CastleApp {
         let note = library
             .note_by_id(&node.note_id)
             .or_else(|| library.note_by_route(&node.href));
-        let peers = index.peers.get(node.id.as_str());
-        let mut contacts = peers
-            .into_iter()
-            .flatten()
+        let mut contacts = index
+            .peers
+            .iter()
             .filter_map(|id| index.nodes.get(id).copied())
             .filter(|node| node.kind == Kind::Person)
             .collect::<Vec<_>>();
         contacts.sort_by(|left, right| castle_runtime::locale_compare(&left.label, &right.label));
-        let note_links = view
-            .edges
-            .iter()
-            .filter(|edge| {
-                edge.kind == Edge::NoteLink && (edge.source == node.id || edge.target == node.id)
-            })
-            .count();
         let mut events = library
             .calendar_events
             .iter()
@@ -946,11 +1122,8 @@ impl CastleApp {
                             .filter(|(_, value)| !value.is_empty())
                             .map(|(key, value)| profile_field(key, value.to_owned())),
                     )
-                    .child(profile_field(
-                        "Connections",
-                        peers.map_or(0, HashSet::len).to_string(),
-                    ))
-                    .child(profile_field("Note links", note_links.to_string()))
+                    .child(profile_field("Connections", index.peers.len().to_string()))
+                    .child(profile_field("Note links", index.note_links.to_string()))
                     .when_some(note, |details, note| {
                         details.child(profile_field(
                             "Updated",
