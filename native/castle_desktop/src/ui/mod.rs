@@ -10,6 +10,7 @@ mod home;
 pub(crate) mod icons;
 mod knowledge_insights;
 mod library;
+mod library_context;
 mod library_creation;
 mod markdown;
 mod markdown_help;
@@ -77,6 +78,10 @@ pub struct CastleApp {
     note_scroll: ScrollHandle,
     pending_heading: Option<String>,
     library_creation: Option<library_creation::LibraryCreation>,
+    library_context: Option<library_context::LibraryContextMenu>,
+    library_context_focus: FocusHandle,
+    library_context_feedback: Option<&'static str>,
+    library_context_timer: Option<Task<()>>,
     folder_removal_pending: bool,
     folder_removal_error: Option<String>,
     search_input: Entity<TextInput>,
@@ -167,6 +172,10 @@ impl CastleApp {
             note_scroll: ScrollHandle::new(),
             pending_heading: None,
             library_creation: None,
+            library_context: None,
+            library_context_focus: cx.focus_handle(),
+            library_context_feedback: None,
+            library_context_timer: None,
             folder_removal_pending: false,
             folder_removal_error: None,
             search_input,
@@ -414,6 +423,9 @@ impl CastleApp {
         self.note_scroll = ScrollHandle::new();
         self.pending_heading = None;
         self.library_creation = None;
+        self.library_context = None;
+        self.library_context_feedback = None;
+        self.library_context_timer = None;
         self.search_palette = None;
         self.folder_removal_pending = false;
         self.folder_removal_error = None;
@@ -492,6 +504,7 @@ impl CastleApp {
             return;
         }
         self.editor = None;
+        self.library_context = None;
         self.note_media_error = None;
         if self.route == Route::Home {
             self.shortcut_collection = None;
@@ -1500,6 +1513,9 @@ impl CastleApp {
         let query = self.search_input.read(cx).text().trim().to_lowercase();
 
         if let Some(section_id) = section_id {
+            if !self.route.is_stash() {
+                page = self.library_context_target(page, self.route.clone(), true, cx);
+            }
             let section = library.section(section_id);
             let current_label = directory
                 .last()
@@ -1665,57 +1681,58 @@ impl CastleApp {
         selected: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let id = section.id.clone();
+        let destination = Route::Library {
+            section: Some(section.id.clone()),
+            directory: Vec::new(),
+        };
         let grid = self.view_mode() == ViewMode::Grid;
-        div()
-            .id(SharedString::from(format!("section-tile-{}", section.id)))
-            .min_h(px(if grid { 136.0 } else { 56.0 }))
-            .flex()
-            .when(grid, |tile| tile.flex_col().items_start().justify_between())
-            .when(!grid, |tile| tile.items_center().gap_3())
-            .p_4()
-            .border_r_1()
-            .border_b_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(if selected { ACTIVE } else { CANVAS }))
-            .cursor_pointer()
-            .text_color(rgb(TEXT))
-            .hover(|style| style.bg(rgb(HOVER)))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.focus_shell(window);
-                this.navigate(
-                    Route::Library {
-                        section: Some(id.clone()),
-                        directory: Vec::new(),
-                    },
-                    cx,
-                );
-            }))
-            .child(self.library_icon(&section.icon, false))
-            .child(
-                div()
-                    .min_w_0()
-                    .when(grid, |content| content.mt_4().w_full())
-                    .child(
-                        div()
-                            .truncate()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(section.label.clone()),
-                    )
-                    .child(
-                        div()
-                            .mt_1()
-                            .text_size(px(10.0))
-                            .text_color(rgb(MUTED))
-                            .child(format!(
-                                "{} {}",
-                                section.count,
-                                plural(section.count, "note", "notes")
-                            )),
-                    ),
-            )
-            .child(div().ml_auto().child(icon("chevron-right", 16, MUTED)))
+        self.library_context_target(
+            div().id(SharedString::from(format!("section-tile-{}", section.id))),
+            destination.clone(),
+            false,
+            cx,
+        )
+        .min_h(px(if grid { 136.0 } else { 56.0 }))
+        .flex()
+        .when(grid, |tile| tile.flex_col().items_start().justify_between())
+        .when(!grid, |tile| tile.items_center().gap_3())
+        .p_4()
+        .border_r_1()
+        .border_b_1()
+        .border_color(rgb(LINE))
+        .bg(rgb(if selected { ACTIVE } else { CANVAS }))
+        .cursor_pointer()
+        .text_color(rgb(TEXT))
+        .hover(|style| style.bg(rgb(HOVER)))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.focus_shell(window);
+            this.navigate(destination.clone(), cx);
+        }))
+        .child(self.library_icon(&section.icon, false))
+        .child(
+            div()
+                .min_w_0()
+                .when(grid, |content| content.mt_4().w_full())
+                .child(
+                    div()
+                        .truncate()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(section.label.clone()),
+                )
+                .child(
+                    div()
+                        .mt_1()
+                        .text_size(px(10.0))
+                        .text_color(rgb(MUTED))
+                        .child(format!(
+                            "{} {}",
+                            section.count,
+                            plural(section.count, "note", "notes")
+                        )),
+                ),
+        )
+        .child(div().ml_auto().child(icon("chevron-right", 16, MUTED)))
     }
 
     fn render_entries(
@@ -1821,7 +1838,7 @@ impl CastleApp {
             detail,
             false,
             selected,
-            move |this, cx| this.navigate(destination.clone(), cx),
+            destination,
             cx,
         )
     }
@@ -1832,7 +1849,6 @@ impl CastleApp {
         selected: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let note_id = note.id.clone();
         self.entry_tile(
             SharedString::from(format!("note-tile-{}", note.id)),
             "document",
@@ -1844,7 +1860,7 @@ impl CastleApp {
             },
             true,
             selected,
-            move |this, cx| this.navigate(Route::Note(note_id.clone()), cx),
+            Route::Note(note.id.clone()),
             cx,
         )
     }
@@ -1858,12 +1874,11 @@ impl CastleApp {
         detail: String,
         note: bool,
         selected: bool,
-        on_open: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        destination: Route,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let grid = self.view_mode() == ViewMode::Grid;
-        div()
-            .id(id)
+        self.library_context_target(div().id(id), destination.clone(), false, cx)
             .when(self.route.is_stash(), |tile| tile.tab_index(0))
             .min_h(px(if grid { 136.0 } else { 56.0 }))
             .flex()
@@ -1878,7 +1893,7 @@ impl CastleApp {
             .hover(|style| style.bg(rgb(HOVER)))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.focus_shell(window);
-                on_open(this, cx)
+                this.navigate(destination.clone(), cx)
             }))
             .child(self.library_icon(icon_name, note))
             .child(

@@ -292,7 +292,14 @@ impl CastleApp {
                 };
                 form.busy = false;
                 match result {
-                    Ok(_) => this.close_note_placement(window, cx),
+                    Ok(moved) => {
+                        let viewing_moved_note =
+                            matches!(&this.route, Route::Note(id) if id == &form.note_id);
+                        this.close_note_placement(window, cx);
+                        if viewing_moved_note {
+                            this.follow_reader_route(Route::Note(moved.note_id), None, window, cx);
+                        }
+                    }
                     Err(error) => {
                         form.error = Some(format!("{error:#}"));
                         if !this.library_chooser_visible {

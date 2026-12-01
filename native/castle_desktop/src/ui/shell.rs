@@ -7,7 +7,7 @@ use super::{
         TogglePlaylistFullscreen, ToggleSidebar,
     },
 };
-use crate::theme::{CANVAS, TEXT};
+use crate::theme::{CANVAS, LINE, NAV, TEXT};
 
 impl Render for CastleApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -20,9 +20,17 @@ impl Render for CastleApp {
         self.reconcile_playlist_note_panel();
         self.sync_view_settings(window);
         if self.search_palette.is_some()
+            || self.view_settings.open
+            || self.ai_chat.open
+            || self.editor.is_some()
+        {
+            self.library_context = None;
+        }
+        if self.search_palette.is_some()
             || self.library_chooser_visible
             || self.view_settings.open
             || self.ai_chat.open
+            || self.library_context.is_some()
         {
             self.hide_provider_player();
         }
@@ -82,6 +90,7 @@ impl Render for CastleApp {
                     .on_action(cx.listener(Self::library_left))
                     .on_action(cx.listener(Self::library_right))
                     .on_action(cx.listener(Self::open_selected))
+                    .on_action(cx.listener(Self::keyboard_library_context))
             })
             .on_action(
                 cx.listener(|this, _: &TogglePlaylistFullscreen, window, cx| {
@@ -111,6 +120,24 @@ impl Render for CastleApp {
         })
         .when(self.view_settings.open, |shell| {
             shell.child(deferred(self.render_view_settings(cx)))
+        })
+        .when_some(self.library_context_feedback, |shell, message| {
+            shell.child(deferred(
+                div()
+                    .absolute()
+                    .bottom_4()
+                    .right_4()
+                    .p_3()
+                    .text_sm()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .bg(rgb(NAV))
+                    .child(message),
+            ))
+        })
+        .when_some(self.library_context.as_ref(), |shell, menu| {
+            shell.child(deferred(self.render_library_context(menu, cx)))
         })
         .when(
             self.ai_chat.open && !self.library_chooser_visible,

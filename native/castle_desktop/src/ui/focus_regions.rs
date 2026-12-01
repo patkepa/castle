@@ -32,6 +32,7 @@ impl FocusRegions {
 impl CastleApp {
     fn focus_regions_available(&self) -> bool {
         self.search_palette.is_none()
+            && self.library_context.is_none()
             && !self.view_settings.open
             && !self.library_chooser_visible
             && !self.ai_chat.open

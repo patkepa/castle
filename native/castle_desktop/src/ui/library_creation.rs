@@ -8,7 +8,7 @@ use super::{
 use crate::{route::Route, theme::*};
 
 #[derive(Clone, Copy)]
-enum EntryKind {
+pub(super) enum EntryKind {
     Note,
     Folder,
 }
@@ -38,11 +38,11 @@ pub(super) struct LibraryCreation {
 }
 
 impl CastleApp {
-    fn library_creation_directory(&self) -> Option<String> {
+    pub(super) fn library_creation_directory(&self, route: &Route) -> Option<String> {
         let Route::Library {
             section: Some(section),
             directory,
-        } = &self.route
+        } = route
         else {
             return None;
         };
@@ -69,7 +69,7 @@ impl CastleApp {
             || self.library_creation.is_some()
             || self.note_placement.is_some()
             || self.client.is_none()
-            || self.library_creation_directory().is_none()
+            || self.library_creation_directory(&self.route).is_none()
         {
             return Vec::new();
         }
@@ -90,7 +90,21 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(directory) = self.library_creation_directory() else {
+        self.open_library_creation_at(kind, &self.route.clone(), window, cx);
+    }
+
+    pub(super) fn open_library_creation_at(
+        &mut self,
+        kind: EntryKind,
+        route: &Route,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.library_creation.is_some() || self.note_placement.is_some() || self.client.is_none()
+        {
+            return;
+        }
+        let Some(directory) = self.library_creation_directory(route) else {
             return;
         };
         let input = cx.new(|cx| {

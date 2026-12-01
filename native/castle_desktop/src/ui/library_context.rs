@@ -1,0 +1,397 @@
+use std::time::Duration;
+
+use castle_runtime::UpdateViewPreference;
+use gpui::{
+    ClipboardItem, Context, Div, FocusHandle, FontWeight, MouseButton, Pixels, Point, Stateful,
+    Window, anchored, div, point, prelude::*, px, rgb,
+};
+
+use super::{
+    CastleApp,
+    actions::{
+        FocusNext, FocusPrevious, LibraryDown, LibraryLeft, LibraryRight, LibraryUp,
+        OpenLibraryContext, OpenSelected,
+    },
+    library::title_case,
+    library_creation::EntryKind,
+    note_placement::PlacementKind,
+};
+use crate::{
+    route::{Route, folder_path},
+    theme::*,
+};
+
+pub(super) struct LibraryContextMenu {
+    subject: String,
+    items: Vec<MenuItem>,
+    position: Point<Pixels>,
+    selection: usize,
+    return_focus: Option<FocusHandle>,
+}
+
+struct MenuItem {
+    label: &'static str,
+    command: MenuCommand,
+}
+
+#[derive(Clone)]
+enum MenuCommand {
+    Open(Route),
+    Copy(String, &'static str),
+    Edit,
+    Place(PlacementKind, String),
+    Pin(String),
+    Create(EntryKind, Route),
+    Remove(Route),
+}
+
+impl MenuItem {
+    fn new(label: &'static str, command: MenuCommand) -> Self {
+        Self { label, command }
+    }
+}
+
+impl CastleApp {
+    pub(super) fn library_context_target(
+        &self,
+        target: Stateful<Div>,
+        destination: Route,
+        contents: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        target.on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                this.open_library_context(
+                    destination.clone(),
+                    contents,
+                    event.position,
+                    window,
+                    cx,
+                );
+            }),
+        )
+    }
+
+    pub(super) fn keyboard_library_context(
+        &mut self,
+        _: &OpenLibraryContext,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.library_context.is_some() || self.focus_regions.sidebar.contains_focused(window, cx)
+        {
+            return;
+        }
+        let destination = if self.route.is_note() {
+            self.route.clone()
+        } else if self.route.is_library() && !self.route.is_stash() {
+            self.selected_library_route(cx)
+                .unwrap_or_else(|| self.route.clone())
+        } else {
+            return;
+        };
+        let contents = self.route.is_library() && destination == self.route;
+        let viewport = window.viewport_size();
+        let position = point(viewport.width * 0.4, viewport.height * 0.29);
+        self.open_library_context(destination, contents, position, window, cx);
+    }
+
+    pub(super) fn open_library_context(
+        &mut self,
+        destination: Route,
+        contents: bool,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.library_chooser_visible
+            || self.switching_library
+            || self.editor.is_some()
+            || self.note_placement.is_some()
+            || self.library_creation.is_some()
+            || self.folder_removal_pending
+            || self.search_palette.is_some()
+            || self.ai_chat.open
+            || self.view_settings.open
+        {
+            return;
+        }
+        let Some((subject, items)) = self.library_context_items(&destination, contents) else {
+            return;
+        };
+        self.library_context = Some(LibraryContextMenu {
+            subject,
+            items,
+            position,
+            selection: 0,
+            return_focus: window.focused(cx),
+        });
+        window.focus(&self.library_context_focus);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    pub(super) fn close_library_context(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(menu) = self.library_context.take() {
+            if let Some(focus) = menu.return_focus {
+                window.focus(&focus);
+            } else {
+                self.focus_shell(window);
+            }
+            cx.notify();
+        }
+    }
+
+    fn library_context_items(
+        &self,
+        destination: &Route,
+        contents: bool,
+    ) -> Option<(String, Vec<MenuItem>)> {
+        use MenuCommand::*;
+        let library = self.library_state.snapshot()?;
+        match destination {
+            Route::Note(id) => {
+                let note = library.note_by_id(id)?;
+                let mut items = vec![
+                    MenuItem::new("Open", Open(destination.clone())),
+                    MenuItem::new(
+                        "Copy Castle link",
+                        Copy(castle_link(&note.route), "Castle link copied"),
+                    ),
+                    MenuItem::new(
+                        "Copy Obsidian link",
+                        Copy(
+                            obsidian_link(&note.source_file, &note.title),
+                            "Obsidian link copied",
+                        ),
+                    ),
+                    MenuItem::new("Copy record ID", Copy(note.id.clone(), "Record ID copied")),
+                ];
+                if self.client.is_some() {
+                    if &self.route == destination {
+                        items.push(MenuItem::new("Edit note", Edit));
+                    }
+                    items.extend([
+                        MenuItem::new("Move to…", Place(PlacementKind::Move, id.clone())),
+                        MenuItem::new("Rename", Place(PlacementKind::Rename, id.clone())),
+                    ]);
+                }
+                Some((note.title.clone(), items))
+            }
+            Route::Library {
+                section: Some(section),
+                directory,
+            } => {
+                let label = &library.section(section)?.label;
+                let subject = directory
+                    .last()
+                    .map_or_else(|| label.clone(), |name| title_case(name));
+                let can_create =
+                    self.client.is_some() && self.library_creation_directory(destination).is_some();
+                if contents {
+                    return can_create.then(|| {
+                        (
+                            subject,
+                            vec![
+                                MenuItem::new(
+                                    "New note",
+                                    Create(EntryKind::Note, destination.clone()),
+                                ),
+                                MenuItem::new(
+                                    "New folder",
+                                    Create(EntryKind::Folder, destination.clone()),
+                                ),
+                            ],
+                        )
+                    });
+                }
+                let path = folder_path(section, directory);
+                let pinned = self
+                    .library_state
+                    .preferences()
+                    .pinned_folder_routes
+                    .contains(&path);
+                let mut items = vec![MenuItem::new("Open", Open(destination.clone()))];
+                if self.client.is_some() {
+                    items.push(MenuItem::new(
+                        if pinned {
+                            "Remove from Pinned"
+                        } else {
+                            "Add to Pinned"
+                        },
+                        Pin(path.clone()),
+                    ));
+                }
+                items.push(MenuItem::new(
+                    "Copy Castle link",
+                    Copy(castle_link(&path), "Castle link copied"),
+                ));
+                if can_create {
+                    items.push(MenuItem::new(
+                        "New note here",
+                        Create(EntryKind::Note, destination.clone()),
+                    ));
+                    if self.nested_folder(destination).is_some() {
+                        items.push(MenuItem::new("Remove folder…", Remove(destination.clone())));
+                    }
+                }
+                Some((subject, items))
+            }
+            _ => None,
+        }
+    }
+
+    fn run_library_context_item(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(command) = self
+            .library_context
+            .as_ref()
+            .and_then(|menu| menu.items.get(index))
+            .map(|item| item.command.clone())
+        else {
+            return;
+        };
+        self.close_library_context(window, cx);
+        match command {
+            MenuCommand::Open(route) => self.follow_reader_route(route, None, window, cx),
+            MenuCommand::Copy(value, message) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(value));
+                self.library_context_feedback = Some(message);
+                let timer = cx.background_executor().timer(Duration::from_secs(3));
+                self.library_context_timer = Some(cx.spawn(async move |this, cx| {
+                    timer.await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.library_context_feedback = None;
+                        cx.notify();
+                    });
+                }));
+                cx.notify();
+            }
+            MenuCommand::Edit => self.start_editing(window, cx),
+            MenuCommand::Place(kind, note) => self.begin_note_placement(kind, note, window, cx),
+            MenuCommand::Pin(path) => {
+                self.update_preference(UpdateViewPreference::ToggleFolderPin(path), cx)
+            }
+            MenuCommand::Create(kind, route) => {
+                self.open_library_creation_at(kind, &route, window, cx)
+            }
+            MenuCommand::Remove(route) => self.confirm_folder_removal(&route, window, cx),
+        }
+    }
+
+    fn step_library_context(&mut self, offset: isize, cx: &mut Context<Self>) {
+        if let Some(menu) = &mut self.library_context {
+            menu.selection =
+                (menu.selection as isize + offset).rem_euclid(menu.items.len() as isize) as usize;
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn render_library_context(
+        &self,
+        menu: &LibraryContextMenu,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let surface = div()
+            .id("library-context-menu")
+            .track_focus(&self.library_context_focus)
+            .on_action(cx.listener(|this, _: &LibraryUp, _, cx| this.step_library_context(-1, cx)))
+            .on_action(cx.listener(|this, _: &LibraryDown, _, cx| this.step_library_context(1, cx)))
+            .on_action(cx.listener(|_, _: &LibraryLeft, _, cx| cx.stop_propagation()))
+            .on_action(cx.listener(|_, _: &LibraryRight, _, cx| cx.stop_propagation()))
+            .on_action(
+                cx.listener(|this, _: &FocusPrevious, _, cx| this.step_library_context(-1, cx)),
+            )
+            .on_action(cx.listener(|this, _: &FocusNext, _, cx| this.step_library_context(1, cx)))
+            .on_action(cx.listener(|this, _: &OpenSelected, window, cx| {
+                cx.stop_propagation();
+                if let Some(menu) = &this.library_context {
+                    this.run_library_context_item(menu.selection, window, cx);
+                }
+            }))
+            .occlude()
+            .w(px(224.))
+            .p_1()
+            .rounded_sm()
+            .border_1()
+            .border_color(rgb(LINE))
+            .bg(rgb(NAV))
+            .child(
+                div()
+                    .truncate()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(MUTED))
+                    .child(menu.subject.clone()),
+            )
+            .children(menu.items.iter().enumerate().map(|(index, item)| {
+                div()
+                    .id(("library-context-option", index))
+                    .cursor_pointer()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .text_sm()
+                    .text_color(rgb(if matches!(item.command, MenuCommand::Remove(_)) {
+                        DANGER
+                    } else {
+                        TEXT
+                    }))
+                    .when(index == menu.selection, |row| row.bg(rgb(ACTIVE)))
+                    .hover(|row| row.bg(rgb(HOVER)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.run_library_context_item(index, window, cx)
+                    }))
+                    .child(item.label)
+            }));
+        div()
+            .absolute()
+            .inset_0()
+            .child(
+                div()
+                    .id("library-context-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.close_library_context(window, cx);
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.close_library_context(window, cx);
+                        }),
+                    ),
+            )
+            .child(
+                anchored()
+                    .position(menu.position)
+                    .snap_to_window()
+                    .child(surface),
+            )
+    }
+}
+
+fn castle_link(route: &str) -> String {
+    format!("castle://app{route}")
+}
+
+fn obsidian_link(source: &str, title: &str) -> String {
+    format!(
+        "[[{}|{title}]]",
+        source.strip_suffix(".md").unwrap_or(source)
+    )
+}

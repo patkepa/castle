@@ -30,6 +30,7 @@ actions!(
         LibraryLeft,
         LibraryRight,
         OpenSelected,
+        OpenLibraryContext,
         TogglePlaylistFullscreen,
         PlaylistQueueFirst,
         PlaylistQueueLast,
@@ -106,6 +107,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("left", LibraryLeft, Some("Castle")),
         KeyBinding::new("right", LibraryRight, Some("Castle")),
         KeyBinding::new("enter", OpenSelected, Some("Castle")),
+        KeyBinding::new("shift-f10", OpenLibraryContext, Some(FOCUS_REGION_CONTEXT)),
+        KeyBinding::new("menu", OpenLibraryContext, Some(FOCUS_REGION_CONTEXT)),
         KeyBinding::new("home", PlaylistQueueFirst, Some("CastlePlaylistQueue")),
         KeyBinding::new("end", PlaylistQueueLast, Some("CastlePlaylistQueue")),
         KeyBinding::new(

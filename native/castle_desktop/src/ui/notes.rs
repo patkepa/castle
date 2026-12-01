@@ -43,6 +43,12 @@ impl CastleApp {
 
         let mut article = div()
             .id("note-article")
+            .when(
+                note.content_path != markdown_help::CONTENT_PATH,
+                |article| {
+                    self.library_context_target(article, Route::Note(note.id.clone()), false, cx)
+                },
+            )
             .min_w_0()
             .max_w(px(780.0))
             .flex_1()

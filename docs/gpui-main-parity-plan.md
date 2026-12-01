@@ -67,6 +67,15 @@ when it is still mounted. These shortcuts leave text fields and open
 overlays alone. Packaged-app menu and sidebar interaction checks
 remain open.
 
+Library folder and note tiles and the note reader now offer context
+actions by right-click or Shift+F10. Folder actions include copying the
+Castle link, pinning, creating a note in the target folder, and
+confirming removal through the existing Trash flow. The folder
+background has creation actions. Note actions include copying Castle
+and Obsidian links and the record ID, moving, and renaming. The reader
+also offers editing and follows the new note ID after a move or rename.
+Open in new tab and interactive menu verification remain open.
+
 The macOS bundle chooses its data directory independently of the
 launch directory. Its first launch opens the chooser, an explicit
 library can be opened from a parent checkout, and relaunch restores

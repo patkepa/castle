@@ -5,11 +5,11 @@ use super::{CastleApp, library::title_case};
 use crate::{route::Route, theme::*};
 
 impl CastleApp {
-    fn current_nested_folder(&self) -> Option<&LibraryFolder> {
+    pub(super) fn nested_folder(&self, route: &Route) -> Option<&LibraryFolder> {
         let Route::Library {
             section: Some(section),
             directory,
-        } = &self.route
+        } = route
         else {
             return None;
         };
@@ -23,7 +23,7 @@ impl CastleApp {
     }
 
     pub(super) fn remove_folder_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        self.current_nested_folder()?;
+        self.nested_folder(&self.route)?;
         if self.folder_removal_pending
             || self.library_creation.is_some()
             || self.library_chooser_visible
@@ -42,21 +42,26 @@ impl CastleApp {
                 .text_color(rgb(TEXT_SECONDARY))
                 .hover(|style| style.bg(rgb(HOVER)).text_color(rgb(TEXT)))
                 .focus(|style| style.bg(rgb(HOVER)).text_color(rgb(TEXT)))
-                .on_click(
-                    cx.listener(|this, _, window, cx| this.confirm_folder_removal(window, cx)),
-                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.confirm_folder_removal(&this.route.clone(), window, cx)
+                }))
                 .child("Remove folder"),
         )
     }
 
-    fn confirm_folder_removal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn confirm_folder_removal(
+        &mut self,
+        target: &Route,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.folder_removal_pending {
             return;
         }
         let Some(client) = self.client.clone() else {
             return;
         };
-        let Some(folder) = self.current_nested_folder() else {
+        let Some(folder) = self.nested_folder(target) else {
             return;
         };
         let Some((name, parent)) = folder.directory.split_last() else {
@@ -72,6 +77,7 @@ impl CastleApp {
             directory: parent.to_vec(),
         };
         let route = self.route.clone();
+        let remove_current = &route == target;
         let epoch = client.epoch();
         let prompt = window.prompt(
             PromptLevel::Warning,
@@ -122,10 +128,11 @@ impl CastleApp {
                 this.folder_removal_pending = false;
                 if this.route == route {
                     match result {
-                        Ok(_) => {
+                        Ok(_) if remove_current => {
                             this.navigate(parent, cx);
                             this.focus_shell(window);
                         }
+                        Ok(_) => {}
                         Err(error) => {
                             this.folder_removal_error =
                                 Some(format!("Could not remove folder: {error:#}"))

@@ -125,13 +125,16 @@ impl CastleApp {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(route) = self
-            .selectable_library_routes(cx)
-            .get(self.library_selection)
-            .cloned()
-        {
+        if let Some(route) = self.selected_library_route(cx) {
             self.navigate(route, cx);
         }
+    }
+
+    pub(super) fn selected_library_route(&self, cx: &gpui::App) -> Option<Route> {
+        let routes = self.selectable_library_routes(cx);
+        routes
+            .get(self.library_selection.min(routes.len().saturating_sub(1)))
+            .cloned()
     }
 }
 
