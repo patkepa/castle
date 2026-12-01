@@ -43,8 +43,8 @@ pub use castle_core::{
     CalendarEventEdit, CalendarEventFields, CastleCreation, CastleCreationResult,
 };
 pub use castle_core::{
-    CanvasDocument, CanvasEdge, CanvasNode, CanvasNodeKind, JsonCanvas, ManagedCanvas,
-    canvas_file_name,
+    CanvasDocument, CanvasEdge, CanvasMediaKind, CanvasNode, CanvasNodeKind, JsonCanvas,
+    ManagedCanvas, canvas_file_name, resolve_canvas_media,
 };
 pub use castle_core::{locale_compare, normalize_search_text, read_person_fields};
 pub use castle_index::{SearchRequest, SearchResponse};
@@ -477,6 +477,10 @@ type RuntimeResult<T> = std::result::Result<T, String>;
 type Reply<T> = mpsc::Sender<RuntimeResult<T>>;
 
 enum LibraryCommand {
+    ImportCanvasMedia {
+        path: PathBuf,
+        reply: Reply<String>,
+    },
     ListCanvases {
         reply: Reply<Vec<ManagedCanvas>>,
     },
@@ -595,6 +599,10 @@ pub struct LibraryClient {
 }
 
 impl LibraryClient {
+    pub fn import_canvas_media(&self, path: PathBuf) -> Result<String> {
+        self.request(|reply| LibraryCommand::ImportCanvasMedia { path, reply })
+    }
+
     pub fn list_canvases(&self) -> Result<Vec<ManagedCanvas>> {
         self.request(|reply| LibraryCommand::ListCanvases { reply })
     }
@@ -1096,6 +1104,10 @@ fn run_library_session(
                     result,
                 );
             }
+            LibraryCommand::ImportCanvasMedia { path, reply } => {
+                let root = &service.publication_compilation().library_root;
+                send_reply(reply, castle_core::import_canvas_media(root, &path));
+            }
             LibraryCommand::ListCanvases { reply } => {
                 send_reply(
                     reply,
@@ -1450,6 +1462,48 @@ mod tests {
         assert!(decode_asset_path("%2E%2E/secret.png").is_none());
         assert!(decode_asset_path("notes%2F..%2Fsecret.png").is_none());
         assert!(decode_asset_path("notes/%ZZ.png").is_none());
+    }
+
+    #[test]
+    fn imports_media_into_a_managed_canvas_and_reopens_the_reference() {
+        let temporary = tempfile::tempdir().unwrap();
+        let repository = repository_root();
+        let library = temporary.path().join("library");
+        fs::create_dir(&library).unwrap();
+        let selected = temporary.path().join("Design brief.pdf");
+        fs::write(&selected, b"%PDF-1.7").unwrap();
+        let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
+            &library,
+            repository,
+            temporary.path().join("cache"),
+        ));
+        receive_ready(&events);
+        let client = session.client();
+
+        let file = client.import_canvas_media(selected.clone()).unwrap();
+        assert!(file.starts_with("assets/canvas/"));
+        fs::remove_file(selected).unwrap();
+        let mut canvas = client.create_canvas("Design review".into()).unwrap();
+        let mut node = CanvasNode {
+            id: "document".into(),
+            kind: CanvasNodeKind::File,
+            x: 10,
+            y: 20,
+            width: 360,
+            height: 260,
+            properties: Default::default(),
+        };
+        node.set_text("file", file.clone());
+        canvas.data.nodes.push(node);
+        let path = canvas.file.relative_path;
+        client
+            .save_canvas(path.clone(), canvas.revision, canvas.data)
+            .unwrap();
+
+        let reopened = client.open_canvas(path).unwrap();
+        assert_eq!(reopened.data.nodes[0].text("file"), Some(file.as_str()));
+        let resolved = resolve_canvas_media(&library, &file).unwrap();
+        assert_eq!(fs::read(resolved).unwrap(), b"%PDF-1.7");
     }
 
     #[test]

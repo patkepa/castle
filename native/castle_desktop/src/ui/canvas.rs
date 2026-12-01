@@ -1,4 +1,5 @@
 mod edges;
+mod media;
 mod standalone;
 mod view;
 
@@ -25,6 +26,7 @@ pub(super) struct CanvasState {
     catalog_started: bool,
     loading: bool,
     opening: bool,
+    importing: bool,
     active: Option<OpenCanvas>,
     creating: bool,
     name: Entity<TextInput>,
@@ -66,6 +68,7 @@ impl CanvasState {
             catalog_started: false,
             loading: false,
             opening: false,
+            importing: false,
             active: None,
             creating: false,
             name,
@@ -79,6 +82,7 @@ impl CanvasState {
         self.catalog_started = false;
         self.loading = false;
         self.opening = false;
+        self.importing = false;
         self.active = None;
         self.creating = false;
         self.name.update(cx, |input, cx| input.clear(cx));
@@ -211,15 +215,21 @@ impl CastleApp {
     }
 
     pub(super) fn canvas_has_unsaved(&self, cx: &App) -> bool {
-        self.canvas
-            .active
-            .as_ref()
-            .is_some_and(|canvas| canvas.dirty(cx) || canvas.saving)
+        self.canvas.importing
+            || self
+                .canvas
+                .active
+                .as_ref()
+                .is_some_and(|canvas| canvas.dirty(cx) || canvas.saving)
     }
 
     pub(super) fn can_leave_canvas(&mut self, cx: &mut Context<Self>) -> bool {
         if self.route == Route::Canvas && self.canvas_has_unsaved(cx) {
-            self.canvas.error = Some("Save or discard this canvas before leaving.".into());
+            self.canvas.error = Some(if self.canvas.importing {
+                "Wait for media import to finish.".into()
+            } else {
+                "Save or discard this canvas before leaving.".into()
+            });
             cx.notify();
             return false;
         }
@@ -241,6 +251,9 @@ impl CastleApp {
     }
 
     fn load_canvas(&mut self, operation: CanvasLoad, cx: &mut Context<Self>) {
+        if self.canvas.importing {
+            return;
+        }
         let Some(client) = self.client.clone() else {
             return;
         };

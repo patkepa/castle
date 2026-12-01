@@ -92,8 +92,14 @@ after a native save, including its note anchors and extension fields.
 Canvas also opens standalone files and exports to a chosen destination.
 Standalone edits stay in memory until export. Connector controls support
 labels, sides, arrowheads, colors, and deletion. The Electron parser
-accepted a standalone export with edited connector properties. Media
-previews and side-by-side interaction testing remain open.
+accepted a standalone export with edited connector properties. Managed
+Canvas imports PNG, JPEG, GIF, WebP, and PDF through the file picker or a
+drop onto the canvas. Image cards display an inline preview, and image and
+PDF cards open in the system viewer from the library assets directory.
+The native runtime test saves and reopens an imported file reference.
+The Electron parser and media URL helper resolved a native-written PDF
+reference. The media placement tool, embedded web previews, and side-by-side
+interaction testing remain open.
 
 ## 3. Verify and cut over
 

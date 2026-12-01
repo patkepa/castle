@@ -43,7 +43,11 @@ impl CastleApp {
     }
 
     pub(super) fn export_canvas(&mut self, cx: &mut Context<Self>) {
-        if self.canvas.opening || self.canvas.confirm_reload || self.canvas.creating {
+        if self.canvas.opening
+            || self.canvas.importing
+            || self.canvas.confirm_reload
+            || self.canvas.creating
+        {
             return;
         }
         if self
@@ -154,6 +158,9 @@ impl CastleApp {
     }
 
     pub(super) fn reload_current_canvas(&mut self, cx: &mut Context<Self>) {
+        if self.canvas.importing {
+            return;
+        }
         let Some(active) = self.canvas.active.as_mut().filter(|active| !active.saving) else {
             return;
         };

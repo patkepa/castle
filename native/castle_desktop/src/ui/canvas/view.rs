@@ -1,10 +1,12 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, path::Path};
 
-use castle_runtime::{AppSnapshot, CanvasEdge, CanvasNode, CanvasNodeKind};
+use castle_runtime::{
+    AppSnapshot, CanvasEdge, CanvasMediaKind, CanvasNode, CanvasNodeKind, resolve_canvas_media,
+};
 use gpui::{
-    AnyElement, Context, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PathBuilder, Pixels, Point, ScrollHandle, SharedString, Window, canvas, div, img,
-    point, prelude::*, px, rgb,
+    AnyElement, ClickEvent, Context, Div, ExternalPaths, FontWeight, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, PathBuilder, Pixels, Point, ScrollHandle,
+    SharedString, StyledImage, Window, canvas, div, img, point, prelude::*, px, rgb,
 };
 use url::Url;
 
@@ -90,6 +92,10 @@ impl From<&CanvasNode> for Rect {
 
 const SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
+pub(super) fn canvas_coordinate(value: f64) -> i64 {
+    (value.round() as i64).clamp(-SAFE_INTEGER, SAFE_INTEGER)
+}
+
 pub(super) struct Drag {
     id: String,
     start: Point<Pixels>,
@@ -106,7 +112,19 @@ impl OpenCanvas {
             .map_or_else(|| Rect::from(node), |drag| drag.rect)
     }
 
-    fn unique_id(&mut self, prefix: &str) -> String {
+    pub(super) fn media_insertion_point(&self, pointer: Option<Point<Pixels>>) -> (f64, f64) {
+        let bounds = self.scroll.bounds();
+        let location = pointer.map_or_else(
+            || point(bounds.size.width / 2., bounds.size.height / 2.),
+            |p| p - bounds.origin,
+        ) - self.scroll.offset();
+        (
+            self.viewport.x + f64::from(f32::from(location.x)) / self.viewport.zoom,
+            self.viewport.y + f64::from(f32::from(location.y)) / self.viewport.zoom,
+        )
+    }
+
+    pub(super) fn unique_id(&mut self, prefix: &str) -> String {
         loop {
             let id = format!("{prefix}-{}", self.next_id);
             self.next_id = self.next_id.wrapping_add(1);
@@ -299,7 +317,9 @@ impl CastleApp {
         active: &OpenCanvas,
         cx: &mut Context<Self>,
     ) -> Div {
-        let status = if active.saving {
+        let status = if self.canvas.importing {
+            "Importing media…"
+        } else if active.saving {
             "Saving…"
         } else if active.dirty(cx) {
             "Unsaved changes"
@@ -378,6 +398,10 @@ impl CastleApp {
                     })
                     .when(active.local_path.is_none(), |bar| {
                         bar.child(
+                            canvas_button("canvas-import", "Import media…", false)
+                                .on_click(cx.listener(|this, _, _, cx| this.pick_canvas_media(cx))),
+                        )
+                        .child(
                             canvas_button("canvas-save", "Save", false).on_click(
                                 cx.listener(|this, _, _, cx| this.save_canvas_action(cx)),
                             ),
@@ -395,19 +419,21 @@ impl CastleApp {
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.export_canvas(cx))),
                     )
-                    .when(active.dirty(cx) && !active.saving, |bar| {
-                        bar.child(
-                            canvas_button("canvas-discard", "Discard changes…", false).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    if let Some(active) = &mut this.canvas.active {
-                                        active.autosave = None;
-                                    }
-                                    this.canvas.confirm_reload = true;
-                                    cx.notify();
-                                }),
-                            ),
-                        )
-                    }),
+                    .when(
+                        active.dirty(cx) && !active.saving && !self.canvas.importing,
+                        |bar| {
+                            bar.child(
+                                canvas_button("canvas-discard", "Discard changes…", false)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(active) = &mut this.canvas.active {
+                                            active.autosave = None;
+                                        }
+                                        this.canvas.confirm_reload = true;
+                                        cx.notify();
+                                    })),
+                            )
+                        },
+                    ),
             )
             .when(self.canvas.confirm_reload, |canvas| {
                 canvas.child(
@@ -594,6 +620,15 @@ impl CastleApp {
                 }
             }))
             .track_scroll(&active.scroll)
+            .when(active.local_path.is_none(), |surface| {
+                surface.on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                    this.import_canvas_media(
+                        paths.paths().to_vec(),
+                        Some(window.mouse_position()),
+                        cx,
+                    );
+                }))
+            })
             .on_mouse_move(cx.listener(Self::drag_canvas_node))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::finish_canvas_drag))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::finish_canvas_drag))
@@ -624,7 +659,11 @@ impl CastleApp {
             .then(|| node.text("file"))
             .flatten();
         let cover = if group { node.text("background") } else { file };
-        let asset = cover.and_then(|path| library.asset_path(&format!("/{path}")));
+        let media = cover.and_then(|path| CanvasMediaKind::from_path(Path::new(path)));
+        let image = cover
+            .filter(|_| media == Some(CanvasMediaKind::Image))
+            .and_then(|path| resolve_canvas_media(library.library_root(), path).ok());
+        let media_file = file.filter(|_| media.is_some()).map(str::to_owned);
         let title = match node.kind {
             CanvasNodeKind::Text => node.text("text").unwrap_or_default(),
             CanvasNodeKind::File => file
@@ -635,7 +674,16 @@ impl CastleApp {
             CanvasNodeKind::Link => node.text("url").unwrap_or_default(),
             CanvasNodeKind::Group => node.text("label").unwrap_or("Group"),
         };
-        let preview = title.chars().take(1000).collect::<String>();
+        let media_name = media_file
+            .as_deref()
+            .and_then(|file| Path::new(file).file_stem()?.to_str())
+            .map(|stem| stem.replace('_', " "));
+        let preview = media_name
+            .as_deref()
+            .unwrap_or(title)
+            .chars()
+            .take(1000)
+            .collect::<String>();
         div()
             .id(SharedString::from(format!("canvas-item-{id}")))
             .tab_index(0)
@@ -645,6 +693,8 @@ impl CastleApp {
             .w(px(display(rect.width as f64 * viewport.zoom)))
             .h(px(display(rect.height as f64 * viewport.zoom)))
             .overflow_hidden()
+            .flex()
+            .flex_col()
             .border_1()
             .border_color(rgb(color))
             .rounded_sm()
@@ -653,9 +703,20 @@ impl CastleApp {
             })
             .when(group, |group| group.bg(rgb(NAV)))
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 cx.stop_propagation();
-                this.click_canvas_node(&id, cx);
+                if let Some(file) = &media_file
+                    && event.click_count() == 2
+                    && this
+                        .canvas
+                        .active
+                        .as_ref()
+                        .is_some_and(|active| active.connecting.is_none())
+                {
+                    this.open_canvas_asset(file, cx);
+                } else {
+                    this.click_canvas_node(&id, cx);
+                }
             }))
             .on_mouse_down(
                 MouseButton::Left,
@@ -672,22 +733,43 @@ impl CastleApp {
                     } else {
                         FontWeight::NORMAL
                     })
-                    .line_clamp(if group { 1 } else { 6 })
+                    .flex_none()
+                    .line_clamp(if group || media.is_some() { 1 } else { 6 })
                     .child(preview),
             )
-            .when_some(
-                asset.filter(|path| {
-                    path.extension()
-                        .and_then(|ext| ext.to_str())
-                        .is_some_and(|ext| {
-                            matches!(
-                                ext.to_ascii_lowercase().as_str(),
-                                "webp" | "png" | "jpeg" | "jpg" | "gif"
-                            )
-                        })
-                }),
-                |card, asset| card.child(img(asset).max_w_full().max_h_full()),
+            .when(
+                media == Some(CanvasMediaKind::Image) && image.is_none(),
+                |card| {
+                    card.child(
+                        div()
+                            .px_2()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child("Image unavailable"),
+                    )
+                },
             )
+            .when_some(image, |card, path| {
+                card.child(
+                    div().flex_1().min_h_0().relative().child(
+                        img(path)
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .object_fit(ObjectFit::Contain),
+                    ),
+                )
+            })
+            .when(!group && media == Some(CanvasMediaKind::Pdf), |card| {
+                card.child(
+                    div()
+                        .px_2()
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .child("PDF document"),
+                )
+            })
             .when(selected, |card| {
                 card.child(
                     div()
@@ -725,6 +807,15 @@ impl CastleApp {
             .flatten()
             .and_then(|raw| Url::parse(raw).ok())
             .filter(|url| matches!(url.scheme(), "http" | "https"));
+        let media = (node.kind == CanvasNodeKind::File)
+            .then(|| node.text("file"))
+            .flatten()
+            .and_then(|file| {
+                Some((
+                    file.to_owned(),
+                    CanvasMediaKind::from_path(Path::new(file))?,
+                ))
+            });
         let (_, label) = field_for(node.kind);
         div()
             .id("canvas-card-inspector")
@@ -794,6 +885,20 @@ impl CastleApp {
                         .text_xs()
                         .text_color(rgb(MUTED))
                         .child(note.excerpt.clone()),
+                )
+            })
+            .when_some(media, |pane, (file, kind)| {
+                pane.child(
+                    canvas_button(
+                        "canvas-open-media",
+                        if kind == CanvasMediaKind::Pdf {
+                            "Open PDF"
+                        } else {
+                            "Open image"
+                        },
+                        false,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_canvas_asset(&file, cx))),
                 )
             })
             .when_some(link, |pane, url| {
