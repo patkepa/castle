@@ -73,7 +73,7 @@ impl Posters {
 }
 
 impl CastleApp {
-    pub(super) fn render_playlist_poster(
+    pub(in crate::ui) fn render_playlist_poster(
         &self,
         video: &PlayableVideo,
         width: Option<Pixels>,

@@ -9,14 +9,14 @@ use gpui::{
 use regex::Regex;
 use url::Url;
 
-use super::media::{web_url, youtube_link};
-
 use super::{
     CastleApp,
     actions::SubmitStashCapture,
     library::plural,
     library_creation::button,
+    media::{PlayableVideo, VideoKind, web_url, youtube_link},
     note_placement::PlacementKind,
+    playback::PROVIDER_PLAYBACK_AVAILABLE,
     text_input::{TextInput, TextInputKind},
 };
 use crate::{route::Route, theme::*};
@@ -155,6 +155,12 @@ impl CastleApp {
     ) -> Stateful<Div> {
         let mut visible = self.stash.visible;
         let groups = group_by_day(notes.iter().map(|index| &library.notes[*index]));
+        if let Some((note_id, video)) = self.playing_stash_video() {
+            self.reconcile_stash_video_visibility(
+                stash_video_visible(&groups, visible, note_id, video),
+                cx,
+            );
+        }
         let remaining = notes.len().saturating_sub(visible);
         div()
             .id("stash-inbox")
@@ -319,23 +325,19 @@ impl CastleApp {
     }
 
     fn render_stash_note(&self, note: &CatalogNote, cx: &mut Context<Self>) -> Stateful<Div> {
-        let content = note
-            .preview
-            .as_deref()
-            .filter(|preview| !preview.is_empty())
-            .unwrap_or(&note.excerpt);
+        let content = stash_content(note);
         let id = note.id.clone();
         let menu_id = id.clone();
         let toggle_id = id.clone();
         let actions_open = self.stash.actions.as_ref() == Some(&id);
-        let video = youtube_link(content).is_some();
+        let video = youtube_link(content);
         let preview = div()
             .min_w_0()
             .flex_1()
             .flex()
             .flex_col()
             .gap_2()
-            .when(video, |preview| {
+            .when(video.is_some(), |preview| {
                 preview.child(
                     div()
                         .text_xs()
@@ -415,6 +417,39 @@ impl CastleApp {
                                 )),
                             ),
                     ),
+            )
+            .when_some(
+                video.filter(|_| PROVIDER_PLAYBACK_AVAILABLE),
+                |card, video| {
+                    if let Some(player) = self.render_stash_playback(&note.id, &video, cx) {
+                        card.child(div().mt_3().child(player))
+                    } else if let Some(url) = web_url(content) {
+                        let poster = PlayableVideo {
+                            url: url.clone(),
+                            kind: VideoKind::YouTube(video.clone()),
+                        };
+                        let note_id = note.id.clone();
+                        card.child(
+                            div()
+                                .mt_3()
+                                .flex()
+                                .flex_col()
+                                .items_start()
+                                .gap_2()
+                                .child(self.render_playlist_poster(&poster, None, 200., cx))
+                                .child(button("stash-play-video", "Play video").on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        if !this.start_stash_video(&note_id, &video, cx) {
+                                            cx.open_url(url.as_str());
+                                            cx.notify();
+                                        }
+                                    }),
+                                )),
+                        )
+                    } else {
+                        card
+                    }
+                },
             )
             .when(actions_open, |card| {
                 card.child(self.render_stash_note_actions(note, cx))
@@ -503,6 +538,29 @@ fn stash_web_link(
         .hover(|link| link.underline())
         .child(raw.to_owned())
         .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&target)))
+}
+
+fn stash_content(note: &CatalogNote) -> &str {
+    note.preview
+        .as_deref()
+        .filter(|preview| !preview.is_empty())
+        .unwrap_or(&note.excerpt)
+}
+
+fn stash_video_visible(
+    groups: &BTreeMap<NaiveDate, Vec<&CatalogNote>>,
+    visible: usize,
+    note_id: &str,
+    video: &str,
+) -> bool {
+    groups
+        .iter()
+        .rev()
+        .flat_map(|(_, notes)| notes)
+        .take(visible)
+        .any(|note| {
+            note.id == note_id && youtube_link(stash_content(note)).as_deref() == Some(video)
+        })
 }
 
 fn group_by_day<'a>(
@@ -606,5 +664,18 @@ mod tests {
         }
         assert!(youtube_link(&format!("https://youtu.be.example.com/{id}")).is_none());
         assert!(youtube_link("https://www.youtube.com/watch?v=short").is_none());
+    }
+
+    #[test]
+    fn keeps_an_embed_only_while_the_same_capture_and_video_are_on_the_page() {
+        let newer = note("newer", None, "2025-02-20T08:50:00Z");
+        let mut capture = note("capture", None, "2025-02-19T08:50:00Z");
+        capture.preview = Some("https://youtu.be/dQw4w9WgXcQ".into());
+        let groups = group_by_day([&newer, &capture].into_iter());
+        assert!(stash_video_visible(&groups, 2, "capture", "dQw4w9WgXcQ"));
+        assert!(!stash_video_visible(&groups, 1, "capture", "dQw4w9WgXcQ"));
+        assert!(!stash_video_visible(&groups, 2, "capture", "abcde123456"));
+        let filtered = group_by_day([&newer].into_iter());
+        assert!(!stash_video_visible(&filtered, 2, "capture", "dQw4w9WgXcQ"));
     }
 }

@@ -68,8 +68,11 @@ open.
 Stash uses the shared native capture action for its multiline composer and
 lists filtered captures by local date, with 24 items per page. Its cards
 can open notes and external links, copy record references, and move or
-rename captures from the inbox. YouTube captures open in the browser.
-Inline video playback and side-by-side interaction testing remain open.
+rename captures from the inbox. YouTube captures in macOS GPUI show a
+poster and open an inline WebKit player when Play video is selected. The
+source link remains available. The app closes the player if filtering,
+paging, or a note edit removes the playing capture or video. Live
+playback and side-by-side interaction testing remain open.
 
 People now uses the compiled relationship data for Graph, Split, and
 Hierarchy views, with search, group and edge filters, and person profiles.
