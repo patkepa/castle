@@ -76,9 +76,12 @@ Hierarchy views, with search, group and edge filters, and person profiles.
 The graph supports zooming, panning, and manual node placement. Profiles
 open linked notes, locations, and events. The structured profile editor
 saves identity, relationships, location, and Markdown body changes using
-revision checks, with confirmation before discarding a draft. Live force
-simulation, the dedicated map, and side-by-side interaction testing remain
-open.
+revision checks, with confirmation before discarding a draft. The Map view
+uses the compiled coordinates for shared address markers and city zones.
+It supports pan, zoom, fit, linked profiles, and switching between a
+person's locations. The OpenStreetMap basemap loads visible tiles and
+caches them locally. Live force simulation and side-by-side interaction
+testing remain open.
 
 ## 3. Verify and cut over
 

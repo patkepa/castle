@@ -40,6 +40,10 @@ impl SessionLauncher {
         .map(LibrarySession::spawn)
     }
 
+    pub fn cache_root(&self) -> &Path {
+        &self.cache_root
+    }
+
     pub fn recent_libraries(&self) -> Result<Vec<RecentLibrary>> {
         self.library_registry.recent_libraries()
     }

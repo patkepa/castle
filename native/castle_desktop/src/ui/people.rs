@@ -1,4 +1,5 @@
 mod editor;
+mod map;
 mod model;
 pub(super) use editor::LeavePersonEditor;
 
@@ -25,10 +26,11 @@ use crate::{route::Route, theme::*};
 use model::{RelationshipIndex, matches_query, visible_category};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
+pub(super) enum Mode {
     Graph,
     Split,
     Hierarchy,
+    Map,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -58,6 +60,7 @@ pub(super) struct PeopleState {
     drag: Option<GraphDrag>,
     editor: Option<editor::PersonEditor>,
     editor_request: u64,
+    map: map::MapState,
 }
 
 struct GraphDrag {
@@ -94,6 +97,7 @@ impl PeopleState {
             drag: None,
             editor: None,
             editor_request: 0,
+            map: map::MapState::default(),
         }
     }
 
@@ -112,6 +116,7 @@ impl PeopleState {
         self.profile_scroll = ScrollHandle::new();
         self.zoom = 0.62;
         self.editor = None;
+        self.map.reset();
     }
 
     fn set_grouping(&mut self, grouping: &'static str) {
@@ -154,6 +159,36 @@ impl CastleApp {
         cx.notify();
     }
 
+    fn set_people_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        if mode == self.people.mode {
+            return;
+        }
+        if !self.leave_person_editor(LeavePersonEditor::View(mode), cx) {
+            return;
+        }
+        self.people.mode = mode;
+        if mode == Mode::Split {
+            self.people.set_grouping("known_from");
+        }
+        self.people.map.end_drag();
+        cx.notify();
+    }
+
+    fn people_view_tabs(&self, cx: &mut Context<Self>) -> Vec<gpui::Stateful<Div>> {
+        [
+            (Mode::Split, "Split view"),
+            (Mode::Hierarchy, "Hierarchy view"),
+            (Mode::Graph, "Graph view"),
+            (Mode::Map, "Map"),
+        ]
+        .into_iter()
+        .map(|(choice, label)| {
+            people_button(label, label, self.people.mode == choice)
+                .on_click(cx.listener(move |this, _, _, cx| this.set_people_mode(choice, cx)))
+        })
+        .collect()
+    }
+
     pub(super) fn render_people(&self, library: &AppSnapshot, cx: &mut Context<Self>) -> Div {
         let Some(view) = library
             .relationship_views()
@@ -163,6 +198,24 @@ impl CastleApp {
                 .p_6()
                 .child("The relationship graph could not be loaded.");
         };
+        if self.people.mode == Mode::Map {
+            return div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .px_4()
+                        .py_2()
+                        .border_b_1()
+                        .border_color(rgb(LINE))
+                        .children(self.people_view_tabs(cx)),
+                )
+                .child(self.render_people_map(view, cx));
+        }
         let index = RelationshipIndex::new(view);
         let query = self.people.search.read(cx).text().trim().to_lowercase();
         let people = model::people(view, &self.people.excluded, &query);
@@ -227,24 +280,7 @@ impl CastleApp {
                             }
                         }
                     }))
-                    .children(
-                        [
-                            (Mode::Split, "Split view"),
-                            (Mode::Hierarchy, "Hierarchy view"),
-                            (Mode::Graph, "Graph view"),
-                        ]
-                        .map(|(choice, label)| {
-                            people_button(label, label, mode == choice).on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.people.mode = choice;
-                                    if choice == Mode::Split {
-                                        this.people.set_grouping("known_from");
-                                    }
-                                    cx.notify();
-                                },
-                            ))
-                        }),
-                    )
+                    .children(self.people_view_tabs(cx))
                     .child(div().flex_1())
                     .when(mode == Mode::Graph, |toolbar| {
                         toolbar.child(

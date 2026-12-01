@@ -87,6 +87,7 @@ pub(in crate::ui) enum LeavePersonEditor {
     Route(Route),
     Library(PathBuf),
     Select(String),
+    View(Mode),
 }
 
 pub(super) struct PersonEditor {
@@ -274,6 +275,7 @@ impl CastleApp {
             Some(LeavePersonEditor::Route(route)) => self.navigate(route, cx),
             Some(LeavePersonEditor::Library(path)) => self.begin_library_switch(path, cx),
             Some(LeavePersonEditor::Select(id)) => self.select_relationship(&id, cx),
+            Some(LeavePersonEditor::View(mode)) => self.set_people_mode(mode, cx),
             Some(LeavePersonEditor::Close) | None => {}
         }
         self.focus_shell(window);

@@ -14,5 +14,7 @@ chrono.workspace = true
 gpui.workspace = true
 percent-encoding = "2.3.2"
 regex.workspace = true
+tempfile.workspace = true
+ureq = { version = "3.3.0", default-features = false, features = ["rustls"] }
 url = "2.5.8"
 unicode-segmentation.workspace = true

@@ -1731,6 +1731,17 @@ mod tests {
                     .any(|edge| edge.kind == RelationshipEdgeKind::Person)
             );
         }
+        let people = &relationship_views["known_from"].nodes;
+        let jamie = people
+            .iter()
+            .find(|node| node.note_id == "person_jamie_chen")
+            .unwrap();
+        assert!(
+            jamie
+                .locations
+                .iter()
+                .any(|location| location.latitude.is_some() && location.longitude.is_some())
+        );
         let welcome = snapshot
             .notes
             .iter()

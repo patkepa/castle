@@ -1069,7 +1069,9 @@ dependencies = [
  "gpui",
  "percent-encoding",
  "regex",
+ "tempfile",
  "unicode-segmentation",
+ "ureq",
  "url",
 ]
 

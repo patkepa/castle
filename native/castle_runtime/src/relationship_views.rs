@@ -44,6 +44,7 @@ pub struct RelationshipNode {
     pub category_ids: Vec<String>,
     pub category_label: String,
     pub relation_label: String,
+    pub relation_color: String,
     pub alignment_label: String,
     pub known_from_label: String,
     #[serde(default)]
@@ -60,6 +61,8 @@ pub struct RelationshipNode {
     pub maps_url: String,
     #[serde(default)]
     pub locations: Vec<RelationshipLocation>,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
     pub color: String,
     pub radius: f32,
     pub x: f32,
@@ -69,9 +72,12 @@ pub struct RelationshipNode {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RelationshipLocation {
+    pub id: String,
     pub label: String,
     pub address: String,
     pub maps_url: String,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
