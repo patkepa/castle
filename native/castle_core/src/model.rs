@@ -71,6 +71,7 @@ pub struct NoteResource {
 
 #[derive(Debug, Clone)]
 pub(crate) struct SourceNote {
+    pub task_source_revision: Option<String>,
     pub id: String,
     pub section: String,
     pub section_label: String,
@@ -139,4 +140,14 @@ pub struct CastleCompilation {
     pub(crate) source_notes: Vec<SourceNote>,
     pub(crate) compiled_notes: Vec<SourceNote>,
     pub(crate) stash_created_at: HashMap<String, String>,
+}
+
+impl CastleCompilation {
+    pub fn task_source_revision(&self, note_id: &str) -> Option<&str> {
+        self.source_notes
+            .iter()
+            .find(|note| note.id == note_id && note.section == "tasks")?
+            .task_source_revision
+            .as_deref()
+    }
 }

@@ -76,7 +76,6 @@ pub(crate) enum TextInputKind {
     TaskSearch,
     ProjectSearch,
     PeopleSearch,
-    NewTask,
     LibraryEntry,
     FormField(&'static str),
     SheetCell,
@@ -786,7 +785,6 @@ impl gpui::Render for TextInput {
                 TextInputKind::TaskSearch => "task-search-input",
                 TextInputKind::ProjectSearch => "project-search-input",
                 TextInputKind::PeopleSearch => "people-search-input",
-                TextInputKind::NewTask => "new-task-title-input",
                 TextInputKind::LibraryEntry => "library-entry-name-input",
                 TextInputKind::FormField(id) => id,
                 TextInputKind::SheetCell => "sheet-cell-value",
@@ -824,7 +822,6 @@ impl gpui::Render for TextInput {
             | TextInputKind::PeopleSearch
             | TextInputKind::ProjectSearch
             | TextInputKind::TaskSearch
-            | TextInputKind::NewTask
             | TextInputKind::LibraryEntry
             | TextInputKind::SheetCell
             | TextInputKind::FormField(_) => base
@@ -851,9 +848,7 @@ impl gpui::Render for TextInput {
                     ),
                     |element| {
                         element.w(px(match self.kind {
-                            TextInputKind::Find
-                            | TextInputKind::NewTask
-                            | TextInputKind::LibraryEntry => 260.0,
+                            TextInputKind::Find | TextInputKind::LibraryEntry => 260.0,
                             _ => 220.0,
                         }))
                     },

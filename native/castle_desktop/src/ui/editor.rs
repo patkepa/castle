@@ -64,7 +64,8 @@ impl CastleApp {
             || (!self.has_dirty_editor(cx)
                 && !self.has_dirty_person_editor(cx)
                 && !self.canvas_has_unsaved(cx)
-                && !self.sheet_has_unsaved(cx))
+                && !self.sheet_has_unsaved(cx)
+                && !self.task_has_unsaved(cx))
     }
 
     pub(crate) fn allow_close(&mut self) {
@@ -479,6 +480,8 @@ impl CastleApp {
             self.save_canvas_action(cx);
         } else if self.is_sheet_route() {
             self.save_sheet_action(cx);
+        } else if self.route.is_tasks() {
+            self.submit_task_form(window, cx);
         } else {
             self.save_editor(cx);
         }

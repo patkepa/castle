@@ -101,7 +101,6 @@ pub struct CastleApp {
     library_selection: usize,
     library_scroll: UniformListScrollHandle,
     task_search_input: Entity<TextInput>,
-    new_task_input: Entity<TextInput>,
     tasks: tasks::TasksState,
     calendar: calendar::CalendarState,
     canvas: canvas::CanvasState,
@@ -148,8 +147,6 @@ impl CastleApp {
             cx.new(|cx| TextInput::new(cx, TextInputKind::TaskSearch, "Filter tasks…"));
         cx.observe(&task_search_input, |_, _, cx| cx.notify())
             .detach();
-        let new_task_input = cx.new(|cx| TextInput::new(cx, TextInputKind::NewTask, "Task title…"));
-        cx.observe(&new_task_input, |_, _, cx| cx.notify()).detach();
 
         cx.on_app_quit(|this, cx| {
             this.stop_playback(cx);
@@ -196,7 +193,6 @@ impl CastleApp {
             library_selection: 0,
             library_scroll: UniformListScrollHandle::new(),
             task_search_input,
-            new_task_input,
             tasks: tasks::TasksState::default(),
             calendar: calendar::CalendarState::default(),
             canvas: canvas::CanvasState::new(cx),
@@ -381,7 +377,8 @@ impl CastleApp {
     }
 
     fn begin_library_switch(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if !self.can_leave_canvas(cx) || !self.can_leave_sheet(cx) {
+        if !self.can_leave_canvas(cx) || !self.can_leave_sheet(cx) || !self.can_leave_task_form(cx)
+        {
             self.library_chooser_visible = false;
             return;
         }
@@ -472,7 +469,6 @@ impl CastleApp {
                 self.tasks = tasks::TasksState::default();
                 self.task_search_input
                     .update(cx, |input, cx| input.clear(cx));
-                self.new_task_input.update(cx, |input, cx| input.clear(cx));
                 Self::subscribe_to_runtime(events, cx);
             }
             Err(reason) => self.library_state.fail_switch(format!("{reason:#}")),
@@ -506,7 +502,8 @@ impl CastleApp {
             cx.notify();
             return true;
         }
-        if !self.can_leave_canvas(cx) || !self.can_leave_sheet(cx) {
+        if !self.can_leave_canvas(cx) || !self.can_leave_sheet(cx) || !self.can_leave_task_form(cx)
+        {
             return false;
         }
         if let Some(editor) = self.editor.as_mut()
@@ -565,6 +562,9 @@ impl CastleApp {
         }
         if self.route == Route::RelationshipGraph {
             self.people.reset(cx);
+        }
+        if self.route == Route::Tasks {
+            self.close_task_overlays(cx);
         }
         if matches!(self.route, Route::Sheet(_) | Route::SheetLibrary(_))
             || matches!(route, Route::Sheet(_) | Route::SheetLibrary(_))

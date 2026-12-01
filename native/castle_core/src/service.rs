@@ -905,6 +905,14 @@ impl CastleService {
     }
 
     pub fn mutate_task(&mut self, input: MutateTaskInput) -> Result<TaskMutationResult> {
+        self.mutate_task_at_revision(input, None)
+    }
+
+    pub fn mutate_task_at_revision(
+        &mut self,
+        input: MutateTaskInput,
+        expected_revision: Option<&str>,
+    ) -> Result<TaskMutationResult> {
         validate_note_id(&input.task_id)?;
         let current = self
             .compilation
@@ -915,6 +923,9 @@ impl CastleService {
             .cloned()
             .ok_or_else(|| anyhow!("Castle could not find that task."))?;
         let source = self.read_source(&current.note_id)?;
+        if let Some(expected_revision) = expected_revision {
+            assert_revision(&source.markdown, expected_revision)?;
+        }
         let today = Local::now().date_naive().format("%Y-%m-%d").to_string();
         let markdown = match input.command {
             TaskCommand::Update { fields } => {

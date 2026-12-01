@@ -98,6 +98,15 @@ extracted bundle aborted after a macOS application-services connection
 error in the workspace sandbox. Finder launch and interactive checks
 remain open.
 
+GPUI Tasks opens an inspector from task cards. The create and edit form
+saves the title, description, workflow status, schedule, estimate,
+project, people, and tags through the shared Markdown mutation service.
+Group and final-deadline tags retain Electron's format. The inspector
+can add, complete, and remove checklist items. Task edits check the
+revision from the displayed snapshot and preserve the draft if the
+source changes. Planner, list and group organization, ordering, and
+packaged interaction comparison remain open.
+
 GPUI Calendar includes day, week, month, and year views, scheduled tasks,
 recurring events, and event details. Its structured form creates and edits
 Markdown events, supports time-range selection, and moves events to Castle

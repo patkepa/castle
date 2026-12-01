@@ -259,6 +259,10 @@ impl AppSnapshot {
             .and_then(|index| self.notes.get(*index))
     }
 
+    pub fn task_source_revision(&self, note_id: &str) -> Option<&str> {
+        self.compilation.task_source_revision(note_id)
+    }
+
     pub fn note_markdown(&self, note_index: usize) -> Option<&str> {
         let note = self.notes.get(note_index)?;
         let resource_index = self.note_resource_indexes_by_id.get(&note.id)?;
@@ -595,6 +599,7 @@ enum LibraryCommand {
     },
     MutateTask {
         input: MutateTaskInput,
+        expected_revision: Option<String>,
         reply: Reply<TaskMutationResult>,
     },
     CreateTask {
@@ -795,7 +800,19 @@ impl LibraryClient {
     }
 
     pub fn mutate_task(&self, input: MutateTaskInput) -> Result<TaskMutationResult> {
-        self.request(|reply| LibraryCommand::MutateTask { input, reply })
+        self.mutate_task_at_revision(input, None)
+    }
+
+    pub fn mutate_task_at_revision(
+        &self,
+        input: MutateTaskInput,
+        expected_revision: Option<String>,
+    ) -> Result<TaskMutationResult> {
+        self.request(|reply| LibraryCommand::MutateTask {
+            input,
+            expected_revision,
+            reply,
+        })
     }
 
     pub fn create_task(&self, input: CreateTaskInput) -> Result<TaskMutationResult> {
@@ -919,7 +936,7 @@ impl LibrarySession {
     }
 
     pub fn mutate_task(&self, input: MutateTaskInput) -> Result<TaskMutationResult> {
-        self.request(|reply| LibraryCommand::MutateTask { input, reply })
+        self.client().mutate_task(input)
     }
 
     pub fn create_task(&self, input: CreateTaskInput) -> Result<TaskMutationResult> {
@@ -1325,8 +1342,12 @@ fn run_library_session(
                     result,
                 );
             }
-            LibraryCommand::MutateTask { input, reply } => {
-                let result = service.mutate_task(input);
+            LibraryCommand::MutateTask {
+                input,
+                expected_revision,
+                reply,
+            } => {
+                let result = service.mutate_task_at_revision(input, expected_revision.as_deref());
                 finish_mutation(
                     &mut service,
                     epoch,
@@ -2303,6 +2324,92 @@ mod tests {
                 RuntimeEvent::LibraryReady { .. } => panic!("received two ready snapshots"),
             }
         }
+        session.shutdown();
+    }
+
+    #[test]
+    fn task_form_mutations_preserve_external_edits_and_publish_a_new_revision() {
+        let temporary = tempfile::tempdir().unwrap();
+        let library = temporary.path().join("library");
+        copy_tree(&repository_root().join("examples/library"), &library);
+        let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
+            &library,
+            temporary.path(),
+            temporary.path().join("cache"),
+        ));
+        let before = receive_ready(&events);
+        let task = before.tasks.first().unwrap();
+        let previous_revision = before
+            .task_source_revision(&task.note_id)
+            .unwrap()
+            .to_owned();
+        let project_id = before.projects.first().unwrap().id.clone();
+        let person_id = before
+            .notes
+            .iter()
+            .find(|note| note.section == "people")
+            .unwrap()
+            .id
+            .clone();
+        let client = session.client();
+        let input = MutateTaskInput {
+            task_id: task.id.clone(),
+            command: TaskCommand::Update {
+                fields: TaskFields {
+                    title: "Revised task".into(),
+                    description: "First line.\nSecond line.".into(),
+                    status: TaskStatus::Blocked,
+                    target_date: "2026-12-10".into(),
+                    target_time: "09:30".into(),
+                    estimate_minutes: 25,
+                    project_id: project_id.clone(),
+                    people_ids: vec![person_id.clone()],
+                    tags: vec!["group:Planning".into(), "deadline:2026-12-12".into()],
+                },
+            },
+        };
+        let saved = client
+            .mutate_task_at_revision(input.clone(), Some(previous_revision.clone()))
+            .unwrap();
+        assert_eq!(saved.task.title, "Revised task");
+        assert_eq!(saved.task.target_time, "09:30");
+        assert_eq!(saved.task.estimate_minutes, 25);
+        assert_eq!(saved.task.project.unwrap().id, project_id);
+        assert_eq!(saved.task.people[0].note_id, person_id);
+        assert_ne!(saved.source.revision, previous_revision);
+        let updated = loop {
+            if let RuntimeEvent::ContentChanged {
+                operation: ContentOperation::MutateTask,
+                snapshot,
+                ..
+            } = events.recv_timeout(Duration::from_secs(10)).unwrap()
+            {
+                break snapshot;
+            }
+        };
+        assert_eq!(
+            updated.task_source_revision(&task.note_id),
+            Some(saved.source.revision.as_str())
+        );
+        assert_eq!(
+            updated
+                .tasks
+                .iter()
+                .find(|entry| entry.id == task.id)
+                .unwrap()
+                .subtasks,
+            task.subtasks
+        );
+        let source = client.read_source(&task.note_id).unwrap();
+        let path = library.join(&source.source_file);
+        let external = format!("{}\nAn external edit.\n", source.markdown);
+        fs::write(&path, &external).unwrap();
+        assert!(
+            client
+                .mutate_task_at_revision(input, Some(saved.source.revision))
+                .is_err()
+        );
+        assert_eq!(fs::read_to_string(path).unwrap(), external);
         session.shutdown();
     }
 

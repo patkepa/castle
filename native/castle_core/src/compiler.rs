@@ -741,6 +741,8 @@ fn read_note(
     });
 
     Ok(SourceNote {
+        task_source_revision: (section.id == "tasks")
+            .then(|| crate::source_storage::source_revision(&source)),
         id,
         section: section.id.to_owned(),
         section_label: section.label.to_owned(),

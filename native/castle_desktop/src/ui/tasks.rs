@@ -1,18 +1,21 @@
+mod form;
+
 use std::collections::HashSet;
 
 use castle_runtime::{
-    CreateTaskInput, DeleteTaskInput, DeleteTaskResult, MutateTaskInput, RestoreTaskInput, Task,
-    TaskCommand, TaskFields, TaskStatus,
+    DeleteTaskInput, DeleteTaskResult, MutateTaskInput, RestoreTaskInput, Task, TaskCommand,
+    TaskStatus,
 };
-use gpui::{AnyElement, Context, Focusable, FontWeight, SharedString, div, prelude::*, px, rgb};
+use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px, rgb};
 
 use super::{CastleApp, icons::icon};
-use crate::{route::Route, theme::*};
+use crate::theme::*;
 
 #[derive(Default)]
 pub(super) struct TasksState {
     filter: Option<TaskStatus>,
-    create_open: bool,
+    form: Option<form::TaskForm>,
+    selected: Option<form::SelectedTask>,
     notice: Option<String>,
     pending_delete: Option<String>,
     last_deleted: Option<DeleteTaskResult>,
@@ -59,9 +62,7 @@ impl CastleApp {
                     .text_color(rgb(TEXT))
                     .hover(|style| style.bg(rgb(ACCENT_HOVER)))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.tasks.create_open = true;
-                        window.focus(&this.new_task_input.focus_handle(cx));
-                        cx.notify();
+                        this.open_task_form(None, window, cx);
                     }))
                     .child("+ NEW TASK"),
             )
@@ -106,6 +107,7 @@ impl CastleApp {
         let mut board = div()
             .id("task-board")
             .min_h_0()
+            .min_w_0()
             .flex_1()
             .flex()
             .gap_3()
@@ -121,6 +123,16 @@ impl CastleApp {
             board = board.child(self.task_column(status, tasks, cx));
         }
 
+        let panel = self
+            .tasks
+            .form
+            .as_ref()
+            .map(|form| self.render_task_form(form, library, cx))
+            .or_else(|| {
+                let selection = self.tasks.selected.as_ref()?;
+                let task = library.tasks.iter().find(|task| task.id == selection.id)?;
+                Some(self.render_task_inspector(task, selection, cx))
+            });
         div()
             .id("tasks-page")
             .min_h_0()
@@ -157,36 +169,15 @@ impl CastleApp {
                         }),
                 )
             })
-            .when(self.tasks.create_open, |page| {
-                page.child(
-                    div()
-                        .flex_none()
-                        .mb_4()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .p_4()
-                        .border_1()
-                        .border_color(rgb(LINE))
-                        .bg(rgb(PANEL))
-                        .child(self.new_task_input.clone())
-                        .child(self.task_action_button(
-                            "create-task-confirm",
-                            "CREATE",
-                            true,
-                            |this, cx| this.create_task(cx),
-                            cx,
-                        ))
-                        .child(self.task_action_button(
-                            "create-task-cancel",
-                            "CANCEL",
-                            true,
-                            |this, cx| this.close_task_overlays(cx),
-                            cx,
-                        )),
-                )
-            })
-            .child(board)
+            .child(
+                div()
+                    .min_h_0()
+                    .flex_1()
+                    .flex()
+                    .gap_3()
+                    .child(board)
+                    .when_some(panel, |row, panel| row.child(panel)),
+            )
             .into_any_element()
     }
 
@@ -238,9 +229,9 @@ impl CastleApp {
     }
 
     fn task_card(&self, task: Task, cx: &mut Context<Self>) -> impl IntoElement {
-        let busy = self.tasks.busy.contains(&task.id);
+        let busy = self.tasks.busy.contains(&task.id) || self.task_form_edits(&task.id);
         let task_id = task.id.clone();
-        let note_id = task.note_id.clone();
+        let inspect_id = task.id.clone();
         let previous = previous_status(task.status);
         let next = next_status(task.status);
         let mut subtasks = div().mt_3().flex().flex_col().gap_1();
@@ -300,8 +291,9 @@ impl CastleApp {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(TEXT))
                     .hover(|style| style.text_color(rgb(ACCENT_HOVER)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.navigate(Route::Note(note_id.clone()), cx)
+                    .tab_index(0)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.select_task(&inspect_id, window, cx);
                     }))
                     .child(task.title),
             )
@@ -394,68 +386,12 @@ impl CastleApp {
             .text_color(rgb(if enabled { TEXT_SECONDARY } else { MUTED }))
             .when(enabled, |button| {
                 button
+                    .tab_index(0)
                     .cursor_pointer()
                     .hover(|style| style.bg(rgb(HOVER)).text_color(rgb(TEXT)))
                     .on_click(cx.listener(move |this, _, _, cx| handler(this, cx)))
             })
             .child(label)
-    }
-
-    fn create_task(&mut self, cx: &mut Context<Self>) {
-        let title = self.new_task_input.read(cx).text().trim().to_owned();
-        if title.is_empty() {
-            self.tasks.notice = Some("Enter a title before creating the task.".into());
-            cx.notify();
-            return;
-        }
-        let Some(client) = self.client.clone() else {
-            return;
-        };
-        let status = self
-            .tasks
-            .filter
-            .filter(|status| *status != TaskStatus::Done)
-            .unwrap_or(TaskStatus::Todo);
-        self.tasks.busy.insert("new-task".into());
-        let input = CreateTaskInput {
-            fields: TaskFields {
-                title,
-                description: String::new(),
-                status,
-                target_date: String::new(),
-                target_time: String::new(),
-                estimate_minutes: 0,
-                project_id: String::new(),
-                people_ids: Vec::new(),
-                tags: Vec::new(),
-            },
-        };
-        let epoch = client.epoch();
-        let background = cx.background_executor().clone();
-        cx.spawn(async move |this, cx| {
-            let result = background
-                .spawn(async move { client.create_task(input) })
-                .await;
-            let _ = this.update(&mut *cx, |this, cx| {
-                if this.library_state.active_epoch() != Some(epoch) {
-                    return;
-                }
-                this.tasks.busy.remove("new-task");
-                match result {
-                    Ok(result) => {
-                        this.tasks.create_open = false;
-                        this.tasks.notice = Some(format!("Created ‘{}’.", result.task.title));
-                        this.new_task_input.update(cx, |input, cx| input.clear(cx));
-                    }
-                    Err(reason) => {
-                        this.tasks.notice = Some(format!("Could not create task: {reason:#}"))
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
     }
 
     fn change_task_status(&mut self, task_id: String, status: TaskStatus, cx: &mut Context<Self>) {
@@ -467,12 +403,25 @@ impl CastleApp {
     }
 
     fn mutate_task(&mut self, task_id: String, command: TaskCommand, cx: &mut Context<Self>) {
+        if self.task_form_edits(&task_id) {
+            return;
+        }
         let Some(client) = self.client.clone() else {
             return;
         };
         if !self.tasks.busy.insert(task_id.clone()) {
             return;
         }
+        let revision = self.library_state.snapshot().and_then(|library| {
+            let task = library.tasks.iter().find(|task| task.id == task_id)?;
+            library
+                .task_source_revision(&task.note_id)
+                .map(str::to_owned)
+        });
+        let added_title = match &command {
+            TaskCommand::AddSubtask { title } => Some(title.clone()),
+            _ => None,
+        };
         let input = MutateTaskInput {
             task_id: task_id.clone(),
             command,
@@ -481,13 +430,23 @@ impl CastleApp {
         let background = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             let result = background
-                .spawn(async move { client.mutate_task(input) })
+                .spawn(async move { client.mutate_task_at_revision(input, revision) })
                 .await;
             let _ = this.update(&mut *cx, |this, cx| {
                 if this.library_state.active_epoch() != Some(epoch) {
                     return;
                 }
                 this.tasks.busy.remove(&task_id);
+                if result.is_ok()
+                    && let Some(title) = &added_title
+                    && let Some(selection) = this
+                        .tasks
+                        .selected
+                        .as_ref()
+                        .filter(|selection| selection.id == task_id)
+                {
+                    selection.clear_checklist_title(title, cx);
+                }
                 this.tasks.notice = result
                     .err()
                     .map(|reason| format!("Task update failed: {reason:#}"));
@@ -499,6 +458,9 @@ impl CastleApp {
     }
 
     fn request_delete_task(&mut self, task_id: String, cx: &mut Context<Self>) {
+        if self.task_form_edits(&task_id) {
+            return;
+        }
         if self.tasks.pending_delete.as_deref() == Some(&task_id) {
             self.delete_task(task_id, cx);
         } else {
@@ -535,6 +497,14 @@ impl CastleApp {
                 this.tasks.busy.remove(&task_id);
                 match result {
                     Ok(deleted) => {
+                        if this
+                            .tasks
+                            .selected
+                            .as_ref()
+                            .is_some_and(|selection| selection.id == task_id)
+                        {
+                            this.tasks.selected = None;
+                        }
                         this.tasks.notice = Some(format!(
                             "Deleted ‘{}’. The source can be restored.",
                             deleted.task.title
@@ -593,9 +563,13 @@ impl CastleApp {
     }
 
     pub(super) fn close_task_overlays(&mut self, cx: &mut Context<Self>) {
-        self.tasks.create_open = false;
+        if self.tasks.form.as_ref().is_some_and(|form| form.busy) {
+            return;
+        }
+        if self.tasks.form.take().is_none() {
+            self.tasks.selected = None;
+        }
         self.tasks.pending_delete = None;
-        self.new_task_input.update(cx, |input, cx| input.clear(cx));
         cx.notify();
     }
 }
