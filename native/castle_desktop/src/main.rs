@@ -48,7 +48,7 @@ fn main() {
     application.run(move |cx: &mut App| {
         #[cfg(target_os = "macos")]
         set_app_icon();
-        gpui_kit::init(cx);
+        theme::init_kit(cx);
         ui::bind_keys(cx);
         let bounds = Bounds::centered(None, size(px(1240.0), px(800.0)), cx);
         let (window, view) = gpui_kit::open_window(
