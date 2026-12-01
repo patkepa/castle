@@ -11,6 +11,7 @@ impl Render for CastleApp {
         let heading = self.pending_heading.take();
         self.open_linked_calendar_event(window, cx);
         self.animate_people_graph(window);
+        self.ensure_canvas_catalog(cx);
         div()
             .key_context("Castle")
             .track_focus(&self.shell_focus)

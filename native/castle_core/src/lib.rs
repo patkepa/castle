@@ -1,5 +1,6 @@
 mod calendar;
 mod calendar_mutations;
+mod canvas;
 mod castle_actions;
 mod compiler;
 mod configuration;
@@ -23,6 +24,10 @@ mod structured_mutations;
 mod tasks;
 
 pub use calendar_mutations::{CalendarEventEdit, CalendarEventFields};
+pub use canvas::{
+    CanvasDocument, CanvasEdge, CanvasLibrary, CanvasNode, CanvasNodeKind, JsonCanvas,
+    ManagedCanvas, canvas_file_name,
+};
 pub use castle_actions::{CastleCreation, CastleCreationResult};
 pub use compiler::{
     CompileOptions, compile_changed_sources, compile_library, compile_source_overrides,

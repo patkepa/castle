@@ -57,7 +57,10 @@ impl CastleApp {
     }
 
     pub(crate) fn may_close(&self, cx: &gpui::App) -> bool {
-        self.allow_close || (!self.has_dirty_editor(cx) && !self.has_dirty_person_editor(cx))
+        self.allow_close
+            || (!self.has_dirty_editor(cx)
+                && !self.has_dirty_person_editor(cx)
+                && !self.canvas_has_unsaved(cx))
     }
 
     pub(crate) fn allow_close(&mut self) {
@@ -447,6 +450,8 @@ impl CastleApp {
             self.save_calendar_form(window, cx);
         } else if self.route == Route::RelationshipGraph {
             self.save_person_editor(window, cx);
+        } else if self.route == Route::Canvas {
+            self.save_canvas_action(cx);
         } else {
             self.save_editor(cx);
         }
@@ -498,7 +503,8 @@ impl CastleApp {
             self.task_search_input
                 .update(cx, |input, cx| input.clear(cx));
             self.focus_shell(window);
-        } else if !self.escape_people(cx)
+        } else if !self.cancel_canvas_action(cx)
+            && !self.escape_people(cx)
             && !self.dismiss_stash_actions(cx)
             && !self.dismiss_project_actions(cx)
             && !self.cancel_calendar_confirmation(cx)

@@ -44,9 +44,7 @@ const BUILT_IN_OVERRIDE_SOURCE_FILES: [&str; 1] = ["notes/castle_help.md"];
 const MAXIMUM_SHEET_BYTES: u64 = 50 * 1024 * 1024;
 const MAXIMUM_SHEET_COUNT: usize = 500;
 const MAXIMUM_SHEET_FOLDER_DEPTH: usize = 8;
-const MAXIMUM_CANVAS_BYTES: u64 = 8 * 1024 * 1024;
-const MAXIMUM_CANVAS_COUNT: usize = 500;
-const MAXIMUM_CANVAS_FOLDER_DEPTH: usize = 8;
+use crate::canvas::{MAXIMUM_CANVAS_BYTES, MAXIMUM_CANVAS_COUNT, MAXIMUM_CANVAS_FOLDER_DEPTH};
 
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -972,6 +970,7 @@ fn sync_canvases_from_root(
     if canvases_root.is_dir() {
         for entry in WalkDir::new(canvases_root)
             .follow_links(false)
+            .follow_root_links(false)
             .sort_by_file_name()
             .into_iter()
             .filter_entry(|entry| {

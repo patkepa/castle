@@ -37,9 +37,14 @@ use serde::Deserialize;
 pub use castle_contracts::{
     CalendarEvent, CalendarEventKind, CalendarEventRecurrence, Project, ProjectStatus,
 };
+use castle_core::CanvasLibrary;
 pub use castle_core::{BacklinkGroup, BacklinkOccurrence, Heading, NoteContent, github_slug};
 pub use castle_core::{
     CalendarEventEdit, CalendarEventFields, CastleCreation, CastleCreationResult,
+};
+pub use castle_core::{
+    CanvasDocument, CanvasEdge, CanvasNode, CanvasNodeKind, JsonCanvas, ManagedCanvas,
+    canvas_file_name,
 };
 pub use castle_core::{locale_compare, normalize_search_text, read_person_fields};
 pub use castle_index::{SearchRequest, SearchResponse};
@@ -472,6 +477,24 @@ type RuntimeResult<T> = std::result::Result<T, String>;
 type Reply<T> = mpsc::Sender<RuntimeResult<T>>;
 
 enum LibraryCommand {
+    ListCanvases {
+        reply: Reply<Vec<ManagedCanvas>>,
+    },
+    OpenCanvas {
+        path: String,
+        reply: Reply<CanvasDocument>,
+    },
+    CreateCanvas {
+        name: String,
+        reply: Reply<CanvasDocument>,
+    },
+    SaveCanvas {
+        path: String,
+        revision: String,
+        data: JsonCanvas,
+        reply: Reply<CanvasDocument>,
+    },
+
     RunCreationAction {
         action: CastleCreation,
         reply: Reply<CastleCreationResult>,
@@ -572,6 +595,32 @@ pub struct LibraryClient {
 }
 
 impl LibraryClient {
+    pub fn list_canvases(&self) -> Result<Vec<ManagedCanvas>> {
+        self.request(|reply| LibraryCommand::ListCanvases { reply })
+    }
+
+    pub fn open_canvas(&self, path: String) -> Result<CanvasDocument> {
+        self.request(|reply| LibraryCommand::OpenCanvas { path, reply })
+    }
+
+    pub fn create_canvas(&self, name: String) -> Result<CanvasDocument> {
+        self.request(|reply| LibraryCommand::CreateCanvas { name, reply })
+    }
+
+    pub fn save_canvas(
+        &self,
+        path: String,
+        revision: String,
+        data: JsonCanvas,
+    ) -> Result<CanvasDocument> {
+        self.request(|reply| LibraryCommand::SaveCanvas {
+            path,
+            revision,
+            data,
+            reply,
+        })
+    }
+
     pub fn run_creation_action(&self, action: CastleCreation) -> Result<CastleCreationResult> {
         self.request(|reply| LibraryCommand::RunCreationAction { action, reply })
     }
@@ -1045,6 +1094,37 @@ fn run_library_session(
                     ContentOperation::CreateFolder,
                     reply,
                     result,
+                );
+            }
+            LibraryCommand::ListCanvases { reply } => {
+                send_reply(
+                    reply,
+                    CanvasLibrary::new(&service.publication_compilation().library_root).list(),
+                );
+            }
+            LibraryCommand::OpenCanvas { path, reply } => {
+                send_reply(
+                    reply,
+                    CanvasLibrary::new(&service.publication_compilation().library_root).read(&path),
+                );
+            }
+            LibraryCommand::CreateCanvas { name, reply } => {
+                send_reply(
+                    reply,
+                    CanvasLibrary::new(&service.publication_compilation().library_root)
+                        .create(&name),
+                );
+            }
+            LibraryCommand::SaveCanvas {
+                path,
+                revision,
+                data,
+                reply,
+            } => {
+                send_reply(
+                    reply,
+                    CanvasLibrary::new(&service.publication_compilation().library_root)
+                        .save(&path, &revision, data),
                 );
             }
             LibraryCommand::ReadCalendarEvent { note_id, reply } => {

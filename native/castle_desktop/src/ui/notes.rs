@@ -360,7 +360,7 @@ impl CastleApp {
         row
     }
 
-    fn follow_reader_route(
+    pub(super) fn follow_reader_route(
         &mut self,
         route: Route,
         heading: Option<String>,

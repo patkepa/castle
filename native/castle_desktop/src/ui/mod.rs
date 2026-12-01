@@ -1,5 +1,6 @@
 mod actions;
 mod calendar;
+mod canvas;
 mod editor;
 mod folder_removal;
 mod home;
@@ -76,6 +77,7 @@ pub struct CastleApp {
     new_task_input: Entity<TextInput>,
     tasks: tasks::TasksState,
     calendar: calendar::CalendarState,
+    canvas: canvas::CanvasState,
     projects: projects::ProjectsState,
     people: people::PeopleState,
     stash: stash::StashState,
@@ -147,6 +149,7 @@ impl CastleApp {
             new_task_input,
             tasks: tasks::TasksState::default(),
             calendar: calendar::CalendarState::default(),
+            canvas: canvas::CanvasState::new(cx),
             projects: projects::ProjectsState::new(cx),
             people: people::PeopleState::new(cx),
             stash: stash::StashState::new(cx),
@@ -285,6 +288,10 @@ impl CastleApp {
     }
 
     fn begin_library_switch(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if !self.can_leave_canvas(cx) {
+            self.library_chooser_visible = false;
+            return;
+        }
         if self.people_has_editor()
             && !self.leave_person_editor(people::LeavePersonEditor::Library(path.clone()), cx)
         {
@@ -308,6 +315,7 @@ impl CastleApp {
         self.library_state.begin_switch(&path.to_string_lossy());
         self.route = Route::Home;
         self.calendar = calendar::CalendarState::default();
+        self.canvas.reset(cx);
         self.projects.reset(cx);
         self.people.reset(cx);
         self.stash.reset(cx);
@@ -377,6 +385,9 @@ impl CastleApp {
                 self.calendar = calendar::CalendarState::live(date, event, cx);
                 cx.notify();
             }
+            return;
+        }
+        if !self.can_leave_canvas(cx) {
             return;
         }
         if self.people_has_editor()
@@ -1285,6 +1296,7 @@ impl CastleApp {
                 .into_any_element(),
             Route::Note(note_id) => self.render_note(library, note_id, heading, window, cx),
             Route::Tasks => self.render_tasks(cx),
+            Route::Canvas => self.render_canvas(library, cx).into_any_element(),
             Route::Projects => self.render_projects(library, cx).into_any_element(),
             Route::RelationshipGraph => self.render_people(library, cx).into_any_element(),
             Route::Calendar { .. } => self.render_calendar(library, cx).into_any_element(),

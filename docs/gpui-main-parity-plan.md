@@ -85,6 +85,13 @@ keeps dragged nodes pinned, and reheats after filter changes. It supports
 pause, resume, fit, and zoom. Side-by-side interaction testing remains
 open.
 
+GPUI Canvas lists, opens, and creates managed JSON Canvas files. It can
+edit, move, resize, connect, and delete cards, with undo, redo, and
+revision-checked autosave. The Electron parser accepted the Atlas fixture
+after a native save, including its note anchors and extension fields.
+Standalone imports and exports, media previews, additional edge controls,
+and side-by-side interaction testing remain open.
+
 ## 3. Verify and cut over
 
 - **Per feature.** Exercise the normal app entry point and the same fixture in both builds. A parity result covers enabled controls, keyboard interaction, navigation, normal and failure states, and persisted effects. For a write, include validation failure, revision conflict, external changes, interrupted operations, undo or restore where available, and reopening the library.

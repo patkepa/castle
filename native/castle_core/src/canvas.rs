@@ -1,0 +1,505 @@
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs::{self, File, Metadata},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+use walkdir::WalkDir;
+
+use crate::{
+    locale_compare,
+    source_storage::{
+        assert_contained, assert_revision, atomic_replace, source_revision, sync_directory,
+    },
+};
+
+pub(crate) const MAXIMUM_CANVAS_BYTES: u64 = 8 * 1024 * 1024;
+pub(crate) const MAXIMUM_CANVAS_COUNT: usize = 500;
+pub(crate) const MAXIMUM_CANVAS_FOLDER_DEPTH: usize = 8;
+const MAXIMUM_CANVAS_ITEMS: usize = 10_000;
+const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct JsonCanvas {
+    #[serde(default, deserialize_with = "nullable_list")]
+    pub nodes: Vec<CanvasNode>,
+    #[serde(default, deserialize_with = "nullable_list")]
+    pub edges: Vec<CanvasEdge>,
+    #[serde(flatten)]
+    pub extensions: BTreeMap<String, Value>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CanvasNodeKind {
+    Text,
+    File,
+    Link,
+    Group,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct CanvasNode {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub kind: CanvasNodeKind,
+    #[serde(deserialize_with = "safe_integer")]
+    pub x: i64,
+    #[serde(deserialize_with = "safe_integer")]
+    pub y: i64,
+    #[serde(deserialize_with = "safe_integer")]
+    pub width: i64,
+    #[serde(deserialize_with = "safe_integer")]
+    pub height: i64,
+    #[serde(flatten)]
+    pub properties: BTreeMap<String, Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CanvasEdge {
+    pub id: String,
+    pub from_node: String,
+    pub to_node: String,
+    #[serde(flatten)]
+    pub properties: BTreeMap<String, Value>,
+}
+
+impl CanvasNode {
+    pub fn text(&self, key: &str) -> Option<&str> {
+        self.properties.get(key).and_then(Value::as_str)
+    }
+
+    pub fn set_text(&mut self, key: impl Into<String>, value: impl Into<String>) {
+        self.properties
+            .insert(key.into(), Value::String(value.into()));
+    }
+
+    fn valid(&self) -> bool {
+        if !identifier(&self.id)
+            || [self.x, self.y, self.width, self.height]
+                .iter()
+                .any(|value| !(-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(value))
+            || self.width <= 0
+            || self.height <= 0
+            || !valid_color(&self.properties)
+        {
+            return false;
+        }
+        let text = |key| self.text(key).is_some_and(|value| !value.is_empty());
+        match self.kind {
+            CanvasNodeKind::Text => self.text("text").is_some(),
+            CanvasNodeKind::File => {
+                text("file")
+                    && optional_text(&self.properties, "subpath", |subpath| {
+                        subpath.starts_with('#')
+                    })
+            }
+            CanvasNodeKind::Link => text("url"),
+            CanvasNodeKind::Group => {
+                optional_text(&self.properties, "label", |_| true)
+                    && optional_text(&self.properties, "background", |_| true)
+                    && optional_text(&self.properties, "backgroundStyle", |value| {
+                        matches!(value, "cover" | "ratio" | "repeat")
+                    })
+            }
+        }
+    }
+}
+
+impl JsonCanvas {
+    pub fn parse(source: &str) -> Result<Self> {
+        ensure!(
+            source.len() as u64 <= MAXIMUM_CANVAS_BYTES,
+            "This canvas exceeds the 8 MB limit."
+        );
+        let object: Value =
+            serde_json::from_str(source).context("This file is not valid JSON Canvas data.")?;
+        ensure!(
+            object.is_object(),
+            "A JSON Canvas file must contain an object."
+        );
+        let document: Self =
+            Self::deserialize(object).context("Invalid JSON Canvas nodes or edges.")?;
+        document.validate()?;
+        Ok(document)
+    }
+
+    pub fn serialize(&self) -> Result<String> {
+        self.validate()?;
+        let source = format!("{}\n", serde_json::to_string_pretty(self)?);
+        ensure!(
+            source.len() as u64 <= MAXIMUM_CANVAS_BYTES,
+            "This canvas exceeds the 8 MB limit."
+        );
+        Ok(source)
+    }
+
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.nodes.len() + self.edges.len() <= MAXIMUM_CANVAS_ITEMS,
+            "This canvas exceeds Castle's 10,000 item limit."
+        );
+        let mut nodes = HashSet::new();
+        for (index, node) in self.nodes.iter().enumerate() {
+            ensure!(node.valid(), "JSON Canvas node {} is invalid.", index + 1);
+            ensure!(
+                nodes.insert(node.id.as_str()),
+                "JSON Canvas contains duplicate node ID “{}”.",
+                node.id
+            );
+        }
+        let mut edges = HashSet::new();
+        for (index, edge) in self.edges.iter().enumerate() {
+            let properties = &edge.properties;
+            let is_side = |value: &str| matches!(value, "top" | "right" | "bottom" | "left");
+            let is_end = |value: &str| matches!(value, "none" | "arrow");
+            let valid = identifier(&edge.id)
+                && identifier(&edge.from_node)
+                && identifier(&edge.to_node)
+                && valid_color(properties)
+                && optional_text(properties, "label", |_| true)
+                && optional_text(properties, "fromSide", is_side)
+                && optional_text(properties, "toSide", is_side)
+                && optional_text(properties, "fromEnd", is_end)
+                && optional_text(properties, "toEnd", is_end);
+            ensure!(valid, "JSON Canvas edge {} is invalid.", index + 1);
+            ensure!(
+                edges.insert(edge.id.as_str()),
+                "JSON Canvas contains duplicate edge ID “{}”.",
+                edge.id
+            );
+            ensure!(
+                nodes.contains(edge.from_node.as_str()) && nodes.contains(edge.to_node.as_str()),
+                "Edge “{}” references a missing node.",
+                edge.id
+            );
+        }
+        Ok(())
+    }
+}
+
+fn nullable_list<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<Vec<T>>::deserialize(deserializer).map(Option::unwrap_or_default)
+}
+
+fn safe_integer<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    let value = value
+        .as_f64()
+        .filter(|value| value.fract() == 0. && value.abs() <= MAX_SAFE_INTEGER as f64)
+        .ok_or_else(|| serde::de::Error::custom("Canvas dimensions must be safe integers"))?;
+    Ok(value as i64)
+}
+
+fn identifier(value: &str) -> bool {
+    !value.is_empty() && value.encode_utf16().count() <= 512
+}
+
+fn optional_text(
+    properties: &BTreeMap<String, Value>,
+    key: &str,
+    valid: impl FnOnce(&str) -> bool,
+) -> bool {
+    properties
+        .get(key)
+        .is_none_or(|value| value.as_str().is_some_and(valid))
+}
+
+fn valid_color(properties: &BTreeMap<String, Value>) -> bool {
+    optional_text(properties, "color", |value| {
+        matches!(value, "1" | "2" | "3" | "4" | "5" | "6")
+            || value.strip_prefix('#').is_some_and(|hex| {
+                hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+    })
+}
+
+#[derive(Clone, Debug)]
+pub struct ManagedCanvas {
+    pub relative_path: String,
+    pub name: String,
+    pub size: u64,
+    pub modified_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CanvasDocument {
+    pub file: ManagedCanvas,
+    pub revision: String,
+    pub data: JsonCanvas,
+}
+
+pub fn canvas_file_name(name: &str) -> String {
+    let mut stem = String::new();
+    let mut separator = false;
+    for ch in name
+        .nfkd()
+        .filter(|ch| !is_combining_mark(*ch))
+        .flat_map(char::to_lowercase)
+    {
+        if ch.is_ascii_alphanumeric() {
+            if separator && !stem.is_empty() {
+                stem.push('_');
+            }
+            stem.push(ch);
+            separator = false;
+        } else {
+            separator = true;
+        }
+        if stem.len() >= 120 {
+            break;
+        }
+    }
+    stem.truncate(stem.len().min(120));
+    if stem.is_empty() {
+        stem = "untitled_canvas".to_owned();
+    }
+    format!("{stem}.canvas")
+}
+
+pub struct CanvasLibrary<'a> {
+    library_root: &'a Path,
+}
+
+impl<'a> CanvasLibrary<'a> {
+    pub fn new(library_root: &'a Path) -> Self {
+        Self { library_root }
+    }
+
+    pub fn list(&self) -> Result<Vec<ManagedCanvas>> {
+        let Some(root) = self.root(false)? else {
+            return Ok(Vec::new());
+        };
+        let mut files = Vec::new();
+        for entry in WalkDir::new(&root)
+            .min_depth(1)
+            .max_depth(MAXIMUM_CANVAS_FOLDER_DEPTH + 1)
+            .follow_links(false)
+            .sort_by_file_name()
+            .into_iter()
+            .filter_entry(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+        {
+            let entry = entry?;
+            if !entry.file_type().is_file() || !canvas_extension(entry.path()) {
+                continue;
+            }
+            let relative = entry
+                .path()
+                .strip_prefix(&root)?
+                .to_str()
+                .context("Unsupported canvas filename.")?;
+            files.push(describe(relative, &entry.metadata()?)?);
+            if files.len() == MAXIMUM_CANVAS_COUNT {
+                break;
+            }
+        }
+        files.sort_by(|left, right| locale_compare(&left.relative_path, &right.relative_path));
+        Ok(files)
+    }
+
+    pub fn read(&self, relative: &str) -> Result<CanvasDocument> {
+        let path = self.resolve(relative)?;
+        let source = read_source(&path)?;
+        let data = JsonCanvas::parse(&source)?;
+        let file = describe(relative, &fs::metadata(path)?)?;
+        Ok(CanvasDocument {
+            file,
+            revision: source_revision(&source),
+            data,
+        })
+    }
+
+    pub fn create(&self, name: &str) -> Result<CanvasDocument> {
+        let root = self.root(true)?.context("Canvas folder is unavailable.")?;
+        let relative = canvas_file_name(name);
+        let path = root.join(&relative);
+        let data = JsonCanvas::default();
+        let source = data.serialize()?;
+        let mut temp = tempfile::NamedTempFile::new_in(&root)?;
+        temp.write_all(source.as_bytes())?;
+        temp.as_file().sync_all()?;
+        temp.persist_noclobber(&path)
+            .context("Could not create the canvas. Check whether the name already exists.")?;
+        sync_directory(&root);
+        let file = describe(&relative, &fs::metadata(path)?)?;
+        Ok(CanvasDocument {
+            file,
+            revision: source_revision(&source),
+            data,
+        })
+    }
+
+    pub fn save(&self, relative: &str, revision: &str, data: JsonCanvas) -> Result<CanvasDocument> {
+        let path = self.resolve(relative)?;
+        let source = data.serialize()?;
+        let current = read_source(&path)?;
+        assert_revision(&current, revision)
+            .context("The canvas changed on disk. Reload it before saving.")?;
+        if source != current {
+            atomic_replace(&path, source.as_bytes())?;
+        }
+        let file = describe(relative, &fs::metadata(path)?)?;
+        Ok(CanvasDocument {
+            file,
+            revision: source_revision(&source),
+            data,
+        })
+    }
+
+    fn root(&self, create: bool) -> Result<Option<PathBuf>> {
+        let root = self.library_root.join("canvas");
+        if create {
+            match fs::create_dir(&root) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error).context("Could not create the canvas folder."),
+            }
+        }
+        match fs::symlink_metadata(&root) {
+            Ok(metadata) => ensure!(
+                metadata.is_dir(),
+                "The library canvas folder must be a regular directory."
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        }
+        let root = root.canonicalize()?;
+        assert_contained(self.library_root, &root)?;
+        Ok(Some(root))
+    }
+
+    fn resolve(&self, relative: &str) -> Result<PathBuf> {
+        let components = relative.split('/').collect::<Vec<_>>();
+        let filename = Path::new(relative);
+        ensure!(
+            !relative.contains(['\\', '\0', ':'])
+                && canvas_extension(filename)
+                && components.len() <= MAXIMUM_CANVAS_FOLDER_DEPTH + 1
+                && components
+                    .iter()
+                    .all(|segment| !segment.is_empty() && !segment.starts_with('.')),
+            "Castle rejected an invalid canvas path."
+        );
+        let root = self
+            .root(false)?
+            .context("The library has no canvas folder.")?;
+        let mut path = root.clone();
+        for component in components {
+            path.push(component);
+            ensure!(
+                !fs::symlink_metadata(&path)?.file_type().is_symlink(),
+                "Castle cannot open canvas symlinks."
+            );
+        }
+        let canonical = path.canonicalize()?;
+        assert_contained(&root, &canonical)?;
+        ensure!(canonical.is_file(), "The canvas is not a regular file.");
+        Ok(canonical)
+    }
+}
+
+fn canvas_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("canvas"))
+}
+
+fn describe(relative: &str, metadata: &Metadata) -> Result<ManagedCanvas> {
+    Ok(ManagedCanvas {
+        relative_path: relative.to_owned(),
+        name: relative.rsplit('/').next().unwrap_or(relative).to_owned(),
+        size: metadata.len(),
+        modified_at: metadata.modified()?.into(),
+    })
+}
+
+fn read_source(path: &Path) -> Result<String> {
+    let mut source = String::new();
+    File::open(path)?
+        .take(MAXIMUM_CANVAS_BYTES + 1)
+        .read_to_string(&mut source)
+        .context("Could not read the canvas as UTF-8.")?;
+    if source.len() as u64 > MAXIMUM_CANVAS_BYTES {
+        bail!("This canvas exceeds the 8 MB limit.");
+    }
+    Ok(source)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canvas_round_trips_extensions_and_checks_graph_references() {
+        let input = r##"{
+          "theme": {"grid": true},
+          "nodes": [
+            {"id":"a","type":"text","x":-3.0,"y":0,"width":150,"height":120,"text":"Before","extension":7},
+            {"id":"b","type":"file","x":170,"y":0,"width":150,"height":120,"file":"notes/example.md","subpath":"#header"}
+          ],
+          "edges": [{"id":"edge","fromNode":"a","toNode":"b","strokeExtension":{"weight":3},"toEnd":"arrow"}]
+        }"##;
+        let mut canvas = JsonCanvas::parse(input).unwrap();
+        canvas.nodes[0].set_text("text", "After");
+        let saved = canvas.serialize().unwrap();
+        assert_eq!(JsonCanvas::parse(&saved).unwrap(), canvas);
+        assert!(saved.contains("strokeExtension"));
+        assert!(saved.contains("theme"));
+        assert_eq!(canvas.nodes[0].properties["extension"], 7);
+        assert!(
+            JsonCanvas::parse(&input.replace("\"toNode\":\"b\"", "\"toNode\":\"missing\""))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn managed_canvas_saves_atomically_without_overwriting_external_edits() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().canonicalize().unwrap();
+        let library = CanvasLibrary::new(&root);
+        assert!(library.list().unwrap().is_empty());
+        let created = library.create("Résumé before summer").unwrap();
+        assert_eq!(created.file.name, "resume_before_summer.canvas");
+        assert!(library.create("Résumé before summer").is_err());
+        let filename = created.file.relative_path;
+        let read = library.read(&filename).unwrap();
+        assert_eq!(read.revision, created.revision);
+        let mut document = read.data;
+        document.extensions.insert("example".into(), true.into());
+        let saved = library
+            .save(&filename, &created.revision, document.clone())
+            .unwrap();
+        assert_eq!(library.read(&filename).unwrap().data, document);
+        let file = root.join("canvas").join(&filename);
+        let external = b"{\"nodes\":[],\"edges\":[],\"external\":true}\n";
+        fs::write(&file, external).unwrap();
+        assert!(library.save(&filename, &saved.revision, document).is_err());
+        assert_eq!(fs::read(&file).unwrap(), external);
+        assert!(library.read("../outside.canvas").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_canvas_rejects_symlinked_paths() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().canonicalize().unwrap();
+        let canvas = root.join("canvas");
+        fs::create_dir(&canvas).unwrap();
+        fs::create_dir(root.join("elsewhere")).unwrap();
+        fs::write(root.join("elsewhere/plain.canvas"), "{}").unwrap();
+        std::os::unix::fs::symlink(root.join("elsewhere"), canvas.join("linked")).unwrap();
+        let library = CanvasLibrary::new(&root);
+        assert!(library.list().unwrap().is_empty());
+        assert!(library.read("linked/plain.canvas").is_err());
+    }
+}
