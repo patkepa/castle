@@ -1,3 +1,6 @@
+mod codex;
+pub use codex::CodexProvider;
+
 use std::{
     collections::HashSet,
     sync::atomic::{AtomicBool, Ordering},
@@ -8,9 +11,15 @@ use castle_index::{KnowledgeIndex, NoteContext, NoteContextRequest, SearchMode, 
 
 use crate::{AppSnapshot, LibraryClient};
 
-const MAX_SOURCES: usize = 8;
-const MAX_CONTEXT_BYTES: usize = 32_000;
+pub const MAX_CHAT_SOURCES: usize = 8;
+pub const MAX_CHAT_CONTEXT_BYTES: usize = 32_000;
 const MAX_TOOL_CALLS: usize = 12;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ExternalConsent {
+    Denied,
+    Granted,
+}
 
 pub struct ChatRequest {
     pub question: String,
@@ -22,9 +31,11 @@ pub struct ChatRequest {
 pub struct ChatAnswer {
     pub text: String,
     pub citations: Vec<ChatCitation>,
+    pub unsupported_citation_handles: Vec<String>,
 }
 
 pub struct ChatCitation {
+    pub handle: String,
     pub note_id: String,
     pub title: String,
     pub start_line: usize,
@@ -39,6 +50,45 @@ impl LibraryClient {
         request: ChatRequest,
         cancelled: &AtomicBool,
     ) -> Result<ChatAnswer> {
+        let sources = self.chat_sources(snapshot, &request, cancelled)?;
+        Ok(summarize(request.question.trim(), sources))
+    }
+
+    pub fn external_chat(
+        &self,
+        snapshot: &AppSnapshot,
+        request: ChatRequest,
+        provider: &CodexProvider,
+        consent: ExternalConsent,
+        cancelled: &AtomicBool,
+    ) -> Result<ChatAnswer> {
+        ensure!(consent == ExternalConsent::Granted, "Request wasn’t sent.");
+        let sources = self.chat_sources(snapshot, &request, cancelled)?;
+        let passages = sources
+            .iter()
+            .enumerate()
+            .map(|(index, source)| {
+                serde_json::json!({
+                    "handle": format!("C{}", index + 1),
+                    "title": source.title,
+                    "text": source.markdown,
+                })
+            })
+            .collect::<Vec<_>>();
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "question": request.question.trim(),
+            "sources": passages,
+        }))?;
+        let text = provider.answer(payload, cancelled)?;
+        Ok(cite_external_answer(text, sources))
+    }
+
+    fn chat_sources(
+        &self,
+        snapshot: &AppSnapshot,
+        request: &ChatRequest,
+        cancelled: &AtomicBool,
+    ) -> Result<Vec<NoteContext>> {
         let question = request.question.trim();
         ensure!(
             !question.is_empty() && question.encode_utf16().count() <= 8_000,
@@ -55,12 +105,12 @@ impl LibraryClient {
         check_cancelled(cancelled)?;
         let sources = if request.search_library || !request.attached_note_ids.is_empty() {
             self.search
-                .with_index(snapshot, |index| retrieve(index, &request, cancelled))?
+                .with_index(snapshot, |index| retrieve(index, request, cancelled))?
         } else {
             Vec::new()
         };
         check_cancelled(cancelled)?;
-        Ok(summarize(question, sources))
+        Ok(sources)
     }
 }
 
@@ -74,7 +124,7 @@ fn retrieve(
     let mut bytes = 0;
     let mut tools = 0;
     for note in &request.attached_note_ids {
-        if sources.len() == MAX_SOURCES || bytes >= MAX_CONTEXT_BYTES {
+        if sources.len() == MAX_CHAT_SOURCES || bytes >= MAX_CHAT_CONTEXT_BYTES {
             break;
         }
         if !seen.insert(note.clone()) {
@@ -85,25 +135,28 @@ fn retrieve(
             note_id: note.clone(),
             start_line: None,
             end_line: None,
-            max_bytes: Some(8_192.min(MAX_CONTEXT_BYTES - bytes)),
+            max_bytes: Some(8_192.min(MAX_CHAT_CONTEXT_BYTES - bytes)),
         })?;
         bytes += context.markdown.len();
         sources.push(context);
         tools += 1;
     }
-    if request.search_library && sources.len() < MAX_SOURCES && bytes < MAX_CONTEXT_BYTES {
+    if request.search_library && sources.len() < MAX_CHAT_SOURCES && bytes < MAX_CHAT_CONTEXT_BYTES
+    {
         check_cancelled(cancelled)?;
         let matches = index.search(SearchRequest {
             query: request.question.clone(),
             mode: SearchMode::Hybrid,
             attached_note_ids: request.attached_note_ids.clone(),
             current_note_id: request.current_note_id.clone(),
-            limit: Some(MAX_SOURCES * 2),
+            limit: Some(MAX_CHAT_SOURCES * 2),
             ..SearchRequest::default()
         })?;
         tools += 1;
         for result in matches.results {
-            if sources.len() == MAX_SOURCES || bytes >= MAX_CONTEXT_BYTES || tools == MAX_TOOL_CALLS
+            if sources.len() == MAX_CHAT_SOURCES
+                || bytes >= MAX_CHAT_CONTEXT_BYTES
+                || tools == MAX_TOOL_CALLS
             {
                 break;
             }
@@ -115,7 +168,7 @@ fn retrieve(
                 note_id: result.note_id,
                 start_line: Some(result.start_line),
                 end_line: Some(result.end_line),
-                max_bytes: Some(4_096.min(MAX_CONTEXT_BYTES - bytes)),
+                max_bytes: Some(4_096.min(MAX_CHAT_CONTEXT_BYTES - bytes)),
             })?;
             bytes += context.markdown.len();
             sources.push(context);
@@ -138,6 +191,7 @@ fn summarize(question: &str, sources: Vec<NoteContext>) -> ChatAnswer {
         return ChatAnswer {
             text: "I couldn’t find supporting Castle context for that question. Try naming a note, person, project, or a more specific phrase.".into(),
             citations: Vec::new(),
+            unsupported_citation_handles: Vec::new(),
         };
     }
     let count = sources.len();
@@ -162,16 +216,61 @@ fn summarize(question: &str, sources: Vec<NoteContext>) -> ChatAnswer {
             "\n\n- {}: {preview}{ellipsis} [C{handle}]",
             source.title
         ));
-        citations.push(ChatCitation {
-            note_id: source.note_id,
-            title: source.title,
-            start_line: source.start_line,
-            end_line: source.end_line,
-            source_revision: source.source_revision,
-        });
+        citations.push(citation(format!("C{handle}"), source));
     }
     text.push_str("\n\nThis is a local retrieval summary, not a model-generated interpretation.");
-    ChatAnswer { text, citations }
+    ChatAnswer {
+        text,
+        citations,
+        unsupported_citation_handles: Vec::new(),
+    }
+}
+
+fn citation(handle: String, source: NoteContext) -> ChatCitation {
+    ChatCitation {
+        handle,
+        note_id: source.note_id,
+        title: source.title,
+        start_line: source.start_line,
+        end_line: source.end_line,
+        source_revision: source.source_revision,
+    }
+}
+
+fn cite_external_answer(text: String, sources: Vec<NoteContext>) -> ChatAnswer {
+    let mut referenced = HashSet::new();
+    let mut handles = Vec::new();
+    for candidate in text.split('[').skip(1) {
+        let Some((handle, _)) = candidate.split_once(']') else {
+            continue;
+        };
+        if let Some(digits) = handle.strip_prefix('C')
+            && !digits.is_empty()
+            && digits.bytes().all(|byte| byte.is_ascii_digit())
+            && referenced.insert(handle)
+        {
+            handles.push(handle);
+        }
+    }
+    let valid = (1..=sources.len())
+        .map(|index| format!("C{index}"))
+        .collect::<Vec<_>>();
+    let unsupported_citation_handles = handles
+        .into_iter()
+        .filter(|handle| !valid.iter().any(|allowed| allowed == handle))
+        .map(str::to_owned)
+        .collect();
+    let citations = valid
+        .into_iter()
+        .zip(sources)
+        .filter(|(handle, _)| referenced.contains(handle.as_str()))
+        .map(|(handle, source)| citation(handle, source))
+        .collect();
+    ChatAnswer {
+        text,
+        citations,
+        unsupported_citation_handles,
+    }
 }
 
 #[cfg(test)]
@@ -242,6 +341,8 @@ mod tests {
         );
         assert_eq!(searched.citations[0].note_id, "notes/selected");
 
+        #[cfg(unix)]
+        check_external_scope(&client, &snapshot, temporary.path(), &request);
         cancelled.store(true, Ordering::Release);
         assert!(
             client
@@ -249,5 +350,85 @@ mod tests {
                 .is_err()
         );
         session.shutdown();
+    }
+
+    #[cfg(unix)]
+    fn check_external_scope(
+        client: &LibraryClient,
+        snapshot: &AppSnapshot,
+        directory: &Path,
+        request: &impl Fn(&[&str], bool) -> ChatRequest,
+    ) {
+        use std::os::unix::fs::PermissionsExt;
+        let fake = directory.join("fake-codex");
+        fs::write(&fake, r#"#!/bin/sh
+printf '%s\n' "$@" > "$0.args"
+/bin/cat > "$0.input"
+printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"Evidence [C1] and [C7]."}}'
+"#).unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+        let provider = CodexProvider::from_path(fake).unwrap();
+        let payload = directory.join("fake-codex.input");
+        let cancelled = AtomicBool::new(false);
+        assert!(
+            client
+                .external_chat(
+                    snapshot,
+                    request(&["notes/selected"], true),
+                    &provider,
+                    ExternalConsent::Denied,
+                    &cancelled
+                )
+                .is_err()
+        );
+        assert!(!payload.exists());
+        cancelled.store(true, Ordering::Release);
+        assert!(
+            client
+                .external_chat(
+                    snapshot,
+                    request(&["notes/selected"], true),
+                    &provider,
+                    ExternalConsent::Granted,
+                    &cancelled
+                )
+                .is_err()
+        );
+        assert!(!payload.exists());
+        cancelled.store(false, Ordering::Release);
+
+        let answer = client
+            .external_chat(
+                snapshot,
+                request(&["notes/selected"], false),
+                &provider,
+                ExternalConsent::Granted,
+                &cancelled,
+            )
+            .unwrap();
+        assert_eq!(answer.citations[0].handle, "C1");
+        assert_eq!(answer.citations[0].note_id, "notes/selected");
+        assert_eq!(answer.unsupported_citation_handles, ["C7"]);
+        let input: serde_json::Value = serde_json::from_slice(&fs::read(payload).unwrap()).unwrap();
+        assert_eq!(input["question"], "juniper budget");
+        assert_eq!(input["sources"].as_array().unwrap().len(), 1);
+        assert_eq!(input["sources"][0]["handle"], "C1");
+        assert!(
+            input["sources"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Selected-only detail.")
+        );
+        let args = fs::read_to_string(directory.join("fake-codex.args")).unwrap();
+        for flag in [
+            "--ephemeral",
+            "--ignore-user-config",
+            "features.shell_tool=false",
+            "web_search=\"disabled\"",
+            "mcp_servers={}",
+        ] {
+            assert!(args.lines().any(|arg| arg == flag));
+        }
+        assert!(!args.contains("juniper budget"));
     }
 }

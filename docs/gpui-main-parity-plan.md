@@ -205,9 +205,15 @@ GPUI Castle chat opens from the navbar and the Castle AI shortcut.
 Local retrieval supports explicitly attached notes, opt-in library
 search, incremental output, clickable source citations, cancellation,
 and in-memory conversation clearing. The runtime checks that citations
-and excerpts come from the same library snapshot. External provider
-configuration, confirmation, audit diagnostics, mention and command
-pickers, and packaged-app comparisons remain open.
+and excerpts come from the same library snapshot. When GPUI finds an
+installed Codex CLI, the external provider waits for a per-request
+system confirmation before retrieving or sending the selected context.
+The confirmation defaults to Cancel. A fake provider verified that
+denied and cancelled requests never launch it, approved requests use
+the selected scope, unknown citation handles stay unlinked, and a
+stalled child is stopped. Live Codex authentication and request
+verification, audit diagnostics, mention and command pickers, and
+packaged-app comparisons remain open.
 
 ## 3. Verify and cut over
 

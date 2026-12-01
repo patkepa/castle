@@ -6,7 +6,10 @@ use std::{
     time::Duration,
 };
 
-use castle_runtime::{ChatCitation, ChatRequest};
+use castle_runtime::{
+    ChatCitation, ChatRequest, CodexProvider, ExternalConsent, MAX_CHAT_CONTEXT_BYTES,
+    MAX_CHAT_SOURCES,
+};
 use gpui::{
     Context, Div, Entity, Focusable, FontWeight, ScrollHandle, Stateful, Window, div, prelude::*,
     px, rgb,
@@ -27,6 +30,8 @@ pub(super) struct AiChat {
     search_library: bool,
     messages: Vec<Exchange>,
     active: Option<Arc<AtomicBool>>,
+    external_provider: Option<CodexProvider>,
+    waiting_for_consent: bool,
     scroll: ScrollHandle,
 }
 
@@ -34,6 +39,7 @@ struct Exchange {
     question: String,
     answer: String,
     citations: Vec<ChatCitation>,
+    unsupported_citation_handles: Vec<String>,
 }
 
 impl AiChat {
@@ -47,11 +53,14 @@ impl AiChat {
             search_library: false,
             messages: Vec::new(),
             active: None,
+            external_provider: CodexProvider::discover(),
+            waiting_for_consent: false,
             scroll: ScrollHandle::new(),
         }
     }
 
     fn cancel(&mut self) {
+        self.waiting_for_consent = false;
         if let Some(active) = self.active.take() {
             active.store(true, Ordering::Release);
             if let Some(message) = self.messages.last_mut() {
@@ -107,7 +116,7 @@ impl CastleApp {
         true
     }
 
-    fn start_ai_chat(&mut self, _: &SubmitAiChat, _: &mut Window, cx: &mut Context<Self>) {
+    fn start_ai_chat(&mut self, _: &SubmitAiChat, window: &mut Window, cx: &mut Context<Self>) {
         if !self.ai_chat.open || self.ai_chat.active.is_some() || self.search_palette.is_some() {
             return;
         }
@@ -137,22 +146,72 @@ impl CastleApp {
             question,
             answer: String::new(),
             citations: Vec::new(),
+            unsupported_citation_handles: Vec::new(),
         });
         self.ai_chat.scroll.scroll_to_bottom();
         let active = Arc::new(AtomicBool::new(false));
         self.ai_chat.active = Some(active.clone());
+        let provider = self.ai_chat.external_provider.clone();
+        let prompt = provider.as_ref().map(|_| {
+            self.ai_chat.waiting_for_consent = true;
+            let detail = external_scope(&request);
+            confirm_external_chat(window, cx, &detail)
+        });
         let background = cx.background_executor().clone();
         let retrieval = active.clone();
         let epoch = client.epoch();
         cx.spawn(async move |this, cx| {
+            if let Some(prompt) = prompt {
+                let approved = prompt.await;
+                let proceed = this
+                    .update(cx, |this, cx| {
+                        if this.library_state.active_epoch() != Some(epoch)
+                            || !this
+                                .ai_chat
+                                .active
+                                .as_ref()
+                                .is_some_and(|request| Arc::ptr_eq(request, &active))
+                        {
+                            return false;
+                        }
+                        this.ai_chat.waiting_for_consent = false;
+                        if !approved {
+                            this.update_ai_exchange(&active, cx, |message| {
+                                message.answer = "Request wasn’t sent.".into();
+                            });
+                            this.ai_chat.active = None;
+                        }
+                        cx.notify();
+                        approved
+                    })
+                    .unwrap_or(false);
+                if !proceed {
+                    return;
+                }
+            }
+            let external = provider.is_some();
             let result = background
-                .spawn(async move { client.local_chat(&snapshot, request, &retrieval) })
+                .spawn(async move {
+                    match provider {
+                        Some(provider) => client.external_chat(
+                            &snapshot,
+                            request,
+                            &provider,
+                            ExternalConsent::Granted,
+                            &retrieval,
+                        ),
+                        None => client.local_chat(&snapshot, request, &retrieval),
+                    }
+                })
                 .await;
             match result {
                 Ok(answer) => {
                     let mut characters = answer.text.chars().peekable();
                     while characters.peek().is_some() && !active.load(Ordering::Acquire) {
-                        let chunk = characters.by_ref().take(48).collect::<String>();
+                        let chunk = characters
+                            .by_ref()
+                            .take(if external { 96 } else { 48 })
+                            .collect::<String>();
                         let accepted = this
                             .update(cx, |this, cx| {
                                 if this.library_state.active_epoch() != Some(epoch) {
@@ -166,11 +225,15 @@ impl CastleApp {
                         if !accepted {
                             return;
                         }
-                        background.timer(Duration::from_millis(8)).await;
+                        if !external {
+                            background.timer(Duration::from_millis(8)).await;
+                        }
                     }
                     let _ = this.update(cx, |this, cx| {
                         if this.update_ai_exchange(&active, cx, |message| {
-                            message.citations = answer.citations
+                            message.citations = answer.citations;
+                            message.unsupported_citation_handles =
+                                answer.unsupported_citation_handles;
                         }) {
                             this.ai_chat.active = None;
                         }
@@ -283,10 +346,12 @@ impl CastleApp {
             .on_action(cx.listener(Self::start_ai_chat))
             .on_action(cx.listener(|_, _: &OpenSelected, _, cx| cx.stop_propagation()))
             .child(header)
-            .child(div().text_xs().text_color(rgb(MUTED)).child(if available {
-                "Local retrieval · Sources stay on this device"
-            } else {
+            .child(div().text_xs().text_color(rgb(MUTED)).child(if !available {
                 "Open a library to use Castle chat."
+            } else if self.ai_chat.external_provider.is_some() {
+                "OpenAI Codex · Confirm before sending"
+            } else {
+                "Local retrieval · Sources stay on this device"
             }))
             .child(self.render_ai_messages(cx))
             .when_some(current_note, |panel, note| {
@@ -343,7 +408,9 @@ impl CastleApp {
 
     fn render_ai_messages(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let status = self.ai_chat.active.is_some().then(|| {
-            if self
+            if self.ai_chat.waiting_for_consent {
+                "Waiting for approval…"
+            } else if self
                 .ai_chat
                 .messages
                 .last()
@@ -392,8 +459,8 @@ impl CastleApp {
                                     .hover(|link| link.underline())
                                     .focus(|link| link.underline())
                                     .child(format!(
-                                        "[C{}] {} · lines {}–{}",
-                                        citation_index + 1,
+                                        "[{}] {} · lines {}–{}",
+                                        citation.handle,
                                         citation.title,
                                         citation.start_line,
                                         citation.end_line,
@@ -431,6 +498,12 @@ impl CastleApp {
                                     .children(answer.map(|text| div().child(text.to_owned()))),
                             )
                             .children(citations)
+                            .when(!exchange.unsupported_citation_handles.is_empty(), |item| {
+                                item.child(div().text_xs().text_color(rgb(MUTED)).child(format!(
+                                    "Unverified citations: {}",
+                                    exchange.unsupported_citation_handles.join(", "),
+                                )))
+                            })
                     }),
             )
             .when_some(status, |messages, status| {
@@ -479,5 +552,100 @@ impl CastleApp {
                     },
                 )))
             })
+    }
+}
+
+fn external_scope(request: &ChatRequest) -> String {
+    let mut question = request.question.chars();
+    let mut preview = question.by_ref().take(419).collect::<String>();
+    if question.next().is_some() {
+        preview.push('…');
+    }
+    let search = if request.search_library {
+        format!("Search Castle for up to {MAX_CHAT_SOURCES} relevant note excerpts.")
+    } else {
+        "Library search is off.".into()
+    };
+    format!(
+        "“{preview}”\n\nAttached notes: {}.\n{search}\n\nCastle will send this message, selected note titles, and up to {MAX_CHAT_CONTEXT_BYTES} bytes of note excerpts.",
+        request.attached_note_ids.len(),
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn confirm_external_chat(
+    window: &mut Window,
+    _: &mut Context<CastleApp>,
+    detail: &str,
+) -> impl Future<Output = bool> + use<> {
+    use std::ffi::{CString, c_char, c_void};
+
+    use futures_channel::oneshot;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    unsafe extern "C" {
+        fn castle_confirm_external_chat(
+            host_view: *mut c_void,
+            detail: *const c_char,
+            callback: unsafe extern "C" fn(*mut c_void, bool),
+            context: *mut c_void,
+        );
+    }
+    unsafe extern "C" fn finish(context: *mut c_void, approved: bool) {
+        // AppKit completes the sheet once, or rejects it immediately without a host window.
+        let sender = unsafe { Box::from_raw(context.cast::<oneshot::Sender<bool>>()) };
+        let _ = sender.send(approved);
+    }
+    let (sender, receiver) = oneshot::channel();
+    if let Ok(handle) = HasWindowHandle::window_handle(window)
+        && let RawWindowHandle::AppKit(handle) = handle.as_raw()
+        && let Ok(detail) = CString::new(detail)
+    {
+        let context = Box::into_raw(Box::new(sender)).cast();
+        unsafe {
+            castle_confirm_external_chat(handle.ns_view.as_ptr(), detail.as_ptr(), finish, context);
+        }
+    }
+    async move { receiver.await.unwrap_or(false) }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn confirm_external_chat(
+    window: &mut Window,
+    cx: &mut Context<CastleApp>,
+    detail: &str,
+) -> impl Future<Output = bool> + use<> {
+    use gpui::{PromptButton, PromptLevel};
+
+    let reply = window.prompt(
+        PromptLevel::Warning,
+        "Send this message to OpenAI Codex?",
+        Some(detail),
+        &[PromptButton::cancel("Cancel"), PromptButton::new("Send")],
+        cx,
+    );
+    async move { reply.await.ok() == Some(1) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn confirmation_shows_the_requested_scope_without_note_contents() {
+        let mut request = ChatRequest {
+            question: format!("{}excluded tail", "é".repeat(419)),
+            current_note_id: None,
+            attached_note_ids: vec!["notes/quiet".into()],
+            search_library: false,
+        };
+        let detail = external_scope(&request);
+        assert!(detail.contains("Attached notes: 1."));
+        assert!(detail.contains("Library search is off."));
+        assert!(detail.contains("…"));
+        assert!(!detail.contains("excluded tail"));
+        assert!(!detail.contains("notes/quiet"));
+        request.search_library = true;
+        assert!(external_scope(&request).contains("up to 8 relevant note excerpts"));
     }
 }
