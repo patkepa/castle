@@ -1,10 +1,13 @@
 use castle_runtime::AppSnapshot;
-use gpui::{AnyElement, Context, Div, FontWeight, Stateful, div, img, prelude::*, px, rgb};
+use gpui::{AnyElement, Context, Div, FontWeight, Stateful, div, prelude::*, px, rgb};
 
 use super::CastleApp;
 use crate::{
     theme::*,
-    ui::markdown::{self, Block},
+    ui::{
+        markdown::{self, Block},
+        notes::local_markdown_image,
+    },
 };
 
 impl CastleApp {
@@ -160,7 +163,7 @@ impl CastleApp {
                     }
                 });
                 if let Some(path) = asset {
-                    div().child(img(path).max_w_full().max_h(scale(300.)))
+                    div().child(local_markdown_image(path).max_h(scale(300.)))
                 } else {
                     div()
                         .text_color(rgb(MUTED))

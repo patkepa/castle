@@ -64,10 +64,7 @@ impl Posters {
     ) -> Vec<Arc<RenderImage>> {
         self.running.remove(&source);
         self.order.push_back(source.clone());
-        self.cached_bytes += image
-            .as_ref()
-            .and_then(|image| image.as_bytes(0))
-            .map_or(0, <[u8]>::len);
+        self.cached_bytes += image.as_deref().map_or(0, decoded_image_bytes);
         self.cached.insert(source, image);
         let mut evicted = Vec::new();
         while self.cached.len() > MAX_CACHED || self.cached_bytes > MAX_CACHED_BYTES {
@@ -75,12 +72,19 @@ impl Posters {
                 break;
             };
             if let Some(image) = self.cached.remove(&oldest).flatten() {
-                self.cached_bytes -= image.as_bytes(0).map_or(0, <[u8]>::len);
+                self.cached_bytes -= decoded_image_bytes(&image);
                 evicted.push(image);
             }
         }
         evicted
     }
+}
+
+fn decoded_image_bytes(image: &RenderImage) -> usize {
+    (0..image.frame_count())
+        .filter_map(|index| image.as_bytes(index))
+        .map(<[u8]>::len)
+        .sum()
 }
 
 impl CastleApp {
@@ -132,6 +136,7 @@ impl CastleApp {
             return Some(
                 frame.child(
                     img(image.clone())
+                        .id(("remote-markdown-image", image.id.0))
                         .max_w_full()
                         .when_some(max_height, |image, height| image.max_h(height)),
                 ),
@@ -253,10 +258,9 @@ mod tests {
     #[test]
     fn evicts_old_images_when_the_decoded_byte_budget_is_full() {
         let mut posters = Posters::default();
-        let image = Arc::new(RenderImage::new([image::Frame::new(
-            image::RgbaImage::new(2048, 2048),
-        )]));
-        let image_bytes = image.as_bytes(0).unwrap().len();
+        let frame = image::Frame::new(image::RgbaImage::new(2048, 2048));
+        let image = Arc::new(RenderImage::new(vec![frame.clone(), frame]));
+        let image_bytes = 2 * image.as_bytes(0).unwrap().len();
         let capacity = MAX_CACHED_BYTES / image_bytes;
         for index in 0..=capacity {
             posters.enqueue(PosterSource::YouTube(index.to_string()));

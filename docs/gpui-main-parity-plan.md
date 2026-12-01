@@ -99,9 +99,13 @@ formatted link labels, and inline library images, including linked
 images. Fixtures verify Markdown parsing, local image resolution, and
 backlink positions inside formatted text. Visible HTTPS raster images
 in the reader and Canvas use the same request queue and address checks
-as video posters. Cached images share a memory limit. Electron's
-Markdown URL filter drops data URLs before image rendering. Animated
-and SVG remote images and packaged image comparisons remain open.
+as video posters. HTTPS GIF, APNG, and WebP retain their frame delays.
+The cache counts every frame. When collecting frames would exceed the
+frame or decoded-byte limit, the reader uses the first frame. An isolated
+GPUI window test verified that the renderer advances to the next frame.
+SVG over HTTPS, finite animation repeats, local APNG, and packaged image
+comparisons remain open. Electron's Markdown URL filter drops data URLs
+before image rendering.
 
 Library folder and note tiles and the note reader now offer context
 actions by right-click or Shift+F10. Folder actions include copying the

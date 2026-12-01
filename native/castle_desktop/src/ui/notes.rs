@@ -1,3 +1,8 @@
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
 use castle_runtime::{AppSnapshot, CatalogNote, NoteContent, UpdateViewPreference, github_slug};
 use gpui::{
     AnyElement, App, Context, Corner, Div, FontWeight, ScrollAnchor, ScrollHandle, SharedString,
@@ -372,7 +377,7 @@ impl CastleApp {
         match (asset, kind) {
             (Some(path), Some(NoteAssetKind::Image)) => div()
                 .mt_7()
-                .child(img(path).max_w_full())
+                .child(local_markdown_image(path))
                 .when(!alt.is_empty(), |image| {
                     image.child(div().mt_2().text_xs().text_color(rgb(MUTED)).child(caption))
                 })
@@ -642,9 +647,13 @@ impl CastleApp {
                         .text_color(rgb(TEXT))
                         .child(text),
                 ),
-                Inline::Image { alt, source } => {
-                    row.child(self.inline_image(source_id, &source, alt, inside_canvas, cx))
-                }
+                Inline::Image { alt, source } => row.child(
+                    div()
+                        .id(("inline-image", index))
+                        .min_w_0()
+                        .max_w_full()
+                        .child(self.inline_image(source_id, &source, alt, inside_canvas, cx)),
+                ),
                 Inline::InternalLink {
                     label,
                     note_id,
@@ -743,8 +752,7 @@ impl CastleApp {
                 .into_any_element()
         };
         if let Some(path) = local {
-            img(path)
-                .max_w_full()
+            local_markdown_image(path)
                 .when_some(max_height, |image, height| image.max_h(height))
                 .with_fallback(fallback)
                 .into_any_element()
@@ -1002,11 +1010,12 @@ fn asset_kind(path: &str) -> Option<NoteAssetKind> {
     NoteAssetKind::from_path(&percent_decode_str(path).decode_utf8().ok()?)
 }
 
-fn inline_image_path(
-    library: &AppSnapshot,
-    source_id: &str,
-    source: &str,
-) -> Option<std::path::PathBuf> {
+pub(super) fn local_markdown_image(path: PathBuf) -> Stateful<gpui::Img> {
+    let path: Arc<Path> = path.into();
+    img(path.clone()).id(path).max_w_full()
+}
+
+fn inline_image_path(library: &AppSnapshot, source_id: &str, source: &str) -> Option<PathBuf> {
     let source_file = reader_note(library, source_id).map_or("", |note| note.source_file.as_str());
     let route = asset_route(source_file, source)?;
     if asset_kind(&route) != Some(NoteAssetKind::Image) {

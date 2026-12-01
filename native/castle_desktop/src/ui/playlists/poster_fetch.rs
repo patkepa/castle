@@ -8,7 +8,10 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use gpui::RenderImage;
-use image::{Frame, ImageReader, Limits};
+use image::{
+    AnimationDecoder, Frame, ImageDecoder, ImageFormat, ImageReader, Limits, RgbaImage,
+    codecs::{gif::GifDecoder, png::PngDecoder, webp::WebPDecoder},
+};
 use regex::Regex;
 use ureq::{
     Agent, Body,
@@ -23,6 +26,8 @@ use url::{Host, Url};
 
 const MAX_HTML: usize = 512 * 1024;
 const MAX_IMAGE: u64 = 6 * 1024 * 1024;
+const MAX_DECODED_BYTES: usize = 64 * 1024 * 1024;
+const MAX_ANIMATION_FRAMES: usize = 2048;
 const POSTER_TIMEOUT: Duration = Duration::from_secs(12);
 const MAX_REDIRECTS: usize = 4;
 const POSTER_KEYS: [&str; 4] = [
@@ -162,12 +167,34 @@ fn decode_entities(value: &str) -> String {
 }
 
 fn decode_image(bytes: Vec<u8>, thumbnail: Option<(u32, u32)>) -> Result<Arc<RenderImage>> {
-    let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(4096);
-    limits.max_image_height = Some(4096);
-    limits.max_alloc = Some(64 * 1024 * 1024);
-    reader.limits(limits);
+    let format = image::guess_format(&bytes)?;
+    let input = || Cursor::new(bytes.as_slice());
+    if thumbnail.is_none() {
+        match format {
+            ImageFormat::Gif => {
+                let mut decoder = GifDecoder::new(input())?;
+                decoder.set_limits(image_limits())?;
+                return decode_animation(decoder.into_frames());
+            }
+            ImageFormat::Png => {
+                let decoder = PngDecoder::with_limits(input(), image_limits())?;
+                if decoder.is_apng()? {
+                    return decode_animation(decoder.apng()?.into_frames());
+                }
+            }
+            ImageFormat::WebP => {
+                let mut decoder = WebPDecoder::new(input())?;
+                if decoder.has_animation() {
+                    decoder.set_limits(image_limits())?;
+                    return decode_animation(decoder.into_frames());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut reader = ImageReader::with_format(input(), format);
+    reader.limits(image_limits());
     let decoded = reader.decode()?;
     let decoded = if let Some((width, height)) = thumbnail
         && (decoded.width() > width || decoded.height() > height)
@@ -177,10 +204,42 @@ fn decode_image(bytes: Vec<u8>, thumbnail: Option<(u32, u32)>) -> Result<Arc<Ren
         decoded
     };
     let mut pixels = decoded.into_rgba8();
+    convert_to_bgra(&mut pixels);
+    Ok(Arc::new(RenderImage::new([Frame::new(pixels)])))
+}
+
+fn image_limits() -> Limits {
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(MAX_DECODED_BYTES as u64);
+    limits
+}
+
+fn decode_animation(frames: image::Frames<'_>) -> Result<Arc<RenderImage>> {
+    let mut decoded = Vec::new();
+    let mut bytes = 0;
+    for frame in frames {
+        let mut frame = frame?;
+        bytes += frame.buffer().as_raw().len();
+        if bytes > MAX_DECODED_BYTES || decoded.len() == MAX_ANIMATION_FRAMES {
+            decoded.truncate(1);
+            break;
+        }
+        convert_to_bgra(frame.buffer_mut());
+        decoded.push(frame);
+    }
+    ensure!(
+        !decoded.is_empty(),
+        "The image contains no decodable frames."
+    );
+    Ok(Arc::new(RenderImage::new(decoded)))
+}
+
+fn convert_to_bgra(pixels: &mut RgbaImage) {
     for pixel in pixels.chunks_exact_mut(4) {
         pixel.swap(0, 2);
     }
-    Ok(Arc::new(RenderImage::new([Frame::new(pixels)])))
 }
 
 fn fetch_public(mut url: Url, accept: &str, deadline: Instant) -> Result<(Url, Response<Body>)> {
@@ -384,6 +443,71 @@ mod tests {
         let poster = decode_image(bytes, Some((720, 432))).unwrap();
         assert_eq!(picture.as_bytes(0).unwrap().len(), 900 * 2 * 4);
         assert_eq!(poster.size(0).width, gpui::DevicePixels::from(720));
+    }
+
+    #[test]
+    fn keeps_frame_delays_and_pixels_for_markdown_animations() {
+        let mut gif = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut gif);
+            encoder
+                .set_repeat(image::codecs::gif::Repeat::Infinite)
+                .unwrap();
+            for (rgba, milliseconds) in [([255, 0, 0, 255], 80), ([0, 0, 255, 255], 140)] {
+                encoder
+                    .encode_frame(Frame::from_parts(
+                        RgbaImage::from_pixel(2, 2, image::Rgba(rgba)),
+                        0,
+                        0,
+                        image::Delay::from_numer_denom_ms(milliseconds, 1),
+                    ))
+                    .unwrap();
+            }
+        }
+        let apng = include_bytes!("../../../tests/fixtures/two-frames.apng");
+        let webp = include_bytes!("../../../tests/fixtures/two-frames.webp");
+        for (format, encoded, delays) in [
+            ("GIF", gif.as_slice(), [80, 140]),
+            ("APNG", apng.as_slice(), [100, 100]),
+            ("WebP", webp.as_slice(), [80, 140]),
+        ] {
+            let image = decode_image(encoded.to_vec(), None).unwrap();
+            assert_eq!(image.frame_count(), 2, "{format}");
+            assert_eq!(
+                &image.as_bytes(0).unwrap()[..4],
+                &[0, 0, 255, 255],
+                "{format}"
+            );
+            assert_eq!(
+                &image.as_bytes(1).unwrap()[..4],
+                &[255, 0, 0, 255],
+                "{format}"
+            );
+            for (index, milliseconds) in delays.into_iter().enumerate() {
+                assert_eq!(
+                    Duration::from(image.delay(index)),
+                    Duration::from_millis(milliseconds),
+                    "{format} frame {index}"
+                );
+            }
+            assert_eq!(
+                decode_image(encoded.to_vec(), Some((720, 432)))
+                    .unwrap()
+                    .frame_count(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn falls_back_to_a_still_when_an_animation_exceeds_the_frame_budget() {
+        let frame = Frame::new(RgbaImage::from_pixel(1, 1, image::Rgba([1, 2, 3, 255])));
+        let frames = image::Frames::new(Box::new(
+            (0..=MAX_ANIMATION_FRAMES).map(move |_| Ok(frame.clone())),
+        ));
+        let image = decode_animation(frames).unwrap();
+        assert_eq!(image.frame_count(), 1);
+        assert_eq!(image.as_bytes(0), Some([3, 2, 1, 255].as_slice()));
     }
 
     #[test]
