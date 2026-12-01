@@ -1,5 +1,7 @@
 use gpui::{App, KeyBinding, actions};
 
+const PLAYLIST_FULLSCREEN_CONTEXT: &str = "CastlePlaylistView && !CastleTextInput";
+
 actions!(
     castle,
     [
@@ -17,6 +19,7 @@ actions!(
         LibraryLeft,
         LibraryRight,
         OpenSelected,
+        TogglePlaylistFullscreen,
         SubmitLibraryEntry,
         SubmitStashCapture,
         TogglePeopleSimulation,
@@ -83,10 +86,32 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("left", LibraryLeft, Some("Castle")),
         KeyBinding::new("right", LibraryRight, Some("Castle")),
         KeyBinding::new("enter", OpenSelected, Some("Castle")),
+        KeyBinding::new(
+            "f",
+            TogglePlaylistFullscreen,
+            Some(PLAYLIST_FULLSCREEN_CONTEXT),
+        ),
         KeyBinding::new("cmd-e", ToggleEdit, None),
         KeyBinding::new("cmd-s", SaveNote, None),
         KeyBinding::new("ctrl-s", SaveNote, Some("CastlePersonEditor")),
         KeyBinding::new("ctrl-s", SaveNote, Some("CastleSheets")),
         KeyBinding::new("escape", Cancel, None),
     ]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{KeyBindingContextPredicate, KeyContext};
+
+    #[test]
+    fn fullscreen_shortcut_applies_to_the_playlist_and_preserves_filter_typing() {
+        let binding = KeyBindingContextPredicate::parse(PLAYLIST_FULLSCREEN_CONTEXT).unwrap();
+        let playlist = KeyContext::parse("Castle CastlePlaylistView").unwrap();
+        let input = KeyContext::parse("CastleTextInput").unwrap();
+        let outside = KeyContext::parse("Castle").unwrap();
+        assert!(binding.depth_of(std::slice::from_ref(&playlist)).is_some());
+        assert!(binding.depth_of(&[playlist, input]).is_none());
+        assert!(binding.depth_of(&[outside]).is_none());
+    }
 }

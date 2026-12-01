@@ -1,3 +1,4 @@
+mod fullscreen;
 mod poster_fetch;
 mod posters;
 
@@ -45,6 +46,7 @@ impl PlaylistFolder {
 pub(super) struct PlaylistsState {
     enabled: HashSet<PlaylistFolder>,
     note_panel: Option<PlaylistFolder>,
+    fullscreen: fullscreen::Fullscreen,
     queue_focus: Option<FocusHandle>,
     state: PlaylistState,
     store: Option<PlaylistStore>,
@@ -88,7 +90,29 @@ fn queue_with_active<'a>(active: &'a Entry, matching: &[&'a Entry]) -> Vec<&'a E
         .collect()
 }
 
+fn can_play_inline(kind: &VideoKind) -> bool {
+    match kind {
+        VideoKind::Direct => NATIVE_PLAYBACK_AVAILABLE,
+        VideoKind::YouTube(_) | VideoKind::Embed(_) => PROVIDER_PLAYBACK_AVAILABLE,
+    }
+}
+
 impl CastleApp {
+    fn open_playlist_folder(&self) -> Option<PlaylistFolder> {
+        let Route::Library {
+            section: Some(section),
+            directory,
+        } = &self.route
+        else {
+            return None;
+        };
+        let folder = PlaylistFolder {
+            section: section.clone(),
+            directory: directory.clone(),
+        };
+        self.playlists.enabled.contains(&folder).then_some(folder)
+    }
+
     pub(super) fn reconcile_playlist_note_panel(&mut self) {
         if self.playlists.note_panel.as_ref().is_some_and(|folder| {
             !matches!(
@@ -444,11 +468,10 @@ impl CastleApp {
         let note = &library.notes[entry.note];
         let open_url = entry.video.url.clone();
         let direct = NATIVE_PLAYBACK_AVAILABLE && entry.video.kind == VideoKind::Direct;
-        let inline =
-            direct || (PROVIDER_PLAYBACK_AVAILABLE && entry.video.kind != VideoKind::Direct);
+        let inline = can_play_inline(&entry.video.kind);
         let tracks_progress = direct
             || (PROVIDER_PLAYBACK_AVAILABLE && matches!(entry.video.kind, VideoKind::YouTube(_)));
-        let playback = self.render_playlist_playback(folder, &entry.id, cx);
+        let playback = self.render_playlist_playback(folder, &entry.id, false, cx);
         let poster = playback
             .is_none()
             .then(|| self.render_playlist_poster(&entry.video, None, 240., cx));
@@ -532,6 +555,15 @@ impl CastleApp {
                 playlist_button("playlist-open-source", "Open video source", true)
                     .on_click(cx.listener(move |_, _, _, cx| cx.open_url(open_url.as_str()))),
             )
+            .when(inline, |toolbar| {
+                toolbar.child(
+                    playlist_button("playlist-fullscreen", "Fullscreen", false).on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.toggle_playlist_fullscreen(window, cx)
+                        }),
+                    ),
+                )
+            })
             .when(!note_open, |toolbar| {
                 toolbar.child(
                     playlist_button("playlist-open-note", "Note", false).on_click(cx.listener(

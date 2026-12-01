@@ -291,7 +291,7 @@ impl CastleApp {
                     .flex()
                     .flex_col()
                     .min_w_0()
-                    .child(self.render_playback(session, cx))
+                    .child(self.render_playback(session, false, cx))
                     .child(div().child(
                         player_button("media-open-system", "Open in system player").on_click(
                             cx.listener(move |this, _, _, cx| {
@@ -317,9 +317,10 @@ impl CastleApp {
         &self,
         folder: &PlaylistFolder,
         entry: &str,
+        fullscreen: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if let Some(player) = self.render_provider_playback(folder, entry, cx) {
+        if let Some(player) = self.render_provider_playback(folder, entry, fullscreen, cx) {
             return Some(player);
         }
         let session = self.playback.session.as_ref()?;
@@ -330,12 +331,17 @@ impl CastleApp {
             && active == folder
             && playing == entry
         {
-            return Some(self.render_playback(session, cx));
+            return Some(self.render_playback(session, fullscreen, cx));
         }
         None
     }
 
-    fn render_playback(&self, session: &Session, cx: &mut Context<Self>) -> AnyElement {
+    fn render_playback(
+        &self,
+        session: &Session,
+        fullscreen: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let state = &session.state;
         let progress = if state.duration > 0. {
             (state.position / state.duration).clamp(0., 1.)
@@ -423,24 +429,21 @@ impl CastleApp {
             .border_1()
             .border_color(rgb(LINE))
             .bg(rgb(NAV))
+            .when(fullscreen, |player| player.flex_1().min_h_0().my_0())
             .when(session.video, |player| {
-                player.child(
-                    div()
-                        .relative()
-                        .w_full()
-                        .h(px(260.))
-                        .bg(rgb(0x000000))
-                        .when_some(session.image.as_ref(), |area, frame| {
-                            area.child(
-                                img(frame.clone())
-                                    .absolute()
-                                    .top_0()
-                                    .left_0()
-                                    .size_full()
-                                    .object_fit(ObjectFit::Contain),
-                            )
-                        }),
-                )
+                player.child(media_surface(fullscreen).when_some(
+                    session.image.as_ref(),
+                    |area, frame| {
+                        area.child(
+                            img(frame.clone())
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full()
+                                .object_fit(ObjectFit::Contain),
+                        )
+                    },
+                ))
             })
             .when_some(
                 session
@@ -472,6 +475,15 @@ impl CastleApp {
             .child(transport)
             .into_any_element()
     }
+}
+
+fn media_surface(fullscreen: bool) -> Div {
+    div()
+        .relative()
+        .w_full()
+        .bg(rgb(0x000000))
+        .when(fullscreen, |surface| surface.flex_1().min_h_0())
+        .when(!fullscreen, |surface| surface.h(px(260.)))
 }
 
 pub(super) fn playback_time(seconds: f64) -> String {

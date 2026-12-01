@@ -1,8 +1,8 @@
 use std::time::{Duration, Instant};
 
-use gpui::{AnyElement, Context, div, prelude::*, px, rgb};
+use gpui::{AnyElement, Context, div, prelude::*, rgb};
 
-use super::{CastleApp, PlaylistFolder, player_button};
+use super::{CastleApp, PlaylistFolder, media_surface, player_button};
 use crate::theme::*;
 use crate::ui::media::VideoKind;
 
@@ -147,6 +147,7 @@ impl CastleApp {
         &self,
         folder: &PlaylistFolder,
         entry: &str,
+        fullscreen: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let session = self.playback.provider.as_ref()?;
@@ -164,12 +165,11 @@ impl CastleApp {
                 .border_1()
                 .border_color(rgb(LINE))
                 .bg(rgb(NAV))
+                .when(fullscreen, |player| player.flex_1().min_h_0())
                 .when(session.status != Status::Failed, |container| {
                     container.child(
-                        div()
-                            .h(px(260.))
-                            .flex_none()
-                            .bg(rgb(0x000000))
+                        media_surface(fullscreen)
+                            .when(!fullscreen, |surface| surface.flex_none())
                             .when(visible, |surface| surface.child(session.player.surface())),
                     )
                 })

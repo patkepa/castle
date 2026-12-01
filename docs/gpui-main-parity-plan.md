@@ -170,8 +170,12 @@ Scripted fixtures cover progress, pause, replay, and message validation.
 The playlist note panel shows the current video's full Markdown alongside
 the player. Close or Escape restores the queue, and Open full note opens
 the reader. Filtering the queue keeps the active video visible.
+The Fullscreen control and the F shortcut expand the active playlist
+player. F, Escape, or Exit fullscreen restores the queue or note panel
+using the same playback session. Tests cover ownership of the window's
+fullscreen state, cancellation during entry, and re-entry during exit.
 WebKit failed to run its content process in the workspace sandbox.
-Playlist fullscreen, live embedded playback, packaged-app playback, and
+Packaged fullscreen interactions, live embedded playback, and
 cross-platform UI verification remain open.
 
 ## 3. Verify and cut over

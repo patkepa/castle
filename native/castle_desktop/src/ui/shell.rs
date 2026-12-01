@@ -2,7 +2,7 @@ use gpui::{Context, Render, Window, deferred, div, prelude::*, rgb};
 
 use super::{
     CastleApp,
-    actions::{FocusNext, FocusPrevious},
+    actions::{FocusNext, FocusPrevious, TogglePlaylistFullscreen},
 };
 use crate::theme::{CANVAS, TEXT};
 
@@ -17,8 +17,9 @@ impl Render for CastleApp {
         if self.search_palette.is_some() || self.library_chooser_visible {
             self.hide_provider_player();
         }
-        div()
-            .key_context("Castle")
+        let fullscreen = self.prepare_playlist_fullscreen(window, cx);
+        let shell = div()
+            .key_context(self.playlist_key_context())
             .track_focus(&self.shell_focus)
             .on_action(cx.listener(|this, _: &FocusNext, window, cx| {
                 if this.search_palette.is_some() {
@@ -41,11 +42,19 @@ impl Render for CastleApp {
             .on_action(cx.listener(Self::open_search_result))
             .on_action(cx.listener(Self::find_next_action))
             .on_action(cx.listener(Self::find_previous_action))
-            .on_action(cx.listener(Self::library_up))
-            .on_action(cx.listener(Self::library_down))
-            .on_action(cx.listener(Self::library_left))
-            .on_action(cx.listener(Self::library_right))
-            .on_action(cx.listener(Self::open_selected))
+            .when(fullscreen.is_none(), |shell| {
+                shell
+                    .on_action(cx.listener(Self::library_up))
+                    .on_action(cx.listener(Self::library_down))
+                    .on_action(cx.listener(Self::library_left))
+                    .on_action(cx.listener(Self::library_right))
+                    .on_action(cx.listener(Self::open_selected))
+            })
+            .on_action(
+                cx.listener(|this, _: &TogglePlaylistFullscreen, window, cx| {
+                    this.toggle_playlist_fullscreen(window, cx);
+                }),
+            )
             .on_action(cx.listener(Self::submit_library_entry))
             .on_action(cx.listener(Self::toggle_edit))
             .on_action(cx.listener(Self::save_note))
@@ -55,11 +64,17 @@ impl Render for CastleApp {
             .overflow_hidden()
             .bg(rgb(CANVAS))
             .font_family("-apple-system")
-            .text_color(rgb(TEXT))
-            .child(self.render_sidebar(cx))
-            .child(self.render_main(heading.as_deref(), window, cx))
-            .when_some(self.search_palette.as_ref(), |shell, palette| {
-                shell.child(deferred(self.render_search_palette(palette, cx)))
-            })
+            .text_color(rgb(TEXT));
+        match fullscreen {
+            Some(player) => shell.child(player),
+            None => shell.child(self.render_sidebar(cx)).child(self.render_main(
+                heading.as_deref(),
+                window,
+                cx,
+            )),
+        }
+        .when_some(self.search_palette.as_ref(), |shell, palette| {
+            shell.child(deferred(self.render_search_palette(palette, cx)))
+        })
     }
 }
