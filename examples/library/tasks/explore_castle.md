@@ -22,6 +22,6 @@ pinned: true
 
 - [x] Open the Library
 - [x] Search for a note
-- [ ] Try the relationship views
+- [x] Try the relationship views
 - [ ] Open the project board
 - [ ] Inspect the example Canvas

@@ -3,9 +3,10 @@ use std::{collections::BTreeMap, sync::LazyLock};
 use castle_runtime::{AppSnapshot, CastleCreation, CatalogNote};
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use gpui::{
-    ClipboardItem, Context, Div, Entity, FontWeight, MouseButton, SharedString, Stateful, Window,
-    div, prelude::*, px, rgb,
+    AnyElement, Context, Div, Entity, FontWeight, SharedString, Stateful, Window, div, prelude::*,
+    px, rgb,
 };
+use gpui_kit::component::menu::ContextMenuExt;
 use regex::Regex;
 use url::Url;
 
@@ -13,6 +14,7 @@ use super::{
     CastleApp,
     actions::SubmitStashCapture,
     library::plural,
+    library_context::{castle_link, popup_copy, popup_item},
     library_creation::button,
     media::{PlayableVideo, VideoKind, web_url, youtube_link},
     note_placement::PlacementKind,
@@ -31,8 +33,6 @@ pub(super) struct StashState {
     feedback: Option<Result<&'static str, String>>,
     visible: usize,
     filter: String,
-    actions: Option<String>,
-    copied: Option<(&'static str, String)>,
 }
 
 impl StashState {
@@ -51,8 +51,6 @@ impl StashState {
             feedback: None,
             visible: PAGE_SIZE,
             filter: String::new(),
-            actions: None,
-            copied: None,
         }
     }
 
@@ -73,20 +71,10 @@ impl StashState {
 
     pub(super) fn reset_list(&mut self) {
         self.visible = PAGE_SIZE;
-        self.actions = None;
-        self.copied = None;
     }
 }
 
 impl CastleApp {
-    pub(super) fn dismiss_stash_actions(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.route.is_stash() && self.stash.actions.take().is_some() {
-            cx.notify();
-            return true;
-        }
-        false
-    }
-
     fn submit_stash_capture(
         &mut self,
         _: &SubmitStashCapture,
@@ -324,12 +312,10 @@ impl CastleApp {
             })
     }
 
-    fn render_stash_note(&self, note: &CatalogNote, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn render_stash_note(&self, note: &CatalogNote, cx: &mut Context<Self>) -> AnyElement {
         let content = stash_content(note);
         let id = note.id.clone();
-        let menu_id = id.clone();
-        let toggle_id = id.clone();
-        let actions_open = self.stash.actions.as_ref() == Some(&id);
+        let open_id = id.clone();
         let video = youtube_link(content);
         let preview = div()
             .min_w_0()
@@ -372,21 +358,18 @@ impl CastleApp {
                 row.child(line[offset..].to_owned())
             }));
 
-        div()
-            .id(SharedString::from(format!("stash-note-{id}")))
+        let selector: SharedString = format!("stash-note-{id}").into();
+        let card = div()
+            .id(selector.clone())
+            .debug_selector(move || selector.to_string())
             .border_1()
             .border_color(rgb(LINE))
             .rounded_sm()
             .bg(rgb(PANEL))
             .p_3()
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, _, _, cx| {
-                    this.stash.actions = Some(menu_id.clone());
-                    this.stash.copied = None;
-                    cx.notify();
-                }),
-            )
+            .key_context("CastleStashItem")
+            .tab_index(0)
+            .focus(|style| style.border_color(rgb(ACCENT)))
             .child(
                 div()
                     .flex()
@@ -394,29 +377,16 @@ impl CastleApp {
                     .justify_between()
                     .gap_4()
                     .child(preview)
-                    .child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .gap_1()
-                            .child(button("open-stash-note", "Open note").on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    this.navigate(Route::Note(id.clone()), cx);
-                                    this.focus_shell(window, cx);
-                                },
-                            )))
-                            .child(
-                                button("stash-note-actions", "Actions").on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.stash.actions = (this.stash.actions.as_ref()
-                                            != Some(&toggle_id))
-                                        .then(|| toggle_id.clone());
-                                        this.stash.copied = None;
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
-                    ),
+                    .child(button("open-stash-note", "Open note").flex_none().on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            this.follow_reader_route(
+                                Route::Note(open_id.clone()),
+                                None,
+                                window,
+                                cx,
+                            );
+                        }),
+                    )),
             )
             .when_some(
                 video.filter(|_| PROVIDER_PLAYBACK_AVAILABLE),
@@ -450,75 +420,77 @@ impl CastleApp {
                         card
                     }
                 },
-            )
-            .when(actions_open, |card| {
-                card.child(self.render_stash_note_actions(note, cx))
-            })
-            .when_some(
-                self.stash.copied.as_ref().filter(|(_, id)| id == &note.id),
-                |card, (message, _)| {
-                    card.child(
-                        div()
-                            .pt_2()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child(*message),
-                    )
-                },
-            )
+            );
+        self.stash_note_menu(card, id, cx)
     }
 
-    fn render_stash_note_actions(&self, note: &CatalogNote, cx: &mut Context<Self>) -> Div {
-        let source = note
-            .source_file
-            .strip_suffix(".md")
-            .or_else(|| note.source_file.strip_suffix(".mdx"))
-            .unwrap_or(&note.source_file);
-        div()
-            .mt_3()
-            .pt_2()
-            .border_t_1()
-            .border_color(rgb(LINE))
-            .flex()
-            .flex_wrap()
-            .gap_1()
-            .children(
-                [
-                    (
-                        "Copy Castle link",
-                        format!("castle://app{}", note.route),
-                        "Castle link copied",
-                    ),
-                    (
-                        "Copy Obsidian link",
-                        format!("[[{source}|{}]]", note.title),
-                        "Obsidian link copied",
-                    ),
-                    ("Copy record ID", note.id.clone(), "Record ID copied"),
-                ]
-                .map(|(label, value, message)| {
-                    let id = note.id.clone();
-                    button(label, label).on_click(cx.listener(move |this, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
-                        this.stash.actions = None;
-                        this.stash.copied = Some((message, id.clone()));
-                        cx.notify();
-                    }))
-                }),
-            )
-            .children(
-                [
-                    ("Move to library…", PlacementKind::Move),
-                    ("Rename", PlacementKind::Rename),
-                ]
-                .map(|(label, kind)| {
-                    let id = note.id.clone();
-                    button(label, label).on_click(cx.listener(move |this, _, window, cx| {
-                        this.dismiss_stash_actions(cx);
-                        this.begin_note_placement(kind, id.clone(), window, cx);
-                    }))
-                }),
-            )
+    fn stash_note_menu(&self, card: Stateful<Div>, id: String, cx: &Context<Self>) -> AnyElement {
+        let app = cx.weak_entity();
+        let epoch = self.library_state.active_epoch();
+        card.context_menu(move |menu, _, cx| {
+            let Some(app) = app.upgrade().filter(|app| {
+                let view = app.read(cx);
+                view.route.is_stash() && view.library_state.active_epoch() == epoch
+            }) else {
+                return menu;
+            };
+            let view = app.read(cx);
+            let Some(note) = view
+                .library_state
+                .snapshot()
+                .and_then(|library| library.note_by_id(&id))
+            else {
+                return menu;
+            };
+            let source = note
+                .source_file
+                .strip_suffix(".md")
+                .or_else(|| note.source_file.strip_suffix(".mdx"))
+                .unwrap_or(&note.source_file);
+            let route = Route::Note(id.clone());
+            let menu = menu
+                .accessibility_label("Stash item actions")
+                .item(popup_item(&app, cx, "Open", move |view, window, cx| {
+                    view.follow_reader_route(route.clone(), None, window, cx);
+                }))
+                .separator()
+                .item(popup_copy(
+                    &app,
+                    cx,
+                    "Copy Castle link",
+                    castle_link(&note.route),
+                    "Castle link copied",
+                ))
+                .item(popup_copy(
+                    &app,
+                    cx,
+                    "Copy Obsidian link",
+                    format!("[[{source}|{}]]", note.title),
+                    "Obsidian link copied",
+                ))
+                .item(popup_copy(
+                    &app,
+                    cx,
+                    "Copy record ID",
+                    id.clone(),
+                    "Record ID copied",
+                ));
+            if view.client.is_none() {
+                return menu;
+            }
+            [
+                ("Move to library…", PlacementKind::Move),
+                ("Rename", PlacementKind::Rename),
+            ]
+            .into_iter()
+            .fold(menu.separator(), |menu, (label, kind)| {
+                let id = id.clone();
+                menu.item(popup_item(&app, cx, label, move |view, window, cx| {
+                    view.begin_note_placement(kind, id.clone(), window, cx);
+                }))
+            })
+        })
+        .into_any_element()
     }
 }
 

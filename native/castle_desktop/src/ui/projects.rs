@@ -3,14 +3,16 @@ use std::collections::HashMap;
 use castle_runtime::{AppSnapshot, Project, ProjectStatus};
 use chrono::{DateTime, Local, NaiveDate};
 use gpui::{
-    AnyElement, ClipboardItem, Context, Div, Entity, FocusHandle, FontWeight, MouseButton,
-    ScrollHandle, SharedString, Stateful, div, img, prelude::*, px, rgb,
+    AnyElement, Context, Div, Entity, FocusHandle, FontWeight, ScrollHandle, SharedString,
+    Stateful, div, img, prelude::*, px, rgb,
 };
+use gpui_kit::component::menu::ContextMenuExt;
 use percent_encoding::percent_decode_str;
 
 use super::{
     CastleApp,
     actions::{LibraryDown, LibraryUp, OpenSelected},
+    library_context::{castle_link, popup_copy, popup_item},
     markdown,
     text_input::{TextInput, TextInputKind},
 };
@@ -33,8 +35,6 @@ pub(super) struct ProjectsState {
     list_focus: FocusHandle,
     list_scroll: ScrollHandle,
     inspector_scroll: ScrollHandle,
-    actions_open: bool,
-    feedback: Option<&'static str>,
 }
 
 impl ProjectsState {
@@ -47,8 +47,6 @@ impl ProjectsState {
                 this.projects.query = query;
                 this.projects.list_scroll = ScrollHandle::new();
                 this.projects.inspector_scroll = ScrollHandle::new();
-                this.projects.actions_open = false;
-                this.projects.feedback = None;
                 cx.notify();
             }
         })
@@ -61,8 +59,6 @@ impl ProjectsState {
             list_focus: cx.focus_handle().tab_stop(true),
             list_scroll: ScrollHandle::new(),
             inspector_scroll: ScrollHandle::new(),
-            actions_open: false,
-            feedback: None,
         }
     }
 
@@ -73,15 +69,11 @@ impl ProjectsState {
         self.selection = None;
         self.list_scroll = ScrollHandle::new();
         self.inspector_scroll = ScrollHandle::new();
-        self.actions_open = false;
-        self.feedback = None;
     }
 
     fn select(&mut self, id: &str) {
         self.selection = Some(id.to_owned());
         self.inspector_scroll = ScrollHandle::new();
-        self.actions_open = false;
-        self.feedback = None;
     }
 
     fn visible<'a>(&self, projects: &'a [Project]) -> Vec<&'a Project> {
@@ -93,15 +85,6 @@ impl ProjectsState {
 }
 
 impl CastleApp {
-    pub(super) fn dismiss_project_actions(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.route == Route::Projects && self.projects.actions_open {
-            self.projects.actions_open = false;
-            cx.notify();
-            return true;
-        }
-        false
-    }
-
     fn step_project_selection(&mut self, offset: isize, cx: &mut Context<Self>) {
         let Some(library) = self.library_state.snapshot() else {
             return;
@@ -207,8 +190,6 @@ impl CastleApp {
                                                             ScrollHandle::new();
                                                         this.projects.inspector_scroll =
                                                             ScrollHandle::new();
-                                                        this.projects.actions_open = false;
-                                                        this.projects.feedback = None;
                                                         cx.notify();
                                                     }))
                                                     .child(label)
@@ -240,7 +221,9 @@ impl CastleApp {
         let open = selected.map(|project| project.note_id.clone());
         div()
             .id("project-list")
-            .track_focus(&self.projects.list_focus)
+            .when(selected.is_none(), |list| {
+                list.track_focus(&self.projects.list_focus)
+            })
             .track_scroll(&self.projects.list_scroll)
             .flex_1()
             .min_h_0()
@@ -272,10 +255,13 @@ impl CastleApp {
             })
             .children(visible.into_iter().map(|project| {
                 let id = project.id.clone();
-                let context_id = id.clone();
+                let selector: SharedString = format!("project-{id}").into();
                 let active = selected.is_some_and(|selected| selected.id == id);
-                div()
-                    .id(SharedString::from(format!("project-{id}")))
+                let row = div()
+                    .id(selector.clone())
+                    .debug_selector(move || selector.to_string())
+                    .key_context("CastleProjectRow")
+                    .when(active, |row| row.track_focus(&self.projects.list_focus))
                     .flex()
                     .items_center()
                     .gap_3()
@@ -284,21 +270,13 @@ impl CastleApp {
                     .border_color(rgb(LINE_SOFT))
                     .bg(rgb(if active { ACTIVE } else { NAV }))
                     .hover(|style| style.bg(rgb(HOVER)))
+                    .focus(|style| style.border_color(rgb(ACCENT)))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.projects.select(&id);
                         this.projects.list_focus.focus(window, cx);
                         cx.notify();
                     }))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, _, window, cx| {
-                            this.projects.select(&context_id);
-                            this.projects.actions_open = true;
-                            this.projects.list_focus.focus(window, cx);
-                            cx.notify();
-                        }),
-                    )
                     .child(status_dot(project.status))
                     .child(
                         div()
@@ -325,7 +303,8 @@ impl CastleApp {
                             .text_xs()
                             .text_color(rgb(MUTED))
                             .child(format!("{} tasks", project.task_ids.len())),
-                    )
+                    );
+                self.project_context_menu(row, project, cx)
             }))
     }
 
@@ -421,38 +400,13 @@ impl CastleApp {
                                 )
                             }),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(self.project_route_link(
-                                "project-open-note",
-                                "Open note",
-                                Route::Note(project.note_id.clone()),
-                                cx,
-                            ))
-                            .child(project_button("project-actions").child("Actions").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.projects.actions_open = !this.projects.actions_open;
-                                    this.projects.feedback = None;
-                                    cx.notify();
-                                }),
-                            )),
-                    ),
+                    .child(div().flex().gap_2().child(self.project_route_link(
+                        "project-open-note",
+                        "Open note",
+                        Route::Note(project.note_id.clone()),
+                        cx,
+                    ))),
             )
-            .when(self.projects.actions_open, |inspector| {
-                inspector.child(self.render_project_actions(project, cx))
-            })
-            .when_some(self.projects.feedback, |inspector, feedback| {
-                inspector.child(
-                    div()
-                        .px_5()
-                        .py_2()
-                        .text_xs()
-                        .text_color(rgb(MUTED))
-                        .child(feedback),
-                )
-            })
             .child(
                 div()
                     .id("project-inspector-scroll")
@@ -617,48 +571,72 @@ impl CastleApp {
         )
     }
 
-    fn render_project_actions(&self, project: &Project, cx: &mut Context<Self>) -> Div {
-        let target = project
-            .route
-            .strip_prefix("/note/")
-            .unwrap_or(&project.route);
-        let target = percent_decode_str(target).decode_utf8_lossy();
-        let obsidian = format!("[[{target}|{}]]", project.title);
-        div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .px_5()
-            .py_2()
-            .border_b_1()
-            .border_color(rgb(LINE))
-            .child(self.project_route_link(
-                "project-context-open",
-                "Open",
-                Route::Note(project.note_id.clone()),
-                cx,
-            ))
-            .children(
-                [
-                    (
-                        "Copy Castle link",
-                        format!("castle://app{}", project.route),
-                        "Castle link copied",
-                    ),
-                    ("Copy Obsidian link", obsidian, "Obsidian link copied"),
-                    ("Copy record ID", project.id.clone(), "Project ID copied"),
-                ]
-                .map(|(label, value, feedback)| {
-                    project_button(label).child(label).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
-                            this.projects.feedback = Some(feedback);
-                            this.projects.actions_open = false;
-                            cx.notify();
-                        },
-                    ))
-                }),
-            )
+    fn project_context_menu(
+        &self,
+        row: Stateful<Div>,
+        project: &Project,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let app = cx.weak_entity();
+        let id = project.id.clone();
+        let epoch = self.library_state.active_epoch();
+        row.context_menu(move |menu, _, cx| {
+            let Some(app) = app.upgrade().filter(|app| {
+                let view = app.read(cx);
+                view.route == Route::Projects && view.library_state.active_epoch() == epoch
+            }) else {
+                return menu;
+            };
+            let Some(project) = app
+                .read(cx)
+                .library_state
+                .snapshot()
+                .and_then(|library| library.projects.iter().find(|project| project.id == id))
+            else {
+                return menu;
+            };
+            let target = project
+                .route
+                .strip_prefix("/note/")
+                .unwrap_or(&project.route);
+            let path = percent_decode_str(target).decode_utf8_lossy();
+            let obsidian = format!("[[{path}|{}]]", project.title);
+            let link = castle_link(&project.route);
+            let note = Route::Note(project.note_id.clone());
+            app.update(cx, |view, cx| {
+                if view.projects.selection.as_deref() != Some(&id) {
+                    view.projects.select(&id);
+                    cx.notify();
+                }
+            });
+            menu.accessibility_label("Project actions")
+                .item(popup_item(&app, cx, "Open", move |view, window, cx| {
+                    view.follow_reader_route(note.clone(), None, window, cx);
+                }))
+                .separator()
+                .item(popup_copy(
+                    &app,
+                    cx,
+                    "Copy Castle link",
+                    link,
+                    "Castle link copied",
+                ))
+                .item(popup_copy(
+                    &app,
+                    cx,
+                    "Copy Obsidian link",
+                    obsidian,
+                    "Obsidian link copied",
+                ))
+                .item(popup_copy(
+                    &app,
+                    cx,
+                    "Copy record ID",
+                    id.clone(),
+                    "Project ID copied",
+                ))
+        })
+        .into_any_element()
     }
 }
 
@@ -819,5 +797,126 @@ mod tests {
         );
         assert_eq!(selected_index(&[&active], Some("planned")), Some(0));
         assert_eq!(selected_index(&[], Some("planned")), None);
+    }
+
+    #[gpui::test]
+    fn project_and_stash_menus_open_from_their_rows(cx: &mut gpui::TestAppContext) {
+        use castle_desktop::SessionLauncher;
+        use castle_runtime::{LibrarySession, LibrarySessionOptions, RuntimeEvent};
+        use gpui_kit::test::TestWindowExt;
+        use std::{fs, path::Path, time::Duration};
+
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("library");
+        let cache = temp.path().join("cache");
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        fs::create_dir_all(library.join("stash")).unwrap();
+        fs::write(library.join("stash/capture.md"), "# Capture\n\nAn idea.\n").unwrap();
+        for (id, title, status) in [
+            ("atlas", "Atlas", "active"),
+            ("garden", "Garden", "planned"),
+        ] {
+            let folder = library.join("projects").join(id);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(
+                folder.join(format!("{id}.md")),
+                format!(
+                    "---\ntype: project\nschema_version: 1\nid: project_{id}\ntitle: {title}\nstatus: {status}\n---\n\n# {title}\n"
+                ),
+            )
+            .unwrap();
+        }
+        let (session, events) =
+            LibrarySession::spawn(LibrarySessionOptions::new(&library, &repo, &cache));
+        let ready = loop {
+            match events.recv_timeout(Duration::from_secs(30)).unwrap() {
+                event @ RuntimeEvent::LibraryReady { .. } => break event,
+                RuntimeEvent::ServiceStatus { status, .. } => assert_ne!(
+                    status.kind,
+                    castle_runtime::ServiceStatusKind::Unavailable,
+                    "{}",
+                    status.message
+                ),
+                _ => {}
+            }
+        };
+        cx.update(crate::theme::init_kit);
+        cx.update(crate::ui::bind_keys);
+        let mut content = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let app = cx.new(|cx| {
+                let mut app = CastleApp::new(
+                    SessionLauncher::new(&repo, &cache),
+                    Ok(vec![]),
+                    Ok(None),
+                    cx,
+                );
+                app.library_chooser_visible = false;
+                app.route = Route::Projects;
+                app.library_state.activate(session.epoch());
+                app.library_state.apply(ready);
+                app.client = Some(session.client());
+                app.projects.list_focus.focus(window, cx);
+                app
+            });
+            content = Some(app.clone());
+            gpui_kit::base::Root::new(app, window, cx)
+        });
+        let app = content.unwrap();
+        cx.update(|window, cx| {
+            window.resize(gpui::size(px(1120.), px(900.)));
+            window.render_frame(cx);
+        });
+        let garden = cx.debug_bounds("project-project_garden").unwrap().center();
+        cx.simulate_mouse_down(garden, gpui::MouseButton::Right, Default::default());
+        cx.simulate_mouse_up(garden, gpui::MouseButton::Right, Default::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.simulate_keystrokes("down down down down enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let view = app.read(cx);
+            assert_eq!(view.projects.selection.as_deref(), Some("project_garden"));
+            assert!(view.projects.list_focus.is_focused(window));
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some("project_garden")
+            );
+            window.render_frame(cx);
+        });
+        cx.simulate_keystrokes("shift-f10");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert_eq!(app.read(cx).route, Route::Note("project_garden".into()));
+            app.update(cx, |view, cx| {
+                view.navigate(
+                    Route::Library {
+                        section: Some("stash".into()),
+                        directory: Vec::new(),
+                    },
+                    cx,
+                );
+                view.focus_shell(window, cx);
+            });
+            window.render_frame(cx);
+        });
+        let capture = cx
+            .debug_bounds("stash-note-stash/capture")
+            .unwrap()
+            .center();
+        cx.simulate_click(capture, Default::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.simulate_keystrokes("shift-f10");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.simulate_keystrokes("down down down down down enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(app.read(cx).note_placement.is_some()));
     }
 }

@@ -213,13 +213,15 @@ event details, or record ID.
 The Projects workspace is available from the sidebar, search, and the
 Create Project action. It includes status and text filters, keyboard
 selection, connected tasks, events, and people, a Markdown note preview,
-and link and record-ID copying. Side-by-side interaction testing remains
-open.
+and link and record-ID copying. Right-click or Shift+F10 opens the project
+row menu. Opening it selects the row, and its actions open the source
+note or copy a reference. Side-by-side interaction testing remains open.
 
 Stash uses the shared native capture action for its multiline composer and
 lists filtered captures by local date, with 24 items per page. Its cards
 can open notes and external links, copy record references, and move or
-rename captures from the inbox. YouTube captures in macOS GPUI show a
+rename captures from the inbox. Right-click or Shift+F10 opens the Stash
+card menu with these note actions. YouTube captures in macOS GPUI show a
 poster and open an inline WebKit player when Play video is selected. The
 source link remains available. The app closes the player if filtering,
 paging, or a note edit removes the playing capture or video. Live

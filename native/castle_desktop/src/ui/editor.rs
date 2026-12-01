@@ -546,8 +546,6 @@ impl CastleApp {
             && !self.revert_sheet_field(cx)
             && !self.cancel_canvas_action(window, cx)
             && !self.escape_people(cx)
-            && !self.dismiss_stash_actions(cx)
-            && !self.dismiss_project_actions(cx)
             && !self.cancel_calendar_confirmation(cx)
             && !self.close_calendar_details(window, cx)
         {
