@@ -77,9 +77,13 @@ links in the reader and Canvas show the destination’s section, reading
 time, title, and excerpt on hover or keyboard focus. Preview and click
 use the same destination lookup for relative and routed Markdown links.
 A fixture covers encoded paths, heading fragments, built-in Help,
-attachments, and external links. Full CommonMark and GFM coverage, live
-preview interactions and dismissal timing, and side-by-side reader
-verification remain open.
+attachments, and external links. The shared parser also recognizes
+angle-bracket autolinks, bare web and email links, balanced link
+destinations and optional titles, and multi-backtick code spans. The
+fixtures cover URL punctuation, destinations with spaces and parentheses,
+and URLs inside code. Full CommonMark and GFM coverage, live preview
+interactions and dismissal timing, and side-by-side reader verification
+remain open.
 
 Library folder and note tiles and the note reader now offer context
 actions by right-click or Shift+F10. Folder actions include copying the

@@ -1,4 +1,7 @@
+use std::sync::LazyLock;
+
 use castle_runtime::github_slug;
+use regex::Regex;
 
 const MAX_CONTAINER_DEPTH: usize = 64;
 
@@ -209,21 +212,7 @@ fn parse_lines(lines: &[Line<'_>], depth: usize) -> Vec<Block> {
 }
 
 fn paragraph_parts<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<Inline> {
-    let mut parts = Vec::new();
-    let mut lines = lines.peekable();
-    while let Some(text) = lines.next() {
-        let hard_break = lines.peek().is_some()
-            && text.bytes().rev().take_while(|byte| *byte == b'\\').count() % 2 == 1;
-        parts.extend(parse_inline(if hard_break {
-            &text[..text.len() - 1]
-        } else {
-            text
-        }));
-        if lines.peek().is_some() {
-            parts.push(Inline::Break);
-        }
-    }
-    parts
+    parse_inline(&lines.collect::<Vec<_>>().join("\n"))
 }
 
 fn heading_block(line: usize, level: usize, text: String) -> Block {
@@ -375,7 +364,28 @@ fn table_start(lines: &[Line<'_>], index: usize) -> bool {
 pub(super) fn parse_inline(text: &str) -> Vec<Inline> {
     let mut result = Vec::new();
     let mut remaining = text;
+    let mut autolinks = bare_autolinks(text).peekable();
     while !remaining.is_empty() {
+        let offset = text.len() - remaining.len();
+        while autolinks
+            .peek()
+            .is_some_and(|(start, _, _)| *start < offset)
+        {
+            autolinks.next();
+        }
+        if let Some((_, end, prefix)) = autolinks.next_if(|(start, _, _)| *start == offset) {
+            result.push(link(&text[offset..end], prefix));
+            remaining = &text[end..];
+            continue;
+        }
+        if let Some(rest) = remaining
+            .strip_prefix('\n')
+            .or_else(|| remaining.strip_prefix("\\\n"))
+        {
+            result.push(Inline::Break);
+            remaining = rest;
+            continue;
+        }
         if let Some(rest) = remaining.strip_prefix('\\')
             && let Some(character) = rest.chars().next().filter(char::is_ascii_punctuation)
         {
@@ -398,7 +408,7 @@ pub(super) fn parse_inline(text: &str) -> Vec<Inline> {
             remaining = &rest[end + 2..];
             continue;
         }
-        let underscore_can_open = text[..text.len() - remaining.len()]
+        let underscore_can_open = text[..offset]
             .chars()
             .next_back()
             .is_none_or(|character| !character.is_alphanumeric());
@@ -418,34 +428,35 @@ pub(super) fn parse_inline(text: &str) -> Vec<Inline> {
             remaining = suffix;
             continue;
         }
-        if let Some(rest) = remaining.strip_prefix('`')
-            && let Some(end) = rest.find('`')
-        {
-            result.push(Inline::Code(rest[..end].to_owned()));
-            remaining = &rest[end + 1..];
+        if remaining.starts_with('`') {
+            let run = remaining.bytes().take_while(|byte| *byte == b'`').count();
+            if let Some((code, rest)) = code_span(remaining, run) {
+                result.push(Inline::Code(code));
+                remaining = rest;
+            } else {
+                result.push(Inline::Text(remaining[..run].to_owned()));
+                remaining = &remaining[run..];
+            }
             continue;
         }
-        if let Some(rest) = remaining.strip_prefix('[')
-            && let Some(label_end) = rest.find("](")
-            && let Some(target_end) = rest[label_end + 2..].find(')')
-        {
-            let label = &rest[..label_end];
-            let target = &rest[label_end + 2..label_end + 2 + target_end];
-            if let Some(note_id) = internal_note_id(target) {
-                result.push(Inline::InternalLink {
-                    label: label.to_owned(),
+        if let Some((autolink, rest)) = angle_autolink(remaining) {
+            result.push(autolink);
+            remaining = rest;
+            continue;
+        }
+        if let Some((label, target, rest)) = inline_link(remaining) {
+            result.push(if let Some(note_id) = internal_note_id(&target) {
+                Inline::InternalLink {
+                    label,
                     note_id,
                     heading: target
                         .split_once('#')
                         .map(|(_, heading)| heading.to_owned()),
-                });
+                }
             } else {
-                result.push(Inline::Link {
-                    label: label.to_owned(),
-                    target: target.to_owned(),
-                });
-            }
-            remaining = &rest[label_end + 3 + target_end..];
+                Inline::Link { label, target }
+            });
+            remaining = rest;
             continue;
         }
         if let Some((inner, suffix)) = delimited(remaining, "*").or_else(|| {
@@ -461,13 +472,221 @@ pub(super) fn parse_inline(text: &str) -> Vec<Inline> {
         }
 
         let advance = remaining.chars().next().unwrap().len_utf8();
-        let next = remaining[advance..]
-            .find(['`', '[', '*', '_', '~', '\\'])
+        let next_syntax = remaining[advance..]
+            .find(['`', '[', '*', '_', '~', '\\', '\n', '<'])
             .map_or(remaining.len(), |offset| offset + advance);
+        let next = autolinks.peek().map_or(next_syntax, |(start, _, _)| {
+            (*start - offset).min(next_syntax)
+        });
         result.push(Inline::Text(remaining[..next].to_owned()));
         remaining = &remaining[next..];
     }
     result
+}
+
+fn code_span(text: &str, run: usize) -> Option<(String, &str)> {
+    let body = &text[run..];
+    let mut offset = 0;
+    while let Some(next) = body[offset..].find('`') {
+        let start = offset + next;
+        let length = body[start..]
+            .bytes()
+            .take_while(|byte| *byte == b'`')
+            .count();
+        offset = start + length;
+        if length == run {
+            let mut value = body[..start].replace('\n', " ");
+            if value.starts_with(' ')
+                && value.ends_with(' ')
+                && value.bytes().any(|byte| byte != b' ')
+            {
+                value.pop();
+                value.remove(0);
+            }
+            return Some((value, &body[offset..]));
+        }
+    }
+    None
+}
+
+fn link(label: &str, prefix: &str) -> Inline {
+    Inline::Link {
+        label: label.to_owned(),
+        target: format!("{prefix}{label}"),
+    }
+}
+
+fn angle_autolink(text: &str) -> Option<(Inline, &str)> {
+    static ANGLE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^<(?:(?<uri>[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>\x00-\x20]*)|(?<mail>[A-Za-z0-9.!#$%&'*+/=?^_\x60{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*))>").unwrap()
+    });
+    let matched = ANGLE.captures(text)?;
+    let inline = if let Some(uri) = matched.name("uri") {
+        link(uri.as_str(), "")
+    } else {
+        link(matched.name("mail")?.as_str(), "mailto:")
+    };
+    Some((inline, &text[matched.get(0)?.end()..]))
+}
+
+fn bare_autolinks(text: &str) -> impl Iterator<Item = (usize, usize, &'static str)> {
+    static BARE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:^|[\s(*_~])(?:(?<url>https?://[^\s<>]+)|(?<www>www\.[^\s<>]+)|(?<mail>(?:(?:mailto|xmpp):)?[a-z0-9._+-]+@[a-z0-9._-]+))").unwrap()
+    });
+    BARE.captures_iter(text).filter_map(|matched| {
+        if let Some(mail) = matched.name("mail") {
+            let label = mail.as_str().trim_end_matches('.');
+            let (_, domain) = label.rsplit_once('@')?;
+            if !domain.contains('.')
+                || domain.ends_with(['-', '_'])
+                || domain.split('.').any(str::is_empty)
+            {
+                return None;
+            }
+            return Some((
+                mail.start(),
+                mail.start() + label.len(),
+                if label.contains(':') { "" } else { "mailto:" },
+            ));
+        }
+        let prefix = if matched.name("www").is_some() {
+            "http://"
+        } else {
+            ""
+        };
+        let url = matched.name("url").or_else(|| matched.name("www"))?;
+        let label = autolink_path(url.as_str());
+        let authority = label.split_once("://").map_or(label, |(_, tail)| tail);
+        let host = authority.split(['/', '?', '#', ':']).next()?;
+        let mut segments = host.rsplit('.');
+        if !host.contains('.')
+            || !segments.by_ref().take(2).all(|part| !part.contains('_'))
+            || !host.split('.').all(|part| {
+                !part.is_empty()
+                    && part
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+            })
+        {
+            return None;
+        }
+        Some((url.start(), url.start() + label.len(), prefix))
+    })
+}
+
+fn autolink_path(text: &str) -> &str {
+    let (mut open, mut closed) = (0, 0);
+    for byte in text.bytes() {
+        open += usize::from(byte == b'(');
+        closed += usize::from(byte == b')');
+    }
+    let mut end = text.len();
+    while let Some(byte) = text.as_bytes()[..end].last() {
+        match byte {
+            b'?' | b'!' | b'.' | b',' | b':' | b'*' | b'_' | b'~' => end -= 1,
+            b')' if closed > open => {
+                closed -= 1;
+                end -= 1;
+            }
+            b';' => {
+                if let Some((head, entity)) = text[..end - 1].rsplit_once('&')
+                    && !entity.is_empty()
+                    && entity.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                {
+                    end = head.len();
+                }
+                break;
+            }
+            _ => break,
+        }
+    }
+    &text[..end]
+}
+
+fn inline_link(text: &str) -> Option<(String, String, &str)> {
+    let (label, rest) = bracketed(text, '[', ']')?;
+    let rest = rest.strip_prefix('(')?.trim_start();
+    let (destination, rest) = if rest.starts_with('<') {
+        let (value, rest) = bracketed(rest, '<', '>')?;
+        (!value.contains(['<', '\n'])).then_some((value, rest))?
+    } else {
+        unwrapped_destination(rest)?
+    };
+    let trimmed = rest.trim_start();
+    let suffix = if let Some(suffix) = trimmed.strip_prefix(')') {
+        suffix
+    } else {
+        if trimmed.len() == rest.len() {
+            return None;
+        }
+        let start = trimmed.chars().next()?;
+        let end = match start {
+            '"' | '\'' => start,
+            '(' => ')',
+            _ => return None,
+        };
+        let (_, after_title) = bracketed(trimmed, start, end)?;
+        after_title.trim_start().strip_prefix(')')?
+    };
+    Some((
+        unescape_punctuation(label),
+        unescape_punctuation(destination),
+        suffix,
+    ))
+}
+
+fn bracketed(text: &str, open: char, close: char) -> Option<(&str, &str)> {
+    let text = text.strip_prefix(open)?;
+    let mut nesting = 0;
+    for (index, character) in unescaped_chars(text) {
+        if character == close && nesting == 0 {
+            return Some((&text[..index], &text[index + 1..]));
+        }
+        if character == open {
+            nesting += 1;
+        } else if character == close {
+            nesting -= 1;
+        }
+    }
+    None
+}
+
+fn unwrapped_destination(text: &str) -> Option<(&str, &str)> {
+    let mut nesting = 0;
+    for (index, character) in unescaped_chars(text) {
+        match character {
+            '(' => nesting += 1,
+            ')' if nesting > 0 => nesting -= 1,
+            character if character == ')' || character.is_whitespace() => {
+                return (nesting == 0).then_some((&text[..index], &text[index..]));
+            }
+            '<' | '>' => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn unescaped_chars(text: &str) -> impl Iterator<Item = (usize, char)> {
+    let mut escaped = false;
+    text.char_indices().filter(move |&(_, character)| {
+        let skip = escaped && character.is_ascii_punctuation();
+        escaped = character == '\\' && !skip;
+        !skip
+    })
+}
+
+fn unescape_punctuation(text: &str) -> String {
+    let mut chars = text.chars().peekable();
+    let mut decoded = String::new();
+    while let Some(character) = chars.next() {
+        if character == '\\' && chars.peek().is_some_and(char::is_ascii_punctuation) {
+            decoded.push(chars.next().unwrap());
+        } else {
+            decoded.push(character);
+        }
+    }
+    decoded
 }
 
 fn delimited<'a>(text: &'a str, marker: &str) -> Option<(&'a str, &'a str)> {
@@ -525,10 +744,8 @@ fn is_rule(line: &str) -> bool {
 }
 
 fn image(line: &str) -> Option<(String, String)> {
-    let rest = line.strip_prefix("![")?;
-    let alt_end = rest.find("](")?;
-    let source = rest[alt_end + 2..].strip_suffix(')')?;
-    Some((rest[..alt_end].to_owned(), source.to_owned()))
+    let (alt, source, rest) = inline_link(line.strip_prefix('!')?)?;
+    rest.is_empty().then_some((alt, source))
 }
 
 fn table_cells(line: &str) -> Vec<&str> {
@@ -613,6 +830,79 @@ mod tests {
         assert_eq!(
             relative_source("notes/research/paper.md", "../café.md"),
             "notes/café.md"
+        );
+    }
+
+    #[test]
+    fn recognizes_bare_and_angle_autolinks_without_losing_punctuation() {
+        let parts = parse_inline(
+            "Visit (https://example.com/search?q=(a)), www.example.org/a_b. \
+             Try <https://example.net>, <someone+tag@example.net>, or person_1@example.org.",
+        );
+        let links = parts.iter().filter_map(|part| match part {
+            Inline::Link { label, target } => Some((label.as_str(), target.as_str())),
+            _ => None,
+        });
+        assert_eq!(
+            links.collect::<Vec<_>>(),
+            [
+                (
+                    "https://example.com/search?q=(a)",
+                    "https://example.com/search?q=(a)"
+                ),
+                ("www.example.org/a_b", "http://www.example.org/a_b"),
+                ("https://example.net", "https://example.net"),
+                ("someone+tag@example.net", "mailto:someone+tag@example.net"),
+                ("person_1@example.org", "mailto:person_1@example.org"),
+            ],
+        );
+        assert!(parts.contains(&Inline::Text("), ".into())));
+        assert!(parts.contains(&Inline::Text(".".into())));
+        let invalid = parse_inline("prehttps://example.com https://in_valid.net a@b.c_");
+        assert!(
+            !invalid
+                .iter()
+                .any(|part| matches!(part, Inline::Link { .. }))
+        );
+    }
+
+    #[test]
+    fn keeps_balanced_link_targets_and_literal_code_spans() {
+        let parts = parse_inline(
+            "[Atlas [draft]](Atlas_(working).md#rev \"Open draft\") \
+             [space](<with space.md>) [escape](escaped\\).md) \
+             `` `https://example.net` ``",
+        );
+        assert_eq!(
+            parts
+                .into_iter()
+                .filter(|part| !matches!(part, Inline::Text(_)))
+                .collect::<Vec<_>>(),
+            [
+                Inline::Link {
+                    label: "Atlas [draft]".into(),
+                    target: "Atlas_(working).md#rev".into()
+                },
+                Inline::Link {
+                    label: "space".into(),
+                    target: "with space.md".into()
+                },
+                Inline::Link {
+                    label: "escape".into(),
+                    target: "escaped).md".into()
+                },
+                Inline::Code("`https://example.net`".into()),
+            ],
+        );
+        assert_eq!(
+            parse("`a\nb`\n\n![Map](<maps/New York (draft).png> \"Map\")"),
+            [
+                Block::Paragraph(vec![Inline::Code("a b".into())]),
+                Block::Image {
+                    alt: "Map".into(),
+                    source: "maps/New York (draft).png".into()
+                },
+            ],
         );
     }
 
