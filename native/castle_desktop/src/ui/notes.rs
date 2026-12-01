@@ -1,4 +1,4 @@
-use castle_runtime::{AppSnapshot, CatalogNote, UpdateViewPreference, github_slug};
+use castle_runtime::{AppSnapshot, CatalogNote, NoteContent, UpdateViewPreference, github_slug};
 use gpui::{
     AnyElement, Context, Div, FontWeight, ScrollAnchor, SharedString, Stateful, Window, canvas,
     div, fill, img, prelude::*, px, rgb,
@@ -8,6 +8,7 @@ use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode
 use super::{
     CastleApp,
     markdown::{self, Block, Inline},
+    markdown_help,
     media::{NoteAssetKind, web_url},
     playback::{NATIVE_PLAYBACK_AVAILABLE, PlaybackOwner},
 };
@@ -25,10 +26,15 @@ impl CastleApp {
         if let Some(editor) = self.render_editor(note_id, cx) {
             return editor;
         }
-        let Some(note) = library.note_by_id(note_id) else {
+        let Some(note) = reader_note(library, note_id) else {
             return div().p_8().child("Note not found").into_any_element();
         };
-        let Some(content) = library.note_content(note_id) else {
+        let content = if note.content_path == markdown_help::CONTENT_PATH {
+            Some(&markdown_help::DOCUMENT.1)
+        } else {
+            library.note_content(note_id)
+        };
+        let Some(content) = content else {
             return div()
                 .p_8()
                 .child("Note content is unavailable")
@@ -94,7 +100,7 @@ impl CastleApp {
                     .flex()
                     .items_start()
                     .child(article)
-                    .child(self.note_outline(library, note_id, cx)),
+                    .child(self.note_outline(library, note_id, content, cx)),
             );
         let scroll = self.note_scroll.clone();
         div()
@@ -623,9 +629,9 @@ impl CastleApp {
         &self,
         library: &AppSnapshot,
         note_id: &str,
+        content: &NoteContent,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let content = library.note_content(note_id);
         let mut aside = div()
             .w(px(280.0))
             .flex_none()
@@ -635,83 +641,81 @@ impl CastleApp {
             .border_l_1()
             .border_color(rgb(LINE));
 
-        if let Some(content) = content {
-            let show_outline = self.library_state.preferences().table_of_contents;
-            aside = aside.when(show_outline, |aside| {
-                aside.child(self.outline_label("ON THIS PAGE"))
-            });
-            for heading in content.headings.iter().filter(|_| show_outline) {
-                let heading_id = heading.id.clone();
-                let route = Route::Note(note_id.to_owned());
-                aside = aside.child(
-                    div()
-                        .id(SharedString::from(format!("outline-{}", heading.id)))
-                        .tab_index(0)
-                        .mt_2()
-                        .ml(px((heading.depth.saturating_sub(1) * 10) as f32))
-                        .truncate()
-                        .text_xs()
-                        .text_color(rgb(TEXT_SECONDARY))
-                        .cursor_pointer()
-                        .hover(|style| style.text_color(rgb(TEXT)))
-                        .focus(|style| style.text_color(rgb(TEXT)))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.follow_reader_route(
-                                route.clone(),
-                                Some(heading_id.clone()),
-                                window,
-                                cx,
-                            );
-                        }))
-                        .child(heading.label.clone()),
-                );
-            }
+        let show_outline = self.library_state.preferences().table_of_contents;
+        aside = aside.when(show_outline, |aside| {
+            aside.child(self.outline_label("ON THIS PAGE"))
+        });
+        for heading in content.headings.iter().filter(|_| show_outline) {
+            let heading_id = heading.id.clone();
+            let route = Route::Note(note_id.to_owned());
+            aside = aside.child(
+                div()
+                    .id(SharedString::from(format!("outline-{}", heading.id)))
+                    .tab_index(0)
+                    .mt_2()
+                    .ml(px((heading.depth.saturating_sub(1) * 10) as f32))
+                    .truncate()
+                    .text_xs()
+                    .text_color(rgb(TEXT_SECONDARY))
+                    .cursor_pointer()
+                    .hover(|style| style.text_color(rgb(TEXT)))
+                    .focus(|style| style.text_color(rgb(TEXT)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.follow_reader_route(
+                            route.clone(),
+                            Some(heading_id.clone()),
+                            window,
+                            cx,
+                        );
+                    }))
+                    .child(heading.label.clone()),
+            );
+        }
 
-            aside = aside.child(div().mt_7().child(self.outline_label("BACKLINKS")));
-            if content.backlinks.is_empty() {
+        aside = aside.child(div().mt_7().child(self.outline_label("BACKLINKS")));
+        if content.backlinks.is_empty() {
+            aside = aside.child(
+                div()
+                    .mt_2()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .child("No notes link here yet."),
+            );
+        }
+        for backlink in &content.backlinks {
+            if let Some(note) = library.note_by_id(&backlink.source_note_id) {
+                let source_id = note.id.clone();
+                let context = backlink
+                    .occurrences
+                    .first()
+                    .map(|item| item.context.clone())
+                    .unwrap_or_default();
                 aside = aside.child(
                     div()
-                        .mt_2()
-                        .text_xs()
-                        .text_color(rgb(MUTED))
-                        .child("No notes link here yet."),
-                );
-            }
-            for backlink in &content.backlinks {
-                if let Some(note) = library.note_by_id(&backlink.source_note_id) {
-                    let source_id = note.id.clone();
-                    let context = backlink
-                        .occurrences
-                        .first()
-                        .map(|item| item.context.clone())
-                        .unwrap_or_default();
-                    aside = aside.child(
-                        div()
-                            .id(SharedString::from(format!("backlink-{}", note.id)))
-                            .mt_3()
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.navigate(Route::Note(source_id.clone()), cx)
-                            }))
-                            .child(
+                        .id(SharedString::from(format!("backlink-{}", note.id)))
+                        .mt_3()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.navigate(Route::Note(source_id.clone()), cx)
+                        }))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(ACCENT_HOVER))
+                                .child(note.title.clone()),
+                        )
+                        .when(!context.is_empty(), |item| {
+                            item.child(
                                 div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(ACCENT_HOVER))
-                                    .child(note.title.clone()),
+                                    .mt_1()
+                                    .line_clamp(2)
+                                    .text_size(px(10.0))
+                                    .text_color(rgb(MUTED))
+                                    .child(context),
                             )
-                            .when(!context.is_empty(), |item| {
-                                item.child(
-                                    div()
-                                        .mt_1()
-                                        .line_clamp(2)
-                                        .text_size(px(10.0))
-                                        .text_color(rgb(MUTED))
-                                        .child(context),
-                                )
-                            }),
-                    );
-                }
+                        }),
+                );
             }
         }
         aside
@@ -724,6 +728,12 @@ impl CastleApp {
             .text_color(rgb(MUTED))
             .child(label)
     }
+}
+
+pub(super) fn reader_note<'a>(library: &'a AppSnapshot, note_id: &str) -> Option<&'a CatalogNote> {
+    library
+        .note_by_id(note_id)
+        .or_else(|| (note_id == markdown_help::NOTE_ID).then(|| &markdown_help::DOCUMENT.0))
 }
 
 fn reading_progress(offset: f32, scrollable_distance: f32) -> Option<f32> {

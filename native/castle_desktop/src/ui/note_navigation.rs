@@ -114,7 +114,7 @@ impl CastleApp {
 
     fn previous_note_jumps(&self) -> impl Iterator<Item = (usize, &CatalogNote)> {
         self.note_history.previous().filter_map(|(index, note_id)| {
-            let note = self.library_state.snapshot()?.note_by_id(note_id)?;
+            let note = super::notes::reader_note(self.library_state.snapshot()?, note_id)?;
             Some((index, note))
         })
     }

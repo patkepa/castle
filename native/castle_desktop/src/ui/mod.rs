@@ -9,6 +9,7 @@ pub(crate) mod icons;
 mod library;
 mod library_creation;
 mod markdown;
+mod markdown_help;
 mod media;
 mod note_navigation;
 mod note_placement;
@@ -917,7 +918,7 @@ impl CastleApp {
             }
             Route::Note(note_id) => {
                 if let Some(library) = self.library_state.snapshot()
-                    && let Some(note) = library.note_by_id(note_id)
+                    && let Some(note) = notes::reader_note(library, note_id)
                 {
                     breadcrumb = breadcrumb
                         .child(self.breadcrumb_link(

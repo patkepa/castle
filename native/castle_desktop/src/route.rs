@@ -1,6 +1,9 @@
 use chrono::NaiveDate;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 
+pub(crate) const MARKDOWN_HELP_ID: &str = "notes/castle_help";
+pub(crate) const MARKDOWN_HELP_ROUTE: &str = "/note/notes/castle_help";
+
 const COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'_')
@@ -66,7 +69,12 @@ impl Route {
                 directory: segments.map(decode).collect(),
             },
             (Some("note"), Some(_)) => {
-                note_id(path.trim_end_matches('/')).map_or(Self::NotFound, Self::Note)
+                let path = path.trim_end_matches('/');
+                note_id(path)
+                    .or_else(|| {
+                        (decode(path) == MARKDOWN_HELP_ROUTE).then(|| MARKDOWN_HELP_ID.to_owned())
+                    })
+                    .map_or(Self::NotFound, Self::Note)
             }
             (Some("tasks"), None) => Self::Tasks,
             (Some("calendar"), None) => Self::Calendar {
@@ -190,6 +198,14 @@ mod tests {
         );
         assert_eq!(route("/task"), Route::NotFound);
         assert_eq!(route("//example.org"), Route::NotFound);
+        assert_eq!(
+            route("/note/notes/castle_help/#links"),
+            Route::Note(MARKDOWN_HELP_ID.into())
+        );
+        assert_eq!(
+            Route::from_path(MARKDOWN_HELP_ROUTE, |_| Some("library-override".into())),
+            Route::Note("library-override".into())
+        );
         assert_eq!(
             Route::from_path("/note/My%20note/#heading", |path| {
                 assert_eq!(path, "/note/My%20note");

@@ -56,9 +56,12 @@ settings files.
 The GPUI View settings menu opens the library chooser and controls the
 sidebar, edge auto-hide, visibility for the four configurable workspace
 tabs, reading progress, and note outlines. The desktop and Electron
-builds share the same per-library settings keys. Markdown Help and
-shortcut entries, packaged-app menu interaction, and sidebar reveal
-verification remain open.
+builds share the same per-library settings keys. Markdown Help opens the
+shared bundled guide and uses `notes/castle_help.md` when the library
+provides an override. The editor creates that file on first edit.
+Removing the override restores the bundled guide. View settings lists
+the Search and Sidebar shortcuts. The remaining shortcut entries and
+packaged-app menu and sidebar interaction checks remain open.
 
 GPUI Calendar includes day, week, month, and year views, scheduled tasks,
 recurring events, and event details. Its structured form creates and edits

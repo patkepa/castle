@@ -19,15 +19,13 @@ use std::{
 
 use anyhow::{Context, Result, anyhow};
 pub use castle_contracts::{
-    CatalogNote, CreateTaskInput, DeleteFolderInput, DeleteFolderResult, DeleteSourceInput,
-    DeleteSourceResult, DeleteTaskInput, DeleteTaskResult, KnowledgeBase, LibraryFolder,
-    MoveSourceInput, MoveSourceResult, MutateTaskInput, RestoreSourceInput, RestoreTaskInput,
-    SaveSourceInput, SaveSourceResult, SectionSummary, Shortcut, SourceDocument, Task, TaskCommand,
-    TaskFields, TaskMutationResult, TaskStatus,
+    CatalogNote, CreateSourceInput, CreateTaskInput, DeleteFolderInput, DeleteFolderResult,
+    DeleteSourceInput, DeleteSourceResult, DeleteTaskInput, DeleteTaskResult, KnowledgeBase,
+    LibraryFolder, MoveSourceInput, MoveSourceResult, MutateTaskInput, RestoreSourceInput,
+    RestoreTaskInput, SaveSourceInput, SaveSourceResult, SectionSummary, Shortcut, SourceDocument,
+    Task, TaskCommand, TaskFields, TaskMutationResult, TaskStatus,
 };
-use castle_contracts::{
-    CompilationDelta, CreateFolderInput, CreateFolderResult, CreateSourceInput, ServiceState,
-};
+use castle_contracts::{CompilationDelta, CreateFolderInput, CreateFolderResult, ServiceState};
 pub use castle_contracts::{
     PersonFields, PersonMutationResult, PersonRelation, PersonStatus, UpdatePersonInput,
 };
@@ -701,6 +699,10 @@ impl LibraryClient {
         })
     }
 
+    pub fn create_source(&self, input: CreateSourceInput) -> Result<SaveSourceResult> {
+        self.request(|reply| LibraryCommand::CreateSource { input, reply })
+    }
+
     pub fn create_named_folder(
         &self,
         directory: String,
@@ -868,7 +870,7 @@ impl LibrarySession {
     }
 
     pub fn create_source(&self, input: CreateSourceInput) -> Result<SaveSourceResult> {
-        self.request(|reply| LibraryCommand::CreateSource { input, reply })
+        self.client().create_source(input)
     }
 
     pub fn create_folder(&self, input: CreateFolderInput) -> Result<CreateFolderResult> {

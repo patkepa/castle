@@ -7,6 +7,7 @@ actions!(
     [
         FocusSearch,
         ToggleSearchPalette,
+        ToggleSidebar,
         SearchPrevious,
         SearchNext,
         OpenSearchResult,
@@ -48,6 +49,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-f", FocusSearch, None),
         KeyBinding::new("cmd-k", ToggleSearchPalette, None),
         KeyBinding::new("ctrl-k", ToggleSearchPalette, None),
+        KeyBinding::new("cmd-b", ToggleSidebar, Some("Castle && !CastleTextInput")),
+        KeyBinding::new("ctrl-b", ToggleSidebar, Some("Castle && !CastleTextInput")),
         KeyBinding::new("cmd-enter", OpenSearchResult, Some("CastlePalette")),
         KeyBinding::new("ctrl-enter", OpenSearchResult, Some("CastlePalette")),
         KeyBinding::new("cmd-enter", SubmitStashCapture, Some("CastleStashComposer")),

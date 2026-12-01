@@ -3,8 +3,8 @@ use gpui::{
     Context, Div, FocusHandle, FontWeight, MouseButton, Stateful, Window, div, prelude::*, px, rgb,
 };
 
-use super::{CastleApp, actions::OpenSelected};
-use crate::theme::*;
+use super::{CastleApp, actions::OpenSelected, markdown_help};
+use crate::{route::Route, theme::*};
 
 const SIDEBAR_TABS: [(&str, &str); 4] = [
     ("tasks", "Tasks"),
@@ -200,7 +200,25 @@ impl CastleApp {
                     ))
                     .child(interface)
                     .child(tabs)
-                    .child(notes),
+                    .child(notes)
+                    .child(settings_section("Help").child(
+                        setting_row("view-markdown-help", "Markdown help").on_click(cx.listener(
+                            |this, _, window, cx| {
+                                this.close_view_settings(window, cx);
+                                this.follow_reader_route(
+                                    Route::Note(markdown_help::NOTE_ID.into()),
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                            },
+                        )),
+                    ))
+                    .child(
+                        settings_section("Shortcuts")
+                            .child(shortcut_row("Search", "⌘ / Ctrl + K"))
+                            .child(shortcut_row("Sidebar", "⌘ / Ctrl + B")),
+                    ),
             )
     }
 
@@ -235,6 +253,18 @@ fn settings_section(label: &'static str) -> Div {
         .gap_1()
         .flex_none()
         .child(div().text_xs().text_color(rgb(MUTED)).child(label))
+}
+
+fn shortcut_row(label: &'static str, keys: &'static str) -> Div {
+    div()
+        .flex()
+        .justify_between()
+        .gap_2()
+        .px_2()
+        .py_1()
+        .text_sm()
+        .child(label)
+        .child(div().text_xs().text_color(rgb(MUTED)).child(keys))
 }
 
 fn setting_row(id: &'static str, label: &'static str) -> Stateful<Div> {

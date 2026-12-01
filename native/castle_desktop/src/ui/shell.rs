@@ -2,7 +2,7 @@ use gpui::{Context, Render, Window, deferred, div, prelude::*, rgb};
 
 use super::{
     CastleApp,
-    actions::{FocusNext, FocusPrevious, TogglePlaylistFullscreen},
+    actions::{FocusNext, FocusPrevious, TogglePlaylistFullscreen, ToggleSidebar},
 };
 use crate::theme::{CANVAS, TEXT};
 
@@ -50,6 +50,7 @@ impl Render for CastleApp {
             }))
             .on_action(cx.listener(Self::focus_search))
             .on_action(cx.listener(Self::toggle_search_palette))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(Self::select_previous_search_result))
             .on_action(cx.listener(Self::select_next_search_result))
             .on_action(cx.listener(Self::open_search_result))

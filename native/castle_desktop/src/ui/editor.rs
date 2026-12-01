@@ -4,6 +4,7 @@ use gpui::{AnyElement, Context, Entity, Focusable, FontWeight, Window, div, prel
 use super::{
     CastleApp,
     actions::{Cancel, FindNext, FindPrevious, SaveNote, ToggleEdit},
+    markdown_help,
     text_input::{TextInput, TextInputKind},
 };
 use crate::{route::Route, theme::*};
@@ -96,13 +97,24 @@ impl CastleApp {
         };
 
         let note_id = note_id.clone();
+        let bundled_help = note_id == markdown_help::NOTE_ID
+            && self
+                .library_state
+                .snapshot()
+                .is_none_or(|library| library.note_by_id(&note_id).is_none());
         let expected_epoch = client.epoch();
         self.editor = Some(NoteEditor::loading(note_id.clone()));
         let background = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             let requested_note_id = note_id.clone();
             let result = background
-                .spawn(async move { client.read_source(requested_note_id) })
+                .spawn(async move {
+                    if bundled_help {
+                        markdown_help::editable_source(&client)
+                    } else {
+                        client.read_source(requested_note_id)
+                    }
+                })
                 .await;
             let _ = this.update(&mut *cx, |this, cx| {
                 if this.library_state.active_epoch() != Some(expected_epoch)
