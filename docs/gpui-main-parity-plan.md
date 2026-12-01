@@ -167,9 +167,12 @@ per-library progress store as direct video. Reopening a YouTube entry
 starts from its saved position when it qualifies for resume. Automatic
 play begins when the player is ready and more than half of it is visible.
 Scripted fixtures cover progress, pause, replay, and message validation.
+The playlist note panel shows the current video's full Markdown alongside
+the player. Close or Escape restores the queue, and Open full note opens
+the reader. Filtering the queue keeps the active video visible.
 WebKit failed to run its content process in the workspace sandbox.
-Live embedded playback, packaged-app playback, and cross-platform UI
-verification remain open.
+Playlist fullscreen, live embedded playback, packaged-app playback, and
+cross-platform UI verification remain open.
 
 ## 3. Verify and cut over
 

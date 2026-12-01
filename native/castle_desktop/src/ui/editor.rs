@@ -506,7 +506,8 @@ impl CastleApp {
             self.task_search_input
                 .update(cx, |input, cx| input.clear(cx));
             self.focus_shell(window);
-        } else if !self.revert_sheet_field(cx)
+        } else if !self.close_playlist_note_panel(window, cx)
+            && !self.revert_sheet_field(cx)
             && !self.cancel_canvas_action(cx)
             && !self.escape_people(cx)
             && !self.dismiss_stash_actions(cx)

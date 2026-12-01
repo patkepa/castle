@@ -10,12 +10,14 @@ use castle_runtime::{
     AppSnapshot, LibraryViewMode, PlaylistProgress, PlaylistState, PlaylistStore,
 };
 use gpui::{
-    AnyElement, Context, Div, FontWeight, SharedString, Stateful, div, prelude::*, px, rgb,
+    AnyElement, Context, Div, FocusHandle, FontWeight, SharedString, Stateful, Window, div,
+    prelude::*, px, rgb,
 };
 
 use super::{
     CastleApp,
     actions::{LibraryDown, LibraryUp, OpenSelected},
+    markdown,
     media::{PlayableVideo, VideoKind, find_playable_videos},
     playback::{
         NATIVE_PLAYBACK_AVAILABLE, PROVIDER_PLAYBACK_AVAILABLE, PlaybackOwner, playback_time,
@@ -42,6 +44,8 @@ impl PlaylistFolder {
 #[derive(Default)]
 pub(super) struct PlaylistsState {
     enabled: HashSet<PlaylistFolder>,
+    note_panel: Option<PlaylistFolder>,
+    queue_focus: Option<FocusHandle>,
     state: PlaylistState,
     store: Option<PlaylistStore>,
     saved_progress: BTreeMap<String, PlaylistProgress>,
@@ -75,7 +79,41 @@ fn entries(library: &AppSnapshot, notes: &[usize]) -> Vec<Entry> {
         .collect()
 }
 
+fn queue_with_active<'a>(active: &'a Entry, matching: &[&'a Entry]) -> Vec<&'a Entry> {
+    if matching.iter().any(|entry| entry.id == active.id) {
+        return matching.to_vec();
+    }
+    std::iter::once(active)
+        .chain(matching.iter().copied())
+        .collect()
+}
+
 impl CastleApp {
+    pub(super) fn reconcile_playlist_note_panel(&mut self) {
+        if self.playlists.note_panel.as_ref().is_some_and(|folder| {
+            !matches!(
+                &self.route,
+                Route::Library { section: Some(section), directory }
+                    if section == &folder.section && directory == &folder.directory
+            ) || !self.playlists.enabled.contains(folder)
+        }) {
+            self.playlists.note_panel = None;
+        }
+    }
+
+    pub(super) fn close_playlist_note_panel(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.playlists.note_panel.take().is_none() {
+            return false;
+        }
+        self.focus_shell(window);
+        cx.notify();
+        true
+    }
+
     pub(super) fn restore_playlist_state(&mut self, root: &Path) {
         let store = PlaylistStore::new(self.launcher.cache_root(), root);
         if let Ok(state) = store.load() {
@@ -219,6 +257,9 @@ impl CastleApp {
     fn set_playlist_entry(&mut self, folder: &PlaylistFolder, id: &str, cx: &mut Context<Self>) {
         self.stop_other_playlist_playback(folder, Some(id), cx);
         self.playlists.enabled.insert(folder.clone());
+        self.playlists
+            .queue_focus
+            .get_or_insert_with(|| cx.focus_handle());
         let state = self
             .playlists
             .state
@@ -419,15 +460,17 @@ impl CastleApp {
         let key_video = entry.video.clone();
         let autoplay = self.autoplay_next(folder);
         let autoplay_folder = folder.clone();
-        let note_route = Route::Note(note.id.clone());
+        let note_open = self.playlists.note_panel.as_ref() == Some(folder);
+        let note_folder = folder.clone();
         let next = all.get(active + 1);
         let previous = active.checked_sub(1).and_then(|index| all.get(index));
-        let queue_position = visible.iter().position(|item| item.id == entry.id);
+        let queue = queue_with_active(entry, visible);
+        let queue_position = queue.iter().position(|item| item.id == entry.id);
         let queue_down =
-            queue_position.map_or_else(|| visible.first(), |current| visible.get(current + 1));
+            queue_position.map_or_else(|| queue.first(), |current| queue.get(current + 1));
         let queue_up = queue_position
             .and_then(|index| index.checked_sub(1))
-            .and_then(|index| visible.get(index));
+            .and_then(|index| queue.get(index));
         let move_up = queue_up.map(|entry| entry.id.clone());
         let move_down = queue_down.map(|entry| entry.id.clone());
         let up_folder = folder.clone();
@@ -489,13 +532,16 @@ impl CastleApp {
                 playlist_button("playlist-open-source", "Open video source", true)
                     .on_click(cx.listener(move |_, _, _, cx| cx.open_url(open_url.as_str()))),
             )
-            .child(
-                playlist_button("playlist-open-note", "Open note", false).on_click(cx.listener(
-                    move |this, _, window, cx| {
-                        this.follow_reader_route(note_route.clone(), None, window, cx)
-                    },
-                )),
-            )
+            .when(!note_open, |toolbar| {
+                toolbar.child(
+                    playlist_button("playlist-open-note", "Note", false).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.playlists.note_panel = Some(note_folder.clone());
+                            cx.notify();
+                        },
+                    )),
+                )
+            })
             .children(
                 [
                     ("playlist-prev", "Previous", previous),
@@ -516,6 +562,9 @@ impl CastleApp {
             );
         div()
             .id("library-playlist")
+            .when_some(self.playlists.queue_focus.as_ref(), |body, focus| {
+                body.track_focus(focus)
+            })
             .tab_index(0)
             .flex()
             .gap_4()
@@ -533,9 +582,16 @@ impl CastleApp {
                     this.set_playlist_entry(&down_folder, id, cx);
                 }
             }))
-            .on_action(cx.listener(move |this, _: &OpenSelected, _, cx| {
+            .on_action(cx.listener(move |this, _: &OpenSelected, window, cx| {
                 cx.stop_propagation();
-                this.start_playlist_entry(&key_folder, &key_entry, &key_video, cx);
+                if this
+                    .playlists
+                    .queue_focus
+                    .as_ref()
+                    .is_some_and(|focus| focus.is_focused(window))
+                {
+                    this.start_playlist_entry(&key_folder, &key_entry, &key_video, cx);
+                }
             }))
             .child(
                 div()
@@ -562,7 +618,7 @@ impl CastleApp {
                     .children(poster)
                     .children(playback)
                     .child(toolbar)
-                    .when(!note.excerpt.is_empty(), |body| {
+                    .when(!note_open && !note.excerpt.is_empty(), |body| {
                         body.child(
                             div()
                                 .line_clamp(5)
@@ -572,72 +628,164 @@ impl CastleApp {
                         )
                     }),
             )
-            .child(
-                div()
-                    .id("playlist-queue")
-                    .overflow_y_scroll()
-                    .min_h_0()
-                    .w(px(275.))
-                    .flex_none()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(format!("Queue · {}", visible.len())),
-                            )
-                            .when(visible.is_empty(), |queue| {
-                                queue.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(MUTED))
-                                        .child("No matching videos."),
-                                )
-                            })
-                            .children(visible.iter().map(|item| {
-                                let folder = folder.clone();
-                                let id = item.id.clone();
-                                let video = item.video.clone();
-                                let poster = self.render_playlist_poster(
-                                    &item.video,
-                                    Some(px(72.)),
-                                    42.,
-                                    cx,
-                                );
-                                let title = div()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .line_clamp(2)
-                                    .child(library.notes[item.note].title.clone());
-                                playlist_control(
-                                    SharedString::from(format!("playlist-entry-{id}")),
-                                    item.id == entry.id,
-                                )
+            .when(note_open, |body| {
+                body.child(self.render_playlist_note_panel(library, &note.id, &note.title, cx))
+            })
+            .when(!note_open, |body| {
+                body.child(
+                    div()
+                        .id("playlist-queue")
+                        .overflow_y_scroll()
+                        .min_h_0()
+                        .w(px(275.))
+                        .flex_none()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
                                 .child(
                                     div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(poster)
-                                        .child(title),
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(format!("Queue · {}", visible.len())),
                                 )
-                                .children(
-                                    self.playlists
-                                        .state
-                                        .videos
-                                        .get(&item.id)
-                                        .map(progress_indicator),
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.select_playlist_video(&folder, &id, &video, cx)
-                                    },
-                                ))
-                            })),
+                                .when(visible.is_empty(), |queue| {
+                                    queue.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(MUTED))
+                                            .child("No matching videos."),
+                                    )
+                                })
+                                .children(queue.iter().map(|item| {
+                                    let folder = folder.clone();
+                                    let id = item.id.clone();
+                                    let video = item.video.clone();
+                                    let poster = self.render_playlist_poster(
+                                        &item.video,
+                                        Some(px(72.)),
+                                        42.,
+                                        cx,
+                                    );
+                                    let title = div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .line_clamp(2)
+                                        .child(library.notes[item.note].title.clone());
+                                    playlist_control(
+                                        SharedString::from(format!("playlist-entry-{id}")),
+                                        item.id == entry.id,
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(poster)
+                                            .child(title),
+                                    )
+                                    .children(
+                                        self.playlists
+                                            .state
+                                            .videos
+                                            .get(&item.id)
+                                            .map(progress_indicator),
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.select_playlist_video(&folder, &id, &video, cx)
+                                        },
+                                    ))
+                                })),
+                        ),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_playlist_note_panel(
+        &self,
+        library: &AppSnapshot,
+        note_id: &str,
+        title: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let status = |message: &'static str| div().text_sm().text_color(rgb(MUTED)).child(message);
+        let body = match library.note_content(note_id) {
+            None => status("The note could not be loaded."),
+            Some(content) if content.content.trim().is_empty() => {
+                status("This note does not have any body content yet.")
+            }
+            Some(content) => div().children(
+                markdown::parse(&content.content)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, block)| {
+                        div().id(("playlist-markdown-block", index)).child(
+                            self.render_markdown_block(block, index, None, note_id, library, cx),
+                        )
+                    }),
+            ),
+        };
+        let route = Route::Note(note_id.to_owned());
+        div()
+            .id("playlist-note-panel")
+            .w(px(360.))
+            .max_w(gpui::relative(0.46))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .overflow_hidden()
+            .border_1()
+            .border_color(rgb(LINE))
+            .bg(rgb(PANEL))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_start()
+                    .justify_between()
+                    .gap_3()
+                    .p_3()
+                    .border_b_1()
+                    .border_color(rgb(LINE))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title.to_owned()),
+                    )
+                    .child(
+                        playlist_button("playlist-close-note", "Close", false).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.close_playlist_note_panel(window, cx);
+                            }),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("playlist-note-{note_id}")))
+                    .min_h_0()
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .p_3()
+                    .child(body),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .p_3()
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .child(
+                        playlist_button("playlist-full-note", "Open full note", false).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                this.follow_reader_route(route.clone(), None, window, cx);
+                            }),
+                        ),
                     ),
             )
             .into_any_element()
@@ -719,6 +867,36 @@ fn playlist_control(id: impl Into<SharedString>, selected: bool) -> Stateful<Div
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeps_an_active_video_visible_when_filtered_out() {
+        let video = find_playable_videos("https://example.com/recording.mp4").remove(0);
+        let first = Entry {
+            id: "first".into(),
+            note: 0,
+            video: video.clone(),
+        };
+        let active = Entry {
+            id: "active".into(),
+            note: 1,
+            video,
+        };
+        let ids = |queue: Vec<&Entry>| {
+            queue
+                .into_iter()
+                .map(|entry| entry.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids(queue_with_active(&active, &[&first])),
+            ["active", "first"]
+        );
+        assert_eq!(
+            ids(queue_with_active(&active, &[&first, &active])),
+            ["first", "active"]
+        );
+        assert_eq!(ids(queue_with_active(&active, &[])), ["active"]);
+    }
 
     #[test]
     fn saves_checkpoints_and_flushes_short_changes() {

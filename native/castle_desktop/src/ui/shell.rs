@@ -13,6 +13,7 @@ impl Render for CastleApp {
         self.animate_people_graph(window);
         self.ensure_canvas_catalog(cx);
         self.ensure_sheets(cx);
+        self.reconcile_playlist_note_panel();
         if self.search_palette.is_some() || self.library_chooser_visible {
             self.hide_provider_player();
         }
