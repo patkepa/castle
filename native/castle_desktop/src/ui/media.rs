@@ -1,3 +1,5 @@
+pub(super) mod image_decode;
+
 use std::{collections::HashMap, path::Path, sync::LazyLock};
 
 use regex::Regex;
@@ -155,7 +157,7 @@ pub(super) enum NoteAssetKind {
 impl NoteAssetKind {
     pub(super) fn from_path(path: &str) -> Option<Self> {
         Some(match extension(path).as_str() {
-            "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "avif" => Self::Image,
+            "png" | "apng" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "avif" => Self::Image,
             "mp3" | "wav" | "m4a" => Self::Audio,
             "pdf" => Self::Document,
             _ if is_video_path(path) => Self::Video,

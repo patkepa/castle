@@ -106,9 +106,13 @@ GPUI window test verified that the renderer advances to the next frame.
 HTTPS SVG uses the same image queue and renders vector shapes, text,
 and embedded SVG. It ignores filesystem and network references. Fixtures
 cover sizing, opacity, embedded vectors, and external image references.
-SVG animation, embedded raster images in remote SVG, finite animation
-repeats, local APNG, and packaged image comparisons remain open.
-Electron's Markdown URL filter drops data URLs before image rendering.
+Local animated PNG and APNG files in notes and Canvas Markdown use the
+same frame decoder as HTTPS images. Still PNGs retain GPUI's standard
+image loader. Fixtures cover library attachment resolution, frame timing,
+and static fallback. SVG animation, embedded raster images in remote
+SVG, finite animation repeats, and packaged image comparisons remain
+open. Electron's Markdown URL filter drops data URLs before image
+rendering.
 
 Library folder and note tiles and the note reader now offer context
 actions by right-click or Shift+F10. Folder actions include copying the

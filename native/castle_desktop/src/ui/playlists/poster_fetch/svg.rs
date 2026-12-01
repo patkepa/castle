@@ -8,7 +8,7 @@ use resvg::{
     usvg::{FontResolver, ImageHrefResolver, ImageKind, Options, Size, Tree, fontdb, roxmltree},
 };
 
-use super::MAX_IMAGE_DIMENSION;
+use crate::ui::media::image_decode::MAX_IMAGE_DIMENSION;
 
 const SVG_NAMESPACE: &str = "http://www.w3.org/2000/svg";
 const MAX_SVG_NODES: u32 = 100_000;

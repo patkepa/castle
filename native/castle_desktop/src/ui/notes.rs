@@ -14,7 +14,7 @@ use super::{
     CastleApp,
     markdown::{self, Block, Inline, LinkPosition, ListItem},
     markdown_help,
-    media::{NoteAssetKind, web_url},
+    media::{NoteAssetKind, image_decode::local_image_source, web_url},
     playback::{NATIVE_PLAYBACK_AVAILABLE, PlaybackOwner},
 };
 use crate::{route::Route, theme::*};
@@ -1012,7 +1012,7 @@ fn asset_kind(path: &str) -> Option<NoteAssetKind> {
 
 pub(super) fn local_markdown_image(path: PathBuf) -> Stateful<gpui::Img> {
     let path: Arc<Path> = path.into();
-    img(path.clone()).id(path).max_w_full()
+    img(local_image_source(path.clone())).id(path).max_w_full()
 }
 
 fn inline_image_path(library: &AppSnapshot, source_id: &str, source: &str) -> Option<PathBuf> {
@@ -1318,6 +1318,12 @@ mod asset_tests {
         fs::write(library.join("notes/Trips/brief.md"), "# Brief\n").unwrap();
         let image = library.join("notes/Trips/City map.png");
         image::RgbImage::new(1, 1).save(&image).unwrap();
+        let animation = library.join("notes/Trips/Animated map.apng");
+        fs::write(
+            &animation,
+            include_bytes!("../../tests/fixtures/two-frames.apng"),
+        )
+        .unwrap();
         fs::write(
             library.join("notes/Read me.md"),
             "# Read me\n\n## Next steps\n\nWhat to do next.\n",
@@ -1379,6 +1385,10 @@ mod asset_tests {
         assert_eq!(
             inline_image_path(&snapshot, "", "/notes/Trips/City map.png"),
             Some(image.canonicalize().unwrap()),
+        );
+        assert_eq!(
+            inline_image_path(&snapshot, &source.id, "./Animated%20map.apng"),
+            Some(animation.canonicalize().unwrap()),
         );
         assert!(inline_image_path(&snapshot, &source.id, "../City%20map.png").is_none());
     }

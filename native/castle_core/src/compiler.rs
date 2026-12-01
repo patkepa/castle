@@ -1042,6 +1042,7 @@ fn looks_like_asset(value: &str) -> bool {
             matches!(
                 extension.to_lowercase().as_str(),
                 "png"
+                    | "apng"
                     | "jpg"
                     | "jpeg"
                     | "gif"
