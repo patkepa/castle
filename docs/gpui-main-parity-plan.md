@@ -81,9 +81,12 @@ attachments, and external links. The shared parser also recognizes
 angle-bracket autolinks, bare web and email links, balanced link
 destinations and optional titles, and multi-backtick code spans. The
 fixtures cover URL punctuation, destinations with spaces and parentheses,
-and URLs inside code. Full CommonMark and GFM coverage, live preview
-interactions and dismissal timing, and side-by-side reader verification
-remain open.
+and URLs inside code. Reference links and images resolve definitions
+throughout the document, including inside lists and quotes. Fixtures
+cover forward references, full, collapsed, and shortcut labels, Unicode
+case folding, multiline definitions, and the first-definition rule.
+Full CommonMark and GFM coverage, live preview interactions and
+dismissal timing, and side-by-side reader verification remain open.
 
 The note sidebar groups backlink mentions by source and links each
 context excerpt to its own occurrence. Opening a mention uses the

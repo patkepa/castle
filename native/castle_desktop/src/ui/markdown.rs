@@ -1,32 +1,35 @@
+mod references;
+
 use std::sync::LazyLock;
 
 use castle_runtime::github_slug;
+use references::References;
 use regex::Regex;
 
 const MAX_CONTAINER_DEPTH: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Block {
+pub(super) enum Block<Parts = Vec<Inline>> {
     Heading {
         line: usize,
         level: usize,
         text: String,
         id: String,
-        parts: Vec<Inline>,
+        parts: Parts,
     },
-    Paragraph(Vec<Inline>),
+    Paragraph(Parts),
     List {
         start: Option<usize>,
-        items: Vec<ListItem>,
+        items: Vec<ListItem<Parts>>,
     },
-    Quote(Vec<Block>),
+    Quote(Vec<Block<Parts>>),
     Code {
         language: String,
         code: String,
     },
     Table {
-        headers: Vec<Vec<Inline>>,
-        rows: Vec<Vec<Vec<Inline>>>,
+        headers: Vec<Parts>,
+        rows: Vec<Vec<Parts>>,
     },
     Image {
         alt: String,
@@ -36,9 +39,9 @@ pub(super) enum Block {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ListItem {
+pub(super) struct ListItem<Parts = Vec<Inline>> {
     pub(super) checked: Option<bool>,
-    pub(super) blocks: Vec<Block>,
+    pub(super) blocks: Vec<Block<Parts>>,
 }
 
 pub(super) fn list_marker_label(
@@ -131,12 +134,22 @@ pub(super) fn parse(markdown: &str) -> Vec<Block> {
             text,
         })
         .collect::<Vec<_>>();
-    parse_lines(&lines, MAX_CONTAINER_DEPTH)
+    let mut references = References::default();
+    parse_lines(&lines, MAX_CONTAINER_DEPTH, &mut references)
+        .into_iter()
+        .map(|block| materialize(block, &references))
+        .collect()
 }
 
-fn parse_lines(lines: &[Line<'_>], depth: usize) -> Vec<Block> {
+type SourceBlock<'a> = Block<Vec<Line<'a>>>;
+
+fn parse_lines<'a>(
+    lines: &[Line<'a>],
+    depth: usize,
+    references: &mut References,
+) -> Vec<SourceBlock<'a>> {
     if depth == 0 {
-        return vec![Block::Paragraph(paragraph_parts(lines.iter().copied()))];
+        return vec![Block::Paragraph(lines.to_vec())];
     }
     let mut blocks = Vec::new();
     let mut index = 0;
@@ -183,11 +196,13 @@ fn parse_lines(lines: &[Line<'_>], depth: usize) -> Vec<Block> {
                 language: String::new(),
                 code: rows.join("\n"),
             }
+        } else if let Some(consumed) = references.read_definition(&lines[index..]) {
+            index += consumed;
+            continue;
         } else if let Some((level, title)) = heading(text) {
             index += 1;
             let title_line = line.with_text(title);
-            let parts = parse_inline_at(title, |offset| title_line.link_position(offset));
-            heading_block(line.number, level, title.to_owned(), parts)
+            heading_block(line.number, level, title.to_owned(), vec![title_line])
         } else if table_start(lines, index) {
             let headers = parse_table_row(line);
             index += 2;
@@ -204,7 +219,7 @@ fn parse_lines(lines: &[Line<'_>], depth: usize) -> Vec<Block> {
             index += 1;
             Block::Rule
         } else if let Some(marker) = list_marker(text) {
-            parse_list(lines, &mut index, marker, depth - 1)
+            parse_list(lines, &mut index, marker, depth - 1, references)
         } else if quote_text(text).is_some() {
             let mut quoted = Vec::new();
             while let Some(next) = lines.get(index).copied() {
@@ -214,7 +229,7 @@ fn parse_lines(lines: &[Line<'_>], depth: usize) -> Vec<Block> {
                 quoted.push(next.with_text(content));
                 index += 1;
             }
-            Block::Quote(parse_lines(&quoted, depth - 1))
+            Block::Quote(parse_lines(&quoted, depth - 1, references))
         } else {
             let mut paragraph = vec![line.with_text(text.trim())];
             index += 1;
@@ -237,10 +252,9 @@ fn parse_lines(lines: &[Line<'_>], depth: usize) -> Vec<Block> {
                     .map(|line| line.text)
                     .collect::<Vec<_>>()
                     .join(" ");
-                let parts = paragraph_parts(paragraph.into_iter());
-                heading_block(line.number, level, title, parts)
+                heading_block(line.number, level, title, paragraph)
             } else {
-                Block::Paragraph(paragraph_parts(paragraph.into_iter()))
+                Block::Paragraph(paragraph)
             }
         };
         blocks.push(block);
@@ -248,7 +262,52 @@ fn parse_lines(lines: &[Line<'_>], depth: usize) -> Vec<Block> {
     blocks
 }
 
-fn paragraph_parts<'a>(lines: impl Iterator<Item = Line<'a>>) -> Vec<Inline> {
+fn materialize(block: SourceBlock<'_>, references: &References) -> Block {
+    let parts = |lines| paragraph_parts(lines, references);
+    let child = |block| materialize(block, references);
+    match block {
+        Block::Heading {
+            line,
+            level,
+            text,
+            id,
+            parts: source,
+        } => Block::Heading {
+            line,
+            level,
+            text,
+            id,
+            parts: parts(source),
+        },
+        Block::Paragraph(source) => Block::Paragraph(parts(source)),
+        Block::List { start, items } => Block::List {
+            start,
+            items: items
+                .into_iter()
+                .map(|item| ListItem {
+                    checked: item.checked,
+                    blocks: item.blocks.into_iter().map(child).collect(),
+                })
+                .collect(),
+        },
+        Block::Quote(blocks) => Block::Quote(blocks.into_iter().map(child).collect()),
+        Block::Table { headers, rows } => Block::Table {
+            headers: headers.into_iter().map(parts).collect(),
+            rows: rows
+                .into_iter()
+                .map(|row| row.into_iter().map(parts).collect())
+                .collect(),
+        },
+        Block::Code { language, code } => Block::Code { language, code },
+        Block::Image { alt, source } => Block::Image { alt, source },
+        Block::Rule => Block::Rule,
+    }
+}
+
+fn paragraph_parts(lines: Vec<Line<'_>>, references: &References) -> Vec<Inline> {
+    if let [line] = lines.as_slice() {
+        return parse_inline_at(line.text, |offset| line.link_position(offset), references);
+    }
     let mut text = String::new();
     let mut starts = Vec::new();
     for line in lines {
@@ -258,14 +317,18 @@ fn paragraph_parts<'a>(lines: impl Iterator<Item = Line<'a>>) -> Vec<Inline> {
         starts.push((text.len(), line));
         text.push_str(line.text);
     }
-    parse_inline_at(&text, |offset| {
-        let index = starts.partition_point(|(start, _)| *start <= offset);
-        let (start, line) = starts[index.checked_sub(1)?];
-        line.link_position(offset - start)
-    })
+    parse_inline_at(
+        &text,
+        |offset| {
+            let index = starts.partition_point(|(start, _)| *start <= offset);
+            let (start, line) = starts[index.checked_sub(1)?];
+            line.link_position(offset - start)
+        },
+        references,
+    )
 }
 
-fn heading_block(line: usize, level: usize, text: String, parts: Vec<Inline>) -> Block {
+fn heading_block(line: usize, level: usize, text: String, parts: Vec<Line<'_>>) -> SourceBlock<'_> {
     Block::Heading {
         line,
         level,
@@ -342,7 +405,13 @@ fn list_marker(text: &str) -> Option<ListMarker<'_>> {
     })
 }
 
-fn parse_list(lines: &[Line<'_>], index: &mut usize, first: ListMarker<'_>, depth: usize) -> Block {
+fn parse_list<'a>(
+    lines: &[Line<'a>],
+    index: &mut usize,
+    first: ListMarker<'_>,
+    depth: usize,
+    references: &mut References,
+) -> SourceBlock<'a> {
     let mut items = Vec::new();
     while let Some(line) = lines.get(*index).copied() {
         let Some(marker) = list_marker(line.text)
@@ -371,7 +440,7 @@ fn parse_list(lines: &[Line<'_>], index: &mut usize, first: ListMarker<'_>, dept
         }
         items.push(ListItem {
             checked,
-            blocks: parse_lines(&item, depth),
+            blocks: parse_lines(&item, depth, references),
         });
     }
     Block::List {
@@ -412,26 +481,31 @@ fn table_start(lines: &[Line<'_>], index: usize) -> bool {
             .is_some_and(|line| is_table_separator(line.text))
 }
 
-fn parse_table_row(line: Line<'_>) -> Vec<Vec<Inline>> {
+fn parse_table_row(line: Line<'_>) -> Vec<Vec<Line<'_>>> {
     table_cells(line.text)
         .into_iter()
-        .map(|cell| parse_inline_at(cell, |offset| line.with_text(cell).link_position(offset)))
+        .map(|cell| vec![line.with_text(cell)])
         .collect()
 }
 
 #[cfg(test)]
 fn parse_inline(text: &str) -> Vec<Inline> {
-    parse_inline_at(text, |_| None)
+    parse_inline_at(text, |_| None, &References::default())
 }
 
-fn parse_inline_at(text: &str, position: impl Fn(usize) -> Option<LinkPosition>) -> Vec<Inline> {
-    parse_inline_tokens(text, &position, true)
+fn parse_inline_at(
+    text: &str,
+    position: impl Fn(usize) -> Option<LinkPosition>,
+    references: &References,
+) -> Vec<Inline> {
+    parse_inline_tokens(text, &position, true, references)
 }
 
 fn parse_inline_tokens(
     text: &str,
     position: &dyn Fn(usize) -> Option<LinkPosition>,
     links: bool,
+    references: &References,
 ) -> Vec<Inline> {
     let mut result = Vec::new();
     let mut remaining = text;
@@ -464,7 +538,10 @@ fn parse_inline_tokens(
             remaining = &rest[character.len_utf8()..];
             continue;
         }
-        if let Some((alt, source, rest)) = remaining.strip_prefix('!').and_then(inline_link) {
+        if let Some((alt, source, rest)) = remaining
+            .strip_prefix('!')
+            .and_then(|text| inline_link(text).or_else(|| references.link(text)))
+        {
             result.push(
                 Inline::Image {
                     alt: unescape_punctuation(alt),
@@ -510,7 +587,10 @@ fn parse_inline_tokens(
             remaining = rest;
             continue;
         }
-        if links && let Some((label, target, rest)) = inline_link(remaining) {
+        if links
+            && let Some((label, target, rest)) =
+                inline_link(remaining).or_else(|| references.link(remaining))
+        {
             let link = if let Some(note_id) = internal_note_id(&target) {
                 Inline::InternalLink {
                     label: unescape_punctuation(label),
@@ -521,7 +601,7 @@ fn parse_inline_tokens(
                 }
             } else {
                 Inline::Link {
-                    label: parse_inline_tokens(label, &|_| None, false),
+                    label: parse_inline_tokens(label, &|_| None, false, references),
                     target,
                     position: position(offset),
                 }
@@ -827,12 +907,7 @@ fn autolink_path(text: &str) -> &str {
 fn inline_link(text: &str) -> Option<(&str, String, &str)> {
     let (label, rest) = bracketed(text, '[', ']')?;
     let rest = rest.strip_prefix('(')?.trim_start();
-    let (destination, rest) = if rest.starts_with('<') {
-        let (value, rest) = bracketed(rest, '<', '>')?;
-        (!value.contains(['<', '\n'])).then_some((value, rest))?
-    } else {
-        unwrapped_destination(rest)?
-    };
+    let (destination, rest) = link_destination(rest)?;
     let trimmed = rest.trim_start();
     let suffix = if let Some(suffix) = trimmed.strip_prefix(')') {
         suffix
@@ -840,16 +915,32 @@ fn inline_link(text: &str) -> Option<(&str, String, &str)> {
         if trimmed.len() == rest.len() {
             return None;
         }
-        let start = trimmed.chars().next()?;
-        let end = match start {
-            '"' | '\'' => start,
-            '(' => ')',
-            _ => return None,
-        };
-        let (_, after_title) = bracketed(trimmed, start, end)?;
-        after_title.trim_start().strip_prefix(')')?
+        link_title(trimmed)?.trim_start().strip_prefix(')')?
     };
     Some((label, unescape_punctuation(destination), suffix))
+}
+
+fn link_destination(text: &str) -> Option<(&str, &str)> {
+    if text.starts_with('<') {
+        let (value, rest) = bracketed(text, '<', '>')?;
+        (!value.contains(['<', '\n'])).then_some((value, rest))
+    } else {
+        unwrapped_destination(text)
+    }
+}
+
+fn link_title(text: &str) -> Option<&str> {
+    let start = text.chars().next()?;
+    let end = title_closer(start)?;
+    bracketed(text, start, end).map(|(_, rest)| rest)
+}
+
+fn title_closer(open: char) -> Option<char> {
+    match open {
+        '"' | '\'' => Some(open),
+        '(' => Some(')'),
+        _ => None,
+    }
 }
 
 fn bracketed(text: &str, open: char, close: char) -> Option<(&str, &str)> {
@@ -881,7 +972,7 @@ fn unwrapped_destination(text: &str) -> Option<(&str, &str)> {
             _ => {}
         }
     }
-    None
+    (nesting == 0).then_some((text, ""))
 }
 
 fn unescaped_chars(text: &str) -> impl Iterator<Item = (usize, char)> {
@@ -1245,5 +1336,73 @@ mod tests {
         assert!(content.contains(&Inline::Strong(vec![Inline::Text("strong".into())])));
         assert!(content.contains(&Inline::Emphasis(vec![Inline::Text("emphasis".into())])));
         assert!(content.contains(&Inline::Text("*".into())));
+    }
+    #[test]
+    fn resolves_reference_links_and_images_across_blocks() {
+        let blocks = parse(
+            "See [**guide**][PLAN   ID], [STRASSE][], [map], or [listed].\n![Map][map]\n\n\
+             > [Plan id]: <Planning notes.md#Start> \"Read the plan\"\n\n\
+             - [listed]: /tasks\n\n\
+             [Straße]: /library\n[map]:\n  <assets/City map.png>\n  'City\n  map'\n\
+             [plan id]: /ignored\n",
+        );
+        let Block::Paragraph(parts) = &blocks[0] else {
+            panic!("expected reference paragraph");
+        };
+        let links = parts
+            .iter()
+            .filter_map(|part| match part {
+                Inline::Link {
+                    label,
+                    target,
+                    position,
+                } => Some((label, target.as_str(), *position)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(links.len(), 4);
+        assert_eq!(
+            links[0].0,
+            &vec![Inline::Strong(vec![Inline::Text("guide".into())])]
+        );
+        assert_eq!(links[0].1, "Planning notes.md#Start");
+        assert_eq!(
+            links[0].2,
+            super::LinkPosition::from_anchor("link-occurrence-1-5")
+        );
+        assert_eq!(links[1].1, "/library");
+        assert_eq!(links[2].1, "assets/City map.png");
+        assert_eq!(links[3].1, "/tasks");
+        assert!(parts.iter().any(|part| matches!(
+            part, Inline::Image { alt, source } if alt == "Map" && source == "assets/City map.png"
+        )));
+        assert!(matches!(&blocks[1], Block::Quote(children) if children.is_empty()));
+        assert!(matches!(&blocks[2], Block::List { items, .. } if items[0].blocks.is_empty()));
+        assert_eq!(blocks.len(), 3);
+    }
+
+    #[test]
+    fn keeps_unresolved_references_and_definition_like_code_as_text() {
+        let blocks = parse(
+            "Paragraph begins\n[interrupt]: /not-a-definition\n\n\
+             ```md\n[code]: /not-a-definition\n```\n\n\
+             [Known][missing], [Interrupt], [Code], and [Line\nbreak].\n\n\
+             [known]: /shortcut\n[Line\n break]: (/destination)\n",
+        );
+        assert!(
+            matches!(&blocks[1], Block::Code { code, .. } if code == "[code]: /not-a-definition")
+        );
+        let Block::Paragraph(parts) = &blocks[2] else {
+            panic!("expected paragraph");
+        };
+        let targets = parts
+            .iter()
+            .filter_map(|part| match part {
+                Inline::Link { target, .. } => Some(target.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(targets, ["(/destination)"]);
+        assert_eq!(blocks.len(), 3);
     }
 }
