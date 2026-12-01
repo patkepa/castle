@@ -107,11 +107,10 @@ export function LibraryChooser({
           onClick={() => void openFolder()}
         >
           <Icon icon="folder-open" aria-hidden="true" />
-          {workingPath === "choose-folder" ? "Choosing…" : "Open folder…"}
+          {workingPath === "choose-folder" ? "Choosing…" : "Open library…"}
         </button>
         <p className="library-launcher-hint">
-          Choose either a repository containing <code>library/</code> or the
-          library folder itself.
+          Choose a .castle project, a library folder, or a repository containing <code>library/</code>.
         </p>
       </section>
     </main>

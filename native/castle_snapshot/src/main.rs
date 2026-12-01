@@ -60,7 +60,11 @@ fn main() -> Result<()> {
     let configuration = load_castle_configuration(&std::env::current_dir()?)?;
     let library = paths.library.unwrap_or(configuration.library_path);
     let repository = paths.repository.unwrap_or(configuration.repository_path);
-    let compilation = compile_library(&CompileOptions::new(&library, &repository))
+    let opened = match paths.profile {
+        SnapshotProfileArgument::Public => castle_project::Library::open_for_compilation(&library)?,
+        SnapshotProfileArgument::Desktop => castle_project::Library::open(&library)?,
+    };
+    let compilation = compile_library(&CompileOptions::for_library(&opened, &repository)?)
         .with_context(|| format!("Castle could not compile {}", library.display()))?;
     write_snapshot(
         &compilation,

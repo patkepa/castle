@@ -127,6 +127,13 @@ fn is_bundle_executable(executable: &Path) -> bool {
 }
 
 fn resolve_library_selection(selection: &Path) -> Option<PathBuf> {
+    if selection.is_file()
+        && selection
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("castle"))
+    {
+        return selection.canonicalize().ok();
+    }
     const SUPPORTED: [&str; 10] = [
         "events", "journal", "notes", "people", "personal", "projects", "sheets", "stash", "tasks",
         "wiki",

@@ -84,6 +84,8 @@ export class CastleNativeError extends Error {
 }
 
 export class CastleNativeService {
+  workspace: string | null = null;
+  mediaBase: string | null = null;
   private readonly child: ChildProcessWithoutNullStreams;
   private readonly pending = new Map<number, NativeRequest>();
   private readonly queue: NativeRequest[] = [];
@@ -349,6 +351,8 @@ export class CastleNativeService {
       if (message.event === "ready") {
         const state = parseState(message.data);
         clearTimeout(this.readyTimeout);
+        this.workspace = typeof message.workspace === "string" ? message.workspace : null;
+        this.mediaBase = typeof message.mediaBase === "string" ? message.mediaBase : null;
         this.currentState = state;
         this.readyResolve(state);
         return;

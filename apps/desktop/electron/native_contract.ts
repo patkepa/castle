@@ -59,26 +59,53 @@ export interface CastleNativeMethodMap {
   updatePerson: { params: UpdatePersonInput; result: PersonMutationResult };
   refresh: { params: EmptyParams; result: ServiceState };
   getIndexStatus: { params: EmptyParams; result: CastleIndexStatus };
-  searchKnowledge: { params: CastleSearchRequest; result: CastleSearchResponse };
-  readNoteContext: { params: CastleNoteContextRequest; result: CastleNoteContext };
+  searchKnowledge: {
+    params: CastleSearchRequest;
+    result: CastleSearchResponse;
+  };
+  readNoteContext: {
+    params: CastleNoteContextRequest;
+    result: CastleNoteContext;
+  };
   relatedNotes: {
     params: { noteId: string; limit?: number };
     result: CastleSearchResponse;
   };
-  queryTasks: { params: CastleEntityQuery; result: CastleStructuredQueryResponse };
-  queryEvents: { params: CastleEntityQuery; result: CastleStructuredQueryResponse };
-  listProjects: { params: CastleEntityQuery; result: CastleStructuredQueryResponse };
-  queryPeople: { params: CastleEntityQuery; result: CastleStructuredQueryResponse };
+  queryTasks: {
+    params: CastleEntityQuery;
+    result: CastleStructuredQueryResponse;
+  };
+  queryEvents: {
+    params: CastleEntityQuery;
+    result: CastleStructuredQueryResponse;
+  };
+  listProjects: {
+    params: CastleEntityQuery;
+    result: CastleStructuredQueryResponse;
+  };
+  queryPeople: {
+    params: CastleEntityQuery;
+    result: CastleStructuredQueryResponse;
+  };
   queryRelationships: {
     params: CastleEntityQuery;
     result: CastleStructuredQueryResponse;
   };
-  getKnowledgeOverview: { params: EmptyParams; result: CastleKnowledgeOverview };
+  getKnowledgeOverview: {
+    params: EmptyParams;
+    result: CastleKnowledgeOverview;
+  };
   getRelationshipGraph: {
     params: EmptyParams;
     result: Record<string, unknown>;
   };
-  cancelRequest: { params: { requestId: number }; result: { cancelled: boolean } };
+  cancelRequest: {
+    params: { requestId: number };
+    result: { cancelled: boolean };
+  };
+  addProjectMedia: { params: { source: string }; result: string };
+  saveProjectCopy: { params: { destination: string }; result: { ok: boolean } };
+  commitProject: { params: EmptyParams; result: { ok: boolean } };
   shutdown: { params: EmptyParams; result: { ok: boolean } };
 }
 
@@ -116,33 +143,160 @@ const cancellationParser = (value: unknown) => {
 export const nativeMethodSpecs: {
   [Method in CastleNativeMethod]: NativeMethodSpec<Method>;
 } = {
-  getState: { lane: "read", timeoutMilliseconds: 10_000, parse: generatedParser("ServiceState") },
-  readSource: { lane: "read", timeoutMilliseconds: 10_000, parse: generatedParser("SourceDocument") },
-  saveSource: { lane: "write", timeoutMilliseconds: 30_000, parse: generatedParser("SaveSourceResult") },
-  createSource: { lane: "write", timeoutMilliseconds: 30_000, parse: generatedParser("SaveSourceResult") },
-  createFolder: { lane: "write", timeoutMilliseconds: 30_000, parse: generatedParser("CreateFolderResult") },
-  moveSource: { lane: "write", timeoutMilliseconds: 30_000, parse: generatedParser("MoveSourceResult") },
-  deleteSource: { lane: "write", timeoutMilliseconds: 30_000, parse: generatedParser("DeleteSourceResult") },
-  deleteFolder: { lane: "write", timeoutMilliseconds: 30_000, parse: generatedParser("DeleteFolderResult") },
-  restoreSource: { lane: "write", timeoutMilliseconds: 30_000, parse: generatedParser("SaveSourceResult") },
-  mutateTask: { lane: "write", timeoutMilliseconds: 60_000, parse: generatedParser("TaskMutationResult") },
-  createTask: { lane: "write", timeoutMilliseconds: 60_000, parse: generatedParser("TaskMutationResult") },
-  deleteTask: { lane: "write", timeoutMilliseconds: 60_000, parse: generatedParser("DeleteTaskResult") },
-  restoreTask: { lane: "write", timeoutMilliseconds: 60_000, parse: generatedParser("TaskMutationResult") },
-  updatePerson: { lane: "write", timeoutMilliseconds: 60_000, parse: generatedParser("PersonMutationResult") },
-  refresh: { lane: "write", timeoutMilliseconds: 60_000, parse: generatedParser("ServiceState") },
-  getIndexStatus: { lane: "read", timeoutMilliseconds: 10_000, parse: parseCastleIndexStatus },
-  searchKnowledge: { lane: "read", timeoutMilliseconds: 30_000, parse: parseCastleSearchResponse },
-  readNoteContext: { lane: "read", timeoutMilliseconds: 10_000, parse: parseCastleNoteContext },
-  relatedNotes: { lane: "read", timeoutMilliseconds: 30_000, parse: parseCastleSearchResponse },
-  queryTasks: { lane: "read", timeoutMilliseconds: 15_000, parse: parseCastleStructuredQueryResponse },
-  queryEvents: { lane: "read", timeoutMilliseconds: 15_000, parse: parseCastleStructuredQueryResponse },
-  listProjects: { lane: "read", timeoutMilliseconds: 15_000, parse: parseCastleStructuredQueryResponse },
-  queryPeople: { lane: "read", timeoutMilliseconds: 15_000, parse: parseCastleStructuredQueryResponse },
-  queryRelationships: { lane: "read", timeoutMilliseconds: 15_000, parse: parseCastleStructuredQueryResponse },
-  getKnowledgeOverview: { lane: "read", timeoutMilliseconds: 15_000, parse: parseCastleKnowledgeOverview },
-  getRelationshipGraph: { lane: "read", timeoutMilliseconds: 15_000, parse: parseCastleRecordDocument },
-  cancelRequest: { lane: "write", timeoutMilliseconds: 5_000, parse: cancellationParser },
+  addProjectMedia: {
+    lane: "write",
+    timeoutMilliseconds: 600_000,
+    parse: (value) => {
+      if (typeof value !== "string")
+        throw new Error("Missing attachment path.");
+      return value;
+    },
+  },
+  saveProjectCopy: {
+    lane: "write",
+    timeoutMilliseconds: 600_000,
+    parse: okParser,
+  },
+  commitProject: {
+    lane: "write",
+    timeoutMilliseconds: 60_000,
+    parse: okParser,
+  },
+  getState: {
+    lane: "read",
+    timeoutMilliseconds: 10_000,
+    parse: generatedParser("ServiceState"),
+  },
+  readSource: {
+    lane: "read",
+    timeoutMilliseconds: 10_000,
+    parse: generatedParser("SourceDocument"),
+  },
+  saveSource: {
+    lane: "write",
+    timeoutMilliseconds: 30_000,
+    parse: generatedParser("SaveSourceResult"),
+  },
+  createSource: {
+    lane: "write",
+    timeoutMilliseconds: 30_000,
+    parse: generatedParser("SaveSourceResult"),
+  },
+  createFolder: {
+    lane: "write",
+    timeoutMilliseconds: 30_000,
+    parse: generatedParser("CreateFolderResult"),
+  },
+  moveSource: {
+    lane: "write",
+    timeoutMilliseconds: 30_000,
+    parse: generatedParser("MoveSourceResult"),
+  },
+  deleteSource: {
+    lane: "write",
+    timeoutMilliseconds: 30_000,
+    parse: generatedParser("DeleteSourceResult"),
+  },
+  deleteFolder: {
+    lane: "write",
+    timeoutMilliseconds: 30_000,
+    parse: generatedParser("DeleteFolderResult"),
+  },
+  restoreSource: {
+    lane: "write",
+    timeoutMilliseconds: 30_000,
+    parse: generatedParser("SaveSourceResult"),
+  },
+  mutateTask: {
+    lane: "write",
+    timeoutMilliseconds: 60_000,
+    parse: generatedParser("TaskMutationResult"),
+  },
+  createTask: {
+    lane: "write",
+    timeoutMilliseconds: 60_000,
+    parse: generatedParser("TaskMutationResult"),
+  },
+  deleteTask: {
+    lane: "write",
+    timeoutMilliseconds: 60_000,
+    parse: generatedParser("DeleteTaskResult"),
+  },
+  restoreTask: {
+    lane: "write",
+    timeoutMilliseconds: 60_000,
+    parse: generatedParser("TaskMutationResult"),
+  },
+  updatePerson: {
+    lane: "write",
+    timeoutMilliseconds: 60_000,
+    parse: generatedParser("PersonMutationResult"),
+  },
+  refresh: {
+    lane: "write",
+    timeoutMilliseconds: 60_000,
+    parse: generatedParser("ServiceState"),
+  },
+  getIndexStatus: {
+    lane: "read",
+    timeoutMilliseconds: 10_000,
+    parse: parseCastleIndexStatus,
+  },
+  searchKnowledge: {
+    lane: "read",
+    timeoutMilliseconds: 30_000,
+    parse: parseCastleSearchResponse,
+  },
+  readNoteContext: {
+    lane: "read",
+    timeoutMilliseconds: 10_000,
+    parse: parseCastleNoteContext,
+  },
+  relatedNotes: {
+    lane: "read",
+    timeoutMilliseconds: 30_000,
+    parse: parseCastleSearchResponse,
+  },
+  queryTasks: {
+    lane: "read",
+    timeoutMilliseconds: 15_000,
+    parse: parseCastleStructuredQueryResponse,
+  },
+  queryEvents: {
+    lane: "read",
+    timeoutMilliseconds: 15_000,
+    parse: parseCastleStructuredQueryResponse,
+  },
+  listProjects: {
+    lane: "read",
+    timeoutMilliseconds: 15_000,
+    parse: parseCastleStructuredQueryResponse,
+  },
+  queryPeople: {
+    lane: "read",
+    timeoutMilliseconds: 15_000,
+    parse: parseCastleStructuredQueryResponse,
+  },
+  queryRelationships: {
+    lane: "read",
+    timeoutMilliseconds: 15_000,
+    parse: parseCastleStructuredQueryResponse,
+  },
+  getKnowledgeOverview: {
+    lane: "read",
+    timeoutMilliseconds: 15_000,
+    parse: parseCastleKnowledgeOverview,
+  },
+  getRelationshipGraph: {
+    lane: "read",
+    timeoutMilliseconds: 15_000,
+    parse: parseCastleRecordDocument,
+  },
+  cancelRequest: {
+    lane: "write",
+    timeoutMilliseconds: 5_000,
+    parse: cancellationParser,
+  },
   shutdown: { lane: "write", timeoutMilliseconds: 5_000, parse: okParser },
 };
 

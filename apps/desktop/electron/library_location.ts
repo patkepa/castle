@@ -56,6 +56,12 @@ function isCompatibleLibraryRoot(directory: string) {
 
 export function resolveSelectedLibraryRoot(selection: string) {
   const selectedPath = path.resolve(selection);
+  if (
+    path.extname(selectedPath).toLowerCase() === ".castle" &&
+    existsSync(selectedPath) &&
+    statSync(selectedPath).isFile()
+  )
+    return realpathSync(selectedPath);
   const candidates = [path.join(selectedPath, "library"), selectedPath];
 
   for (const candidate of candidates) {

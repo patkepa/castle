@@ -301,7 +301,14 @@ impl CastleApp {
                                     .and_then(|library| library.asset_path(&asset))
                                 {
                                     this.stop_playback(cx);
-                                    cx.open_with_system(&path);
+                                    if let Some(url) = this
+                                        .note_attachment_url(&path)
+                                        .filter(|u| u.scheme() == "http")
+                                    {
+                                        cx.open_url(url.as_str());
+                                    } else {
+                                        cx.open_with_system(&path);
+                                    }
                                     cx.notify();
                                 }
                             }),

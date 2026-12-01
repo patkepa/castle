@@ -52,7 +52,7 @@ impl LibraryRegistry {
             .into_iter()
             .map(|path| RecentLibrary {
                 name: library_name(&path),
-                available: path.is_dir(),
+                available: path.is_dir() || castle_project::is_project(&path),
                 path,
             })
             .collect())
@@ -69,7 +69,7 @@ impl LibraryRegistry {
                 library_root.display()
             )
         })?;
-        if !canonical.is_dir() {
+        if !canonical.is_dir() && !castle_project::is_project(&canonical) {
             bail!("Castle library is not a directory: {}", canonical.display());
         }
 

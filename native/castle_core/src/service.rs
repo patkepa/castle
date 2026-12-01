@@ -50,6 +50,7 @@ pub struct ServiceOptions {
 }
 
 pub struct CastleService {
+    pub project_library: castle_project::Library,
     library_root: PathBuf,
     repository_root: PathBuf,
     cache_root: PathBuf,
@@ -67,17 +68,23 @@ impl CastleService {
                 options.library_root.display()
             )
         })?;
+        let project_library = castle_project::Library::open_live(&library_root)?;
+        let library_root = project_library.root().to_owned();
         let repository_root = options
             .repository_root
             .canonicalize()
             .unwrap_or(options.repository_root);
         fs::create_dir_all(&options.cache_root)?;
         let cache_root = options.cache_root.canonicalize()?;
-        let compilation = compile_library(&CompileOptions::new(&library_root, &repository_root))?;
+        let compilation = compile_library(&CompileOptions::for_library(
+            &project_library,
+            &repository_root,
+        )?)?;
         write_service_snapshot(&compilation, &cache_root)?;
         let fingerprint = library_fingerprint(&library_root)?;
         let source_files_by_note_id = compilation.source_files_by_note_id.clone();
         Ok(Self {
+            project_library,
             library_root,
             repository_root,
             cache_root,
@@ -86,6 +93,16 @@ impl CastleService {
             source_files_by_note_id,
             fingerprint,
         })
+    }
+
+    pub fn save_project_copy(&mut self, destination: &Path) -> Result<()> {
+        if self.project_library.identity() == self.project_library.root() {
+            let dates =
+                crate::compiler::load_stash_created_at(&self.library_root, &self.repository_root);
+            castle_project::Project::import_with_dates(&self.library_root, destination, &dates)
+        } else {
+            self.project_library.save_copy(destination)
+        }
     }
 
     pub fn state(&self) -> ServiceState {
@@ -190,10 +207,10 @@ impl CastleService {
     }
 
     pub fn refresh(&mut self) -> Result<ServiceState> {
-        let compilation = compile_library(&CompileOptions::new(
-            &self.library_root,
+        let compilation = compile_library(&CompileOptions::for_library(
+            &self.project_library,
             &self.repository_root,
-        ))?;
+        )?)?;
         self.install(compilation)
     }
 
@@ -363,10 +380,10 @@ impl CastleService {
 
         if publish {
             let result = (|| {
-                let compilation = compile_library(&CompileOptions::new(
-                    &self.library_root,
+                let compilation = compile_library(&CompileOptions::for_library(
+                    &self.project_library,
                     &self.repository_root,
-                ))?;
+                )?)?;
                 if compilation.source_files_by_note_id.get(&input.note_id)
                     != Some(&destination_source_file)
                 {
@@ -608,10 +625,10 @@ impl CastleService {
         fs::create_dir(&folder_path)?;
         sync_directory(folder_path.parent().unwrap_or(&self.library_root));
 
-        let compilation = match compile_library(&CompileOptions::new(
-            &self.library_root,
+        let compilation = match compile_library(&CompileOptions::for_library(
+            &self.project_library,
             &self.repository_root,
-        )) {
+        )?) {
             Ok(compilation) => compilation,
             Err(reason) => {
                 let _ = fs::remove_dir(&folder_path);
@@ -770,10 +787,10 @@ impl CastleService {
         };
         sync_directory(folder_path.parent().unwrap_or(&self.library_root));
 
-        let compilation = match compile_library(&CompileOptions::new(
-            &self.library_root,
+        let compilation = match compile_library(&CompileOptions::for_library(
+            &self.project_library,
             &self.repository_root,
-        )) {
+        )?) {
             Ok(compilation) => compilation,
             Err(reason) => {
                 if let Some((trash_path, _)) = &trash {

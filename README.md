@@ -70,3 +70,19 @@ plan.
 ## License
 
 Castle is available under the MIT License. See `LICENSE`.
+
+## Portable project files
+
+A `.castle` file contains the library's Markdown, canvases, settings, sheets, and original attachments in a local Turso database. In GPUI, open the library chooser and choose **New project**, **Open library**, or **Save a copy**. In Electron, the **Project** menu creates projects and saves copies. Use **Add media** to embed an audio or video file and reference its returned path in Markdown. Both desktops stream supported media from the open database.
+
+To convert an existing folder, open it and use **Save a copy**. The CLI also supports these commands with an installed Castle native binary:
+
+```sh
+castle project create Journal.castle
+castle project import examples/library Atlas.castle
+castle validate --library Atlas.castle
+castle project copy Atlas.castle Backup.castle
+castle project export Atlas.castle restored-library
+```
+
+Choose a new destination for each command. A closed project or a successful **Save a copy** can be moved by itself. Use the application's copy action while editing. Castle allows one active owner per project and uses a private temporary directory for existing file-based editors. Search indexes and machine-local preferences can be rebuilt or recreated on another machine.

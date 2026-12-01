@@ -191,8 +191,13 @@ const nativeCrateRules = [
     allowGpui: false,
   },
   {
+    crate: "castle_project",
+    allowedCastleDependencies: [],
+    allowGpui: false,
+  },
+  {
     crate: "castle_core",
-    allowedCastleDependencies: ["castle-contracts"],
+    allowedCastleDependencies: ["castle-contracts", "castle-project"],
     allowGpui: false,
   },
   {
@@ -202,7 +207,7 @@ const nativeCrateRules = [
   },
   {
     crate: "castle_runtime",
-    allowedCastleDependencies: ["castle-contracts", "castle-core", "castle-index"],
+    allowedCastleDependencies: ["castle-contracts", "castle-core", "castle-index", "castle-project"],
     allowGpui: false,
   },
   {

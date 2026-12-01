@@ -7,6 +7,8 @@ mod task_order;
 mod task_projects;
 mod view_preferences;
 
+pub use castle_project::media_mime;
+
 use std::{
     collections::HashMap,
     ops::Deref,
@@ -134,6 +136,8 @@ struct DirectoryKey {
 
 #[derive(Debug)]
 pub struct AppSnapshot {
+    pub project_path: Option<PathBuf>,
+    pub media_base: Option<String>,
     epoch: SessionEpoch,
     sequence: u64,
     compilation: Arc<CastleCompilation>,
@@ -148,6 +152,15 @@ pub struct AppSnapshot {
 }
 
 impl AppSnapshot {
+    fn from_service(epoch: SessionEpoch, service: &CastleService) -> Self {
+        let mut snapshot = Self::new(epoch, service.publication_compilation());
+        if service.project_library.identity() != service.project_library.root() {
+            snapshot.project_path = Some(service.project_library.identity().to_owned());
+            snapshot.media_base = service.project_library.media_base().map(str::to_owned);
+        }
+        snapshot
+    }
+
     pub fn new(epoch: SessionEpoch, compilation: Arc<CastleCompilation>) -> Self {
         let note_indexes_by_id = compilation
             .knowledge_base
@@ -205,6 +218,8 @@ impl AppSnapshot {
         }
 
         Self {
+            project_path: None,
+            media_base: None,
             epoch,
             sequence: NEXT_SNAPSHOT_SEQUENCE.fetch_add(1, Ordering::Relaxed),
             compilation,
@@ -512,6 +527,14 @@ type RuntimeResult<T> = std::result::Result<T, String>;
 type Reply<T> = mpsc::Sender<RuntimeResult<T>>;
 
 enum LibraryCommand {
+    AddMedia {
+        source: PathBuf,
+        reply: Reply<String>,
+    },
+    SaveProjectCopy {
+        destination: PathBuf,
+        reply: Reply<()>,
+    },
     OrganizeTaskProjects {
         change: TaskProjectChange,
         reply: Reply<()>,
@@ -714,6 +737,13 @@ impl LibraryClient {
         })
     }
 
+    pub fn add_media(&self, source: PathBuf) -> Result<String> {
+        self.request(|reply| LibraryCommand::AddMedia { source, reply })
+    }
+    pub fn save_project_copy(&self, destination: PathBuf) -> Result<()> {
+        self.request(|reply| LibraryCommand::SaveProjectCopy { destination, reply })
+    }
+
     pub fn run_creation_action(&self, action: CastleCreation) -> Result<CastleCreationResult> {
         self.request(|reply| LibraryCommand::RunCreationAction { action, reply })
     }
@@ -891,20 +921,23 @@ impl LibrarySession {
             .unwrap_or_else(|_| options.library_root.clone());
         let watcher_commands = command_sender.clone();
         let watcher_events = event_sender.clone();
-        let watcher = thread::Builder::new()
-            .name(format!("castle-library-watcher-{}", epoch.get()))
-            .spawn(move || {
-                run_library_watcher(
-                    epoch,
-                    library_root,
-                    watcher_commands,
-                    watcher_events,
-                    watcher_stop_receiver,
-                    watcher_ready,
-                );
-            })
-            .expect("Castle could not start its filesystem watcher thread");
-        let _ = watcher_ready_receiver.recv();
+        let watcher = (!castle_project::is_project(&library_root)).then(|| {
+            let thread = thread::Builder::new()
+                .name(format!("castle-library-watcher-{}", epoch.get()))
+                .spawn(move || {
+                    run_library_watcher(
+                        epoch,
+                        library_root,
+                        watcher_commands,
+                        watcher_events,
+                        watcher_stop_receiver,
+                        watcher_ready,
+                    );
+                })
+                .expect("Castle could not start its filesystem watcher thread");
+            let _ = watcher_ready_receiver.recv();
+            thread
+        });
         let worker = thread::Builder::new()
             .name(format!("castle-library-{}", epoch.get()))
             .spawn(move || run_library_session(epoch, options, command_receiver, event_sender))
@@ -916,7 +949,7 @@ impl LibrarySession {
                 commands: command_sender,
                 worker: Some(worker),
                 watcher_stop,
-                watcher: Some(watcher),
+                watcher,
             },
             event_receiver,
         )
@@ -1153,7 +1186,7 @@ fn run_library_session(
         }
     };
     let state = service.state();
-    let snapshot = Arc::new(AppSnapshot::new(epoch, service.publication_compilation()));
+    let snapshot = Arc::new(AppSnapshot::from_service(epoch, &service));
     let library_root = snapshot.library_root().to_owned();
     let preferences = view_preferences::read(&library_root).map_err(|error| format!("{error:#}"));
     if events
@@ -1172,6 +1205,17 @@ fn run_library_session(
 
     while let Ok(command) = commands.recv() {
         match command {
+            LibraryCommand::AddMedia { source, reply } => {
+                let result = service.project_library.add_media(&source).and_then(|path| {
+                    service.refresh()?;
+                    publish_current(&mut service, epoch, &events, ContentOperation::Refresh)?;
+                    Ok(path)
+                });
+                send_reply(reply, result);
+            }
+            LibraryCommand::SaveProjectCopy { destination, reply } => {
+                send_reply(reply, service.save_project_copy(&destination))
+            }
             LibraryCommand::OrganizeTaskProjects { change, reply } => {
                 let compilation = service.publication_compilation();
                 let projects = compilation
@@ -1183,6 +1227,7 @@ fn run_library_session(
                 let result =
                     view_preferences::organize_task_projects(&library_root, &projects, change)
                         .and_then(|preferences| {
+                            service.project_library.commit()?;
                             events
                                 .send(RuntimeEvent::ViewPreferencesChanged {
                                     epoch,
@@ -1196,6 +1241,10 @@ fn run_library_session(
             }
             LibraryCommand::UpdateViewPreference(update) => {
                 let preferences = view_preferences::update(&library_root, update)
+                    .and_then(|value| {
+                        service.project_library.commit()?;
+                        Ok(value)
+                    })
                     .map_err(|error| format!("{error:#}"));
                 if events
                     .send(RuntimeEvent::ViewPreferencesChanged { epoch, preferences })
@@ -1259,7 +1308,12 @@ fn run_library_session(
                 let root = &service.publication_compilation().library_root;
                 send_reply(
                     reply,
-                    SheetLibrary::new(root).save(&path, &revision, &workbook),
+                    SheetLibrary::new(root)
+                        .save(&path, &revision, &workbook)
+                        .and_then(|value| {
+                            service.project_library.commit()?;
+                            Ok(value)
+                        }),
                 );
             }
             LibraryCommand::ListSheets { reply } => {
@@ -1272,7 +1326,13 @@ fn run_library_session(
             }
             LibraryCommand::ImportCanvasMedia { path, reply } => {
                 let root = &service.publication_compilation().library_root;
-                send_reply(reply, castle_core::import_canvas_media(root, &path));
+                send_reply(
+                    reply,
+                    castle_core::import_canvas_media(root, &path).and_then(|value| {
+                        service.project_library.commit()?;
+                        Ok(value)
+                    }),
+                );
             }
             LibraryCommand::ListCanvases { reply } => {
                 send_reply(
@@ -1290,7 +1350,11 @@ fn run_library_session(
                 send_reply(
                     reply,
                     CanvasLibrary::new(&service.publication_compilation().library_root)
-                        .create(&name),
+                        .create(&name)
+                        .and_then(|value| {
+                            service.project_library.commit()?;
+                            Ok(value)
+                        }),
                 );
             }
             LibraryCommand::SaveCanvas {
@@ -1302,7 +1366,11 @@ fn run_library_session(
                 send_reply(
                     reply,
                     CanvasLibrary::new(&service.publication_compilation().library_root)
-                        .save(&path, &revision, data),
+                        .save(&path, &revision, data)
+                        .and_then(|value| {
+                            service.project_library.commit()?;
+                            Ok(value)
+                        }),
                 );
             }
             LibraryCommand::ReadCalendarEvent { note_id, reply } => {
@@ -1556,7 +1624,10 @@ fn finish_mutation<T>(
     reply: Reply<T>,
     result: Result<T>,
 ) {
-    match result {
+    match result.and_then(|value| {
+        service.project_library.commit()?;
+        Ok(value)
+    }) {
         Ok(value) => {
             if let Err(reason) = publish_current(service, epoch, events, operation) {
                 let _ = send_status(
@@ -1579,7 +1650,7 @@ fn publish_current(
 ) -> Result<()> {
     let compilation = service.publication_compilation();
     let delta = service.compilation_delta(&compilation)?;
-    let snapshot = Arc::new(AppSnapshot::new(epoch, compilation));
+    let snapshot = Arc::new(AppSnapshot::from_service(epoch, service));
     service.acknowledge_current_publication();
     events
         .send(RuntimeEvent::ContentChanged {
@@ -1610,6 +1681,10 @@ fn send_optional_reply<T>(reply: Option<Reply<T>>, result: Result<T>) {
     if let Some(reply) = reply {
         send_reply(reply, result);
     }
+}
+
+pub fn create_project_file(path: &Path) -> Result<()> {
+    castle_project::Project::create(path)
 }
 
 pub fn configured_session_options(
@@ -1665,6 +1740,51 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn project_session_saves_markdown_and_streams_added_media_in_a_portable_copy() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let source = temp.path().join("input");
+        fs::create_dir_all(source.join("notes"))?;
+        fs::write(
+            source.join("notes/hello.md"),
+            "---\nid: hello\ntitle: Hello\n---\nBefore\n",
+        )?;
+        let file = temp.path().join("example.castle");
+        castle_project::Project::import(&source, &file)?;
+        let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
+            &file,
+            repository_root(),
+            temp.path().join("cache"),
+        ));
+        let snapshot = receive_ready(&events);
+        assert_eq!(
+            snapshot.project_path.as_deref(),
+            Some(file.canonicalize()?.as_path())
+        );
+        let read = session.read_source("hello")?;
+        session.save_source(SaveSourceInput {
+            note_id: read.note_id,
+            source_file: read.source_file,
+            expected_revision: read.revision,
+            markdown: read.markdown.replace("Before", "After"),
+        })?;
+        let movie = temp.path().join("clip.mp4");
+        fs::write(&movie, vec![42; 1_050_000])?;
+        assert_eq!(session.client().add_media(movie)?, "assets/clip.mp4");
+        assert!(fs::metadata(snapshot.library_root().join("assets/clip.mp4"))?.len() < 256);
+        let copy = temp.path().join("copy.castle");
+        session.client().save_project_copy(copy.clone())?;
+        session.shutdown();
+        let exported = temp.path().join("restored");
+        castle_project::Project::open(&copy)?.export(&exported)?;
+        assert!(fs::read_to_string(exported.join("notes/hello.md"))?.ends_with("After\n"));
+        assert_eq!(
+            fs::read(exported.join("assets/clip.mp4"))?,
+            vec![42; 1_050_000]
+        );
+        Ok(())
     }
 
     #[test]

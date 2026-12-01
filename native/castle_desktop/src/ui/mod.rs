@@ -213,7 +213,12 @@ impl CastleApp {
 
     fn apply_runtime_event(&mut self, event: RuntimeEvent, cx: &mut Context<Self>) {
         let opened_library = match &event {
-            RuntimeEvent::LibraryReady { snapshot, .. } => Some(snapshot.library_root().to_owned()),
+            RuntimeEvent::LibraryReady { snapshot, .. } => Some(
+                snapshot
+                    .project_path
+                    .clone()
+                    .unwrap_or_else(|| snapshot.library_root().to_owned()),
+            ),
             _ => None,
         };
         let previous_view_mode = self.view_mode();
@@ -341,13 +346,106 @@ impl CastleApp {
         .detach();
     }
 
+    fn add_project_media(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        if self.chooser_open {
+            return;
+        }
+        self.chooser_open = true;
+        let selection = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Add media".into()),
+        });
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let result = match selection.await {
+                Ok(Ok(Some(paths))) => match paths.into_iter().next() {
+                    Some(path) => {
+                        executor
+                            .spawn(async move { client.add_media(path).map(Some) })
+                            .await
+                    }
+                    None => Ok(None),
+                },
+                Ok(Err(reason)) => Err(reason),
+                _ => Ok(None),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.chooser_open = false;
+                match result {
+                    Ok(Some(path)) => this.library_notice = Some(format!("Added {path}")),
+                    Err(reason) => this.library_notice = Some(format!("{reason:#}")),
+                    Ok(None) => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn save_project_as(&mut self, create: bool, cx: &mut Context<Self>) {
+        if self.chooser_open {
+            return;
+        }
+        self.chooser_open = true;
+        let client = self.client.clone();
+        let selection = cx.prompt_for_new_path(
+            &std::env::home_dir().unwrap_or_default(),
+            Some("Untitled.castle"),
+        );
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let result = match selection.await {
+                Ok(Ok(Some(mut path))) => {
+                    executor
+                        .spawn(async move {
+                            if !path
+                                .extension()
+                                .is_some_and(|e| e.eq_ignore_ascii_case("castle"))
+                            {
+                                path.set_extension("castle");
+                            }
+                            if create {
+                                castle_runtime::create_project_file(&path)?;
+                            } else {
+                                client
+                                    .ok_or_else(|| anyhow::anyhow!("Open a library first"))?
+                                    .save_project_copy(path.clone())?;
+                            }
+                            Ok::<_, anyhow::Error>(Some(path))
+                        })
+                        .await
+                }
+                Ok(Err(reason)) => Err(reason),
+                _ => Ok(None),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.chooser_open = false;
+                match result {
+                    Ok(Some(path)) if create => this.begin_library_switch(path, cx),
+                    Ok(Some(path)) => {
+                        this.library_notice = Some(format!("Saved {}", path.display()))
+                    }
+                    Ok(None) => {}
+                    Err(reason) => this.library_notice = Some(format!("{reason:#}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn choose_library(&mut self, cx: &mut Context<Self>) {
         if self.chooser_open || self.switching_library {
             return;
         }
         self.chooser_open = true;
         let selection = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
+            files: true,
             directories: true,
             multiple: false,
             prompt: Some("Open Library".into()),
@@ -1407,25 +1505,41 @@ impl CastleApp {
             recent_list = recent_list.child(row);
         }
 
-        let mut actions = div().mt_6().flex().items_center().gap_3().child(
-            div()
-                .id("browse-library")
-                .h(px(38.0))
-                .flex()
-                .items_center()
-                .px_5()
-                .bg(rgb(ACCENT))
-                .cursor_pointer()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(NAV))
-                .hover(|style| style.bg(rgb(ACCENT_HOVER)))
-                .on_click(cx.listener(|this, _, _, cx| this.choose_library(cx)))
-                .gap_2()
-                .child(icon("folder-open", 16, NAV))
-                .child("Open folder…"),
+        use gpui_kit::component::button::{Button, ButtonVariants};
+        let mut actions = div()
+            .mt_6()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_3()
+            .child(
+                Button::new("browse-library")
+                    .primary()
+                    .label("Open library…")
+                    .on_click(cx.listener(|this, _, _, cx| this.choose_library(cx))),
+            );
+        actions = actions.child(
+            Button::new("new-project")
+                .label("New project…")
+                .on_click(cx.listener(|this, _, _, cx| this.save_project_as(true, cx))),
         );
+        if self
+            .library_state
+            .snapshot()
+            .is_some_and(|s| s.project_path.is_some())
+        {
+            actions = actions.child(
+                Button::new("add-project-media")
+                    .label("Add media…")
+                    .on_click(cx.listener(|this, _, _, cx| this.add_project_media(cx))),
+            );
+        }
         if has_open_library {
+            actions = actions.child(
+                Button::new("save-project-copy")
+                    .label("Save a copy…")
+                    .on_click(cx.listener(|this, _, _, cx| this.save_project_as(false, cx))),
+            );
             actions = actions.child(
                 div()
                     .id("cancel-library-chooser")
@@ -1484,7 +1598,7 @@ impl CastleApp {
                     .when(!self.recent_libraries.is_empty(), |chooser| {
                         chooser.child(recent_list)
                     })
-                    .child(actions).child(div().mt_3().text_size(px(9.)).text_color(rgb(MUTED)).child("Choose either a repository containing library/ or the library folder itself.")),
+                    .child(actions).child(div().mt_3().text_size(px(9.)).text_color(rgb(MUTED)).child("Choose a .castle project, a library folder, or a repository containing library/.")),
             )
             .into_any_element()
     }

@@ -4,6 +4,12 @@
 
 **User-visible contract:** After a successful close or **Save a Copy**, moving just the `.castle` file to another machine carries the complete project. A note save updates the note and affected metadata. A video seek reads a range of the original encoded stream. Project size will be approximately the size of unique embedded media plus documents and database overhead. Cloud sync is a separate product decision.
 
+## Implemented on the project-format branch
+
+The opt-in format is available through the desktop library choosers and native CLI. See [Portable project files](../README.md#portable-project-files) for commands. The database is the durable source. Existing filesystem-based editors use a private session directory; embedded audio and video use database-backed range reads. Live editing currently enumerates working-tree metadata to find changes and materializes documents and non-streamed attachments.
+
+Implementation checks covered a byte-exact example-library round-trip, both desktop apps opening a project, embedded video seeking in Electron, GPUI session edits and media imports, and isolated copies containing the latest acknowledged note and complete movie. Public and desktop catalogs retained the original effective dates. The large-offset regression exercise used a seekable MP4 containing a sparse padding atom with video frames beyond 2 GiB. Keep the cold-cache, low-disk, power-loss, and cross-platform gates below for the default-format rollout.
+
 ## Verification on the current codebase
 
 Tested commit `efc6b4b` on arm64 macOS 27.3. A standalone Rust probe used Castle's pinned `turso = 0.8.0-pre.2`, its existing feature selection, and Rust 1.90.0. The native player test compiled the worktree's actual [AVFoundation bridge](../native/castle_desktop/platform/macos/media_playback.m). The browser test used a hidden window in Castle's pinned Electron 43.2.0. Both played from a loopback byte-range adapter backed by Turso. These were component tests. Neither desktop application's project-open workflow has been migrated.

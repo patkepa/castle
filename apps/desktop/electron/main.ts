@@ -3,6 +3,8 @@ import {
   BrowserWindow,
   dialog,
   ipcMain,
+  Menu,
+  MenuItem,
   net,
   protocol,
   session,
@@ -11,6 +13,8 @@ import {
   type OpenDialogOptions,
   type WebContents,
 } from "electron";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { appendFileSync, existsSync, mkdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -150,16 +154,50 @@ function isFile(filePath: string) {
 async function servePackagedAsset(
   rendererRoot: string,
   contentRoot: string,
-  requestUrl: string,
+  request: Request,
+  mediaBase?: string | null,
 ) {
+  const requestUrl = rendererRoot
+    ? request.url
+    : "castle://app" + new URL(request.url).pathname;
   const filePath = resolvePackagedFilePath({
     contentRoot,
     fileExists: isFile,
     rendererRoot,
     requestUrl,
   });
-  if (!filePath) return new Response("Not found", { status: 404 });
+  if (
+    !filePath ||
+    (!rendererRoot && !filePath.startsWith(contentRoot + path.sep))
+  )
+    return new Response("Not found", { status: 404 });
 
+  const relative = path
+    .relative(contentRoot, filePath)
+    .split(path.sep)
+    .join("/");
+  const isMedia =
+    /\.(?:mp4|m4v|mov|webm|mkv|ogv|mp3|m4a|aac|wav|flac|ogg|opus)$/i.test(
+      relative,
+    );
+  if (
+    mediaBase &&
+    isMedia &&
+    (relative.startsWith("assets/") || relative.startsWith("content-assets/"))
+  ) {
+    const route = relative
+      .replace(/^content-assets\//, "")
+      .split("/")
+      .map(encodeURIComponent)
+      .join("/");
+    const range = request.headers.get("Range");
+    return net.fetch(mediaBase + route, {
+      method: request.method,
+      headers: range ? { Range: range } : {},
+      signal: request.signal,
+      bypassCustomProtocolHandlers: true,
+    });
+  }
   const response = await net.fetch(pathToFileURL(filePath).toString());
   const headers = new Headers(response.headers);
   headers.set("x-content-type-options", "nosniff");
@@ -178,15 +216,33 @@ async function servePackagedAsset(
   });
 }
 
-function registerPackagedProtocol(contentRoot: string) {
+function registerPackagedProtocol(
+  contentRoot: string,
+  serviceAccess: DesktopServiceAccess | null,
+) {
   const rendererRoot = path.join(
     __dirname,
     "../renderer",
     MAIN_WINDOW_VITE_NAME,
   );
   protocol.handle(castleScheme, (request) =>
-    servePackagedAsset(rendererRoot, contentRoot, request.url),
+    servePackagedAsset(
+      rendererRoot,
+      contentRoot,
+      request,
+      serviceAccess?.service?.mediaBase,
+    ),
   );
+}
+
+function nativeBinaryPath() {
+  return resolveCastleNativeBinary({
+    appRoot: app.getAppPath(),
+    repositoryRoot: path.resolve(app.getAppPath(), "../.."),
+    isPackaged: app.isPackaged,
+    resourcesPath: process.resourcesPath,
+    platform: process.platform,
+  });
 }
 
 function desktopDataRoot() {
@@ -370,6 +426,23 @@ function registerDesktopIpc(
   libraryRoot: string | null,
   serviceAccess: DesktopServiceAccess | null,
 ) {
+  function workingRoot() {
+    if (!libraryRoot) throw new Error("Choose a Castle library first.");
+    if (!projectFile) return libraryRoot;
+    const root = requireContentService(serviceAccess).workspace;
+    if (!root) throw new Error("The project is still opening.");
+    return root;
+  }
+  const projectFile =
+    libraryRoot &&
+    path.extname(libraryRoot).toLowerCase() === ".castle" &&
+    isFile(libraryRoot);
+  async function persist<T>(result: Promise<T> | T): Promise<T> {
+    const value = await result;
+    if (projectFile)
+      await requireContentService(serviceAccess).request("commitProject", {});
+    return value;
+  }
   const videoPosterRequests = new Map<string, Promise<string | null>>();
   const chatOwners = new Map<string, WebContents>();
   const observedChatOwners = new WeakSet<WebContents>();
@@ -436,10 +509,22 @@ function registerDesktopIpc(
     const options: OpenDialogOptions = {
       title: "Open a Castle library",
       message:
-        "Choose the repository containing library/ or the library folder itself.",
+        "Choose a .castle project, a library folder, or its repository.",
       buttonLabel: "Open library",
-      properties: ["openDirectory"],
+      properties: ["openFile", "openDirectory"],
+      filters: [{name:"Castle projects", extensions:["castle"]}],
     };
+    if (process.platform !== "darwin") {
+      const choice = await dialog.showMessageBox({
+        message: "Open a Castle library",
+        buttons: ["Project file", "Library folder", "Cancel"],
+        cancelId: 2,
+      });
+      if (choice.response === 2)
+        return { status: "cancelled" } satisfies CastleLibrarySelectionResult;
+      options.properties =
+        choice.response === 0 ? ["openFile"] : ["openDirectory"];
+    }
     const owner = BrowserWindow.fromWebContents(event.sender);
     const result = owner && !owner.isDestroyed()
       ? await dialog.showOpenDialog(owner, options)
@@ -508,7 +593,7 @@ function registerDesktopIpc(
       event.senderFrame?.url,
       MAIN_WINDOW_VITE_DEV_SERVER_URL,
     );
-    return libraryRoot ? readUserPreferences(libraryRoot) : null;
+    return libraryRoot ? readUserPreferences(workingRoot()) : null;
   });
 
   ipcMain.handle(listManagedSheetsChannel, (event: IpcMainInvokeEvent) => {
@@ -517,7 +602,7 @@ function registerDesktopIpc(
       MAIN_WINDOW_VITE_DEV_SERVER_URL,
     );
     if (!libraryRoot) return [];
-    return listManagedSheets(libraryRoot);
+    return listManagedSheets(workingRoot());
   });
 
   ipcMain.handle(
@@ -529,7 +614,7 @@ function registerDesktopIpc(
       );
       if (!libraryRoot) throw new Error("Choose a library before opening sheets.");
       const input = parseManagedSheetPathInput(rawInput);
-      return readManagedSheet(libraryRoot, input.relativePath);
+      return readManagedSheet(workingRoot(), input.relativePath);
     },
   );
 
@@ -549,7 +634,7 @@ function registerDesktopIpc(
       if (!(input.archive instanceof ArrayBuffer)) {
         throw new Error("Castle rejected invalid spreadsheet bytes.");
       }
-      return saveManagedSheet(libraryRoot, relativePath, input.archive);
+      return persist(saveManagedSheet(workingRoot(), relativePath, input.archive));
     },
   );
 
@@ -559,7 +644,7 @@ function registerDesktopIpc(
       MAIN_WINDOW_VITE_DEV_SERVER_URL,
     );
     if (!libraryRoot) return [];
-    return listManagedCanvases(libraryRoot);
+    return listManagedCanvases(workingRoot());
   });
 
   ipcMain.handle(
@@ -571,7 +656,7 @@ function registerDesktopIpc(
       );
       if (!libraryRoot) throw new Error("Choose a library before opening canvases.");
       const input = parseManagedCanvasPathInput(rawInput);
-      return readManagedCanvas(libraryRoot, input.relativePath);
+      return readManagedCanvas(workingRoot(), input.relativePath);
     },
   );
 
@@ -584,7 +669,7 @@ function registerDesktopIpc(
       );
       if (!libraryRoot) throw new Error("Choose a library before creating canvases.");
       const input = parseManagedCanvasWriteInput(rawInput);
-      return createManagedCanvas(libraryRoot, input.relativePath, input.source);
+      return persist(createManagedCanvas(workingRoot(), input.relativePath, input.source));
     },
   );
 
@@ -597,7 +682,7 @@ function registerDesktopIpc(
       );
       if (!libraryRoot) throw new Error("Choose a library before saving canvases.");
       const input = parseManagedCanvasWriteInput(rawInput);
-      return saveManagedCanvas(libraryRoot, input.relativePath, input.source);
+      return persist(saveManagedCanvas(workingRoot(), input.relativePath, input.source));
     },
   );
 
@@ -609,7 +694,7 @@ function registerDesktopIpc(
         MAIN_WINDOW_VITE_DEV_SERVER_URL,
       );
       if (!libraryRoot) throw new Error("Choose a library before adding canvas media.");
-      return importCanvasMedia(libraryRoot, parseCanvasMediaImportInput(rawInput));
+      return persist(importCanvasMedia(workingRoot(), parseCanvasMediaImportInput(rawInput)));
     },
   );
 
@@ -622,7 +707,7 @@ function registerDesktopIpc(
       );
       if (!libraryRoot) throw new Error("Choose a library before opening canvas media.");
       const { relativePath } = parseCanvasMediaPathInput(rawInput);
-      const openError = await shell.openPath(await resolveCanvasMedia(libraryRoot, relativePath));
+      const openError = await shell.openPath(await resolveCanvasMedia(workingRoot(), relativePath));
       if (openError) throw new Error(`Castle could not open this media file: ${openError}`);
     },
   );
@@ -636,8 +721,8 @@ function registerDesktopIpc(
       );
       if (!libraryRoot) throw new Error("Choose a library before saving preferences.");
       const preferences = parseUserPreferencesInput(rawInput);
-      writeUserPreferences(libraryRoot, preferences);
-      return preferences;
+      writeUserPreferences(workingRoot(), preferences);
+      return persist(preferences);
     },
   );
 
@@ -897,12 +982,97 @@ void app.whenReady().then(async () => {
       }
     : null;
   registerDesktopIpc(libraryRoot, serviceAccess);
+  const menu = Menu.getApplicationMenu() ?? new Menu();
+  const projectFileAction = async (create: boolean) => {
+    try {
+      const result = await dialog.showSaveDialog({
+        title: create ? "New Castle Project" : "Save Project Copy",
+        defaultPath: "Untitled.castle",
+        filters: [{ name: "Castle project", extensions: ["castle"] }],
+      });
+      if (result.canceled || !result.filePath) return;
+      const destination = result.filePath.toLowerCase().endsWith(".castle")
+        ? result.filePath
+        : result.filePath + ".castle";
+      if (create) {
+        const binary = nativeBinaryPath();
+        await promisify(execFile)(binary, ["project", "create", destination]);
+      } else {
+        await requireContentService(serviceAccess).request("saveProjectCopy", {
+          destination,
+        });
+      }
+      await dialog.showMessageBox({
+        message: "Project saved",
+        detail: destination,
+      });
+    } catch (reason) {
+      dialog.showErrorBox("Castle could not save the project", String(reason));
+    }
+  };
+  menu.append(
+    new MenuItem({
+      label: "Project",
+      submenu: [
+        {
+          label: "Add Media…",
+          enabled: Boolean(libraryRoot && isFile(libraryRoot)),
+          click: async () => {
+            try {
+              const selected = await dialog.showOpenDialog({
+                title: "Add project media",
+                properties: ["openFile"],
+              });
+              if (selected.canceled || !selected.filePaths[0]) return;
+              const service = requireContentService(serviceAccess);
+              const relative = await service.request("addProjectMedia", {
+                source: selected.filePaths[0],
+              });
+              await dialog.showMessageBox({
+                message: "Media added",
+                detail: relative,
+              });
+            } catch (reason) {
+              dialog.showErrorBox("Castle could not add media", String(reason));
+            }
+          },
+        },
+        { label: "New Project…", click: () => void projectFileAction(true) },
+        {
+          label: "Save a Copy…",
+          enabled: Boolean(libraryRoot),
+          click: () => void projectFileAction(false),
+        },
+      ],
+    }),
+  );
+  Menu.setApplicationMenu(menu);
 
-  if (!MAIN_WINDOW_VITE_DEV_SERVER_URL) {
-    registerPackagedProtocol(cachedPublicRoot);
+  const projectFile = Boolean(libraryRoot && isFile(libraryRoot));
+  if (MAIN_WINDOW_VITE_DEV_SERVER_URL && projectFile) {
+    // Serve live project resources from the same origin as the Vite renderer.
+    const dev = new URL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
+    protocol.handle(dev.protocol.slice(0, -1), (request) => {
+      const url = new URL(request.url);
+      if (
+        url.origin === dev.origin &&
+        /^\/(generated|assets|content-assets)\//.test(url.pathname)
+      ) {
+        return servePackagedAsset(
+          "",
+          cachedPublicRoot,
+          request,
+          serviceAccess?.service?.mediaBase,
+        );
+      }
+      return net.fetch(request, { bypassCustomProtocolHandlers: true });
+    });
+  } else if (!MAIN_WINDOW_VITE_DEV_SERVER_URL) {
+    registerPackagedProtocol(cachedPublicRoot, serviceAccess);
   }
   let mainWindowPromise =
-    !libraryRoot || MAIN_WINDOW_VITE_DEV_SERVER_URL || hasCachedSnapshot
+    !libraryRoot ||
+    (!projectFile && (MAIN_WINDOW_VITE_DEV_SERVER_URL || hasCachedSnapshot))
       ? createMainWindow()
       : null;
   let nativeService: CastleNativeService | null = null;
@@ -917,13 +1087,7 @@ void app.whenReady().then(async () => {
   }
 
   try {
-    const binaryPath = resolveCastleNativeBinary({
-      appRoot: app.getAppPath(),
-      repositoryRoot: path.resolve(app.getAppPath(), "../.."),
-      isPackaged: app.isPackaged,
-      resourcesPath: process.resourcesPath,
-      platform: process.platform,
-    });
+    const binaryPath = nativeBinaryPath();
     logDesktopDiagnostic("starting native content service", {
       binaryPath,
       cacheRoot,
@@ -933,6 +1097,7 @@ void app.whenReady().then(async () => {
       libraryRoot,
       repositoryRoot: repositoryRootForLibrary(libraryRoot),
       cacheRoot,
+      readyTimeoutMilliseconds: projectFile ? 120_000 : undefined,
     });
     logDesktopDiagnostic("native snapshot is ready", {
       generatedAt: nativeService.state.generatedAt,
@@ -949,6 +1114,10 @@ void app.whenReady().then(async () => {
       await mainWindowPromise;
       publishContentServiceStatus(serviceAccess.status);
     } else {
+      if (projectFile && settings.activeLibraryRoot === libraryRoot) {
+        // Keep the failed project in Recents and reopen the chooser on the next launch.
+        writeDesktopSettings(desktopSettingsPath(), {...settings, activeLibraryRoot: null});
+      }
       dialog.showErrorBox("Castle could not open the library", message);
       app.quit();
     }

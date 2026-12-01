@@ -1,0 +1,816 @@
+//! Versioned Castle project files. Each acknowledged write includes a WAL checkpoint.
+mod media;
+pub use media::mime as media_mime;
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    fs::{self, File, FileTimes},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    time::{Duration, UNIX_EPOCH},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use sha2::{Digest, Sha256};
+use tokio::runtime::Runtime;
+use turso::{Builder, Connection, params};
+use walkdir::WalkDir;
+
+const CHUNK: usize = 1024 * 1024;
+const MAX_TEXT: u64 = 16 * 1024 * 1024;
+
+pub fn is_project(path: &Path) -> bool {
+    path.is_file()
+        && path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("castle"))
+}
+
+fn validate_path(path: &str) -> Result<()> {
+    for name in path.split('/') {
+        ensure!(
+            !name.is_empty() && name != "." && name != ".." && !name.contains(['\\', ':', '\0']),
+            "Invalid project path: {path:?}"
+        );
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Stamp {
+    directory: bool,
+    size: u64,
+    modified_ns: i64,
+}
+
+fn scan(root: &Path) -> Result<BTreeMap<String, Stamp>> {
+    let mut list = BTreeMap::new();
+    for item in WalkDir::new(root).min_depth(1) {
+        let item = item?;
+        let path = item
+            .path()
+            .strip_prefix(root)?
+            .components()
+            .map(|c| {
+                c.as_os_str()
+                    .to_str()
+                    .context("Project filenames must be UTF-8")
+            })
+            .collect::<Result<Vec<_>>>()?
+            .join("/");
+        validate_path(&path)?;
+        let ty = item.file_type();
+        ensure!(ty.is_dir() || ty.is_file(), "Unsupported file type: {path}");
+        let m = item.metadata()?;
+        let ns = match m.modified()?.duration_since(UNIX_EPOCH) {
+            Ok(d) => i64::try_from(d.as_nanos())?,
+            Err(e) => -i64::try_from(e.duration().as_nanos())?,
+        };
+        list.insert(
+            path,
+            Stamp {
+                directory: ty.is_dir(),
+                size: if ty.is_dir() { 0 } else { m.len() },
+                modified_ns: ns,
+            },
+        );
+    }
+    Ok(list)
+}
+
+// Turso holds the OS database lock. Its process-local connection cache can share
+// an engine, so independently edited working trees also need a process-local owner.
+struct Owner(PathBuf);
+static OPEN: std::sync::LazyLock<std::sync::Mutex<HashSet<PathBuf>>> =
+    std::sync::LazyLock::new(Default::default);
+impl Drop for Owner {
+    fn drop(&mut self) {
+        OPEN.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+    }
+}
+
+pub struct Project {
+    db: Connection,
+    rt: Runtime,
+    database: turso::Database,
+    _owner: Owner,
+    path: PathBuf,
+    marker: Option<String>,
+}
+
+impl Project {
+    fn connect(path: &Path, initialize: bool) -> Result<Self> {
+        let canonical = path.canonicalize()?;
+        ensure!(canonical.is_file(), "Choose a regular project file");
+        ensure!(
+            OPEN.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(canonical.clone()),
+            "Project already open: {}",
+            canonical.display()
+        );
+        let owner = Owner(canonical);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let database = rt.block_on(
+            Builder::new_local(path.to_str().context("Invalid database path")?).build(),
+        )?;
+        let db = database.connect()?;
+        rt.block_on(async {
+            if initialize {
+                db.execute_batch(include_str!("schema.sql")).await?;
+            }
+            let mut rows = db
+                .query("SELECT version FROM project WHERE format='castle'", ())
+                .await
+                .context("Invalid Castle project")?;
+            ensure!(
+                rows.next()
+                    .await?
+                    .context("Missing Castle project header")?
+                    .get::<i64>(0)?
+                    == 1,
+                "Unsupported Castle project version"
+            );
+            Ok::<_, anyhow::Error>(())
+        })?;
+        Ok(Self {
+            db,
+            rt,
+            database,
+            _owner: owner,
+            path: path.to_owned(),
+            marker: None,
+        })
+    }
+
+    fn media_reference<'a>(&self, text: &'a str) -> Option<(&'a str, u64)> {
+        let (token, rest) = text.split_once(' ')?;
+        if Some(token) != self.marker.as_deref() {
+            return None;
+        }
+        let (digest, size) = rest.split_once(' ')?;
+        (digest.len() == 64 && digest.bytes().all(|c| c.is_ascii_hexdigit()))
+            .then_some((digest, size.parse().ok()?))
+    }
+
+    fn nonce(&self) -> Result<String> {
+        self.rt.block_on(async {
+            Ok(self
+                .db
+                .query("SELECT lower(hex(randomblob(24)))", ())
+                .await?
+                .next()
+                .await?
+                .context("Missing nonce")?
+                .get::<String>(0)?)
+        })
+    }
+
+    pub fn open(path: &Path) -> Result<Self> {
+        let project = Self::connect(path, false)?;
+        project.reclaim()?;
+        project.checkpoint()?;
+        Ok(project)
+    }
+
+    pub fn create(dest: &Path) -> Result<()> {
+        let root = tempfile::tempdir()?;
+        fs::create_dir(root.path().join("notes"))?;
+        Self::import(root.path(), dest)
+    }
+
+    pub fn import(root: &Path, dest: &Path) -> Result<()> {
+        Self::import_with_dates(root, dest, &HashMap::new())
+    }
+    pub fn import_with_dates(
+        root: &Path,
+        dest: &Path,
+        dates: &HashMap<String, String>,
+    ) -> Result<()> {
+        ensure!(root.is_dir(), "Choose a library directory");
+        let root = root.canonicalize()?;
+        let parent = destination_parent(dest)?;
+        ensure!(
+            !parent.starts_with(&root),
+            "Choose a destination outside the source library"
+        );
+        let staging = tempfile::tempdir_in(&parent)?;
+        let output = tempfile::NamedTempFile::new_in(staging.path())?;
+        let path = output.path().to_owned();
+        let project = Self::connect(&path, true)?;
+        let before = scan(&root)?;
+        project.apply(&root, &BTreeMap::new(), &before)?;
+        ensure!(
+            before == scan(&root)?,
+            "Source library changed during import"
+        );
+        project.rt.block_on(async {
+            for (name, date) in dates {
+                project
+                    .db
+                    .execute(
+                        "INSERT OR REPLACE INTO stash_date VALUES(?,?)",
+                        params![name.as_str(), date.as_str()],
+                    )
+                    .await?;
+            }
+            Ok::<_, anyhow::Error>(())
+        })?;
+        project.reclaim()?;
+        project.checkpoint()?;
+        drop(project);
+        output.as_file().sync_all()?;
+        output.persist_noclobber(dest)?;
+        #[cfg(unix)]
+        File::open(parent)?.sync_all()?;
+        Ok(())
+    }
+
+    fn reclaim(&self) -> Result<()> {
+        self.rt.block_on(async {
+            let row = self.db.query("SELECT pending FROM cleanup", ()).await?
+                .next().await?.context("Missing cleanup state")?;
+            if row.get::<i64>(0)? != 0 {
+                self.db.execute_batch(
+                    "BEGIN;
+                     DELETE FROM piece WHERE NOT EXISTS (
+                         SELECT 1 FROM entry WHERE entry.digest = piece.payload AND entry.kind = 'binary'
+                     );
+                     DELETE FROM chunk WHERE NOT EXISTS (
+                         SELECT 1 FROM piece WHERE piece.digest = chunk.digest
+                     );
+                     UPDATE cleanup SET pending = 0;
+                     COMMIT;"
+                ).await?;
+            }
+            Ok(())
+        })
+    }
+
+    fn header(&self) -> Result<(String, i64, i64)> {
+        self.rt.block_on(async {
+            let row = self
+                .db
+                .query(
+                    "SELECT uuid,revision,(SELECT count(*) FROM entry) FROM project",
+                    (),
+                )
+                .await?
+                .next()
+                .await?
+                .context("Missing project header")?;
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+    }
+
+    fn checkpoint(&self) -> Result<()> {
+        // A media reader holds a read transaction only while fetching one chunk.
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let status = self.rt.block_on(async {
+                let mut rows = self.db.query("PRAGMA wal_checkpoint(TRUNCATE)", ()).await?;
+                let row = rows.next().await?.context("Missing checkpoint status")?;
+                Ok::<_, anyhow::Error>(row.get::<i64>(0)? == 0 && row.get::<i64>(1)? == 0)
+            });
+            match status {
+                Ok(true) => return Ok(()),
+                Err(error)
+                    if !matches!(
+                        error.downcast_ref::<turso::Error>(),
+                        Some(turso::Error::Busy(_) | turso::Error::BusySnapshot(_))
+                    ) =>
+                {
+                    return Err(error);
+                }
+                _ if std::time::Instant::now() >= deadline => bail!(
+                    "Project checkpoint is busy. Keep the project and its journal together and retry."
+                ),
+                _ => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+    }
+
+    pub fn publish_copy(&self, dest: &Path) -> Result<()> {
+        self.reclaim()?;
+        self.checkpoint()?;
+        let parent = destination_parent(dest)?;
+        let staging = tempfile::tempdir_in(&parent)?;
+        let mut output = tempfile::NamedTempFile::new_in(staging.path())?;
+        let mut original = File::open(&self.path)?;
+        let bytes = std::io::copy(&mut original, &mut output)?;
+        ensure!(
+            bytes == original.metadata()?.len(),
+            "Project copy is incomplete"
+        );
+        output.as_file().sync_all()?;
+        let copy = Self::connect(output.path(), false)?;
+        ensure!(
+            self.header()? == copy.header()?,
+            "Project copy has a stale revision"
+        );
+        drop(copy);
+        output.persist_noclobber(dest)?;
+        #[cfg(unix)]
+        File::open(parent)?.sync_all()?;
+        Ok(())
+    }
+
+    fn apply(
+        &self,
+        root: &Path,
+        old: &BTreeMap<String, Stamp>,
+        new: &BTreeMap<String, Stamp>,
+    ) -> Result<()> {
+        if old == new {
+            return self.checkpoint();
+        }
+        self.rt.block_on(async {
+            // Immutable chunks can be staged in bounded batches before publishing the entry tree.
+            let payload_change = new
+                .iter()
+                .any(|(name, st)| !st.directory && old.get(name) != Some(st))
+                || old.keys().any(|key| !new.contains_key(key));
+            if payload_change {
+                self.db.execute("UPDATE cleanup SET pending=1", ()).await?;
+            }
+            let mut updates = Vec::new();
+            for (name, stamp) in new {
+                if old.get(name) == Some(stamp) {
+                    continue;
+                }
+                let mut stored_size = stamp.size;
+
+                let mut digest = None;
+                let kind = if stamp.directory {
+                    "directory"
+                } else {
+                    let path = root.join(name);
+                    let text = path
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .is_some_and(|ext| {
+                            ["md", "mdx", "canvas", "toml", "json", "txt"]
+                                .iter()
+                                .any(|e| ext.eq_ignore_ascii_case(e))
+                        })
+                        && stamp.size <= MAX_TEXT;
+                    let source = if text {
+                        String::from_utf8(fs::read(&path)?).ok()
+                    } else {
+                        None
+                    };
+                    if let Some(s) = &source {
+                        digest = Some(format!("{:x}", Sha256::digest(s.as_bytes())));
+                        "text"
+                    } else {
+                        let marker = if self.marker.is_some() && stamp.size < 256 {
+                            fs::read_to_string(&path).ok()
+                        } else {
+                            None
+                        };
+                        if let Some((hash, size)) = marker
+                            .as_deref()
+                            .and_then(|value| self.media_reference(value))
+                        {
+                            digest = Some(hash.to_owned());
+                            stored_size = size;
+                        } else {
+                            digest = Some(self.stage_payload(&path, stamp.size).await?);
+                        }
+                        "binary"
+                    }
+                };
+                updates.push((name, stamp, kind, digest, stored_size));
+            }
+            self.db.execute("BEGIN IMMEDIATE", ()).await?;
+            let result = async {
+                for name in old.keys().filter(|n| !new.contains_key(*n)) {
+                    self.db
+                        .execute("DELETE FROM entry WHERE path=?", [name.as_str()])
+                        .await?;
+                }
+                for (name, st, kind, digest, stored_size) in updates {
+                    let source = if kind == "text" {
+                        let source = fs::read_to_string(root.join(name))?;
+                        ensure!(
+                            source.len() as u64 == stored_size
+                                && Some(format!("{:x}", Sha256::digest(source.as_bytes())))
+                                    == digest,
+                            "Source changed while saving {name}"
+                        );
+                        Some(source)
+                    } else {
+                        None
+                    };
+                    if kind == "text" && name.starts_with("stash/") {
+                        let time = fs::metadata(root.join(name))?;
+                        let date = chrono::DateTime::<chrono::Utc>::from(
+                            time.created().or_else(|_| time.modified())?,
+                        )
+                        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                        self.db
+                            .execute(
+                                "INSERT OR IGNORE INTO stash_date VALUES(?,?)",
+                                params![name.as_str(), date],
+                            )
+                            .await?;
+                    }
+                    self.db
+                        .execute(
+                            "INSERT OR REPLACE INTO entry VALUES(?,?,?,?,?,?)",
+                            params![
+                                name.as_str(),
+                                kind,
+                                st.modified_ns,
+                                i64::try_from(stored_size)?,
+                                digest,
+                                source
+                            ],
+                        )
+                        .await?;
+                }
+                self.db
+                    .execute(
+                        "DELETE FROM stash_date WHERE path NOT IN (SELECT path FROM entry)",
+                        (),
+                    )
+                    .await?;
+                self.db
+                    .execute("UPDATE project SET revision=revision+1", ())
+                    .await?;
+                self.db.execute("COMMIT", ()).await?;
+                Ok::<_, anyhow::Error>(())
+            }
+            .await;
+            if result.is_err() {
+                let _ = self.db.execute("ROLLBACK", ()).await;
+            }
+            result
+        })?;
+        self.checkpoint()
+    }
+
+    async fn stage_payload(&self, path: &Path, size: u64) -> Result<String> {
+        let mut file = File::open(path)?;
+        let mut hash = Sha256::new();
+        let mut pieces = Vec::new();
+        let mut remaining = size;
+        while remaining > 0 {
+            self.db.execute("BEGIN", ()).await?;
+            let batch = async {
+                for _ in 0..8 {
+                    if remaining == 0 {
+                        break;
+                    }
+                    let count = remaining.min(CHUNK as u64) as usize;
+                    let mut buf = vec![0; count];
+                    file.read_exact(&mut buf)?;
+                    hash.update(&buf);
+                    let digest = format!("{:x}", Sha256::digest(&buf));
+                    self.db
+                        .execute(
+                            "INSERT OR IGNORE INTO chunk VALUES(?,?)",
+                            params![digest.as_str(), buf],
+                        )
+                        .await?;
+                    pieces.push(digest);
+                    remaining -= count as u64;
+                }
+                self.db.execute("COMMIT", ()).await?;
+                Ok::<_, anyhow::Error>(())
+            }
+            .await;
+            if batch.is_err() {
+                let _ = self.db.execute("ROLLBACK", ()).await;
+            }
+            batch?;
+        }
+        ensure!(file.read(&mut [0])? == 0, "Attachment grew during import");
+        let digest = format!("{:x}", hash.finalize());
+        self.db.execute("BEGIN", ()).await?;
+        let result = async {
+            for (i, piece) in pieces.iter().enumerate() {
+                self.db
+                    .execute(
+                        "INSERT OR IGNORE INTO piece VALUES(?,?,?)",
+                        params![digest.as_str(), i as i64, piece.as_str()],
+                    )
+                    .await?;
+            }
+            self.db.execute("COMMIT", ()).await?;
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        if result.is_err() {
+            let _ = self.db.execute("ROLLBACK", ()).await;
+        }
+        result?;
+        Ok(digest)
+    }
+
+    pub fn read_range(
+        &self,
+        name: &str,
+        offset: u64,
+        length: u64,
+        output: &mut impl Write,
+    ) -> Result<()> {
+        self.rt.block_on(async {
+            let mut rows = self
+                .db
+                .query(
+                    "SELECT size,digest FROM entry WHERE path=? AND kind='binary'",
+                    [name],
+                )
+                .await?;
+            let row = rows.next().await?.context("Missing attachment")?;
+            let size = u64::try_from(row.get::<i64>(0)?)?;
+            let end = offset.checked_add(length).context("Range overflow")?;
+            ensure!(end <= size, "Range outside attachment");
+            copy_bytes(&self.db, &row.get::<String>(1)?, offset, end, output).await
+        })
+    }
+
+    fn extract(&self, root: &Path, live: bool) -> Result<()> {
+        self.rt.block_on(async {
+            let mut rows = self
+                .db
+                .query(
+                    "SELECT path,kind,size,modified_ns,digest,source FROM entry ORDER BY path",
+                    (),
+                )
+                .await?;
+            while let Some(row) = rows.next().await? {
+                let name = row.get::<String>(0)?;
+                validate_path(&name)?;
+                let dest = root.join(name);
+                let kind = row.get::<String>(1)?;
+                if kind == "directory" {
+                    fs::create_dir(&dest)?;
+                    continue;
+                }
+                let mut f = File::create_new(&dest)?;
+                let size = u64::try_from(row.get::<i64>(2)?)?;
+                let expected = row.get::<String>(4)?;
+                if live && kind == "binary" && media::mime(dest.to_str().unwrap_or("")).is_some() {
+                    write!(
+                        f,
+                        "{} {expected} {size}",
+                        self.marker.as_deref().context("Missing session marker")?
+                    )?;
+                    continue;
+                }
+                let mut writer = HashWriter {
+                    out: &mut f,
+                    hash: Sha256::new(),
+                };
+                match kind.as_str() {
+                    "text" => writer.write_all(row.get::<String>(5)?.as_bytes())?,
+                    "binary" => copy_bytes(&self.db, &expected, 0, size, &mut writer).await?,
+                    _ => bail!("Unknown project entry type"),
+                }
+                ensure!(
+                    format!("{:x}", writer.hash.finalize()) == expected
+                        && f.metadata()?.len() == size,
+                    "Project entry integrity check failed for {}",
+                    dest.display()
+                );
+                let ns = row.get::<i64>(3)?;
+                let dur = Duration::from_nanos(ns.unsigned_abs());
+                let time = if ns < 0 {
+                    UNIX_EPOCH - dur
+                } else {
+                    UNIX_EPOCH + dur
+                };
+                f.set_times(FileTimes::new().set_modified(time))?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn export(&self, dest: &Path) -> Result<()> {
+        let parent = destination_parent(dest)?;
+        let staging = tempfile::tempdir_in(&parent)?;
+        self.extract(staging.path(), false)?;
+        #[cfg(any(
+            target_vendor = "apple",
+            target_os = "linux",
+            target_os = "android",
+            target_os = "redox"
+        ))]
+        rustix::fs::renameat_with(
+            rustix::fs::CWD,
+            staging.path(),
+            rustix::fs::CWD,
+            dest,
+            rustix::fs::RenameFlags::NOREPLACE,
+        )?;
+        #[cfg(not(any(
+            target_vendor = "apple",
+            target_os = "linux",
+            target_os = "android",
+            target_os = "redox"
+        )))]
+        fs::rename(staging.path(), dest)?;
+        #[cfg(unix)]
+        File::open(parent)?.sync_all()?;
+        Ok(())
+    }
+}
+
+struct HashWriter<'a> {
+    out: &'a mut File,
+    hash: Sha256,
+}
+impl Write for HashWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.out.write(buf)?;
+        self.hash.update(&buf[..n]);
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.flush()
+    }
+}
+
+fn destination_parent(path: &Path) -> Result<PathBuf> {
+    ensure!(
+        !path.try_exists()?,
+        "Destination already exists: {}",
+        path.display()
+    );
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .canonicalize()
+        .context("Missing destination directory")
+}
+
+/// Private working tree for legacy path-based Castle consumers.
+pub struct Library {
+    server: Option<media::MediaServer>,
+    root: PathBuf,
+    project: Option<(Project, tempfile::TempDir, BTreeMap<String, Stamp>)>,
+}
+impl Library {
+    pub fn open(path: &Path) -> Result<Self> {
+        Self::open_mode(path, false, false)
+    }
+    pub fn open_live(path: &Path) -> Result<Self> {
+        Self::open_mode(path, true, true)
+    }
+    pub fn open_for_compilation(path: &Path) -> Result<Self> {
+        Self::open_mode(path, true, false)
+    }
+    fn open_mode(path: &Path, defer_media: bool, live: bool) -> Result<Self> {
+        if !is_project(path) {
+            ensure!(path.is_dir(), "Choose a library directory or .castle file");
+            return Ok(Self {
+                server: None,
+                root: path.to_owned(),
+                project: None,
+            });
+        }
+        let mut project = Project::open(path)?;
+        if defer_media {
+            project.marker = Some(project.nonce()?);
+        }
+        let server = if live {
+            Some(media::MediaServer::start(
+                project.database.clone(),
+                project.nonce()?,
+            )?)
+        } else {
+            None
+        };
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        project.extract(&root, defer_media)?;
+        let known = scan(&root)?;
+        Ok(Self {
+            server,
+            root,
+            project: Some((project, dir, known)),
+        })
+    }
+    pub fn stash_dates(&self) -> Result<Option<HashMap<String, String>>> {
+        let Some((project, _, _)) = &self.project else {
+            return Ok(None);
+        };
+        project.rt.block_on(async {
+            let mut dates = HashMap::new();
+            let mut rows = project
+                .db
+                .query("SELECT path,created_at FROM stash_date", ())
+                .await?;
+            while let Some(row) = rows.next().await? {
+                dates.insert(row.get(0)?, row.get(1)?);
+            }
+            Ok(Some(dates))
+        })
+    }
+    /// Stage an original media file and publish a project-relative link in one edit.
+    pub fn add_media(&mut self, source: &Path) -> Result<String> {
+        let name = source
+            .file_name()
+            .and_then(|s| s.to_str())
+            .context("Choose a media file")?;
+        validate_path(name)?;
+        ensure!(
+            media::mime(name).is_some(),
+            "Unsupported audio or video format"
+        );
+        let (project, _, _) = self
+            .project
+            .as_ref()
+            .context("Open a .castle project first")?;
+        let size = source.metadata()?.len();
+        ensure!(source.is_file(), "Choose a regular file");
+        let relative = format!("assets/{name}");
+        let directory = self.root.join("assets");
+        fs::create_dir_all(&directory)?;
+        let dest = self.root.join(&relative);
+        ensure!(!dest.try_exists()?, "An attachment already uses {relative}");
+        let marker = project
+            .marker
+            .as_deref()
+            .context("Open a live project to add media")?;
+        project
+            .rt
+            .block_on(project.db.execute("UPDATE cleanup SET pending=1", ()))?;
+        let digest = project.rt.block_on(project.stage_payload(source, size))?;
+        let mut file = tempfile::NamedTempFile::new_in(&directory)?;
+        write!(file, "{marker} {digest} {size}")?;
+        file.persist_noclobber(&dest)?;
+        self.commit()?;
+        Ok(relative)
+    }
+
+    pub fn save_copy(&mut self, dest: &Path) -> Result<()> {
+        self.commit()?;
+        if let Some((project, _, _)) = &self.project {
+            project.publish_copy(dest)
+        } else {
+            Project::import(&self.root, dest)
+        }
+    }
+    pub fn media_base(&self) -> Option<&str> {
+        self.server.as_ref().map(|s| s.base.as_str())
+    }
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+    pub fn identity(&self) -> &Path {
+        self.project
+            .as_ref()
+            .map(|(p, _, _)| p.path.as_path())
+            .unwrap_or(&self.root)
+    }
+    pub fn commit(&mut self) -> Result<()> {
+        if let Some((project, _, known)) = &mut self.project {
+            let current = scan(&self.root)?;
+            project.apply(&self.root, known, &current)?;
+            *known = current;
+        }
+        Ok(())
+    }
+}
+async fn copy_bytes(
+    db: &Connection,
+    digest: &str,
+    mut pos: u64,
+    end: u64,
+    out: &mut impl Write,
+) -> Result<()> {
+    while pos < end {
+        let ordinal = pos / CHUNK as u64;
+        let mut rows = db
+            .query(
+                "SELECT chunk.bytes FROM piece JOIN chunk ON chunk.digest = piece.digest
+             WHERE payload = ? AND ordinal = ?",
+                params![digest, ordinal as i64],
+            )
+            .await?;
+        let bytes = rows
+            .next()
+            .await?
+            .context("Missing project chunk")?
+            .get::<Vec<u8>>(0)?;
+        drop(rows);
+        let start = (pos % CHUNK as u64) as usize;
+        let count = (end - pos).min((CHUNK - start) as u64) as usize;
+        out.write_all(
+            bytes
+                .get(start..start + count)
+                .context("Incomplete project chunk")?,
+        )?;
+        pos += count as u64;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

@@ -36,7 +36,7 @@ test("renders the first-run library workflow and remembered folders", () => {
   assert.match(markup, /Recent libraries/);
   assert.match(markup, /Personal wiki/);
   assert.match(markup, /Archive/);
-  assert.match(markup, /Open folder…/);
+  assert.match(markup, /Open library…/);
   assert.match(markup, /repository containing <code>library\/<\/code>/);
   assert.equal(markup.match(/class="library-choice"/g)?.length, 2);
 });
@@ -47,7 +47,7 @@ test("keeps the empty first launch focused on choosing a folder", () => {
   );
 
   assert.doesNotMatch(markup, /Recent libraries/);
-  assert.match(markup, /Open folder…/);
+  assert.match(markup, /Open library…/);
 });
 
 test("renders the current and alternate libraries in View settings", () => {

@@ -40,6 +40,18 @@ test("accepts either a Castle repository or its library directory", () => {
   }
 });
 
+test("remembers a project file by its portable path", (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "castle-project-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const project = path.join(directory, "Atlas.castle");
+  writeFileSync(project, "project selection fixture");
+  const canonical = realpathSync(project);
+  const settings = path.join(directory, "settings.json");
+  writeDesktopSettings(settings, rememberDesktopLibrary(readDesktopSettings(settings), project));
+  assert.equal(resolveSelectedLibraryRoot(project), canonical);
+  assert.equal(readDesktopSettings(settings).activeLibraryRoot, canonical);
+});
+
 test("persists versioned desktop settings atomically", () => {
   const temporaryRoot = mkdtempSync(path.join(os.tmpdir(), "castle-settings-"));
   const libraryRoot = path.join(temporaryRoot, "library");

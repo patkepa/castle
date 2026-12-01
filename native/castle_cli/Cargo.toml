@@ -12,6 +12,7 @@ name = "castle"
 path = "src/main.rs"
 
 [dependencies]
+castle-project = { path = "../castle_project" }
 anyhow.workspace = true
 castle-core = { path = "../castle_core" }
 castle-contracts = { path = "../castle_contracts" }

@@ -313,7 +313,7 @@ export function DesktopLibrarySettings({
           <strong>
             {working === "choose-folder" ? "Choosing…" : "Open another library…"}
           </strong>
-          <small>Choose a repository or library folder</small>
+          <small>Choose a project file or library folder</small>
         </span>
       </button>
       {error ? (
