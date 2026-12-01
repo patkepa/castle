@@ -871,20 +871,26 @@ fn calendar_button(
         .id(id)
         .tab_index(0)
         .cursor_pointer()
+        .flex_none()
         .flex()
         .items_center()
-        .px_2()
-        .py_1()
-        .rounded_sm()
-        .text_xs()
-        .text_color(rgb(if selected {
-            ACCENT_HOVER
-        } else {
-            TEXT_SECONDARY
-        }))
-        .bg(rgb(if selected { ACTIVE } else { NAV }))
-        .hover(|style| style.bg(rgb(HOVER)))
-        .focus(|style| style.bg(rgb(HOVER)))
+        .justify_center()
+        .min_h(px(34.))
+        .px(px(12.))
+        .rounded(px(2.))
+        .border_1()
+        .border_color(rgb(if selected { ACCENT } else { LINE }))
+        .bg(rgb(if selected { 0x172433 } else { NAV }))
+        .text_size(px(10.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(if selected { TEXT } else { TEXT_SECONDARY }))
+        .hover(|style| {
+            style
+                .border_color(rgb(0x304966))
+                .bg(rgb(0x101820))
+                .text_color(rgb(TEXT))
+        })
+        .focus(|style| style.border_color(rgb(ACCENT_HOVER)))
         .child(label)
 }
 

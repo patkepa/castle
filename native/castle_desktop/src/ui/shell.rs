@@ -126,7 +126,8 @@ impl Render for CastleApp {
             .flex()
             .overflow_hidden()
             .bg(rgb(CANVAS))
-            .font_family("-apple-system")
+            .font_family(".SystemUIFont")
+            .text_size(gpui::px(14.0))
             .text_color(rgb(TEXT));
         match fullscreen {
             Some(player) => shell.child(player),

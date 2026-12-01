@@ -652,7 +652,9 @@ impl CastleApp {
                 .flex()
                 .items_center()
                 .px_4()
-                .gap_3()
+                .gap(px(10.0))
+                .border_b_1()
+                .border_color(rgb(LINE))
                 .cursor_pointer()
                 .hover(|style| style.bg(rgb(RAISED)))
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -789,8 +791,8 @@ impl CastleApp {
             .pb_1()
             .text_size(px(10.0))
             .font_weight(FontWeight::BOLD)
-            .text_color(rgb(MUTED))
-            .when(self.sidebar_collapsed(), |item| item.opacity(0.0))
+            .text_color(rgb(0x858d99))
+            .when(self.sidebar_collapsed(), |item| item.hidden())
             .child(label.to_uppercase())
     }
 
@@ -811,38 +813,45 @@ impl CastleApp {
                     .anchor_scroll(Some(self.focus_regions.sidebar_page_anchor.clone()))
             })
             .mx_2()
-            .h(px(36.0))
+            .h(px(34.0))
+            .mb(px(1.0))
             .flex()
             .items_center()
             .gap_3()
             .px_3()
-            .border_l_2()
-            .border_color(rgb(if active { ACCENT } else { NAV }))
+            .group("sidebar-row")
+            .when(self.sidebar_collapsed(), |item| {
+                item.justify_center().px_0()
+            })
             .bg(rgb(if active { ACTIVE } else { NAV }))
             .cursor_pointer()
-            .text_sm()
+            .text_size(px(13.0))
             .font_weight(if active {
                 FontWeight::SEMIBOLD
             } else {
-                FontWeight::NORMAL
+                FontWeight::MEDIUM
             })
-            .text_color(rgb(if active { TEXT } else { TEXT_SECONDARY }))
-            .hover(|style| style.bg(rgb(HOVER)).text_color(rgb(TEXT)))
-            .focus(|style| style.bg(rgb(HOVER)).text_color(rgb(TEXT)))
+            .text_color(rgb(if active { 0xf5f7fa } else { 0xa6adb8 }))
+            .hover(|style| {
+                style
+                    .bg(rgb(if active { ACTIVE } else { RAISED }))
+                    .text_color(rgb(0xf5f7fa))
+            })
+            .active(|style| style.bg(rgb(ACTIVE)))
+            .focus(|style| {
+                style
+                    .border_1()
+                    .border_color(rgb(MUTED))
+                    .text_color(rgb(0xf5f7fa))
+            })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.navigate(destination.clone(), cx);
             }))
             .child(
-                div()
-                    .w(px(18.0))
-                    .flex_none()
-                    .flex()
-                    .justify_center()
-                    .child(icon(
-                        icon_name,
-                        16,
-                        if active { ACCENT_HOVER } else { MUTED },
-                    )),
+                div().w(px(18.0)).flex_none().flex().justify_center().child(
+                    icon(icon_name, 16, if active { 0xf5f7fa } else { 0xa6adb8 })
+                        .group_hover("sidebar-row", |style| style.text_color(rgb(0xf5f7fa))),
+                ),
             )
             .when(!self.sidebar_collapsed(), |item| {
                 item.child(div().truncate().child(label))
@@ -927,8 +936,8 @@ impl CastleApp {
             .flex_none()
             .flex()
             .items_center()
-            .px_4()
-            .gap_3()
+            .px_6()
+            .gap_2()
             .border_b_1()
             .border_color(rgb(LINE))
             .bg(rgb(NAV))
@@ -941,7 +950,6 @@ impl CastleApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded_sm()
                     .cursor_pointer()
                     .hover(|style| style.bg(rgb(RAISED)))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -972,7 +980,6 @@ impl CastleApp {
             .flex()
             .items_center()
             .justify_center()
-            .rounded_sm()
             .cursor_pointer()
             .hover(|style| style.bg(rgb(RAISED)))
             .child(
@@ -1083,9 +1090,27 @@ impl CastleApp {
     ) -> impl IntoElement {
         div()
             .id(SharedString::from(format!("breadcrumb-{route:?}")))
+            .tab_index(0)
+            .h(px(26.0))
+            .px(px(5.0))
+            .flex()
+            .items_center()
+            .border_1()
+            .border_color(rgb(NAV))
             .cursor_pointer()
             .text_color(rgb(MUTED))
-            .hover(|style| style.text_color(rgb(TEXT)))
+            .hover(|style| {
+                style
+                    .border_color(rgb(LINE))
+                    .bg(rgb(HOVER))
+                    .text_color(rgb(TEXT))
+            })
+            .focus(|style| {
+                style
+                    .border_color(rgb(LINE))
+                    .bg(rgb(HOVER))
+                    .text_color(rgb(TEXT))
+            })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.navigate(route.clone(), cx);
             }))
@@ -1313,36 +1338,36 @@ impl CastleApp {
     fn render_library_chooser(&self, message: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
         let has_open_library = self.library_state.snapshot().is_some();
         let message = message.map(str::to_owned).unwrap_or_else(|| {
-            "Open a recent Markdown library or choose a folder on this Mac.".into()
+            "Your Markdown stays in its folder. Castle builds a private local view and remembers libraries you open on this device.".into()
         });
-        let mut recent_list = div()
-            .mt_6()
-            .flex()
-            .flex_col()
-            .border_t_1()
-            .border_color(rgb(LINE));
+        let mut recent_list = div().mt(px(30.)).gap_1().flex().flex_col().child(
+            div()
+                .mb_1()
+                .text_size(px(9.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(MUTED))
+                .child("RECENT LIBRARIES"),
+        );
         for (index, library) in self.recent_libraries.iter().enumerate() {
             let path = library.path.clone();
             let available = library.available;
             let mut row = div()
                 .id(SharedString::from(format!("recent-library-{index}")))
-                .min_h(px(62.0))
+                .min_h(px(58.0))
                 .flex()
                 .items_center()
-                .gap_4()
-                .px_4()
-                .border_b_1()
+                .gap(px(11.))
+                .px(px(11.))
+                .border_1()
                 .border_color(rgb(LINE))
                 .text_color(rgb(TEXT))
                 .child(
                     div()
-                        .size_8()
+                        .size_4()
                         .flex_none()
                         .flex()
                         .items_center()
                         .justify_center()
-                        .border_1()
-                        .border_color(rgb(LINE))
                         .child(icon(
                             if available { "database" } else { "offline" },
                             16,
@@ -1356,7 +1381,7 @@ impl CastleApp {
                         .child(
                             div()
                                 .truncate()
-                                .text_sm()
+                                .text_size(px(12.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(library.name.clone()),
                         )
@@ -1364,7 +1389,7 @@ impl CastleApp {
                             div()
                                 .mt_1()
                                 .truncate()
-                                .text_size(px(10.0))
+                                .text_size(px(9.0))
                                 .text_color(rgb(MUTED))
                                 .child(library.path.display().to_string()),
                         ),
@@ -1374,12 +1399,14 @@ impl CastleApp {
                         .text_size(px(9.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb(if available { MUTED } else { DANGER }))
-                        .child(if available { "OPEN" } else { "MISSING" }),
+                        .child(if available { "Open" } else { "Missing" }),
                 );
             if available {
                 row = row
                     .cursor_pointer()
-                    .hover(|style| style.bg(rgb(HOVER)))
+                    .tab_index(0)
+                    .hover(|style| style.border_color(rgb(ACCENT)).bg(rgb(0x121820)))
+                    .focus(|style| style.border_color(rgb(ACCENT_HOVER)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.begin_library_switch(path.clone(), cx);
                     }));
@@ -1390,7 +1417,7 @@ impl CastleApp {
         let mut actions = div().mt_6().flex().items_center().gap_3().child(
             div()
                 .id("browse-library")
-                .h(px(36.0))
+                .h(px(38.0))
                 .flex()
                 .items_center()
                 .px_5()
@@ -1398,16 +1425,18 @@ impl CastleApp {
                 .cursor_pointer()
                 .text_sm()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(TEXT))
+                .text_color(rgb(NAV))
                 .hover(|style| style.bg(rgb(ACCENT_HOVER)))
                 .on_click(cx.listener(|this, _, _, cx| this.choose_library(cx)))
-                .child("Browse for a library"),
+                .gap_2()
+                .child(icon("folder-open", 16, NAV))
+                .child("Open folder…"),
         );
         if has_open_library {
             actions = actions.child(
                 div()
                     .id("cancel-library-chooser")
-                    .h(px(36.0))
+                    .h(px(38.0))
                     .flex()
                     .items_center()
                     .px_5()
@@ -1427,33 +1456,29 @@ impl CastleApp {
             .h_full()
             .min_w_0()
             .flex_1()
-            .overflow_y_scroll()
+            .flex().flex_col().p_6().overflow_y_scroll()
             .bg(rgb(CANVAS))
             .text_color(rgb(TEXT))
             .child(
                 div()
-                    .max_w(px(680.0))
+                    .flex_none().w_full().max_w(px(560.)).my_auto().border_1().border_color(rgb(LINE)).bg(rgb(PANEL))
                     .mx_auto()
                     .px_10()
-                    .py_12()
+                    .py_10().child(div().size(px(58.)).mb(px(26.)).flex().items_center().justify_center().border_1().border_color(rgb(0x263e59)).bg(rgb(0x151d27)).child(icon("folder-open",34,ACCENT_HOVER)))
                     .child(
                         div()
                             .text_size(px(9.0))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(ACCENT_HOVER))
-                            .child("CASTLE LIBRARIES"),
+                            .text_color(rgb(MUTED))
+                            .child("CASTLE"),
                     )
                     .child(
                         div()
-                            .mt_3()
-                            .text_size(px(42.0))
+                            .mt_1()
+                            .text_size(px(34.0))
                             .line_height(px(46.0))
                             .font_weight(FontWeight::BOLD)
-                            .child(if has_open_library {
-                                "Open another library"
-                            } else {
-                                "Choose your library"
-                            }),
+                            .child("Open a library"),
                     )
                     .child(
                         div()
@@ -1466,7 +1491,7 @@ impl CastleApp {
                     .when(!self.recent_libraries.is_empty(), |chooser| {
                         chooser.child(recent_list)
                     })
-                    .child(actions),
+                    .child(actions).child(div().mt_3().text_size(px(9.)).text_color(rgb(MUTED)).child("Choose either a repository containing library/ or the library folder itself.")),
             )
             .into_any_element()
     }
@@ -1506,7 +1531,7 @@ impl CastleApp {
                 .into_any_element();
         };
         match &self.route {
-            Route::Home => self.render_home(library, cx).into_any_element(),
+            Route::Home => self.render_home(library, window, cx).into_any_element(),
             Route::Library { section, directory } => self
                 .render_library(library, section.as_deref(), directory, cx)
                 .into_any_element(),

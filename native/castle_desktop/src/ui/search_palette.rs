@@ -295,7 +295,7 @@ impl CastleApp {
                     .absolute()
                     .inset_0()
                     .occlude()
-                    .bg(rgba(0x000000a0))
+                    .bg(rgba(0x000000b8))
                     .on_click(
                         cx.listener(|this, _, window, cx| this.close_search_palette(window, cx)),
                     ),
@@ -305,13 +305,13 @@ impl CastleApp {
                     .id("search-palette")
                     .key_context("CastlePalette")
                     .occlude()
-                    .w(px(620.0))
+                    .w(px(720.0))
                     .max_w(gpui::relative(0.94))
                     .max_h(gpui::relative(0.85))
                     .flex()
                     .flex_col()
                     .overflow_hidden()
-                    .rounded_md()
+                    .shadow_xl()
                     .border_1()
                     .border_color(rgb(LINE))
                     .bg(rgb(NAV))
@@ -351,6 +351,8 @@ impl CastleApp {
                             .child(
                                 div()
                                     .id("search-results")
+                                    .p_2()
+                                    .max_h(px(420.0))
                                     .min_h_0()
                                     .overflow_y_scroll()
                                     .track_scroll(&palette.scroll)
@@ -358,6 +360,13 @@ impl CastleApp {
                                         |(index, row)| {
                                             div()
                                                 .id(("search-result", index))
+                                                .min_h(px(44.))
+                                                .border_1()
+                                                .border_color(rgb(if palette.selection == index {
+                                                    LINE
+                                                } else {
+                                                    NAV
+                                                }))
                                                 .cursor_pointer()
                                                 .px_4()
                                                 .py_2()
@@ -375,7 +384,7 @@ impl CastleApp {
                                                 .child(
                                                     div()
                                                         .truncate()
-                                                        .text_sm()
+                                                        .text_size(px(13.))
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .child(row.label.clone()),
                                                 )
