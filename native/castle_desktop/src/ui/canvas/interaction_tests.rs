@@ -77,6 +77,20 @@ fn position(
 }
 
 #[gpui::test]
+fn canvas_library_menu_opens_over_board_and_can_start_creation(cx: &mut TestAppContext) {
+    let (app, cx, _fixture) = canvas_window(cx);
+    let bounds = |cx: &gpui::VisualTestContext| {
+        cx.read(|cx| app.read(cx).canvas.active.as_ref().unwrap().scroll.bounds())
+    };
+    let board = bounds(cx);
+    let trigger = cx.debug_bounds("canvas-library").unwrap().center();
+    cx.simulate_click(trigger, Modifiers::default());
+    assert_eq!(bounds(cx), board);
+    cx.simulate_keystrokes("down enter");
+    cx.read(|cx| assert!(app.read(cx).canvas.creating));
+}
+
+#[gpui::test]
 fn canvas_pointer_and_keyboard_edits_share_selection_and_history(cx: &mut TestAppContext) {
     let (app, cx, _fixture) = canvas_window(cx);
     let pos = |x, y, cx: &gpui::VisualTestContext| position(&app, cx, x, y);

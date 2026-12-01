@@ -5,7 +5,12 @@ use crate::{
     ui::{actions::*, icons::icon},
 };
 use castle_runtime::{AppSnapshot, CanvasNodeKind};
-use gpui::{Context, Div, FontWeight, SharedString, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
+use gpui_kit::component::{
+    button::{Button, ButtonVariants},
+    menu::{DropdownMenu, PopupMenuItem},
+};
+
 impl CastleApp {
     pub(in crate::ui) fn render_canvas(
         &self,
@@ -13,8 +18,6 @@ impl CastleApp {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let width = f32::from(window.viewport_size().width);
-        let compact = width <= 760.;
         div()
             .relative()
             .key_context("CastleCanvas")
@@ -82,8 +85,11 @@ impl CastleApp {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .when(compact, |page| page.flex_col())
-            .child(self.render_canvas_library(width, cx))
+            .flex_col()
+            .when(
+                self.canvas.active.is_none() || self.canvas.opening,
+                |page| page.child(self.canvas_toolbar(cx)),
+            )
             .child(
                 div()
                     .flex()
@@ -192,186 +198,82 @@ impl CastleApp {
             .when(!loading, |welcome| welcome.child(actions))
     }
 
-    fn render_canvas_library(&self, width: f32, cx: &mut Context<Self>) -> Div {
-        let path = self
-            .canvas
-            .active
-            .as_ref()
-            .filter(|active| active.local_path.is_none())
-            .map(|active| active.document.file.relative_path.as_str());
-        let now = chrono::Utc::now();
-        let compact = width <= 760.;
-        let create = canvas_button("new-canvas", icon("plus", 16, TEXT), true)
-            .h(px(38.))
-            .justify_center()
-            .gap_2()
-            .rounded_none()
-            .border_1()
-            .border_color(rgb(0x304e71))
-            .bg(rgb(0x101720))
-            .text_size(px(11.))
-            .text_color(rgb(TEXT))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child("New canvas")
-            .on_click(cx.listener(|this, _, window, cx| this.begin_new_canvas(window, cx)));
-        let mut open = Some(
-            canvas_button(
-                "open-local-canvas",
-                icon("folder-open", 16, TEXT_SECONDARY),
-                false,
-            )
-            .h(px(38.))
-            .justify_center()
-            .gap_2()
-            .bg(rgb(NAV))
-            .border_t_1()
-            .border_color(rgb(LINE))
-            .text_size(px(10.))
-            .child("Open local .canvas")
-            .on_click(cx.listener(|this, _, _, cx| this.pick_local_canvas(cx))),
-        );
+    fn canvas_toolbar(&self, cx: &Context<Self>) -> Div {
+        let app = cx.weak_entity();
+        let switcher = Button::new("canvas-library")
+            .ghost()
+            .compact()
+            .label("Canvases")
+            .dropdown_caret(true)
+            .debug_selector(|| "canvas-library".into())
+            .tooltip("Open canvas library")
+            .dropdown_menu(move |menu, _, cx| {
+                let Some(view) = app.upgrade() else {
+                    return menu;
+                };
+                let canvas = &view.read(cx).canvas;
+                let selected = canvas
+                    .active
+                    .as_ref()
+                    .filter(|active| active.local_path.is_none())
+                    .map(|active| active.document.file.relative_path.as_str());
+                let create = app.clone();
+                let open = app.clone();
+                let refresh = app.clone();
+                let mut menu = menu
+                    .accessibility_label("Canvas library")
+                    .min_w(px(220.))
+                    .max_h(px(420.))
+                    .scrollable(true)
+                    .item(
+                        PopupMenuItem::new("New canvas…").on_click(move |_, window, cx| {
+                            _ = create.update(cx, |view, cx| view.begin_new_canvas(window, cx));
+                        }),
+                    )
+                    .item(
+                        PopupMenuItem::new("Open local .canvas…").on_click(move |_, _, cx| {
+                            _ = open.update(cx, |view, cx| view.pick_local_canvas(cx));
+                        }),
+                    )
+                    .item(
+                        PopupMenuItem::new("Refresh canvases").on_click(move |_, _, cx| {
+                            _ = refresh.update(cx, |view, cx| view.refresh_canvas_catalog(cx));
+                        }),
+                    )
+                    .separator();
+                if canvas.files.is_empty() {
+                    return menu.label(if canvas.loading {
+                        "Reading your canvases…"
+                    } else {
+                        "No canvases in this library"
+                    });
+                }
+                for file in &canvas.files {
+                    let app = app.clone();
+                    let path = file.relative_path.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(path.clone())
+                            .checked(selected == Some(path.as_str()))
+                            .on_click(move |_, _, cx| {
+                                _ = app.update(cx, |view, cx| {
+                                    view.open_managed_canvas(path.clone(), false, cx)
+                                });
+                            }),
+                    );
+                }
+                menu
+            });
         div()
-            .w(px(if width <= 1000. { 176. } else { 232. }))
+            .h(px(48.))
             .flex_none()
-            .min_h_0()
+            .px(px(12.))
+            .gap(px(2.))
             .flex()
-            .flex_col()
+            .items_center()
             .bg(rgb(NAV))
-            .border_r_1()
+            .border_b_1()
             .border_color(rgb(LINE))
-            .px(px(10.))
-            .pt(px(12.))
-            .pb(px(10.))
-            .when(compact, |panel| {
-                panel.flex_row().w_full().h(px(92.)).p(px(7.)).gap_2()
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .when(compact, |col| col.w(px(125.)).gap_1())
-                    .child(create)
-                    .when_some(if compact { open.take() } else { None }, |col, button| {
-                        col.child(button)
-                    }),
-            )
-            .when(!compact, |panel| {
-                panel.child(
-                    div()
-                        .h(px(40.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .px_2()
-                        .text_size(px(9.))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(MUTED))
-                        .child("CANVASES")
-                        .child(
-                            icon_button(
-                                "refresh-canvases",
-                                "refresh",
-                                "Refresh canvases",
-                                false,
-                                30.,
-                            )
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.refresh_canvas_catalog(cx)),
-                            ),
-                        ),
-                )
-            })
-            .child(
-                div()
-                    .id("managed-canvases")
-                    .flex_1()
-                    .min_h_0()
-                    .when(!compact, |list| list.overflow_y_scroll())
-                    .when(compact, |list| {
-                        list.flex().gap_1().min_w_0().overflow_x_scroll()
-                    })
-                    .when(self.canvas.files.is_empty(), |list| {
-                        list.child(div().p_2().text_size(px(10.)).text_color(rgb(MUTED)).child(
-                            if self.canvas.loading {
-                                "Reading your canvases…"
-                            } else {
-                                "Create the first .canvas file in this library."
-                            },
-                        ))
-                    })
-                    .children(self.canvas.files.iter().map(|file| {
-                        let relative = file.relative_path.clone();
-                        let selected = Some(relative.as_str()) == path;
-                        let age = now - file.modified_at;
-                        let date = if age.num_minutes() < 1 {
-                            "Just now".into()
-                        } else if age.num_hours() < 1 {
-                            format!("{}m ago", age.num_minutes())
-                        } else if age.num_days() < 1 {
-                            format!("{}h ago", age.num_hours())
-                        } else {
-                            file.modified_at.format("%b %-d").to_string()
-                        };
-                        let location = relative.rsplit_once('/').map_or_else(
-                            || date.clone(),
-                            |(folder, _)| format!("{} · {date}", folder.replace('/', " / ")),
-                        );
-                        let title = file
-                            .name
-                            .trim_end_matches(".canvas")
-                            .split('_')
-                            .map(|word| {
-                                let mut chars = word.chars();
-                                chars.next().map_or_else(String::new, |first| {
-                                    first.to_uppercase().collect::<String>() + chars.as_str()
-                                })
-                            })
-                            .collect::<Vec<_>>()
-                            .join(" ");
-                        div()
-                            .id(SharedString::from(format!("managed-canvas-{relative}")))
-                            .tab_index(0)
-                            .cursor_pointer()
-                            .h(px(54.))
-                            .when(compact, |row| row.flex_none().w(px(150.)).h(px(75.)))
-                            .flex()
-                            .items_center()
-                            .gap(px(12.))
-                            .px(px(11.))
-                            .border_l_2()
-                            .border_color(rgb(if selected { ACCENT } else { NAV }))
-                            .when(selected, |row| row.bg(rgb(HOVER)))
-                            .hover(|row| row.bg(rgb(HOVER)))
-                            .focus(|row| row.bg(rgb(ACTIVE)))
-                            .child(icon("grid-view", 16, if selected { ACCENT } else { MUTED }))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(3.))
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_size(px(12.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(title),
-                                    )
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_size(px(9.))
-                                            .text_color(rgb(MUTED))
-                                            .child(location),
-                                    ),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_managed_canvas(relative.clone(), false, cx)
-                            }))
-                    })),
-            )
-            .when_some(open, |panel, button| panel.child(button))
+            .child(switcher)
     }
 
     fn canvas_dialog(&self, form: Div, cx: &mut Context<Self>) -> Div {
@@ -460,17 +362,7 @@ impl CastleApp {
             .min_h_0()
             .min_w_0()
             .child(
-                div()
-                    .h(px(48.))
-                    .flex_none()
-                    .px(px(12.))
-                    .gap(px(2.))
-                    .flex()
-                    .items_center()
-                    .bg(rgb(NAV))
-                    .border_b_1()
-                    .border_color(rgb(LINE))
-                    .child(icon("grid-view", 16, TEXT))
+                self.canvas_toolbar(cx)
                     .child(
                         div()
                             .ml_2()
