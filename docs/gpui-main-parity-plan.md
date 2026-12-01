@@ -89,8 +89,11 @@ GPUI Canvas lists, opens, and creates managed JSON Canvas files. It can
 edit, move, resize, connect, and delete cards, with undo, redo, and
 revision-checked autosave. The Electron parser accepted the Atlas fixture
 after a native save, including its note anchors and extension fields.
-Standalone imports and exports, media previews, additional edge controls,
-and side-by-side interaction testing remain open.
+Canvas also opens standalone files and exports to a chosen destination.
+Standalone edits stay in memory until export. Connector controls support
+labels, sides, arrowheads, colors, and deletion. The Electron parser
+accepted a standalone export with edited connector properties. Media
+previews and side-by-side interaction testing remain open.
 
 ## 3. Verify and cut over
 

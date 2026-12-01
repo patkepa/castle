@@ -1,9 +1,12 @@
+mod edges;
+mod standalone;
 mod view;
 
-use std::{collections::VecDeque, time::Duration};
+use std::{collections::VecDeque, path::PathBuf, time::Duration};
 
 use castle_runtime::{
-    CanvasDocument, CanvasNode, CanvasNodeKind, JsonCanvas, ManagedCanvas, canvas_file_name,
+    CanvasDocument, CanvasEdge, CanvasNode, CanvasNodeKind, JsonCanvas, ManagedCanvas,
+    canvas_file_name,
 };
 use gpui::{
     App, Context, Div, Entity, Focusable, ScrollHandle, SharedString, Stateful, Window, div,
@@ -31,10 +34,12 @@ pub(super) struct CanvasState {
 
 struct OpenCanvas {
     document: CanvasDocument,
+    local_path: Option<PathBuf>,
     change: u64,
     saved: u64,
     saving: bool,
     selected: Option<String>,
+    selected_edge: Option<String>,
     value: Option<Entity<TextInput>>,
     viewport: CanvasViewport,
     scroll: ScrollHandle,
@@ -83,14 +88,16 @@ impl CanvasState {
 }
 
 impl OpenCanvas {
-    fn new(document: CanvasDocument) -> Self {
+    fn new(document: CanvasDocument, local_path: Option<PathBuf>) -> Self {
         let viewport = CanvasViewport::fit(&document.data.nodes);
         Self {
             document,
+            local_path,
             change: 0,
             saved: 0,
             saving: false,
             selected: None,
+            selected_edge: None,
             value: None,
             viewport,
             scroll: ScrollHandle::new(),
@@ -117,13 +124,28 @@ impl OpenCanvas {
         self.document.data.nodes.iter().find(|node| node.id == id)
     }
 
+    fn selected_edge(&self) -> Option<&CanvasEdge> {
+        let id = self.selected_edge.as_deref()?;
+        self.document.data.edges.iter().find(|edge| edge.id == id)
+    }
+
+    fn selected_text(&self) -> Option<&str> {
+        if let Some(node) = self.selected_node() {
+            return Some(node.text(field_for(node.kind).0).unwrap_or_default());
+        }
+        self.selected_edge().map(|edge| {
+            edge.properties
+                .get("label")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default()
+        })
+    }
+
     fn has_draft(&self, cx: &App) -> bool {
         self.value
             .as_ref()
-            .zip(self.selected_node())
-            .is_some_and(|(buffer, node)| {
-                buffer.read(cx).text() != node.text(field_for(node.kind).0).unwrap_or_default()
-            })
+            .zip(self.selected_text())
+            .is_some_and(|(buffer, original)| buffer.read(cx).text() != original)
     }
 
     fn dirty(&self, cx: &App) -> bool {
@@ -165,6 +187,7 @@ impl CastleApp {
                 match result {
                     Ok(mut files) => {
                         if let Some(active) = &this.canvas.active
+                            && active.local_path.is_none()
                             && !files.iter().any(|file| {
                                 file.relative_path == active.document.file.relative_path
                             })
@@ -230,8 +253,15 @@ impl CastleApp {
             let result = background
                 .spawn(async move {
                     match operation {
-                        CanvasLoad::Open(path) => client.open_canvas(path),
-                        CanvasLoad::Create(name) => client.create_canvas(name),
+                        CanvasLoad::Open(path) => {
+                            client.open_canvas(path).map(|document| (document, None))
+                        }
+                        CanvasLoad::Create(name) => {
+                            client.create_canvas(name).map(|document| (document, None))
+                        }
+                        CanvasLoad::Local(path) => {
+                            CanvasDocument::open_local(&path).map(|document| (document, Some(path)))
+                        }
                     }
                 })
                 .await;
@@ -241,8 +271,8 @@ impl CastleApp {
                 }
                 this.canvas.opening = false;
                 match result {
-                    Ok(document) => {
-                        this.canvas.active = Some(OpenCanvas::new(document));
+                    Ok((document, local_path)) => {
+                        this.canvas.active = Some(OpenCanvas::new(document, local_path));
                         this.canvas.creating = false;
                         this.canvas.name.update(cx, |input, cx| input.clear(cx));
                         this.refresh_canvas_catalog(cx);
@@ -278,8 +308,17 @@ impl CastleApp {
         if self.canvas.creating && self.can_leave_canvas(cx) {
             let name = self.canvas.name.read(cx).text().to_owned();
             self.load_canvas(CanvasLoad::Create(name), cx);
-        } else if !self.canvas.creating && self.apply_canvas_value(cx) {
-            self.save_canvas(cx);
+        } else if !self.canvas.creating {
+            if self
+                .canvas
+                .active
+                .as_ref()
+                .is_some_and(|active| active.local_path.is_some())
+            {
+                self.export_canvas(cx);
+            } else if self.apply_canvas_value(cx) {
+                self.save_canvas(cx);
+            }
         }
     }
 
@@ -293,7 +332,12 @@ impl CastleApp {
     }
 
     fn schedule_canvas_save(&mut self, cx: &mut Context<Self>) {
-        let Some(active) = &mut self.canvas.active else {
+        let Some(active) = self
+            .canvas
+            .active
+            .as_mut()
+            .filter(|active| active.local_path.is_none())
+        else {
             return;
         };
         let background = cx.background_executor().clone();
@@ -307,12 +351,9 @@ impl CastleApp {
         let Some(client) = self.client.clone() else {
             return;
         };
-        let Some(active) = self
-            .canvas
-            .active
-            .as_mut()
-            .filter(|canvas| !canvas.saving && canvas.change != canvas.saved)
-        else {
+        let Some(active) = self.canvas.active.as_mut().filter(|canvas| {
+            canvas.local_path.is_none() && !canvas.saving && canvas.change != canvas.saved
+        }) else {
             return;
         };
         active.autosave = None;
@@ -384,6 +425,7 @@ impl CastleApp {
         });
         cx.observe(&input, |_, _, cx| cx.notify()).detach();
         active.selected = Some(id.to_owned());
+        active.selected_edge = None;
         active.value = Some(input);
         cx.notify();
     }
@@ -394,6 +436,13 @@ impl CastleApp {
         };
         if !active.has_draft(cx) {
             return true;
+        }
+        if active.selected_edge.is_some() {
+            let text = active
+                .value
+                .as_ref()
+                .map(|input| input.read(cx).text().to_owned());
+            return self.apply_edge_label(text, cx);
         }
         let Some(id) = active.selected.as_deref() else {
             return false;
@@ -447,6 +496,7 @@ impl CastleApp {
             active.redo.push(previous);
         }
         active.selected = None;
+        active.selected_edge = None;
         active.value = None;
         active.connecting = None;
         active.drag = None;
@@ -466,6 +516,7 @@ impl CastleApp {
 enum CanvasLoad {
     Open(String),
     Create(String),
+    Local(PathBuf),
 }
 
 fn field_for(kind: CanvasNodeKind) -> (&'static str, &'static str) {

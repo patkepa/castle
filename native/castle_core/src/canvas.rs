@@ -239,6 +239,82 @@ pub struct CanvasDocument {
     pub data: JsonCanvas,
 }
 
+impl CanvasDocument {
+    pub fn open_local(path: &Path) -> Result<Self> {
+        let metadata = fs::metadata(path).context("Could not read the selected canvas.")?;
+        ensure!(metadata.is_file(), "Choose a regular Canvas file.");
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .context("Unsupported canvas filename.")?;
+        let source = read_source(path)?;
+        let data = JsonCanvas::parse(&source)?;
+        let file = describe(name, &metadata)?;
+        Ok(Self {
+            file,
+            data,
+            revision: source_revision(&source),
+        })
+    }
+
+    pub fn export_local(
+        path: &Path,
+        expected_revision: Option<&str>,
+        data: JsonCanvas,
+    ) -> Result<Self> {
+        ensure!(
+            canvas_extension(path),
+            "Choose a filename ending in .canvas."
+        );
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .context("Unsupported canvas filename.")?;
+        let directory = path
+            .parent()
+            .context("The canvas export has no destination folder.")?;
+        let source = data.serialize()?;
+        match fs::symlink_metadata(path) {
+            Ok(metadata) => {
+                ensure!(
+                    metadata.is_file(),
+                    "The export destination must be a regular file."
+                );
+                if let Some(revision) = expected_revision {
+                    assert_revision(&read_source(path)?, revision).context(
+                        "The standalone canvas changed on disk. Reopen it before replacing it.",
+                    )?;
+                }
+                atomic_replace(path, source.as_bytes())?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                ensure!(
+                    expected_revision.is_none(),
+                    "The standalone canvas was removed from disk."
+                );
+                write_new_canvas(path, directory, &source)?;
+            }
+            Err(error) => return Err(error).context("Could not read the export destination."),
+        }
+        let file = describe(name, &fs::metadata(path)?)?;
+        Ok(Self {
+            file,
+            data,
+            revision: source_revision(&source),
+        })
+    }
+}
+
+fn write_new_canvas(path: &Path, directory: &Path, source: &str) -> Result<()> {
+    let mut temp = tempfile::NamedTempFile::new_in(directory)?;
+    temp.write_all(source.as_bytes())?;
+    temp.as_file().sync_all()?;
+    temp.persist_noclobber(path)
+        .context("Could not create the canvas. Check whether the name already exists.")?;
+    sync_directory(directory);
+    Ok(())
+}
+
 pub fn canvas_file_name(name: &str) -> String {
     let mut stem = String::new();
     let mut separator = false;
@@ -325,12 +401,7 @@ impl<'a> CanvasLibrary<'a> {
         let path = root.join(&relative);
         let data = JsonCanvas::default();
         let source = data.serialize()?;
-        let mut temp = tempfile::NamedTempFile::new_in(&root)?;
-        temp.write_all(source.as_bytes())?;
-        temp.as_file().sync_all()?;
-        temp.persist_noclobber(&path)
-            .context("Could not create the canvas. Check whether the name already exists.")?;
-        sync_directory(&root);
+        write_new_canvas(&path, &root, &source)?;
         let file = describe(&relative, &fs::metadata(path)?)?;
         Ok(CanvasDocument {
             file,
@@ -486,6 +557,28 @@ mod tests {
         assert!(library.save(&filename, &saved.revision, document).is_err());
         assert_eq!(fs::read(&file).unwrap(), external);
         assert!(library.read("../outside.canvas").is_err());
+    }
+
+    #[test]
+    fn standalone_export_keeps_the_input_and_checks_replacing_a_previous_export() {
+        let directory = tempfile::tempdir().unwrap();
+        let original = directory.path().join("input.json");
+        let output = directory.path().join("Export.canvas");
+        let raw = "{\"notesExtension\":true,\"nodes\":[],\"edges\":[]}";
+        fs::write(&original, raw).unwrap();
+        let mut local = CanvasDocument::open_local(&original).unwrap();
+        local.data.extensions.insert("edited".into(), true.into());
+        let saved = CanvasDocument::export_local(&output, None, local.data.clone()).unwrap();
+        assert_eq!(fs::read_to_string(&original).unwrap(), raw);
+        assert_eq!(
+            CanvasDocument::open_local(&output).unwrap().data,
+            local.data
+        );
+        let external = b"{\"external\":true}";
+        fs::write(&output, external).unwrap();
+        let result = CanvasDocument::export_local(&output, Some(&saved.revision), local.data);
+        assert!(result.is_err());
+        assert_eq!(fs::read(output).unwrap(), external);
     }
 
     #[cfg(unix)]

@@ -190,6 +190,7 @@ impl CastleApp {
             .canvas
             .active
             .as_ref()
+            .filter(|active| active.local_path.is_none())
             .map(|active| active.document.file.relative_path.as_str());
         div()
             .w(px(208.))
@@ -217,6 +218,10 @@ impl CastleApp {
             .child(
                 canvas_button("new-canvas", "New canvas", true)
                     .on_click(cx.listener(|this, _, window, cx| this.begin_new_canvas(window, cx))),
+            )
+            .child(
+                canvas_button("open-local-canvas", "Open local .canvas", false)
+                    .on_click(cx.listener(|this, _, _, cx| this.pick_local_canvas(cx))),
             )
             .child(
                 div()
@@ -371,9 +376,24 @@ impl CastleApp {
                             cx.listener(|this, _, _, cx| this.canvas_history_step(true, cx)),
                         ))
                     })
+                    .when(active.local_path.is_none(), |bar| {
+                        bar.child(
+                            canvas_button("canvas-save", "Save", false).on_click(
+                                cx.listener(|this, _, _, cx| this.save_canvas_action(cx)),
+                            ),
+                        )
+                    })
                     .child(
-                        canvas_button("canvas-save", "Save", false)
-                            .on_click(cx.listener(|this, _, _, cx| this.save_canvas_action(cx))),
+                        canvas_button(
+                            "canvas-export",
+                            if active.local_path.is_some() {
+                                "Export…"
+                            } else {
+                                "Export copy…"
+                            },
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.export_canvas(cx))),
                     )
                     .when(active.dirty(cx) && !active.saving, |bar| {
                         bar.child(
@@ -402,13 +422,7 @@ impl CastleApp {
                         .child(
                             canvas_button("canvas-confirm-reload", "Discard and reopen", true)
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    let path = this.canvas.active.as_mut().map(|active| {
-                                        active.autosave = None;
-                                        active.document.file.relative_path.clone()
-                                    });
-                                    if let Some(path) = path {
-                                        this.open_managed_canvas(path, true, cx);
-                                    }
+                                    this.reload_current_canvas(cx);
                                 })),
                         ),
                 )
@@ -422,6 +436,9 @@ impl CastleApp {
                     .child(self.render_canvas_surface(library, active, cx))
                     .when_some(active.selected_node(), |row, node| {
                         row.child(self.render_canvas_inspector(library, active, node, cx))
+                    })
+                    .when_some(active.selected_edge(), |row, edge| {
+                        row.child(self.render_edge_inspector(active, edge, cx))
                     }),
             )
     }
@@ -441,69 +458,52 @@ impl CastleApp {
             .iter()
             .map(|node| (node.id.as_str(), active.rect_for(node)))
             .collect::<HashMap<_, _>>();
-        let lines = data
+        let connections = data
             .edges
             .iter()
             .filter_map(|edge| {
                 let from = nodes.get(edge.from_node.as_str())?;
                 let to = nodes.get(edge.to_node.as_str())?;
-                let point = |rect: &Rect, side: Option<&str>, right: bool| match side {
-                    Some("top") => (rect.x + rect.width / 2, rect.y),
-                    Some("bottom") => (rect.x + rect.width / 2, rect.y + rect.height),
-                    Some("left") => (rect.x, rect.y + rect.height / 2),
-                    Some("right") => (rect.x + rect.width, rect.y + rect.height / 2),
-                    _ if right => (rect.x + rect.width, rect.y + rect.height / 2),
-                    _ => (rect.x, rect.y + rect.height / 2),
-                };
-                let (x1, y1) = point(
-                    from,
-                    edge.properties
-                        .get("fromSide")
-                        .and_then(|value| value.as_str()),
-                    from.x <= to.x,
-                );
-                let (x2, y2) = point(
-                    to,
-                    edge.properties
-                        .get("toSide")
-                        .and_then(|value| value.as_str()),
-                    from.x > to.x,
-                );
-                let color = canvas_color(
-                    edge.properties
-                        .get("color")
-                        .and_then(|value| value.as_str()),
-                    ACCENT,
-                );
-                let arrow = |key| {
-                    edge.properties.get(key).and_then(|value| value.as_str()) == Some("arrow")
-                };
-                Some((
-                    viewport.position(x1, y1),
-                    viewport.position(x2, y2),
-                    color,
-                    arrow("fromEnd"),
-                    arrow("toEnd"),
-                ))
+                Some((edge, EdgeCurve::new(*from, *to, edge, viewport)))
+            })
+            .collect::<Vec<_>>();
+        let hit_paths = connections
+            .iter()
+            .map(|(edge, curve)| (edge.id.clone(), *curve))
+            .collect::<Vec<_>>();
+        let lines = connections
+            .iter()
+            .map(|(edge, curve)| {
+                let property = |key| edge.properties.get(key).and_then(|value| value.as_str());
+                let selected = active.selected_edge.as_deref() == Some(edge.id.as_str());
+                (
+                    *curve,
+                    canvas_color(property("color"), ACCENT),
+                    selected,
+                    property("fromEnd") == Some("arrow"),
+                    property("toEnd") != Some("none"),
+                )
             })
             .collect::<Vec<_>>();
         let edges = canvas(
             |_, _, _| (),
             move |bounds, (), window, _| {
-                for (start, end, color, from_arrow, to_arrow) in lines {
-                    let mut path = PathBuilder::stroke(px(1.5));
-                    let start = bounds.origin + start;
-                    let end = bounds.origin + end;
+                for (curve, color, selected, from_arrow, to_arrow) in lines {
+                    let mut path = PathBuilder::stroke(px(if selected { 2.8 } else { 1.5 }));
+                    let start = bounds.origin + curve.from;
+                    let end = bounds.origin + curve.to;
+                    let ctrl_from = bounds.origin + curve.control_from;
+                    let ctrl_to = bounds.origin + curve.control_to;
                     path.move_to(start);
-                    path.line_to(end);
+                    path.cubic_bezier_to(end, ctrl_from, ctrl_to);
                     if from_arrow {
-                        edge_arrow(&mut path, end, start);
+                        edge_arrow(&mut path, ctrl_from, start);
                     }
                     if to_arrow {
-                        edge_arrow(&mut path, start, end);
+                        edge_arrow(&mut path, ctrl_to, end);
                     }
                     if let Ok(path) = path.build() {
-                        window.paint_path(path, rgb(color));
+                        window.paint_path(path, rgb(if selected { ACCENT_HOVER } else { color }));
                     }
                 }
             },
@@ -525,6 +525,37 @@ impl CastleApp {
                     .map(|node| self.render_canvas_card(library, active, node, cx)),
             )
             .child(edges)
+            .children(connections.into_iter().map(|(edge, curve)| {
+                let id = edge.id.clone();
+                let center = curve.at(0.5);
+                let label = edge
+                    .properties
+                    .get("label")
+                    .and_then(|value| value.as_str())
+                    .filter(|label| !label.is_empty());
+                let width = label.map_or(18., |label| {
+                    (label.chars().count() as f32 * 7. + 16.).clamp(22., 160.)
+                });
+                canvas_button(
+                    SharedString::from(format!("canvas-edge-{id}")),
+                    label.unwrap_or("•").to_owned(),
+                    active.selected_edge.as_deref() == Some(&id),
+                )
+                .absolute()
+                .left(center.x - px(width / 2.))
+                .top(center.y - px(10.))
+                .w(px(width))
+                .h(px(20.))
+                .p_0()
+                .flex()
+                .justify_center()
+                .text_xs()
+                .truncate()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.select_canvas_edge(&id, cx);
+                }))
+            }))
             .children(
                 data.nodes
                     .iter()
@@ -538,6 +569,30 @@ impl CastleApp {
             .min_w_0()
             .overflow_scroll()
             .bg(rgb(CANVAS))
+            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                let gpui::ClickEvent::Mouse(click) = event else {
+                    return;
+                };
+                let delta = click.up.position - click.down.position;
+                if f32::from(delta.x).hypot(f32::from(delta.y)) > 3. {
+                    return;
+                }
+                let Some(active) = &this.canvas.active else {
+                    return;
+                };
+                let location =
+                    click.up.position - active.scroll.bounds().origin - active.scroll.offset();
+                let hit = hit_paths
+                    .iter()
+                    .filter_map(|(id, curve)| {
+                        let distance = curve.distance_to(location);
+                        (distance <= 8.).then_some((id.as_str(), distance))
+                    })
+                    .min_by(|left, right| left.1.total_cmp(&right.1));
+                if let Some((id, _)) = hit {
+                    this.select_canvas_edge(id, cx);
+                }
+            }))
             .track_scroll(&active.scroll)
             .on_mouse_move(cx.listener(Self::drag_canvas_node))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::finish_canvas_drag))
@@ -598,7 +653,10 @@ impl CastleApp {
             })
             .when(group, |group| group.bg(rgb(NAV)))
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| this.click_canvas_node(&id, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.click_canvas_node(&id, cx);
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -669,6 +727,8 @@ impl CastleApp {
             .filter(|url| matches!(url.scheme(), "http" | "https"));
         let (_, label) = field_for(node.kind);
         div()
+            .id("canvas-card-inspector")
+            .overflow_y_scroll()
             .w(px(235.))
             .flex_none()
             .min_h_0()
@@ -705,7 +765,9 @@ impl CastleApp {
                     .when(active.has_draft(cx), |actions| {
                         actions.child(
                             canvas_button("canvas-discard-card-draft", "Revert field", false)
-                                .on_click(cx.listener(|this, _, _, cx| this.revert_card_draft(cx))),
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.revert_canvas_field(cx)),
+                                ),
                         )
                     }),
             )
@@ -740,6 +802,7 @@ impl CastleApp {
                         .on_click(cx.listener(move |_, _, _, cx| cx.open_url(url.as_str()))),
                 )
             })
+            .child(self.canvas_color_controls(node.text("color"), cx))
             .child(
                 canvas_button(
                     "canvas-connect",
@@ -779,6 +842,11 @@ impl CastleApp {
         let Some(active) = &mut self.canvas.active else {
             return;
         };
+        if active.has_draft(cx) && active.connecting.is_some() {
+            self.canvas.error = Some("Apply or revert the card field before connecting it.".into());
+            cx.notify();
+            return;
+        }
         if let Some(source) = active.connecting.take().filter(|source| source != id) {
             let edge_id = active.unique_id("edge");
             let mut edge = CanvasEdge {
@@ -946,14 +1014,11 @@ impl CastleApp {
         }
     }
 
-    fn revert_card_draft(&mut self, cx: &mut Context<Self>) {
-        if let Some(active) = &mut self.canvas.active
-            && let Some((node, input)) = active.selected_node().zip(active.value.as_ref())
+    pub(super) fn revert_canvas_field(&mut self, cx: &mut Context<Self>) {
+        if let Some(active) = &self.canvas.active
+            && let Some((value, input)) = active.selected_text().zip(active.value.as_ref())
         {
-            let value = node
-                .text(field_for(node.kind).0)
-                .unwrap_or_default()
-                .to_owned();
+            let value = value.to_owned();
             input.update(cx, |input, cx| input.set_text(value, cx));
             self.canvas.error = None;
             cx.notify();
@@ -992,7 +1057,7 @@ fn edge_arrow(path: &mut PathBuilder, from: Point<Pixels>, to: Point<Pixels>) {
     path.line_to(to + point(px(-x * 9. + y * 4.), px(-y * 9. - x * 4.)));
 }
 
-fn canvas_color(value: Option<&str>, fallback: u32) -> u32 {
+pub(super) fn canvas_color(value: Option<&str>, fallback: u32) -> u32 {
     match value {
         Some("1") => 0xe06c75,
         Some("2") => 0xf0a576,
@@ -1005,5 +1070,162 @@ fn canvas_color(value: Option<&str>, fallback: u32) -> u32 {
             .and_then(|hex| u32::from_str_radix(hex, 16).ok())
             .unwrap_or(fallback),
         None => fallback,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Side {
+    Top,
+    Right,
+    Bottom,
+    Left,
+}
+
+impl Side {
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "top" => Some(Self::Top),
+            "right" => Some(Self::Right),
+            "bottom" => Some(Self::Bottom),
+            "left" => Some(Self::Left),
+            _ => None,
+        }
+    }
+
+    fn pair(from: Rect, to: Rect) -> (Self, Self) {
+        let dx = to.x + to.width / 2 - (from.x + from.width / 2);
+        let dy = to.y + to.height / 2 - (from.y + from.height / 2);
+        if dx.abs() >= dy.abs() {
+            if dx >= 0 {
+                (Self::Right, Self::Left)
+            } else {
+                (Self::Left, Self::Right)
+            }
+        } else if dy >= 0 {
+            (Self::Bottom, Self::Top)
+        } else {
+            (Self::Top, Self::Bottom)
+        }
+    }
+
+    fn anchor(self, rect: Rect, viewport: CanvasViewport) -> Point<Pixels> {
+        let (x, y) = match self {
+            Self::Top => (rect.x + rect.width / 2, rect.y),
+            Self::Right => (rect.x + rect.width, rect.y + rect.height / 2),
+            Self::Bottom => (rect.x + rect.width / 2, rect.y + rect.height),
+            Self::Left => (rect.x, rect.y + rect.height / 2),
+        };
+        viewport.position(x, y)
+    }
+
+    fn direction(self, distance: Pixels) -> Point<Pixels> {
+        match self {
+            Self::Top => point(px(0.), -distance),
+            Self::Right => point(distance, px(0.)),
+            Self::Bottom => point(px(0.), distance),
+            Self::Left => point(-distance, px(0.)),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct EdgeCurve {
+    from: Point<Pixels>,
+    to: Point<Pixels>,
+    control_from: Point<Pixels>,
+    control_to: Point<Pixels>,
+}
+
+impl EdgeCurve {
+    fn new(from: Rect, to: Rect, edge: &CanvasEdge, viewport: CanvasViewport) -> Self {
+        let (from_auto, to_auto) = Side::pair(from, to);
+        let side = |key, fallback| {
+            edge.properties
+                .get(key)
+                .and_then(|value| value.as_str())
+                .and_then(Side::parse)
+                .unwrap_or(fallback)
+        };
+        let from_side = side("fromSide", from_auto);
+        let to_side = side("toSide", to_auto);
+        let from = from_side.anchor(from, viewport);
+        let to = to_side.anchor(to, viewport);
+        let delta = to - from;
+        let length = f32::from(delta.x).hypot(f32::from(delta.y));
+        let scale = viewport.zoom as f32;
+        let distance = px((length * 0.42).clamp(48. * scale, 180. * scale));
+        Self {
+            from,
+            to,
+            control_from: from + from_side.direction(distance),
+            control_to: to + to_side.direction(distance),
+        }
+    }
+
+    fn at(self, t: f32) -> Point<Pixels> {
+        let u = 1. - t;
+        self.from * u.powi(3)
+            + self.control_from * (3. * u * u * t)
+            + self.control_to * (3. * u * t * t)
+            + self.to * t.powi(3)
+    }
+
+    fn distance_to(self, point: Point<Pixels>) -> f32 {
+        let mut previous = self.from;
+        let mut best = f32::INFINITY;
+        for index in 1..=16 {
+            let next = self.at(index as f32 / 16.);
+            let segment = next - previous;
+            let delta = point - previous;
+            let (dx, dy) = (f32::from(segment.x), f32::from(segment.y));
+            let (px, py) = (f32::from(delta.x), f32::from(delta.y));
+            let fraction =
+                ((px * dx + py * dy) / (dx * dx + dy * dy).max(f32::EPSILON)).clamp(0., 1.);
+            best = best.min((px - fraction * dx).hypot(py - fraction * dy));
+            previous = next;
+        }
+        best
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connector_uses_vertical_anchors_and_hit_testing_follows_the_curve() {
+        let view = CanvasViewport {
+            x: 0.,
+            y: 0.,
+            width: 800.,
+            height: 500.,
+            zoom: 1.,
+        };
+        let from = Rect {
+            x: 40,
+            y: 40,
+            width: 100,
+            height: 70,
+        };
+        let to = Rect {
+            x: 80,
+            y: 280,
+            width: 100,
+            height: 70,
+        };
+        let mut edge = CanvasEdge {
+            id: "edge".into(),
+            from_node: "a".into(),
+            to_node: "b".into(),
+            properties: Default::default(),
+        };
+        let inferred = EdgeCurve::new(from, to, &edge, view);
+        assert_eq!(inferred.from, point(px(90.), px(110.)));
+        assert_eq!(inferred.to, point(px(130.), px(280.)));
+        edge.properties.insert("fromSide".into(), "right".into());
+        let curve = EdgeCurve::new(from, to, &edge, view);
+        assert_eq!(curve.from, point(px(140.), px(75.)));
+        assert!(curve.distance_to(curve.at(0.5)) < 0.1);
+        assert!(curve.distance_to(point(px(300.), px(300.))) > 20.);
     }
 }
