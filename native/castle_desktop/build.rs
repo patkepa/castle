@@ -2,12 +2,25 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return;
     }
-    let source = "platform/macos/canvas_web_preview.m";
-    println!("cargo:rerun-if-changed={source}");
-    println!("cargo:rustc-link-lib=framework=AppKit");
-    println!("cargo:rustc-link-lib=framework=WebKit");
+    let sources = [
+        "platform/macos/canvas_web_preview.m",
+        "platform/macos/media_playback.m",
+    ];
+    for source in sources {
+        println!("cargo:rerun-if-changed={source}");
+    }
+    for framework in [
+        "AppKit",
+        "WebKit",
+        "AVFoundation",
+        "CoreMedia",
+        "CoreVideo",
+        "QuartzCore",
+    ] {
+        println!("cargo:rustc-link-lib=framework={framework}");
+    }
     cc::Build::new()
-        .file(source)
+        .files(sources)
         .flag("-fobjc-arc")
-        .compile("castle_canvas_web_preview");
+        .compile("castle_desktop_platform");
 }

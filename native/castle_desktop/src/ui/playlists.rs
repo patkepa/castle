@@ -8,7 +8,8 @@ use gpui::{
 use super::{
     CastleApp,
     actions::{LibraryDown, LibraryUp, OpenSelected},
-    media::{PlayableVideo, find_playable_videos},
+    media::{PlayableVideo, VideoKind, find_playable_videos},
+    playback::{NATIVE_PLAYBACK_AVAILABLE, PlaybackOwner},
 };
 use crate::{route::Route, theme::*};
 
@@ -22,6 +23,7 @@ pub(super) struct PlaylistFolder {
 pub(super) struct PlaylistsState {
     enabled: HashSet<PlaylistFolder>,
     selected: HashMap<PlaylistFolder, String>,
+    manual_advance: HashSet<PlaylistFolder>,
 }
 
 struct Entry {
@@ -120,16 +122,18 @@ impl CastleApp {
         Some((controls, body))
     }
 
-    pub(super) fn exit_library_playlist(&mut self) {
+    pub(super) fn exit_library_playlist(&mut self, cx: &mut Context<Self>) {
         if let Route::Library {
             section: Some(section),
             directory,
         } = &self.route
         {
-            self.playlists.enabled.remove(&PlaylistFolder {
+            let folder = PlaylistFolder {
                 section: section.clone(),
                 directory: directory.clone(),
-            });
+            };
+            self.playlists.enabled.remove(&folder);
+            self.stop_other_playlist_playback(&folder, None, cx);
         }
     }
 
@@ -139,6 +143,85 @@ impl CastleApp {
             .selected
             .insert(folder.clone(), id.to_owned());
         cx.notify();
+    }
+
+    pub(super) fn reconcile_playlist_playback(&mut self, cx: &mut Context<Self>) {
+        let Some((folder, playing)) = self.playing_playlist() else {
+            return;
+        };
+        let still_exists = self.library_state.snapshot().is_some_and(|library| {
+            let notes = library.notes_in_directory(&folder.section, &folder.directory);
+            entries(library, &notes)
+                .iter()
+                .any(|entry| entry.id == playing)
+        });
+        if !still_exists {
+            self.stop_playback(cx);
+        }
+    }
+
+    fn select_playlist_video(
+        &mut self,
+        folder: &PlaylistFolder,
+        id: &str,
+        video: &PlayableVideo,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_playlist_entry(folder, id, cx);
+        self.start_direct_playlist_entry(folder, id, video, cx);
+    }
+
+    pub(super) fn playlist_playback_ended(
+        &mut self,
+        folder: &PlaylistFolder,
+        entry: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.playlists.manual_advance.contains(folder)
+            || !self.playlists.enabled.contains(folder)
+        {
+            return;
+        }
+        let Some(library) = self.library_state.snapshot() else {
+            return;
+        };
+        let notes = library.notes_in_directory(&folder.section, &folder.directory);
+        let all = entries(library, &notes);
+        let Some(next) = all.iter().skip_while(|video| video.id != entry).nth(1) else {
+            return;
+        };
+        self.select_playlist_video(folder, &next.id, &next.video, cx);
+    }
+
+    fn start_playlist_entry(
+        &mut self,
+        folder: &PlaylistFolder,
+        id: &str,
+        video: &PlayableVideo,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.start_direct_playlist_entry(folder, id, video, cx) {
+            cx.open_url(video.url.as_str());
+        }
+    }
+
+    fn start_direct_playlist_entry(
+        &mut self,
+        folder: &PlaylistFolder,
+        id: &str,
+        video: &PlayableVideo,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        video.kind == VideoKind::Direct
+            && self.start_playback(
+                PlaybackOwner::Playlist {
+                    folder: folder.clone(),
+                    entry: id.to_owned(),
+                },
+                &video.url,
+                true,
+                cx,
+            )
     }
 
     fn render_playlist_tiles(
@@ -170,6 +253,7 @@ impl CastleApp {
                         let note = &library.notes[entry.note];
                         let folder = folder.clone();
                         let id = entry.id.clone();
+                        let video = entry.video.clone();
                         playlist_button(
                             SharedString::from(format!("playlist-video-{}", entry.id)),
                             note.title.clone(),
@@ -189,7 +273,7 @@ impl CastleApp {
                                 .child(entry.video.kind.label()),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_playlist_entry(&folder, &id, cx)
+                            this.select_playlist_video(&folder, &id, &video, cx)
                         }))
                     })),
             )
@@ -212,8 +296,17 @@ impl CastleApp {
             .unwrap_or(0);
         let entry = &all[active];
         let note = &library.notes[entry.note];
-        let url = entry.video.url.clone();
-        let open_url = url.clone();
+        let open_url = entry.video.url.clone();
+        let direct = NATIVE_PLAYBACK_AVAILABLE && entry.video.kind == VideoKind::Direct;
+        let playback = self.render_playlist_playback(folder, &entry.id, cx);
+        let start_entry = entry.id.clone();
+        let start_folder = folder.clone();
+        let start_video = entry.video.clone();
+        let key_entry = entry.id.clone();
+        let key_folder = folder.clone();
+        let key_video = entry.video.clone();
+        let autoplay = !self.playlists.manual_advance.contains(folder);
+        let autoplay_folder = folder.clone();
         let note_route = Route::Note(note.id.clone());
         let next = all.get(active + 1);
         let previous = active.checked_sub(1).and_then(|index| all.get(index));
@@ -231,6 +324,49 @@ impl CastleApp {
             .flex()
             .flex_wrap()
             .gap_2()
+            .when(direct, |toolbar| {
+                toolbar.child(
+                    playlist_button(
+                        "playlist-play-direct",
+                        if playback.is_some() {
+                            "Restart video"
+                        } else {
+                            "Play video"
+                        },
+                        true,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.start_playlist_entry(&start_folder, &start_entry, &start_video, cx);
+                    })),
+                )
+            })
+            .when(
+                NATIVE_PLAYBACK_AVAILABLE
+                    && all
+                        .iter()
+                        .any(|entry| entry.video.kind == VideoKind::Direct),
+                |toolbar| {
+                    toolbar.child(
+                        playlist_button(
+                            "playlist-autoplay",
+                            if autoplay {
+                                "Autoplay next on"
+                            } else {
+                                "Autoplay next off"
+                            },
+                            autoplay,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.playlists.manual_advance.remove(&autoplay_folder) {
+                                this.playlists
+                                    .manual_advance
+                                    .insert(autoplay_folder.clone());
+                            }
+                            cx.notify();
+                        })),
+                    )
+                },
+            )
             .child(
                 playlist_button("playlist-open-source", "Open video source", true)
                     .on_click(cx.listener(move |_, _, _, cx| cx.open_url(open_url.as_str()))),
@@ -249,10 +385,14 @@ impl CastleApp {
                 ]
                 .into_iter()
                 .filter_map(|(id, label, target)| {
-                    let target = target?.id.clone();
+                    let target = target?;
+                    let video = target.video.clone();
+                    let target = target.id.clone();
                     let folder = folder.clone();
                     Some(playlist_button(id, label, false).on_click(cx.listener(
-                        move |this, _, _, cx| this.set_playlist_entry(&folder, &target, cx),
+                        move |this, _, _, cx| {
+                            this.select_playlist_video(&folder, &target, &video, cx)
+                        },
                     )))
                 }),
             );
@@ -275,9 +415,9 @@ impl CastleApp {
                     this.set_playlist_entry(&down_folder, id, cx);
                 }
             }))
-            .on_action(cx.listener(move |_, _: &OpenSelected, _, cx| {
+            .on_action(cx.listener(move |this, _: &OpenSelected, _, cx| {
                 cx.stop_propagation();
-                cx.open_url(url.as_str());
+                this.start_playlist_entry(&key_folder, &key_entry, &key_video, cx);
             }))
             .child(
                 div()
@@ -301,6 +441,7 @@ impl CastleApp {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(note.title.clone()),
                     )
+                    .children(playback)
                     .child(toolbar)
                     .when(!note.excerpt.is_empty(), |body| {
                         body.child(
@@ -341,13 +482,16 @@ impl CastleApp {
                             .children(visible.iter().map(|item| {
                                 let folder = folder.clone();
                                 let id = item.id.clone();
+                                let video = item.video.clone();
                                 playlist_button(
                                     SharedString::from(format!("playlist-entry-{id}")),
                                     library.notes[item.note].title.clone(),
                                     item.id == entry.id,
                                 )
                                 .on_click(cx.listener(
-                                    move |this, _, _, cx| this.set_playlist_entry(&folder, &id, cx),
+                                    move |this, _, _, cx| {
+                                        this.select_playlist_video(&folder, &id, &video, cx)
+                                    },
                                 ))
                             })),
                     ),

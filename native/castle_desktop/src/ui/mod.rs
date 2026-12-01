@@ -13,6 +13,7 @@ mod note_navigation;
 mod note_placement;
 mod notes;
 mod people;
+mod playback;
 mod playlists;
 mod preferences;
 mod projects;
@@ -84,6 +85,7 @@ pub struct CastleApp {
     canvas: canvas::CanvasState,
     sheets: sheets::SheetsState,
     playlists: playlists::PlaylistsState,
+    playback: playback::PlaybackState,
     note_media_error: Option<String>,
     projects: projects::ProjectsState,
     people: people::PeopleState,
@@ -159,6 +161,7 @@ impl CastleApp {
             canvas: canvas::CanvasState::new(cx),
             sheets: sheets::SheetsState::default(),
             playlists: playlists::PlaylistsState::default(),
+            playback: playback::PlaybackState::default(),
             note_media_error: None,
             projects: projects::ProjectsState::new(cx),
             people: people::PeopleState::new(cx),
@@ -174,6 +177,9 @@ impl CastleApp {
         let previous_view_mode = self.view_mode();
         let content_changed = matches!(event, RuntimeEvent::ContentChanged { .. });
         if self.library_state.apply(event) {
+            if content_changed {
+                self.reconcile_playlist_playback(cx);
+            }
             if self.view_mode() != previous_view_mode {
                 self.library_scroll = UniformListScrollHandle::new();
                 let columns = if self.view_mode() == ViewMode::Grid {
@@ -327,6 +333,7 @@ impl CastleApp {
         self.calendar = calendar::CalendarState::default();
         self.canvas.reset(cx);
         self.sheets = sheets::SheetsState::default();
+        self.stop_playback(cx);
         self.playlists = playlists::PlaylistsState::default();
         self.note_media_error = None;
         self.projects.reset(cx);
@@ -450,6 +457,7 @@ impl CastleApp {
         if was_canvas {
             self.stop_canvas_media_placement();
         }
+        self.stop_playback(cx);
         self.route = route;
         if was_canvas || self.route == Route::Canvas {
             self.refresh_canvas_web_previews(cx);
@@ -1038,7 +1046,7 @@ impl CastleApp {
             .text_color(rgb(if selected { ACCENT_HOVER } else { MUTED }))
             .hover(|style| style.bg(rgb(HOVER)).text_color(rgb(TEXT)))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.exit_library_playlist();
+                this.exit_library_playlist(cx);
                 this.update_preference(castle_runtime::UpdateViewPreference::LibraryMode(mode), cx);
                 cx.notify();
             }))

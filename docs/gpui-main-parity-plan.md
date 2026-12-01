@@ -142,9 +142,13 @@ folder view includes video tiles and a filterable keyboard queue. Queue
 items can open their source in the browser or open the associated note.
 The note reader resolves relative library assets and opens indexed
 audio, video, and PDF attachments in the system viewer. It reports
-missing files and rechecks the resolved path at activation. Embedded
-playback, posters, autoplay, persistent progress, and playlist UI
-verification remain open.
+missing files and rechecks the resolved path at activation. On macOS,
+the AVFoundation player is wired into the direct-video queue and local
+note audio and video. It provides pause, seek, mute, and optional queue
+advance. The native bridge played a WAV fixture to completion. The
+local video smoke tests did not produce frames in this environment.
+Packaged-app video verification, embedded providers, posters, saved
+playback progress, and cross-platform UI verification remain open.
 
 ## 3. Verify and cut over
 

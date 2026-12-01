@@ -9,6 +9,7 @@ use super::{
     CastleApp,
     markdown::{self, Block, Inline},
     media::{NoteAssetKind, web_url},
+    playback::{NATIVE_PLAYBACK_AVAILABLE, PlaybackOwner},
 };
 use crate::{route::Route, theme::*};
 
@@ -42,6 +43,7 @@ impl CastleApp {
             .px_10()
             .py_12()
             .child(self.note_header(note))
+            .children(self.render_note_playback(note_id, None, cx))
             .when_some(self.note_media_error.as_ref(), |article, error| {
                 article.child(
                     div()
@@ -235,6 +237,11 @@ impl CastleApp {
             .note_by_id(source_id)
             .and_then(|note| asset_route(&note.source_file, source))
             .or_else(|| asset_route("", source));
+        if let Some(route) = &route
+            && let Some(player) = self.render_note_playback(source_id, Some(route), cx)
+        {
+            return player;
+        }
         let asset = route.as_deref().and_then(|route| library.asset_path(route));
         let kind = route.as_deref().and_then(asset_kind);
         let caption = if alt.is_empty() {
@@ -252,6 +259,15 @@ impl CastleApp {
                 .into_any_element(),
             (Some(_), Some(kind)) => {
                 let route = route.unwrap_or_default();
+                let action = if NATIVE_PLAYBACK_AVAILABLE {
+                    match kind {
+                        NoteAssetKind::Audio => "Play audio",
+                        NoteAssetKind::Video => "Play video",
+                        _ => kind.open_label(),
+                    }
+                } else {
+                    kind.open_label()
+                };
                 div()
                     .id(SharedString::from(format!("note-media-{source}")))
                     .tab_index(0)
@@ -262,9 +278,9 @@ impl CastleApp {
                     .border_color(rgb(LINE))
                     .text_color(rgb(ACCENT_HOVER))
                     .hover(|style| style.bg(rgb(ACTIVE)))
-                    .child(format!("{} · {caption}", kind.open_label()))
+                    .child(format!("{action} · {caption}"))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_note_attachment(&route, &caption, cx);
+                        this.open_note_attachment(&route, &caption, true, cx);
                     }))
                     .into_any_element()
             }
@@ -293,13 +309,42 @@ impl CastleApp {
         }
     }
 
-    fn open_note_attachment(&mut self, route: &str, label: &str, cx: &mut Context<Self>) {
+    fn open_note_attachment(
+        &mut self,
+        route: &str,
+        label: &str,
+        inline: bool,
+        cx: &mut Context<Self>,
+    ) {
         let path = self
             .library_state
             .snapshot()
             .and_then(|library| library.asset_path(route));
         self.note_media_error = if let Some(path) = path {
-            cx.open_with_system(&path);
+            let kind = asset_kind(route);
+            let video = kind == Some(NoteAssetKind::Video);
+            let played = matches!(kind, Some(NoteAssetKind::Video | NoteAssetKind::Audio))
+                && matches!(&self.route, Route::Note(_))
+                && url::Url::from_file_path(&path).is_ok_and(|url| {
+                    let Route::Note(note) = &self.route else {
+                        return false;
+                    };
+                    self.start_playback(
+                        PlaybackOwner::Note {
+                            note: note.clone(),
+                            asset: route.to_owned(),
+                            inline,
+                        },
+                        &url,
+                        video,
+                        cx,
+                    )
+                });
+            if !played {
+                cx.open_with_system(&path);
+            } else if !inline {
+                self.note_scroll.set_offset(gpui::point(px(0.), px(0.)));
+            }
             None
         } else {
             Some(format!("Missing asset · {label}"))
@@ -491,7 +536,7 @@ impl CastleApp {
         if let Some(asset) = asset_route(source, path)
             && asset_kind(&asset).is_some()
         {
-            self.open_note_attachment(&asset, path, cx);
+            self.open_note_attachment(&asset, path, false, cx);
             return;
         }
         if target.starts_with('#') {
