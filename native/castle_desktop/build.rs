@@ -5,6 +5,7 @@ fn main() {
     let sources = [
         "platform/macos/canvas_web_preview.m",
         "platform/macos/media_playback.m",
+        "platform/macos/playlist_web_player.m",
     ];
     for source in sources {
         println!("cargo:rerun-if-changed={source}");

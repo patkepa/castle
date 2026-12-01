@@ -1,4 +1,5 @@
 mod platform;
+mod provider;
 
 use std::{
     sync::Arc,
@@ -16,6 +17,7 @@ use crate::theme::*;
 use platform::{Player, Snapshot};
 
 pub(super) const NATIVE_PLAYBACK_AVAILABLE: bool = platform::AVAILABLE;
+pub(super) const PROVIDER_PLAYBACK_AVAILABLE: bool = provider::AVAILABLE;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum PlaybackOwner {
@@ -33,6 +35,7 @@ pub(super) enum PlaybackOwner {
 #[derive(Default)]
 pub(super) struct PlaybackState {
     session: Option<Session>,
+    provider: Option<provider::Session>,
     generation: u64,
     tick: Option<Task<()>>,
 }
@@ -221,6 +224,9 @@ impl CastleApp {
     pub(crate) fn stop_playback(&mut self, cx: &mut Context<Self>) {
         self.playback.generation = self.playback.generation.wrapping_add(1);
         self.playback.tick = None;
+        if let Some(provider) = self.playback.provider.take() {
+            provider.close();
+        }
         if let Some(session) = self.playback.session.take() {
             if let Some(image) = session.image {
                 cx.drop_image(image, None);
@@ -240,6 +246,9 @@ impl CastleApp {
     }
 
     pub(super) fn playing_playlist(&self) -> Option<(&PlaylistFolder, &str)> {
+        if let Some(provider) = &self.playback.provider {
+            return Some((&provider.folder, &provider.entry));
+        }
         let PlaybackOwner::Playlist { folder, entry } = &self.playback.session.as_ref()?.owner
         else {
             return None;
@@ -253,16 +262,9 @@ impl CastleApp {
         entry: Option<&str>,
         cx: &mut Context<Self>,
     ) {
-        if let Some(Session {
-            owner:
-                PlaybackOwner::Playlist {
-                    folder: active,
-                    entry: playing,
-                },
-            ..
-        }) = &self.playback.session
-            && active == folder
-            && entry != Some(playing)
+        if self
+            .playing_playlist()
+            .is_some_and(|(active, playing)| active == folder && entry != Some(playing))
         {
             self.stop_playback(cx);
         }
@@ -317,6 +319,9 @@ impl CastleApp {
         entry: &str,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if let Some(player) = self.render_provider_playback(folder, entry, cx) {
+            return Some(player);
+        }
         let session = self.playback.session.as_ref()?;
         if let PlaybackOwner::Playlist {
             folder: active,

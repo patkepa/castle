@@ -66,6 +66,19 @@ impl VideoKind {
             Self::Embed(_) => "Video",
         }
     }
+
+    pub(super) fn provider_url(&self) -> Option<Url> {
+        match self {
+            Self::YouTube(id) => {
+                let mut url = Url::parse("https://www.youtube-nocookie.com/embed/").ok()?;
+                url.path_segments_mut().ok()?.pop_if_empty().push(id);
+                url.query_pairs_mut().append_pair("autoplay", "1");
+                Some(url)
+            }
+            Self::Embed(url) => Some(url.clone()),
+            Self::Direct => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -203,5 +216,19 @@ mod tests {
         assert!(
             find_playable_videos("https://example.com/view_video.php?viewkey=%2Fescape").is_empty()
         );
+    }
+
+    #[test]
+    fn resolves_inline_provider_urls_without_reusing_the_watch_page() {
+        let videos = find_playable_videos(
+            "https://youtu.be/fNk_zzaMoSs?t=23 https://player.example.com/video/1?token=abc \
+             https://cdn.example.com/video.mp4",
+        );
+        assert_eq!(
+            videos[0].kind.provider_url().unwrap().as_str(),
+            "https://www.youtube-nocookie.com/embed/fNk_zzaMoSs?autoplay=1"
+        );
+        assert_eq!(videos[1].kind.provider_url().as_ref(), Some(&videos[1].url));
+        assert!(videos[2].kind.provider_url().is_none());
     }
 }

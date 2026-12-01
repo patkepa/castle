@@ -1074,6 +1074,7 @@ dependencies = [
  "gpui",
  "image",
  "percent-encoding",
+ "raw-window-handle",
  "regex",
  "tempfile",
  "unicode-segmentation",

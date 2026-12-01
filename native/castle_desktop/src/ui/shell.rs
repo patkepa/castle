@@ -13,6 +13,9 @@ impl Render for CastleApp {
         self.animate_people_graph(window);
         self.ensure_canvas_catalog(cx);
         self.ensure_sheets(cx);
+        if self.search_palette.is_some() || self.library_chooser_visible {
+            self.hide_provider_player();
+        }
         div()
             .key_context("Castle")
             .track_focus(&self.shell_focus)

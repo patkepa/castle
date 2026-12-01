@@ -157,9 +157,14 @@ Open Graph or Twitter metadata. Fetches are limited to visible items,
 check the destination and resolved IP addresses, and fall back when an
 image is unavailable. Tests cover metadata priority, decoding, private
 targets, and request deduplication. The workspace could not resolve the
-YouTube image host during the live smoke test. Packaged-app video
-verification, embedded provider playback, and cross-platform UI
-verification remain open.
+YouTube image host during the live smoke test. The macOS queue can mount
+YouTube and provider iframes in a nonpersistent WebKit view. It keeps
+reload and browser controls available and removes the view when playback
+closes or moves to another entry. A native smoke test covered rejected
+URLs, placement, clipping, hiding, and removal. WebKit failed to run its
+content process in the workspace sandbox. Packaged-app playback,
+YouTube progress, resume and automatic queue advance, and cross-platform
+UI verification remain open.
 
 ## 3. Verify and cut over
 

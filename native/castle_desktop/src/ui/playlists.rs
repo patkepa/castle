@@ -17,7 +17,9 @@ use super::{
     CastleApp,
     actions::{LibraryDown, LibraryUp, OpenSelected},
     media::{PlayableVideo, VideoKind, find_playable_videos},
-    playback::{NATIVE_PLAYBACK_AVAILABLE, PlaybackOwner, playback_time},
+    playback::{
+        NATIVE_PLAYBACK_AVAILABLE, PROVIDER_PLAYBACK_AVAILABLE, PlaybackOwner, playback_time,
+    },
 };
 use crate::{route::Route, theme::*};
 
@@ -253,7 +255,7 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) {
         self.set_playlist_entry(folder, id, cx);
-        self.start_direct_playlist_entry(folder, id, video, cx);
+        self.start_inline_playlist_entry(folder, id, video, cx);
     }
 
     pub(super) fn playlist_playback_ended(
@@ -283,20 +285,20 @@ impl CastleApp {
         video: &PlayableVideo,
         cx: &mut Context<Self>,
     ) {
-        if !self.start_direct_playlist_entry(folder, id, video, cx) {
+        if !self.start_inline_playlist_entry(folder, id, video, cx) {
             cx.open_url(video.url.as_str());
         }
     }
 
-    fn start_direct_playlist_entry(
+    fn start_inline_playlist_entry(
         &mut self,
         folder: &PlaylistFolder,
         id: &str,
         video: &PlayableVideo,
         cx: &mut Context<Self>,
     ) -> bool {
-        video.kind == VideoKind::Direct
-            && self.start_playback(
+        if video.kind == VideoKind::Direct {
+            return self.start_playback(
                 PlaybackOwner::Playlist {
                     folder: folder.clone(),
                     entry: id.to_owned(),
@@ -304,7 +306,13 @@ impl CastleApp {
                 &video.url,
                 true,
                 cx,
-            )
+            );
+        }
+        PROVIDER_PLAYBACK_AVAILABLE
+            && video
+                .kind
+                .provider_url()
+                .is_some_and(|url| self.start_provider_playback(folder, id, &url, cx))
     }
 
     fn render_playlist_tiles(
@@ -398,6 +406,8 @@ impl CastleApp {
         let note = &library.notes[entry.note];
         let open_url = entry.video.url.clone();
         let direct = NATIVE_PLAYBACK_AVAILABLE && entry.video.kind == VideoKind::Direct;
+        let inline =
+            direct || (PROVIDER_PLAYBACK_AVAILABLE && entry.video.kind != VideoKind::Direct);
         let playback = self.render_playlist_playback(folder, &entry.id, cx);
         let poster = playback
             .is_none()
@@ -427,13 +437,13 @@ impl CastleApp {
             .flex()
             .flex_wrap()
             .gap_2()
-            .when(direct, |toolbar| {
+            .when(inline, |toolbar| {
                 toolbar.child(
                     playlist_button(
-                        "playlist-play-direct",
+                        "playlist-play-video",
                         if playback.is_some() {
                             "Reload video"
-                        } else if self.playlist_resume_seconds(&entry.id) > 0 {
+                        } else if direct && self.playlist_resume_seconds(&entry.id) > 0 {
                             "Resume video"
                         } else {
                             "Play video"
