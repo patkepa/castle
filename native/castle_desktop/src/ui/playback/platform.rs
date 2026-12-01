@@ -33,6 +33,7 @@ mod native {
         fn castle_playback_play(handle: *mut c_void, play: bool);
         fn castle_playback_mute(handle: *mut c_void, mute: bool);
         fn castle_playback_seek(handle: *mut c_void, seconds: f64);
+        fn castle_playback_resume(handle: *mut c_void, seconds: f64);
         fn castle_playback_poll(
             handle: *mut c_void,
             status: *mut Snapshot,
@@ -60,6 +61,10 @@ mod native {
 
         pub(in crate::ui::playback) fn seek(&self, position: f64) {
             unsafe { castle_playback_seek(self.0.as_ptr(), position) };
+        }
+
+        pub(in crate::ui::playback) fn resume(&self, position: f64) {
+            unsafe { castle_playback_resume(self.0.as_ptr(), position) };
         }
 
         pub(in crate::ui::playback) fn poll(&self) -> (Snapshot, Option<Arc<RenderImage>>) {
@@ -138,6 +143,7 @@ impl Player {
     pub(super) fn play(&self, _: bool) {}
     pub(super) fn mute(&self, _: bool) {}
     pub(super) fn seek(&self, _: f64) {}
+    pub(super) fn resume(&self, _: f64) {}
     pub(super) fn poll(&self) -> (Snapshot, Option<Arc<RenderImage>>) {
         (Snapshot::default(), None)
     }

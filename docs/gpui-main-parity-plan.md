@@ -147,8 +147,13 @@ the AVFoundation player is wired into the direct-video queue and local
 note audio and video. It provides pause, seek, mute, and optional queue
 advance. The native bridge played a WAV fixture to completion. The
 local video smoke tests did not produce frames in this environment.
-Packaged-app video verification, embedded providers, posters, saved
-playback progress, and cross-platform UI verification remain open.
+Playlist selection, autoplay settings, and watched progress are saved
+per library in desktop state. Direct media resumes from saved progress
+once the player is ready. Tests cover the resume and completion
+thresholds, library isolation, and progress history limits. The native
+bridge resumed a WAV fixture near its saved seek position. Packaged-app
+video verification, embedded providers, posters, and cross-platform UI
+verification remain open.
 
 ## 3. Verify and cut over
 

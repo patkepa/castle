@@ -56,6 +56,7 @@ fn main() {
                         return true;
                     };
                     if active_view.read(cx).may_close(cx) {
+                        active_view.update(cx, |view, cx| view.stop_playback(cx));
                         return true;
                     }
                     let answer = window.prompt(
@@ -69,7 +70,10 @@ fn main() {
                     window
                         .spawn(cx, async move |cx| {
                             if answer.await.ok() == Some(0) {
-                                let _ = view.update(cx, |view, _| view.allow_close());
+                                let _ = view.update(cx, |view, cx| {
+                                    view.allow_close();
+                                    view.stop_playback(cx);
+                                });
                                 let _ = cx.update(|window, _| window.remove_window());
                             }
                         })

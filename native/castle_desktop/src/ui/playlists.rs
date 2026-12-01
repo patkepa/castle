@@ -1,6 +1,11 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::Path,
+};
 
-use castle_runtime::{AppSnapshot, LibraryViewMode};
+use castle_runtime::{
+    AppSnapshot, LibraryViewMode, PlaylistProgress, PlaylistState, PlaylistStore,
+};
 use gpui::{
     AnyElement, Context, Div, FontWeight, SharedString, Stateful, div, prelude::*, px, rgb,
 };
@@ -9,7 +14,7 @@ use super::{
     CastleApp,
     actions::{LibraryDown, LibraryUp, OpenSelected},
     media::{PlayableVideo, VideoKind, find_playable_videos},
-    playback::{NATIVE_PLAYBACK_AVAILABLE, PlaybackOwner},
+    playback::{NATIVE_PLAYBACK_AVAILABLE, PlaybackOwner, playback_time},
 };
 use crate::{route::Route, theme::*};
 
@@ -19,11 +24,22 @@ pub(super) struct PlaylistFolder {
     directory: Vec<String>,
 }
 
+impl PlaylistFolder {
+    fn storage_key(&self) -> String {
+        if self.directory.is_empty() {
+            self.section.clone()
+        } else {
+            format!("{}/{}", self.section, self.directory.join("/"))
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct PlaylistsState {
     enabled: HashSet<PlaylistFolder>,
-    selected: HashMap<PlaylistFolder, String>,
-    manual_advance: HashSet<PlaylistFolder>,
+    state: PlaylistState,
+    store: Option<PlaylistStore>,
+    saved_progress: BTreeMap<String, PlaylistProgress>,
 }
 
 struct Entry {
@@ -54,6 +70,59 @@ fn entries(library: &AppSnapshot, notes: &[usize]) -> Vec<Entry> {
 }
 
 impl CastleApp {
+    pub(super) fn restore_playlist_state(&mut self, root: &Path) {
+        let store = PlaylistStore::new(self.launcher.cache_root(), root);
+        if let Ok(state) = store.load() {
+            self.playlists.saved_progress = state.videos.clone();
+            self.playlists.state = state;
+            self.playlists.store = Some(store);
+        }
+    }
+
+    fn persist_playlist_state(&mut self) {
+        if let Some(store) = &self.playlists.store
+            && store.save(&self.playlists.state).is_ok()
+        {
+            self.playlists.saved_progress = self.playlists.state.videos.clone();
+        }
+    }
+
+    pub(super) fn playlist_resume_seconds(&self, id: &str) -> u64 {
+        self.playlists
+            .state
+            .videos
+            .get(id)
+            .map_or(0, PlaylistProgress::resume_seconds)
+    }
+
+    pub(super) fn record_playlist_progress(
+        &mut self,
+        id: &str,
+        position: f64,
+        duration: f64,
+        ended: bool,
+        flush: bool,
+    ) {
+        let latest = PlaylistProgress::from_position(position, duration, ended);
+        if latest.position_seconds == 0 && !ended {
+            return;
+        }
+        let stored = self.playlists.saved_progress.get(id);
+        let write = should_save_progress(&latest, stored, flush);
+        self.playlists.state.update_progress(id, latest);
+        if write {
+            self.persist_playlist_state();
+        }
+    }
+
+    fn autoplay_next(&self, folder: &PlaylistFolder) -> bool {
+        self.playlists
+            .state
+            .folders
+            .get(&folder.storage_key())
+            .is_none_or(|entry| entry.autoplay_next)
+    }
+
     pub(super) fn render_library_playlists(
         &self,
         library: &AppSnapshot,
@@ -90,6 +159,7 @@ impl CastleApp {
             .iter()
             .filter(|entry| filtered_notes.contains(&entry.note))
             .collect::<Vec<_>>();
+        let default_entry = all[self.active_playlist_index(&folder, &all)].id.clone();
         let toggle_folder = folder.clone();
         let controls = playlist_button(
             "toggle-playlist-view",
@@ -101,8 +171,10 @@ impl CastleApp {
             queue_open,
         )
         .on_click(cx.listener(move |this, _, _, cx| {
-            if !this.playlists.enabled.remove(&toggle_folder) {
-                this.playlists.enabled.insert(toggle_folder.clone());
+            if this.playlists.enabled.remove(&toggle_folder) {
+                this.stop_other_playlist_playback(&toggle_folder, None, cx);
+            } else {
+                this.set_playlist_entry(&toggle_folder, &default_entry, cx);
             }
             cx.notify();
         }));
@@ -138,10 +210,18 @@ impl CastleApp {
     }
 
     fn set_playlist_entry(&mut self, folder: &PlaylistFolder, id: &str, cx: &mut Context<Self>) {
+        self.stop_other_playlist_playback(folder, Some(id), cx);
         self.playlists.enabled.insert(folder.clone());
-        self.playlists
-            .selected
-            .insert(folder.clone(), id.to_owned());
+        let state = self
+            .playlists
+            .state
+            .folders
+            .entry(folder.storage_key())
+            .or_default();
+        if state.active_video_id != id {
+            state.active_video_id = id.to_owned();
+            self.persist_playlist_state();
+        }
         cx.notify();
     }
 
@@ -177,9 +257,7 @@ impl CastleApp {
         entry: &str,
         cx: &mut Context<Self>,
     ) {
-        if self.playlists.manual_advance.contains(folder)
-            || !self.playlists.enabled.contains(folder)
-        {
+        if !self.autoplay_next(folder) || !self.playlists.enabled.contains(folder) {
             return;
         }
         let Some(library) = self.library_state.snapshot() else {
@@ -272,12 +350,32 @@ impl CastleApp {
                                 .text_color(rgb(MUTED))
                                 .child(entry.video.kind.label()),
                         )
+                        .children(
+                            self.playlists
+                                .state
+                                .videos
+                                .get(&entry.id)
+                                .map(progress_indicator),
+                        )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.select_playlist_video(&folder, &id, &video, cx)
                         }))
                     })),
             )
             .into_any_element()
+    }
+
+    fn active_playlist_index(&self, folder: &PlaylistFolder, entries: &[Entry]) -> usize {
+        self.playlists
+            .state
+            .folders
+            .get(&folder.storage_key())
+            .and_then(|state| {
+                entries
+                    .iter()
+                    .position(|entry| entry.id == state.active_video_id)
+            })
+            .unwrap_or(0)
     }
 
     fn render_playlist_queue(
@@ -288,12 +386,7 @@ impl CastleApp {
         visible: &[&Entry],
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let active = self
-            .playlists
-            .selected
-            .get(folder)
-            .and_then(|id| all.iter().position(|entry| entry.id == *id))
-            .unwrap_or(0);
+        let active = self.active_playlist_index(folder, all);
         let entry = &all[active];
         let note = &library.notes[entry.note];
         let open_url = entry.video.url.clone();
@@ -305,7 +398,7 @@ impl CastleApp {
         let key_entry = entry.id.clone();
         let key_folder = folder.clone();
         let key_video = entry.video.clone();
-        let autoplay = !self.playlists.manual_advance.contains(folder);
+        let autoplay = self.autoplay_next(folder);
         let autoplay_folder = folder.clone();
         let note_route = Route::Note(note.id.clone());
         let next = all.get(active + 1);
@@ -329,7 +422,9 @@ impl CastleApp {
                     playlist_button(
                         "playlist-play-direct",
                         if playback.is_some() {
-                            "Restart video"
+                            "Reload video"
+                        } else if self.playlist_resume_seconds(&entry.id) > 0 {
+                            "Resume video"
                         } else {
                             "Play video"
                         },
@@ -357,11 +452,14 @@ impl CastleApp {
                             autoplay,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if !this.playlists.manual_advance.remove(&autoplay_folder) {
-                                this.playlists
-                                    .manual_advance
-                                    .insert(autoplay_folder.clone());
-                            }
+                            let state = this
+                                .playlists
+                                .state
+                                .folders
+                                .entry(autoplay_folder.storage_key())
+                                .or_default();
+                            state.autoplay_next = !state.autoplay_next;
+                            this.persist_playlist_state();
                             cx.notify();
                         })),
                     )
@@ -488,6 +586,13 @@ impl CastleApp {
                                     library.notes[item.note].title.clone(),
                                     item.id == entry.id,
                                 )
+                                .children(
+                                    self.playlists
+                                        .state
+                                        .videos
+                                        .get(&item.id)
+                                        .map(progress_indicator),
+                                )
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
                                         this.select_playlist_video(&folder, &id, &video, cx)
@@ -498,6 +603,53 @@ impl CastleApp {
             )
             .into_any_element()
     }
+}
+
+fn should_save_progress(
+    latest: &PlaylistProgress,
+    stored: Option<&PlaylistProgress>,
+    flush: bool,
+) -> bool {
+    if let Some(stored) = stored {
+        !latest.same_position(stored)
+            && (flush
+                || latest.completed != stored.completed
+                || latest.position_seconds.abs_diff(stored.position_seconds) >= 5)
+    } else {
+        flush || latest.completed || latest.position_seconds >= 5
+    }
+}
+
+fn progress_indicator(progress: &PlaylistProgress) -> Div {
+    let caption = if progress.completed {
+        "Watched".to_owned()
+    } else if progress.duration_seconds == 0 {
+        playback_time(progress.position_seconds as f64)
+    } else {
+        format!(
+            "{} / {}",
+            playback_time(progress.position_seconds as f64),
+            playback_time(progress.duration_seconds as f64)
+        )
+    };
+    div()
+        .mt_2()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .text_xs()
+        .text_color(rgb(MUTED))
+        .child(caption)
+        .when(progress.ratio() > 0., |bar| {
+            bar.child(
+                div().w_full().h(px(3.)).bg(rgb(LINE)).child(
+                    div()
+                        .h_full()
+                        .w(gpui::relative(progress.ratio() as f32))
+                        .bg(rgb(ACCENT)),
+                ),
+            )
+        })
 }
 
 fn playlist_button(
@@ -520,4 +672,22 @@ fn playlist_button(
         .hover(|style| style.bg(rgb(ACTIVE)))
         .focus(|style| style.border_color(rgb(ACCENT)))
         .child(div().line_clamp(2).child(label.into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saves_checkpoints_and_flushes_short_changes() {
+        let base = PlaylistProgress::from_position(10., 80., false);
+        let small = PlaylistProgress::from_position(13., 80., false);
+        let checkpoint = PlaylistProgress::from_position(15., 80., false);
+        let completed = PlaylistProgress::from_position(80., 80., true);
+        assert!(!should_save_progress(&small, Some(&base), false));
+        assert!(should_save_progress(&small, Some(&base), true));
+        assert!(should_save_progress(&checkpoint, Some(&base), false));
+        assert!(should_save_progress(&completed, Some(&base), false));
+        assert!(!should_save_progress(&completed, Some(&completed), true));
+    }
 }

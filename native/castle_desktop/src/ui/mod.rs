@@ -127,6 +127,12 @@ impl CastleApp {
         let new_task_input = cx.new(|cx| TextInput::new(cx, TextInputKind::NewTask, "Task title…"));
         cx.observe(&new_task_input, |_, _, cx| cx.notify()).detach();
 
+        cx.on_app_quit(|this, cx| {
+            this.stop_playback(cx);
+            async {}
+        })
+        .detach();
+
         Self {
             launcher,
             session,
@@ -191,6 +197,7 @@ impl CastleApp {
                     .scroll_to_item(self.library_selection / columns, ScrollStrategy::Center);
             }
             if let Some(library_root) = opened_library {
+                self.restore_playlist_state(&library_root);
                 self.remember_library(library_root, cx);
             }
             if content_changed {

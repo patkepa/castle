@@ -45,7 +45,21 @@ struct Session {
     image: Option<Arc<RenderImage>>,
     muted: bool,
     started: Instant,
+    resume: Option<Resume>,
     error: Option<&'static str>,
+}
+
+struct Resume {
+    position: f64,
+    seeking_since: Option<Instant>,
+}
+
+fn resume_for_duration(position: f64, duration: f64) -> f64 {
+    if duration > 0. && position >= duration - 10. {
+        0.
+    } else {
+        position
+    }
 }
 
 impl Snapshot {
@@ -85,7 +99,18 @@ impl CastleApp {
             return false;
         };
         self.stop_playback(cx);
-        player.play(true);
+        let resume = if let PlaybackOwner::Playlist { entry, .. } = &owner {
+            let position = self.playlist_resume_seconds(entry);
+            (position > 0).then_some(Resume {
+                position: position as f64,
+                seeking_since: None,
+            })
+        } else {
+            None
+        };
+        if resume.is_none() {
+            player.play(true);
+        }
         self.playback.session = Some(Session {
             owner,
             player,
@@ -97,6 +122,7 @@ impl CastleApp {
             image: None,
             muted: false,
             started: Instant::now(),
+            resume,
             error: None,
         });
         let generation = self.playback.generation;
@@ -132,8 +158,35 @@ impl CastleApp {
             cx.notify();
             return false;
         }
+        if current.status == 1
+            && let Some(resume) = &mut session.resume
+        {
+            if let Some(since) = resume.seeking_since {
+                if current.position + 1. >= resume.position
+                    || since.elapsed() >= Duration::from_secs(3)
+                {
+                    session.resume = None;
+                } else {
+                    current.position = resume.position;
+                    current.playing = 1;
+                }
+            } else {
+                let position = resume_for_duration(resume.position, current.duration);
+                if position > 0. {
+                    resume.position = position;
+                    resume.seeking_since = Some(Instant::now());
+                    session.player.resume(position);
+                    current.position = position;
+                } else {
+                    session.resume = None;
+                    session.player.play(true);
+                }
+                current.playing = 1;
+            }
+        }
         let ended = current.ended != 0 && session.state.ended == 0;
-        let changed = frame.is_some() || current.presentation() != session.state.presentation();
+        let status_changed = current.presentation() != session.state.presentation();
+        let changed = frame.is_some() || status_changed;
         session.state = current;
         if let Some(frame) = frame
             && let Some(previous) = session.image.replace(frame)
@@ -143,21 +196,46 @@ impl CastleApp {
         if changed {
             cx.notify();
         }
-        if ended && let PlaybackOwner::Playlist { folder, entry } = &session.owner {
-            let folder = folder.clone();
-            let entry = entry.clone();
-            self.playlist_playback_ended(&folder, &entry, cx);
+        let report = if session.resume.is_none()
+            && status_changed
+            && let PlaybackOwner::Playlist { folder, entry } = &session.owner
+        {
+            Some((
+                folder.clone(),
+                entry.clone(),
+                session.state.position,
+                session.state.duration,
+            ))
+        } else {
+            None
+        };
+        if let Some((folder, entry, position, duration)) = report {
+            self.record_playlist_progress(&entry, position, duration, ended, ended);
+            if ended {
+                self.playlist_playback_ended(&folder, &entry, cx);
+            }
         }
         true
     }
 
-    pub(super) fn stop_playback(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn stop_playback(&mut self, cx: &mut Context<Self>) {
         self.playback.generation = self.playback.generation.wrapping_add(1);
         self.playback.tick = None;
-        if let Some(session) = self.playback.session.take()
-            && let Some(image) = session.image
-        {
-            cx.drop_image(image, None);
+        if let Some(session) = self.playback.session.take() {
+            if let Some(image) = session.image {
+                cx.drop_image(image, None);
+            }
+            if session.resume.is_none()
+                && let PlaybackOwner::Playlist { entry, .. } = &session.owner
+            {
+                self.record_playlist_progress(
+                    entry,
+                    session.state.position,
+                    session.state.duration,
+                    session.state.ended != 0,
+                    true,
+                );
+            }
         }
     }
 
@@ -259,7 +337,7 @@ impl CastleApp {
         } else {
             0.
         };
-        let active = session.error.is_none();
+        let active = session.error.is_none() && state.status == 1 && session.resume.is_none();
         let in_motion = state.playing != 0 && state.ended == 0;
         let transport = div()
             .flex()
@@ -391,7 +469,7 @@ impl CastleApp {
     }
 }
 
-fn playback_time(seconds: f64) -> String {
+pub(super) fn playback_time(seconds: f64) -> String {
     let seconds = seconds as u64;
     let hours = seconds / 3600;
     let minutes = seconds / 60 % 60;
@@ -423,6 +501,13 @@ fn player_button(id: &'static str, text: &'static str) -> Stateful<Div> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checks_the_duration_of_the_reopened_source_before_seeking() {
+        assert_eq!(resume_for_duration(27., 100.), 27.);
+        assert_eq!(resume_for_duration(27., 35.), 0.);
+        assert_eq!(resume_for_duration(27., 0.), 27.);
+    }
 
     #[test]
     fn times_support_long_recordings_and_indefinite_streams() {

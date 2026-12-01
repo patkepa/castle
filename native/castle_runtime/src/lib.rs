@@ -1,4 +1,5 @@
 mod library_registry;
+mod playlist_state;
 mod relationship_views;
 mod search;
 mod view_preferences;
@@ -53,6 +54,7 @@ pub use castle_core::{
 pub use castle_core::{locale_compare, normalize_search_text, read_person_fields};
 pub use castle_index::{SearchRequest, SearchResponse};
 pub use library_registry::{LibraryRegistry, RecentLibrary};
+pub use playlist_state::{PlaylistFolderState, PlaylistProgress, PlaylistState, PlaylistStore};
 pub use relationship_views::{
     RelationshipEdge, RelationshipEdgeKind, RelationshipNode, RelationshipNodeKind,
     RelationshipView, RelationshipViews,

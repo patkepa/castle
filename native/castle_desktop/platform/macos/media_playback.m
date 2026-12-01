@@ -18,6 +18,7 @@ typedef struct {
 @property(nonatomic, strong) id endObserver;
 @property(nonatomic, assign) BOOL ended;
 @property(nonatomic, assign) BOOL forceFrame;
+@property(nonatomic, assign) NSUInteger command;
 @end
 
 @implementation CastlePlayback
@@ -68,6 +69,7 @@ void castle_playback_close(void *handle) {
 
 void castle_playback_play(void *handle, bool play) {
     CastlePlayback *session = (__bridge CastlePlayback *)handle;
+    session.command += 1;
     if (play) {
         [session.player play];
     } else {
@@ -82,10 +84,31 @@ void castle_playback_mute(void *handle, bool mute) {
 
 void castle_playback_seek(void *handle, double seconds) {
     CastlePlayback *session = (__bridge CastlePlayback *)handle;
+    session.command += 1;
     session.ended = NO;
     session.forceFrame = YES;
     [session.player seekToTime:CMTimeMakeWithSeconds(seconds, 600)
                toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
+}
+
+void castle_playback_resume(void *handle, double seconds) {
+    CastlePlayback *session = (__bridge CastlePlayback *)handle;
+    NSUInteger command = ++session.command;
+    session.ended = NO;
+    session.forceFrame = YES;
+    __weak CastlePlayback *weakSession = session;
+    [session.player seekToTime:CMTimeMakeWithSeconds(seconds, 600)
+               toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero completionHandler:^(BOOL finished) {
+        if (!finished) {
+            return;
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            CastlePlayback *active = weakSession;
+            if (active.command == command) {
+                [active.player play];
+            }
+        });
+    }];
 }
 
 void castle_playback_poll(
