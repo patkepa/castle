@@ -7,8 +7,8 @@ use super::{
 use crate::theme::*;
 use castle_runtime::{AppSnapshot, CanvasNodeKind};
 use gpui::{
-    AnyElement, Context, ExternalPaths, MouseButton, MouseDownEvent, PathBuilder, SharedString,
-    canvas, div, point, prelude::*, px, rgb, rgba,
+    AnyElement, Bounds, Context, ExternalPaths, MouseButton, MouseDownEvent, PathBuilder,
+    SharedString, canvas, div, fill, point, prelude::*, px, rgb, rgba, size,
 };
 use std::collections::HashMap;
 impl CastleApp {
@@ -440,7 +440,6 @@ pub(super) fn canvas_grid(spacing: f32, pan_x: f32, pan_y: f32) -> impl IntoElem
             if spacing < 3. {
                 return;
             }
-            let mut path = PathBuilder::stroke(px(1.8));
             let stride = if spacing < 9. {
                 4.
             } else if spacing < 18. {
@@ -449,20 +448,22 @@ pub(super) fn canvas_grid(spacing: f32, pan_x: f32, pan_y: f32) -> impl IntoElem
                 1.
             };
             let step = spacing * stride;
-            let mut x = (pan_x + spacing / 2.).rem_euclid(step);
-            while x < f32::from(bounds.size.width) {
-                let mut y = (pan_y + spacing / 2.).rem_euclid(step);
-                while y < f32::from(bounds.size.height) {
-                    let point = bounds.origin + point(px(x), px(y));
-                    path.move_to(point - gpui::point(px(0.9), px(0.)));
-                    path.line_to(point + gpui::point(px(0.9), px(0.)));
-                    y += step;
+            let first_x = (pan_x + spacing / 2.).rem_euclid(step);
+            let first_y = (pan_y + spacing / 2.).rem_euclid(step);
+            let dot_size = size(px(1.8), px(1.8));
+            // All dots share a layer so GPUI can order the grid as one background.
+            window.paint_layer(|window| {
+                let mut x = first_x;
+                while x < f32::from(bounds.size.width) {
+                    let mut y = first_y;
+                    while y < f32::from(bounds.size.height) {
+                        let origin = bounds.origin + point(px(x - 0.9), px(y - 0.9));
+                        window.paint_quad(fill(Bounds::new(origin, dot_size), rgb(0x222222)));
+                        y += step;
+                    }
+                    x += step;
                 }
-                x += step;
-            }
-            if let Ok(path) = path.build() {
-                window.paint_path(path, rgb(0x222222));
-            }
+            });
         },
     )
     .absolute()
