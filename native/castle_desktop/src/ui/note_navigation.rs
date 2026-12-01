@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use castle_runtime::CatalogNote;
 use gpui::{Context, Div, SharedString, Stateful, Window, div, prelude::*, px, rgb};
 
-use super::CastleApp;
+use super::{CastleApp, icons::icon};
 use crate::{route::Route, theme::*};
 
 const HISTORY_LIMIT: usize = 24;
@@ -47,7 +47,19 @@ impl CastleApp {
         let editing = self.editor.is_some();
         let latest_jump = self.previous_note_jumps().next().map(|(index, _)| index);
         let back_target = latest_jump.filter(|_| !editing);
-        let mut back = nav_button("note-back", "←", back_target.is_some());
+        let mut back = nav_button(
+            "note-back",
+            icon(
+                "arrow-left",
+                16,
+                if back_target.is_some() {
+                    TEXT_SECONDARY
+                } else {
+                    MUTED
+                },
+            ),
+            back_target.is_some(),
+        );
         if let Some(index) = back_target {
             back = back.on_click(cx.listener(move |this, _, window, cx| {
                 this.jump_to_note(index, window, cx);
@@ -69,8 +81,8 @@ impl CastleApp {
                     },
                 ),
             )
-            .child(self.adjacent_note_button("previous-note", "‹ Previous", previous, cx))
-            .child(self.adjacent_note_button("next-note", "Next ›", next, cx))
+            .child(self.adjacent_note_button("previous-note", previous, true, cx))
+            .child(self.adjacent_note_button("next-note", next, false, cx))
     }
 
     pub(super) fn render_note_history(&self, cx: &mut Context<Self>) -> Div {
@@ -110,14 +122,33 @@ impl CastleApp {
     fn adjacent_note_button(
         &self,
         id: &'static str,
-        label: &'static str,
         note: Option<&CatalogNote>,
+        previous: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let destination = note
             .filter(|_| self.editor.is_none())
             .map(|note| Route::Note(note.id.clone()));
-        let button = nav_button(id, label, destination.is_some());
+        let color = if destination.is_some() {
+            TEXT_SECONDARY
+        } else {
+            MUTED
+        };
+        let button = nav_button(
+            id,
+            if previous { "Previous" } else { "Next" },
+            destination.is_some(),
+        )
+        .when(previous, |button| button.flex_row_reverse())
+        .child(icon(
+            if previous {
+                "chevron-left"
+            } else {
+                "chevron-right"
+            },
+            16,
+            color,
+        ));
         match destination {
             Some(route) => button.on_click(cx.listener(move |this, _, _, cx| {
                 this.navigate(route.clone(), cx);
@@ -143,7 +174,7 @@ impl CastleApp {
 
 fn nav_button(
     id: impl Into<gpui::ElementId>,
-    label: impl Into<SharedString>,
+    label: impl gpui::IntoElement,
     enabled: bool,
 ) -> Stateful<Div> {
     div()
@@ -163,7 +194,7 @@ fn nav_button(
                 .hover(|style| style.bg(rgb(HOVER)))
                 .focus(|style| style.bg(rgb(HOVER)))
         })
-        .child(label.into())
+        .child(label)
 }
 
 #[cfg(test)]

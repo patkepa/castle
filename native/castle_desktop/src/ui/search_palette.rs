@@ -48,7 +48,7 @@ impl CastleApp {
     }
 
     pub(super) fn search_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        self.chrome_button("⌕", "Search")
+        self.chrome_button("search", "Search")
             .tab_index(0)
             .focus(|style| style.bg(rgb(HOVER)))
             .on_click(cx.listener(|this, _, window, cx| {

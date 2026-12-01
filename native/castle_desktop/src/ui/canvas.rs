@@ -12,8 +12,7 @@ use castle_runtime::{
     canvas_file_name,
 };
 use gpui::{
-    App, Context, Div, Entity, Focusable, ScrollHandle, SharedString, Stateful, Window, div,
-    prelude::*, rgb,
+    App, Context, Div, Entity, Focusable, ScrollHandle, Stateful, Window, div, prelude::*, rgb,
 };
 
 use super::{
@@ -557,7 +556,7 @@ fn field_for(kind: CanvasNodeKind) -> (&'static str, &'static str) {
 
 fn canvas_button(
     id: impl Into<gpui::ElementId>,
-    label: impl Into<SharedString>,
+    label: impl gpui::IntoElement,
     selected: bool,
 ) -> Stateful<Div> {
     div()
@@ -578,5 +577,5 @@ fn canvas_button(
         .bg(rgb(if selected { ACTIVE } else { PANEL }))
         .hover(|style| style.bg(rgb(HOVER)))
         .focus(|style| style.bg(rgb(HOVER)))
-        .child(label.into())
+        .child(label)
 }

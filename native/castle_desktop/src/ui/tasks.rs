@@ -6,7 +6,7 @@ use castle_runtime::{
 };
 use gpui::{AnyElement, Context, Focusable, FontWeight, SharedString, div, prelude::*, px, rgb};
 
-use super::CastleApp;
+use super::{CastleApp, icons::icon};
 use crate::{route::Route, theme::*};
 
 #[derive(Default)]
@@ -263,7 +263,24 @@ impl CastleApp {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_subtask(task_id.clone(), subtask_id.clone(), cx)
                     }))
-                    .child(if subtask.completed { "☑" } else { "☐" })
+                    .child(
+                        div()
+                            .size(px(13.0))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(rgb(if subtask.completed {
+                                ACCENT_HOVER
+                            } else {
+                                MUTED
+                            }))
+                            .when(subtask.completed, |checkbox| {
+                                checkbox.child(icon("tick", 11, ACCENT_HOVER))
+                            }),
+                    )
                     .child(subtask.title),
             );
         }
@@ -324,7 +341,7 @@ impl CastleApp {
                         let task_id = task_id.clone();
                         actions.child(self.task_action_button(
                             action_id,
-                            "←",
+                            icon("arrow-left", 14, if busy { MUTED } else { TEXT_SECONDARY }),
                             !busy,
                             move |this, cx| this.change_task_status(task_id.clone(), status, cx),
                             cx,
@@ -335,7 +352,7 @@ impl CastleApp {
                         let task_id = task_id.clone();
                         actions.child(self.task_action_button(
                             action_id,
-                            "→",
+                            icon("arrow-right", 14, if busy { MUTED } else { TEXT_SECONDARY }),
                             !busy,
                             move |this, cx| this.change_task_status(task_id.clone(), status, cx),
                             cx,
@@ -359,7 +376,7 @@ impl CastleApp {
     fn task_action_button(
         &self,
         id: impl Into<SharedString>,
-        label: &'static str,
+        label: impl gpui::IntoElement,
         enabled: bool,
         handler: impl Fn(&mut Self, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,

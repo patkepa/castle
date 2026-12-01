@@ -993,7 +993,15 @@ impl CastleApp {
                         .child(
                             people_button(
                                 SharedString::from(format!("people-expand-{path}")),
-                                if expanded { "−" } else { "+" },
+                                super::icons::icon(
+                                    if expanded {
+                                        "chevron-down"
+                                    } else {
+                                        "chevron-right"
+                                    },
+                                    12,
+                                    TEXT_SECONDARY,
+                                ),
                                 false,
                             )
                             .on_click(cx.listener(
@@ -1372,7 +1380,7 @@ fn parse_color(color: &str) -> u32 {
 
 fn people_button(
     id: impl Into<gpui::ElementId>,
-    label: impl Into<SharedString>,
+    label: impl gpui::IntoElement,
     selected: bool,
 ) -> Stateful<Div> {
     div()
@@ -1393,7 +1401,7 @@ fn people_button(
         }))
         .hover(|item| item.bg(rgb(HOVER)))
         .focus(|item| item.bg(rgb(HOVER)))
-        .child(label.into())
+        .child(label)
 }
 
 fn profile_section(label: &'static str) -> Div {

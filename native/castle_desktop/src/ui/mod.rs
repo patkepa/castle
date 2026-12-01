@@ -797,6 +797,7 @@ impl CastleApp {
             .child(
                 div()
                     .id("toggle-sidebar")
+                    .group("icon-button")
                     .tab_index(0)
                     .size_7()
                     .flex()
@@ -804,12 +805,14 @@ impl CastleApp {
                     .justify_center()
                     .rounded_sm()
                     .cursor_pointer()
-                    .text_color(rgb(MUTED))
-                    .hover(|style| style.bg(rgb(RAISED)).text_color(rgb(TEXT)))
+                    .hover(|style| style.bg(rgb(RAISED)))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.toggle_sidebar(cx);
                     }))
-                    .child(icon("panel-stats", 16, MUTED)),
+                    .child(
+                        icon("panel-stats", 16, MUTED)
+                            .group_hover("icon-button", |style| style.text_color(rgb(TEXT))),
+                    ),
             )
             .child(self.render_breadcrumb(cx))
             .child(div().flex_1())
@@ -825,16 +828,18 @@ impl CastleApp {
     ) -> gpui::Stateful<gpui::Div> {
         div()
             .id(SharedString::from(format!("chrome-{label}")))
+            .group("icon-button")
             .size_7()
             .flex()
             .items_center()
             .justify_center()
             .rounded_sm()
             .cursor_pointer()
-            .text_xs()
-            .text_color(rgb(MUTED))
-            .hover(|style| style.bg(rgb(RAISED)).text_color(rgb(TEXT)))
-            .child(icon(icon_name, 16, MUTED))
+            .hover(|style| style.bg(rgb(RAISED)))
+            .child(
+                icon(icon_name, 16, MUTED)
+                    .group_hover("icon-button", |style| style.text_color(rgb(TEXT))),
+            )
     }
 
     fn render_breadcrumb(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -982,13 +987,13 @@ impl CastleApp {
                 toolbar.child(
                     div()
                         .id("library-back")
+                        .group("icon-button")
                         .size_7()
                         .flex()
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
-                        .text_color(rgb(MUTED))
-                        .hover(|style| style.bg(rgb(RAISED)).text_color(rgb(TEXT)))
+                        .hover(|style| style.bg(rgb(RAISED)))
                         .on_click(cx.listener(|this, _, _, cx| {
                             let next = match &this.route {
                                 Route::Library { section, directory } if !directory.is_empty() => {
@@ -1004,7 +1009,10 @@ impl CastleApp {
                             };
                             this.navigate(next, cx);
                         }))
-                        .child(icon("arrow-left", 16, MUTED)),
+                        .child(
+                            icon("arrow-left", 16, MUTED)
+                                .group_hover("icon-button", |style| style.text_color(rgb(TEXT))),
+                        ),
                 )
             })
             .child(
@@ -1056,6 +1064,7 @@ impl CastleApp {
         let selected = self.view_mode() == mode;
         div()
             .id(id)
+            .group("icon-button")
             .w(px(30.0))
             .tab_index(0)
             .h_full()
@@ -1064,18 +1073,16 @@ impl CastleApp {
             .justify_center()
             .cursor_pointer()
             .bg(rgb(if selected { ACTIVE } else { NAV }))
-            .text_color(rgb(if selected { ACCENT_HOVER } else { MUTED }))
-            .hover(|style| style.bg(rgb(HOVER)).text_color(rgb(TEXT)))
+            .hover(|style| style.bg(rgb(HOVER)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.exit_library_playlist(cx);
                 this.update_preference(castle_runtime::UpdateViewPreference::LibraryMode(mode), cx);
                 cx.notify();
             }))
-            .child(icon(
-                icon_name,
-                16,
-                if selected { ACCENT_HOVER } else { MUTED },
-            ))
+            .child(
+                icon(icon_name, 16, if selected { ACCENT_HOVER } else { MUTED })
+                    .group_hover("icon-button", |style| style.text_color(rgb(TEXT))),
+            )
     }
 
     fn render_note_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1133,17 +1140,19 @@ impl CastleApp {
             .child(
                 div()
                     .id("edit-note")
+                    .group("icon-button")
                     .size_7()
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded_sm()
                     .cursor_pointer()
-                    .text_xs()
-                    .text_color(rgb(MUTED))
-                    .hover(|style| style.bg(rgb(RAISED)).text_color(rgb(TEXT)))
+                    .hover(|style| style.bg(rgb(RAISED)))
                     .on_click(cx.listener(|this, _, window, cx| this.start_editing(window, cx)))
-                    .child(icon("edit", 16, MUTED)),
+                    .child(
+                        icon("edit", 16, MUTED)
+                            .group_hover("icon-button", |style| style.text_color(rgb(TEXT))),
+                    ),
             )
             .child(self.chrome_button("panel-stats", "Note details"))
     }

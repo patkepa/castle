@@ -3,6 +3,7 @@ use gpui::{Context, Div, SharedString, Stateful, div, prelude::*, px, rgb};
 
 use super::{
     CastleApp,
+    icons::icon,
     library::{ViewMode, recent_note_indexes},
 };
 use crate::{
@@ -57,15 +58,19 @@ impl CastleApp {
         };
         let tabs = div().flex().gap_1().px_3().pt_4().pb_1().children(
             [
-                (SidebarNoteView::Recent, "Recent"),
-                (SidebarNoteView::Pinned, "Pinned"),
+                (SidebarNoteView::Recent, "time", "Recent"),
+                (SidebarNoteView::Pinned, "pin", "Pinned"),
             ]
-            .map(|(view, label)| {
-                preference_button(label, label, view == preferences.sidebar_note_view).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.update_preference(UpdateViewPreference::SidebarNotes(view), cx);
-                    }),
+            .map(|(view, icon_name, label)| {
+                preference_button(
+                    label,
+                    icon_name,
+                    label,
+                    view == preferences.sidebar_note_view,
                 )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.update_preference(UpdateViewPreference::SidebarNotes(view), cx);
+                }))
             }),
         );
         div()
@@ -88,6 +93,7 @@ impl CastleApp {
                 let destination = Route::Note(note.id.clone());
                 preference_button(
                     SharedString::from(format!("sidebar-note-{}", note.id)),
+                    "document",
                     SharedString::from(note.title.clone()),
                     self.route == destination,
                 )
@@ -112,6 +118,7 @@ impl CastleApp {
         Some(
             preference_button(
                 "pin-note",
+                "pin",
                 if pinned { "Unpin note" } else { "Pin note" },
                 pinned,
             )
@@ -140,6 +147,7 @@ impl CastleApp {
         Some(
             preference_button(
                 "pin-folder",
+                "pin",
                 if pinned { "Unpin folder" } else { "Pin folder" },
                 pinned,
             )
@@ -199,6 +207,7 @@ impl CastleApp {
                 let path = path.clone();
                 preference_button(
                     SharedString::from(format!("pinned-folder-{path}")),
+                    "folder-close",
                     SharedString::from(label),
                     selected,
                 )
@@ -210,6 +219,7 @@ impl CastleApp {
 
 fn preference_button(
     id: impl Into<gpui::ElementId>,
+    icon_name: &str,
     label: impl Into<SharedString>,
     selected: bool,
 ) -> Stateful<Div> {
@@ -218,6 +228,7 @@ fn preference_button(
         .tab_index(0)
         .flex()
         .items_center()
+        .gap_2()
         .min_h(px(28.0))
         .px_2()
         .rounded_sm()
@@ -227,5 +238,10 @@ fn preference_button(
         .when(selected, |button| button.bg(rgb(ACTIVE)))
         .hover(|style| style.bg(rgb(HOVER)))
         .focus(|style| style.bg(rgb(HOVER)))
+        .child(icon(
+            icon_name,
+            14,
+            if selected { ACCENT_HOVER } else { MUTED },
+        ))
         .child(div().truncate().child(label.into()))
 }

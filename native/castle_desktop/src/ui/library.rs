@@ -151,22 +151,6 @@ pub(super) fn recent_note_indexes(library: &AppSnapshot) -> Vec<usize> {
     indexes
 }
 
-pub(super) fn section_glyph(icon: &str) -> &'static str {
-    match icon {
-        "person" => "○",
-        "heart" => "♡",
-        "book" => "▤",
-        "calendar" => "□",
-        "document" => "▧",
-        "inbox" => "↓",
-        "video" => "▷",
-        "folder-open" => "◇",
-        "tick-circle" => "✓",
-        "link" => "↗",
-        _ => "◇",
-    }
-}
-
 pub(super) fn title_case(value: &str) -> String {
     let normalized = value.replace(['_', '-'], " ");
     let mut characters = normalized.chars();

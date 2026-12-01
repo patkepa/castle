@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use super::{CastleApp, PlayableVideo, VideoKind, poster_fetch::PosterSource};
-use crate::theme::*;
+use crate::{theme::*, ui::icons::icon};
 
 const MAX_CONCURRENT: usize = 3;
 const MAX_PENDING: usize = 96;
@@ -176,8 +176,7 @@ fn poster_placeholder() -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .text_color(rgb(MUTED))
-        .child("▷")
+        .child(icon("play", 18, MUTED))
 }
 
 #[cfg(test)]

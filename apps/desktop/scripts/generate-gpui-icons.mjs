@@ -9,9 +9,8 @@ const electronLoader = await readFile(
   path.join(root, "apps/desktop/src/generated/blueprint_icon_paths.ts"),
   "utf8",
 );
-const names = [...new Set(
-  Array.from(electronLoader.matchAll(/generated\/16px\/paths\/([a-z0-9-]+)\.js/g), (match) => match[1]),
-)].sort();
+const imports = electronLoader.matchAll(/generated\/16px\/paths\/([a-z0-9-]+)\.js/g);
+const names = [...new Set(Array.from(imports, (match) => match[1]))].sort();
 const { version } = JSON.parse(await readFile(path.join(blueprint, "package.json"), "utf8"));
 const entries = [];
 
@@ -21,8 +20,12 @@ for (const size of [16, 20]) {
       path.join(blueprint, `lib/esm/generated/${size}px/paths/${name}.js`),
       "utf8",
     );
-    const paths = JSON.parse(source.match(/^export default (\[.*\]);$/m)[1]);
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">${paths.map((d) => `<path d="${d}"/>`).join("")}</svg>`;
+    const data = source.match(/^export default (\[.*\]);$/m)?.[1];
+    if (!data) throw new Error(`Missing Blueprint paths for ${size}/${name}`);
+    const paths = JSON.parse(data)
+      .map((d) => `<path d="${d}" fill-rule="evenodd"/>`)
+      .join("");
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">${paths}</svg>`;
     entries.push(`    ("${size}/${name}", br#"${svg}"#),`);
   }
 }

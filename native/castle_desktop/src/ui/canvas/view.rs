@@ -14,6 +14,7 @@ use url::Url;
 use super::web_preview::PreviewKey;
 use super::{CastleApp, MediaPlacement, OpenCanvas, canvas_button, canvas_file_name, field_for};
 use crate::ui::actions::{CanvasRedo, CanvasUndo};
+use crate::ui::icons::icon;
 use crate::{route::Route, theme::*};
 
 #[derive(Clone, Copy)]
@@ -406,8 +407,8 @@ impl CastleApp {
                             },
                         )),
                     )
-                    .children([("−", 0.8), ("+", 1.25)].map(|(label, factor)| {
-                        canvas_button(label, label, false).on_click(cx.listener(
+                    .children([("minus", 0.8), ("plus", 1.25)].map(|(name, factor)| {
+                        canvas_button(name, icon(name, 16, TEXT_SECONDARY), false).on_click(cx.listener(
                             move |this, _, _, cx| {
                                 if let Some(active) = &mut this.canvas.active {
                                     active.viewport.zoom =

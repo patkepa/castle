@@ -10,7 +10,7 @@ use gpui::{
     point, prelude::*, px, relative, rgb,
 };
 
-use super::CastleApp;
+use super::{CastleApp, icons::icon};
 use crate::{route::Route, theme::*};
 use model::{
     DAY_END, Item, ItemKind, View, minutes_label, month_days, place, scheduled_items, week_days,
@@ -377,13 +377,16 @@ impl CastleApp {
                     .items_center()
                     .gap_1()
                     .child(
-                        calendar_button("calendar-previous", "‹", false).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.calendar.anchor =
-                                    this.calendar.view.shift(this.calendar.anchor, false);
-                                cx.notify();
-                            },
-                        )),
+                        calendar_button(
+                            "calendar-previous",
+                            icon("chevron-left", 16, TEXT_SECONDARY),
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.calendar.anchor =
+                                this.calendar.view.shift(this.calendar.anchor, false);
+                            cx.notify();
+                        })),
                     )
                     .child(
                         calendar_button("calendar-today", "Today", false).on_click(cx.listener(
@@ -394,13 +397,16 @@ impl CastleApp {
                         )),
                     )
                     .child(
-                        calendar_button("calendar-next", "›", false).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.calendar.anchor =
-                                    this.calendar.view.shift(this.calendar.anchor, true);
-                                cx.notify();
-                            },
-                        )),
+                        calendar_button(
+                            "calendar-next",
+                            icon("chevron-right", 16, TEXT_SECONDARY),
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.calendar.anchor =
+                                this.calendar.view.shift(this.calendar.anchor, true);
+                            cx.notify();
+                        })),
                     ),
             )
             .child(
@@ -713,7 +719,7 @@ impl CastleApp {
                                                     SharedString::from(format!(
                                                         "month-create-{date}"
                                                     )),
-                                                    "+",
+                                                    icon("plus", 12, TEXT_SECONDARY),
                                                     false,
                                                 )
                                                 .on_click(cx.listener(
@@ -858,7 +864,7 @@ impl CastleApp {
 
 fn calendar_button(
     id: impl Into<gpui::ElementId>,
-    label: impl Into<SharedString>,
+    label: impl gpui::IntoElement,
     selected: bool,
 ) -> Stateful<Div> {
     div()
@@ -879,7 +885,7 @@ fn calendar_button(
         .bg(rgb(if selected { ACTIVE } else { NAV }))
         .hover(|style| style.bg(rgb(HOVER)))
         .focus(|style| style.bg(rgb(HOVER)))
-        .child(label.into())
+        .child(label)
 }
 
 fn period_detail(
