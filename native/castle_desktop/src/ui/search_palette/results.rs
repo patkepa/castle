@@ -4,6 +4,7 @@ use castle_runtime::{
 
 use super::super::library::title_case;
 use super::commands::PaletteAction;
+use super::diagnostics::SearchComparison;
 use crate::route::{Route, folder_path};
 
 const CONTENT_LIMIT: usize = 12;
@@ -87,11 +88,14 @@ impl ResultRow {
     }
 }
 
-pub(super) fn find(
-    client: &LibraryClient,
-    library: &AppSnapshot,
-    query: &str,
-) -> (Vec<ResultRow>, Option<&'static str>) {
+#[derive(Default)]
+pub(super) struct SearchResults {
+    pub(super) rows: Vec<ResultRow>,
+    pub(super) backend: Option<&'static str>,
+    pub(super) comparison: Option<SearchComparison>,
+}
+
+pub(super) fn find(client: &LibraryClient, library: &AppSnapshot, query: &str) -> SearchResults {
     if query.is_empty() {
         let folders = folder_rows(library, None);
         let mut recent = library.notes.iter().collect::<Vec<_>>();
@@ -105,12 +109,15 @@ pub(super) fn find(
                     .map(|note| ResultRow::note(note, &note.excerpt)),
             )
             .collect();
-        return (rows, None);
+        return SearchResults {
+            rows,
+            ..Default::default()
+        };
     }
     let normalized = normalize_search_text(query);
     let tokens = normalized.split_whitespace().collect::<Vec<_>>();
     if tokens.is_empty() {
-        return (Vec::new(), None);
+        return SearchResults::default();
     }
     let mut pages = PAGES
         .into_iter()
@@ -137,39 +144,62 @@ pub(super) fn find(
     let folders = folder_rows(library, Some((&normalized, &tokens)));
     let remaining = CONTENT_LIMIT.saturating_sub(folders.len());
     rows.extend(folders);
-    if remaining == 0 {
-        return (rows, None);
-    }
-    match client.search(
+    let desktop = client.search(
         library,
         SearchRequest {
             query: query.to_owned(),
             limit: Some(CONTENT_LIMIT),
             ..Default::default()
         },
-    ) {
+    );
+    let fallback = library.fallback_search(query, CONTENT_LIMIT);
+    let fallback_ids = fallback
+        .iter()
+        .map(|note| note.id.as_str())
+        .collect::<Vec<_>>();
+    let (backend, comparison) = match desktop {
         Ok(response) => {
+            let desktop = response
+                .results
+                .iter()
+                .filter_map(|result| {
+                    library
+                        .note_by_id(&result.note_id)
+                        .map(|note| (note, result.excerpt.as_str()))
+                })
+                .collect::<Vec<_>>();
+            let desktop_ids = desktop
+                .iter()
+                .map(|(note, _)| note.id.as_str())
+                .collect::<Vec<_>>();
             rows.extend(
-                response
-                    .results
+                desktop
                     .into_iter()
-                    .filter_map(|result| {
-                        let note = library.note_by_id(&result.note_id)?;
-                        Some(ResultRow::note(note, &result.excerpt))
-                    })
-                    .take(remaining),
+                    .take(remaining)
+                    .map(|(note, excerpt)| ResultRow::note(note, excerpt)),
             );
-            (rows, Some("Desktop index · lexical"))
+            (
+                "Desktop index · lexical",
+                SearchComparison::measure(Some(&desktop_ids), Some(&fallback_ids)),
+            )
         }
         Err(_) => {
             rows.extend(
-                library
-                    .fallback_search(query, remaining)
-                    .into_iter()
+                fallback
+                    .iter()
+                    .take(remaining)
                     .map(|note| ResultRow::note(note, &note.excerpt)),
             );
-            (rows, Some("Library search · index unavailable"))
+            (
+                "Library search · index unavailable",
+                SearchComparison::measure(None, Some(&fallback_ids)),
+            )
         }
+    };
+    SearchResults {
+        rows,
+        backend: Some(backend),
+        comparison: Some(comparison),
     }
 }
 
@@ -256,5 +286,73 @@ fn label_score(label: &str, query: &str, tokens: &[&str]) -> usize {
         600
     } else {
         0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, path::Path, time::Duration};
+
+    use castle_runtime::{LibrarySession, LibrarySessionOptions, RuntimeEvent};
+
+    use super::*;
+    use crate::ui::search_palette::diagnostics::SearchDiagnostics;
+
+    #[test]
+    fn compares_note_rankings_even_when_folders_fill_the_palette() {
+        let temporary = tempfile::tempdir().unwrap();
+        let library = temporary.path().join("library");
+        for index in 0..CONTENT_LIMIT {
+            let folder = library.join(format!("notes/topic_{index}"));
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("example.md"), "# Topic cobalt\n\nExample note.").unwrap();
+        }
+        let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
+            library,
+            repository,
+            temporary.path().join("cache"),
+        ));
+        let snapshot = loop {
+            match events.recv_timeout(Duration::from_secs(10)).unwrap() {
+                RuntimeEvent::LibraryReady { snapshot, .. } => break snapshot,
+                RuntimeEvent::ServiceStatus { status, .. } => {
+                    assert_ne!(
+                        status.kind,
+                        castle_runtime::ServiceStatusKind::Unavailable,
+                        "{}",
+                        status.message
+                    );
+                }
+                _ => {}
+            }
+        };
+        let client = session.client();
+        let results = find(&client, &snapshot, "topic");
+        assert_eq!(results.rows.len(), CONTENT_LIMIT);
+        assert!(
+            results
+                .rows
+                .iter()
+                .all(|row| matches!(row.target, PaletteTarget::Route(Route::Library { .. })))
+        );
+        let mut diagnostics = SearchDiagnostics::default();
+        diagnostics.record(results.comparison.unwrap());
+        assert_eq!(diagnostics.comparisons, 1);
+        assert_eq!(diagnostics.failures, 0);
+        assert!(diagnostics.mean_overlap().unwrap() > 0.0);
+
+        session.shutdown();
+        let fallback = find(&client, &snapshot, "cobalt");
+        assert!(
+            fallback
+                .rows
+                .iter()
+                .any(|row| matches!(row.target, PaletteTarget::Route(Route::Note(_))))
+        );
+        diagnostics.record(fallback.comparison.unwrap());
+        assert_eq!(diagnostics.comparisons, 2);
+        assert_eq!(diagnostics.failures, 1);
+        assert!(find(&client, &snapshot, "").comparison.is_none());
     }
 }

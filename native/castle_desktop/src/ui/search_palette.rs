@@ -1,4 +1,5 @@
 mod commands;
+pub(super) mod diagnostics;
 mod results;
 
 use std::time::Duration;
@@ -22,6 +23,7 @@ pub(super) struct SearchPalette {
     return_focus: Option<FocusHandle>,
     query: String,
     revision: u64,
+    comparison_recorded: bool,
     pending: bool,
     rows: Vec<ResultRow>,
     backend: Option<&'static str>,
@@ -92,6 +94,7 @@ impl CastleApp {
             return_focus,
             query: String::new(),
             revision: 0,
+            comparison_recorded: false,
             pending: true,
             rows: Vec::new(),
             backend: None,
@@ -134,7 +137,11 @@ impl CastleApp {
         let Some(client) = self.client.clone() else {
             return;
         };
-        palette.query = palette.input.read(cx).text().trim().to_owned();
+        let query = palette.input.read(cx).text().trim();
+        if palette.query != query {
+            palette.comparison_recorded = false;
+            palette.query = query.to_owned();
+        }
         palette.revision += 1;
         palette.pending = true;
         palette.backend = None;
@@ -163,7 +170,7 @@ impl CastleApp {
             if !current {
                 return;
             }
-            let (rows, backend) = background
+            let results = background
                 .spawn(async move { results::find(&client, &library, &query) })
                 .await;
             let _ = this.update(&mut *cx, |this, cx| {
@@ -173,8 +180,14 @@ impl CastleApp {
                     return;
                 };
                 palette.pending = false;
-                palette.rows.extend(rows);
-                palette.backend = backend;
+                palette.rows.extend(results.rows);
+                palette.backend = results.backend;
+                if !palette.comparison_recorded
+                    && let Some(comparison) = results.comparison
+                {
+                    this.search_diagnostics.record(comparison);
+                    palette.comparison_recorded = true;
+                }
                 cx.notify();
             });
         })

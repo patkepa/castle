@@ -39,14 +39,18 @@ impl AppSnapshot {
             return Vec::new();
         }
         let matches = |text: &str| tokens.iter().all(|token| text.contains(token));
-        let mut results = self
-            .compilation
-            .search_index
-            .entries
+        let entries = &self.compilation.search_index.entries;
+        let normalized = self.normalized_search_entries.get_or_init(|| {
+            entries
+                .iter()
+                .map(|entry| normalize_search_text(&entry.text))
+                .collect()
+        });
+        let mut results = entries
             .iter()
-            .filter_map(|entry| {
-                let text = normalize_search_text(&entry.text);
-                if !matches(&text) {
+            .zip(normalized)
+            .filter_map(|(entry, text)| {
+                if !matches(text) {
                     return None;
                 }
                 let note = self.note_by_id(&entry.id)?;
@@ -73,7 +77,8 @@ impl AppSnapshot {
                         .filter_map(|token| text.find(token))
                         .min()
                         .unwrap_or(0);
-                    occurrences.min(25) * 6 + 60_usize.saturating_sub(first / 100)
+                    let first_code_unit = text[..first].encode_utf16().count();
+                    occurrences.min(25) * 6 + 60_usize.saturating_sub(first_code_unit / 100)
                 };
                 Some((note, score))
             })

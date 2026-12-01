@@ -234,8 +234,11 @@ palette requests lexical results, matching the Electron palette.
 Knowledge Insights reports model, dimensions, and scheduler metrics.
 A deterministic provider test covers fallback, adoption of an enriched
 generation without a Markdown edit, publication after an edit, and
-shutdown. Production model loading, search agreement diagnostics, and
-packaged UI verification remain open.
+shutdown. Knowledge Insights also reports search agreement between the
+lexical index and the native fallback ranking. Palette searches compare
+the first ten results before folder rows reduce the visible note count.
+The window retains aggregate counts in memory. Production model loading
+and packaged UI verification remain open.
 
 ## 3. Verify and cut over
 

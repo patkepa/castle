@@ -109,7 +109,36 @@ impl CastleApp {
                             .text_color(rgb(MUTED))
                             .child("Loading local analytics…"),
                     })
+                    .child(self.render_search_agreement())
                     .child(panel().h(px(360.)).child(self.render_ai_audit(cx))),
+            )
+    }
+
+    fn render_search_agreement(&self) -> Div {
+        let search = &self.search_diagnostics;
+        let decimal = |value: Option<f64>| {
+            value.map_or_else(|| "—".to_owned(), |value| format!("{value:.2}"))
+        };
+        let agreement = search
+            .first_result_agreement()
+            .map_or_else(|| "—".to_owned(), |value| format!("{:.0}%", value * 100.));
+        panel()
+            .child(heading("Search agreement", false))
+            .child(diagnostics([
+                ("Comparisons", search.comparisons.to_string()),
+                ("First-result agreement", agreement),
+                ("Mean overlap at 10", decimal(search.mean_overlap())),
+                (
+                    "Mean rank displacement",
+                    decimal(search.mean_displacement()),
+                ),
+                ("Backend failures", search.failures.to_string()),
+            ]))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .child("Castle keeps comparison totals in memory for this window."),
             )
     }
 }
@@ -232,7 +261,7 @@ fn render_embeddings(insights: &KnowledgeInsights) -> Div {
         EmbeddingRuntimeState::Failed => "Failed",
         EmbeddingRuntimeState::Shutdown => "Shutdown",
     };
-    let diagnostics = [
+    let metrics = [
         ("Runtime", runtime.to_owned()),
         ("Model", embedding.provider.model.clone()),
         ("Semantic index", search_mode.to_owned()),
@@ -267,17 +296,30 @@ fn render_embeddings(insights: &KnowledgeInsights) -> Div {
         .as_ref()
         .or_else(|| scheduler.and_then(|status| status.last_error_class.as_ref()));
     section
-        .child(div().flex().flex_wrap().gap_3().children(diagnostics.map(|(label, value)| {
-            div().min_w(px(130.)).flex_1().flex().flex_col().gap_1()
-                .child(div().text_xs().text_color(rgb(MUTED)).child(label))
-                .child(div().text_sm().child(value))
-        })))
+        .child(diagnostics(metrics))
         .child(div().text_xs().text_color(rgb(MUTED)).child(
             last_error.map_or_else(
                 || "Castle downloads the public model once. Note text and vectors stay in the local cache.".to_owned(),
                 |error| format!("{}. Lexical search is available.", title_case(error)),
             )
         ))
+}
+
+fn diagnostics(metrics: impl IntoIterator<Item = (&'static str, String)>) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .gap_3()
+        .children(metrics.into_iter().map(|(label, value)| {
+            div()
+                .min_w(px(130.))
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_xs().text_color(rgb(MUTED)).child(label))
+                .child(div().text_sm().child(value))
+        }))
 }
 
 fn heading(label: impl Into<gpui::SharedString>, large: bool) -> Div {
