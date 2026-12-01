@@ -103,9 +103,12 @@ as video posters. HTTPS GIF, APNG, and WebP retain their frame delays.
 The cache counts every frame. When collecting frames would exceed the
 frame or decoded-byte limit, the reader uses the first frame. An isolated
 GPUI window test verified that the renderer advances to the next frame.
-SVG over HTTPS, finite animation repeats, local APNG, and packaged image
-comparisons remain open. Electron's Markdown URL filter drops data URLs
-before image rendering.
+HTTPS SVG uses the same image queue and renders vector shapes, text,
+and embedded SVG. It ignores filesystem and network references. Fixtures
+cover sizing, opacity, embedded vectors, and external image references.
+SVG animation, embedded raster images in remote SVG, finite animation
+repeats, local APNG, and packaged image comparisons remain open.
+Electron's Markdown URL filter drops data URLs before image rendering.
 
 Library folder and note tiles and the note reader now offer context
 actions by right-click or Shift+F10. Folder actions include copying the

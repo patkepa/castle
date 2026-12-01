@@ -1,3 +1,5 @@
+mod svg;
+
 use std::{
     collections::HashMap,
     io::{Cursor, Read},
@@ -26,6 +28,7 @@ use url::{Host, Url};
 
 const MAX_HTML: usize = 512 * 1024;
 const MAX_IMAGE: u64 = 6 * 1024 * 1024;
+const MAX_IMAGE_DIMENSION: u32 = 4096;
 const MAX_DECODED_BYTES: usize = 64 * 1024 * 1024;
 const MAX_ANIMATION_FRAMES: usize = 2048;
 const POSTER_TIMEOUT: Duration = Duration::from_secs(12);
@@ -82,7 +85,7 @@ impl PosterSource {
         };
         let (_, mut response) = fetch_public(
             url,
-            "image/png,image/jpeg,image/webp,image/*;q=0.8",
+            "image/png,image/jpeg,image/webp,image/svg+xml,image/*;q=0.8",
             deadline,
         )?;
         let bytes = response
@@ -167,7 +170,9 @@ fn decode_entities(value: &str) -> String {
 }
 
 fn decode_image(bytes: Vec<u8>, thumbnail: Option<(u32, u32)>) -> Result<Arc<RenderImage>> {
-    let format = image::guess_format(&bytes)?;
+    let Ok(format) = image::guess_format(&bytes) else {
+        return svg::decode(&bytes, thumbnail);
+    };
     let input = || Cursor::new(bytes.as_slice());
     if thumbnail.is_none() {
         match format {
@@ -210,8 +215,8 @@ fn decode_image(bytes: Vec<u8>, thumbnail: Option<(u32, u32)>) -> Result<Arc<Ren
 
 fn image_limits() -> Limits {
     let mut limits = Limits::default();
-    limits.max_image_width = Some(4096);
-    limits.max_image_height = Some(4096);
+    limits.max_image_width = Some(MAX_IMAGE_DIMENSION);
+    limits.max_image_height = Some(MAX_IMAGE_DIMENSION);
     limits.max_alloc = Some(MAX_DECODED_BYTES as u64);
     limits
 }

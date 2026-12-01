@@ -1076,6 +1076,7 @@ dependencies = [
  "percent-encoding",
  "raw-window-handle",
  "regex",
+ "resvg",
  "tempfile",
  "unicode-segmentation",
  "ureq",
