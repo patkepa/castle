@@ -208,7 +208,10 @@ impl CastleApp {
                                     .child(
                                         div()
                                             .truncate()
-                                            .text_size(scale(if group { 11. } else { 13. }))
+                                            .text_size(super::viewport::zoomed_font_size(
+                                                if group { 11. } else { 13. },
+                                                viewport.zoom,
+                                            ))
                                             .line_height(scale(17.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(rgb(if group {
@@ -224,7 +227,10 @@ impl CastleApp {
                                             header.child(
                                                 div()
                                                     .truncate()
-                                                    .text_size(scale(9.))
+                                                    .text_size(super::viewport::zoomed_font_size(
+                                                        9.,
+                                                        viewport.zoom,
+                                                    ))
                                                     .line_height(scale(13.))
                                                     .text_color(rgb(MUTED))
                                                     .child(detail),
@@ -251,13 +257,17 @@ impl CastleApp {
                 markdown.filter(|_| !(active.inline_text && selected)),
                 |card, (text, source_id)| {
                     let blocks = active.markdown.borrow_mut().blocks_for(text);
-                    card.child(self.render_canvas_markdown(
-                        &blocks,
-                        source_id,
-                        library,
-                        viewport.zoom,
-                        cx,
-                    ))
+                    let content = window.with_id(SharedString::from(node.id.clone()), |window| {
+                        self.render_canvas_markdown(
+                            blocks,
+                            source_id,
+                            library,
+                            viewport.zoom,
+                            window,
+                            cx,
+                        )
+                    });
+                    card.child(content)
                 },
             )
             .when(
@@ -268,7 +278,7 @@ impl CastleApp {
                             .px_2()
                             .text_xs()
                             .text_color(rgb(MUTED))
-                            .text_size(scale(12.))
+                            .text_size(super::viewport::zoomed_font_size(12., viewport.zoom))
                             .line_height(scale(18.))
                             .child("File from this Obsidian vault."),
                     )
@@ -324,7 +334,7 @@ impl CastleApp {
                         .items_center()
                         .justify_center()
                         .bg(rgb(HOVER))
-                        .text_size(scale(10.))
+                        .text_size(super::viewport::zoomed_font_size(10., viewport.zoom))
                         .child(
                             crate::ui::icons::icon("document", 20, accent.unwrap_or(ACCENT_HOVER))
                                 .size(scale(26.)),
@@ -343,7 +353,7 @@ impl CastleApp {
                         .px(scale(9.))
                         .py(scale(7.))
                         .bg(gpui::rgba(0x000000c0))
-                        .text_size(scale(10.))
+                        .text_size(super::viewport::zoomed_font_size(10., viewport.zoom))
                         .truncate()
                         .opacity(0.)
                         .group_hover("canvas-card", |s| s.opacity(1.))

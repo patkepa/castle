@@ -235,6 +235,7 @@ fn wheel_zoom_over_overflowing_text_preserves_its_position_in_the_card(cx: &mut 
     });
     cx.run_until_parked();
     let pointer = position(&app, cx, 90, 65);
+    assert!(cx.debug_bounds("canvas-markdown-block-31").is_none());
     let initial = cx.debug_bounds("canvas-markdown-block-0").unwrap().origin;
     let zoom = |cx: &gpui::VisualTestContext| {
         cx.read(|cx| app.read(cx).canvas.active.as_ref().unwrap().viewport.zoom)
@@ -334,4 +335,126 @@ fn canvas_connects_ports_and_creates_connected_cards_atomically(cx: &mut TestApp
             app.read(cx).canvas.active.as_ref().unwrap().document.data
         )
     });
+}
+
+#[gpui::test]
+fn wheel_zoom_moves_gradually_from_a_fit_below_25_percent(cx: &mut TestAppContext) {
+    let (app, cx, _fixture) = canvas_window(cx);
+    app.update(cx, |this, cx| {
+        this.canvas.active.as_mut().unwrap().document.data.nodes[1].x = 20_000;
+        this.fit_canvas(false, cx);
+    });
+    let zoom = |cx: &gpui::VisualTestContext| {
+        cx.read(|cx| app.read(cx).canvas.active.as_ref().unwrap().viewport.zoom)
+    };
+    let fitted = zoom(cx);
+    assert!(fitted < 0.25);
+    let pointer = cx.read(|cx| {
+        app.read(cx)
+            .canvas
+            .active
+            .as_ref()
+            .unwrap()
+            .scroll
+            .bounds()
+            .center()
+    });
+    let scroll = |dy, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: pointer,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(dy))),
+            ..Default::default()
+        })
+    };
+    scroll(-1., cx);
+    assert_eq!(zoom(cx), fitted);
+    scroll(1., cx);
+    assert!(zoom(cx) > fitted && zoom(cx) < fitted * 1.01);
+    scroll(-2., cx);
+    assert_eq!(zoom(cx), fitted);
+}
+
+#[gpui::test]
+#[ignore = "release-mode Canvas zoom timing probe"]
+fn canvas_zoom_draw_times(cx: &mut TestAppContext) {
+    let (app, cx, fixture) = canvas_window(cx);
+    let image = fixture.path().join("library/perf.png");
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/app-icons/castle.png"),
+        image,
+    )
+    .unwrap();
+    for scene in ["empty", "cards", "long-notes", "edges"] {
+        app.update(cx, |this, cx| {
+            let active = this.canvas.active.as_mut().unwrap();
+            active.initial_fit = false;
+            active.viewport = CanvasViewport { x: 0., y: 0., zoom: 1. };
+            let data = &mut active.document.data;
+            data.nodes.clear();
+            data.edges.clear();
+            let count = match scene {
+                "cards" | "long-notes" => 36,
+                "edges" => 1000,
+                _ => 0,
+            };
+            for index in 0..count {
+                let (x, y) = if scene == "edges" {
+                    (index * 260, 100)
+                } else {
+                    ((index % 6) * 180, (index / 6) * 120)
+                };
+                let mut node = CanvasNode {
+                    id: index.to_string(),
+                    kind: CanvasNodeKind::Text,
+                    x,
+                    y,
+                    width: 170,
+                    height: 110,
+                    properties: Default::default(),
+                };
+                if scene != "edges" && index % 4 == 0 {
+                    node.kind = CanvasNodeKind::File;
+                    node.set_text("file", "perf.png");
+                } else {
+                    let section = "# Heading\n\n- **bold** entry\n- [a link](https://example.com)\n\nparagraph\n\n";
+                    node.set_text("text", section.repeat(if scene == "long-notes" { 6 } else { 1 }));
+                }
+                data.nodes.push(node);
+                if scene == "edges" && index > 0 {
+                    data.edges.push(CanvasEdge {
+                        id: format!("edge-{index}"),
+                        from_node: (index - 1).to_string(),
+                        to_node: index.to_string(),
+                        properties: Default::default(),
+                    });
+                }
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let mut times = Vec::new();
+        for i in 0..110 {
+            let elapsed = cx.update(|window, cx| {
+                app.update(cx, |this, cx| {
+                    let viewport = &mut this.canvas.active.as_mut().unwrap().viewport;
+                    let phase = ((i % 80) as f64 - 40.).abs() / 40.;
+                    viewport.zoom = if scene == "empty" {
+                        0.25 + phase * 0.25
+                    } else {
+                        0.6 + phase * 0.5
+                    };
+                    cx.notify();
+                });
+                window.refresh();
+                let start = std::time::Instant::now();
+                window.draw(cx).clear(cx);
+                start.elapsed().as_micros()
+            });
+            if i >= 10 {
+                times.push(elapsed);
+            }
+        }
+        times.sort_unstable();
+        println!("CANVAS_BENCH {scene} p95={} us", times[94]);
+    }
 }

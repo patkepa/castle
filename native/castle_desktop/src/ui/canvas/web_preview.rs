@@ -96,7 +96,7 @@ impl WebPreviews {
             .items_center()
             .justify_center()
             .p(gpui::px((8. * zoom) as f32))
-            .text_size(gpui::px((10. * zoom) as f32))
+            .text_size(super::viewport::zoomed_font_size(10., zoom))
             .line_height(gpui::px((14.5 * zoom) as f32))
             .text_color(rgb(MUTED))
             .child(state)

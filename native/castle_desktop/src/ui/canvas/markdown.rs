@@ -51,10 +51,11 @@ impl MarkdownCache {
 impl CastleApp {
     pub(super) fn render_canvas_markdown(
         &self,
-        blocks: &[Block],
+        blocks: Rc<[Block]>,
         source_id: &str,
         library: &AppSnapshot,
         zoom: f64,
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let scale = |size| px((size * zoom) as f32);
@@ -72,16 +73,52 @@ impl CastleApp {
             .flex()
             .flex_col()
             .gap(scale(6.))
-            .text_size(scale(12.))
-            .line_height(scale(18.))
-            .children(self.canvas_markdown_children(
-                blocks,
-                source_id,
-                library,
-                zoom,
-                footnotes.as_ref(),
-                cx,
-            ));
+            .text_size(super::viewport::zoomed_font_size(12., zoom))
+            .line_height(scale(18.));
+        // Long notes can extend many screens below a card. Keep footnote
+        // navigation on the scroll container that owns its anchor locations.
+        if blocks.len() >= 12 && footnotes.is_none() {
+            let state = window.use_keyed_state("canvas-block-list", cx, |_, _| {
+                gpui::ListState::new(blocks.len(), gpui::ListAlignment::Top, px(0.))
+            });
+            let state = state.read(cx).clone();
+            if state.item_count() != blocks.len() {
+                state.reset(blocks.len());
+            }
+            let source_id = source_id.to_owned();
+            let render = cx.processor(move |this, index: usize, _, cx| {
+                let Some(library) = this.library_state.snapshot() else {
+                    return div().into_any_element();
+                };
+                let block = this
+                    .render_canvas_markdown_block(
+                        &blocks[index],
+                        &source_id,
+                        library,
+                        zoom,
+                        None,
+                        cx,
+                    )
+                    .id(("canvas-markdown-block", index))
+                    .debug_selector(move || format!("canvas-markdown-block-{index}"));
+                div()
+                    .when(index > 0, |row| row.pt(px((6. * zoom) as f32)))
+                    .child(block)
+                    .into_any_element()
+            });
+            return content
+                .overflow_hidden()
+                .child(gpui::list(state, render).flex_1().min_h_0().w_full())
+                .into_any_element();
+        }
+        let content = content.children(self.canvas_markdown_children(
+            &blocks,
+            source_id,
+            library,
+            zoom,
+            footnotes.as_ref(),
+            cx,
+        ));
         if let Some(navigation) = footnotes {
             FootnoteScroll {
                 content,
@@ -106,13 +143,10 @@ impl CastleApp {
             .iter()
             .enumerate()
             .map(|(index, block)| {
-                div()
+                self.render_canvas_markdown_block(block, source_id, library, zoom, footnotes, cx)
                     .id(("canvas-markdown-block", index))
                     .debug_selector(move || format!("canvas-markdown-block-{index}"))
                     .flex_none()
-                    .child(self.render_canvas_markdown_block(
-                        block, source_id, library, zoom, footnotes, cx,
-                    ))
             })
             .collect()
     }
@@ -130,11 +164,14 @@ impl CastleApp {
         match block {
             Block::Heading { level, parts, .. } => div()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_size(scale(match level {
-                    1 => 17.,
-                    2 => 15.,
-                    _ => 13.,
-                }))
+                .text_size(super::viewport::zoomed_font_size(
+                    match level {
+                        1 => 17.,
+                        2 => 15.,
+                        _ => 13.,
+                    },
+                    zoom,
+                ))
                 .text_color(rgb(TEXT))
                 .child(
                     self.canvas_inline_row(parts.clone(), source_id, footnotes, cx)

@@ -80,7 +80,7 @@ impl SurfaceGesture {
 
 impl OpenCanvas {
     pub(super) fn zoom_canvas(&mut self, pointer: Option<Point<Pixels>>, zoom: f64) -> bool {
-        let zoom = zoom.clamp(0.25, 2.);
+        let zoom = zoom.clamp(self.min_zoom, 2.);
         if zoom == self.viewport.zoom {
             return false;
         }
@@ -110,6 +110,7 @@ impl CastleApp {
             f32::from(room.width) as f64,
             f32::from(room.height) as f64,
         );
+        active.min_zoom = active.viewport.zoom.min(0.25);
         cx.notify();
     }
     pub(super) fn choose_canvas_tool(

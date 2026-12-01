@@ -8,9 +8,12 @@ use crate::theme::*;
 use castle_runtime::{AppSnapshot, CanvasNodeKind};
 use gpui::{
     AnyElement, Bounds, Context, ExternalPaths, MouseButton, MouseDownEvent, PathBuilder,
-    SharedString, canvas, div, fill, point, prelude::*, px, rgb, rgba, size,
+    RenderImage, SharedString, canvas, div, point, prelude::*, px, rgb, rgba, size,
 };
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    sync::{Arc, OnceLock},
+};
 impl CastleApp {
     pub(super) fn render_canvas_surface(
         &self,
@@ -251,7 +254,7 @@ impl CastleApp {
                     .h(px(20. * scale))
                     .p_0()
                     .justify_center()
-                    .text_size(px(10. * scale))
+                    .text_size(super::viewport::zoomed_font_size(10., viewport.zoom))
                     .line_height(px(14. * scale))
                     .truncate()
                     .bg(rgb(0x101010))
@@ -433,6 +436,31 @@ impl CastleApp {
     }
 }
 
+// Paint a row of dots with one atlas lookup and scene primitive per strip.
+// Quantizing ink width in texture pixels keeps dots close to 1.8 logical pixels.
+const STRIP_DOTS: u32 = 8;
+const CELL_TEXELS: u32 = 128;
+const DOT_SIZE: f32 = 1.8;
+
+fn grid_strip(step: f32) -> &'static Arc<RenderImage> {
+    // At the minimum visible spacing (12 px), a dot occupies 19 texels.
+    static STRIPS: [OnceLock<Arc<RenderImage>>; 20] = [const { OnceLock::new() }; 20];
+    let ink = (CELL_TEXELS as f32 * DOT_SIZE / step)
+        .round()
+        .clamp(1., 19.) as u32;
+    STRIPS[ink as usize].get_or_init(|| {
+        let pixels = image::RgbaImage::from_fn(STRIP_DOTS * CELL_TEXELS, 4, |x, _| {
+            let start = (CELL_TEXELS - ink) / 2;
+            if (start..start + ink).contains(&(x % CELL_TEXELS)) {
+                image::Rgba([0x22, 0x22, 0x22, 255])
+            } else {
+                image::Rgba([0; 4])
+            }
+        });
+        Arc::new(RenderImage::new([image::Frame::new(pixels)]))
+    })
+}
+
 pub(super) fn canvas_grid(spacing: f32, pan_x: f32, pan_y: f32) -> impl IntoElement {
     canvas(
         |_, _, _| (),
@@ -450,18 +478,28 @@ pub(super) fn canvas_grid(spacing: f32, pan_x: f32, pan_y: f32) -> impl IntoElem
             let step = spacing * stride;
             let first_x = (pan_x + spacing / 2.).rem_euclid(step);
             let first_y = (pan_y + spacing / 2.).rem_euclid(step);
-            let dot_size = size(px(1.8), px(1.8));
-            // All dots share a layer so GPUI can order the grid as one background.
+            let strip = grid_strip(step);
+            let strip_width = STRIP_DOTS as f32 * step;
+            let strip_size = size(px(strip_width), px(DOT_SIZE));
+            let left = first_x - step / 2.;
             window.paint_layer(|window| {
-                let mut x = first_x;
-                while x < f32::from(bounds.size.width) {
-                    let mut y = first_y;
-                    while y < f32::from(bounds.size.height) {
-                        let origin = bounds.origin + point(px(x - 0.9), px(y - 0.9));
-                        window.paint_quad(fill(Bounds::new(origin, dot_size), rgb(0x222222)));
-                        y += step;
+                let mut y = first_y;
+                while y < f32::from(bounds.size.height) {
+                    let mut x = left;
+                    while x < f32::from(bounds.size.width) {
+                        let origin = bounds.origin + point(px(x), px(y - DOT_SIZE / 2.));
+                        let row = Bounds::new(origin, strip_size);
+                        let _ = window.paint_image(
+                            bounds.intersect(&row),
+                            row,
+                            Default::default(),
+                            strip.clone(),
+                            0,
+                            false,
+                        );
+                        x += strip_width;
                     }
-                    x += step;
+                    y += step;
                 }
             });
         },
