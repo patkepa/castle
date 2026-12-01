@@ -119,8 +119,13 @@ scrollable grid with row and column labels. The reader accepts stored and
 DEFLATE ZIP entries, retains typed cells and cached formula values, and
 bounds preview expansion to 500 rows and 64 columns per tab. The native
 reader opened an Electron-generated ODS archive and its compressed copy.
-Formula recalculation, cell editing, managed save and export, and
-side-by-side UI verification remain open.
+Cells in workbooks within the preview limits can be edited and cleared.
+Managed save uses atomic replacement with revision checks. Export
+preserves the original bytes for an unedited workbook. Electron's ODS
+parser reopened a native export with edits and recalculated its formula.
+GPUI still needs formula recalculation, grid keyboard and clipboard
+editing, history, editing behavior for truncated previews, and
+side-by-side UI verification.
 
 ## 3. Verify and cut over
 

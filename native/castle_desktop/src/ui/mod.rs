@@ -2,6 +2,7 @@ mod actions;
 mod calendar;
 mod canvas;
 mod editor;
+mod file_dialog;
 mod folder_removal;
 mod home;
 mod library;
@@ -291,7 +292,7 @@ impl CastleApp {
     }
 
     fn begin_library_switch(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if !self.can_leave_canvas(cx) {
+        if !self.can_leave_canvas(cx) || !self.can_leave_sheet(cx) {
             self.library_chooser_visible = false;
             return;
         }
@@ -391,7 +392,7 @@ impl CastleApp {
             }
             return;
         }
-        if !self.can_leave_canvas(cx) {
+        if !self.can_leave_canvas(cx) || !self.can_leave_sheet(cx) {
             return;
         }
         if self.people_has_editor()

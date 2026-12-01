@@ -1,0 +1,345 @@
+use std::{path::PathBuf, sync::Arc};
+
+use castle_runtime::spreadsheet_column_label;
+use gpui::{App, Context, Div, Entity, Focusable, PromptLevel, Window, div, prelude::*, px, rgb};
+
+use super::{CastleApp, sheet_button};
+use crate::{
+    route::Route,
+    theme::*,
+    ui::{
+        file_dialog::{downloads_directory, same_file},
+        text_input::{TextInput, TextInputKind},
+    },
+};
+
+pub(super) struct CellEdit {
+    row: usize,
+    column: usize,
+    original: String,
+    input: Entity<TextInput>,
+}
+
+impl CellEdit {
+    pub(super) fn dirty(&self, cx: &App) -> bool {
+        self.input.read(cx).text() != self.original
+    }
+
+    pub(super) fn position(&self) -> (usize, usize) {
+        (self.row, self.column)
+    }
+}
+
+impl CastleApp {
+    pub(in crate::ui) fn sheet_has_unsaved(&self, cx: &App) -> bool {
+        self.sheets.dirty
+            || self.sheets.writing
+            || self.sheets.edit.as_ref().is_some_and(|edit| edit.dirty(cx))
+    }
+
+    pub(in crate::ui) fn can_leave_sheet(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.sheet_has_unsaved(cx) {
+            self.sheets.error = Some(
+                if self.sheets.writing {
+                    "Wait for the spreadsheet write to finish."
+                } else {
+                    "Save, export, or discard the spreadsheet changes before leaving."
+                }
+                .into(),
+            );
+            cx.notify();
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn select_sheet_cell(
+        &mut self,
+        row: usize,
+        column: usize,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sheets.writing || !self.apply_sheet_cell(cx) {
+            return;
+        }
+        let Some(document) = &self.sheets.document else {
+            return;
+        };
+        if document.workbook.sheets.iter().any(|sheet| sheet.truncated) {
+            return;
+        }
+        let original = document.workbook.sheets[self.sheets.tab]
+            .rows
+            .get(row)
+            .and_then(|row| row.get(column))
+            .and_then(Option::as_deref)
+            .map_or_else(String::new, |cell| cell.input().to_owned());
+        let value = original.clone();
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new(cx, TextInputKind::SheetCell, "Cell value or formula");
+            input.set_text(value, cx);
+            input
+        });
+        if focus {
+            input.focus_handle(cx).focus(window);
+        }
+        cx.observe(&input, |_, _, cx| cx.notify()).detach();
+        self.sheets.edit = Some(CellEdit {
+            row,
+            column,
+            original,
+            input,
+        });
+        self.sheets.error = None;
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn apply_sheet_cell(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.sheets.writing {
+            return false;
+        }
+        let Some(edit) = &mut self.sheets.edit else {
+            return true;
+        };
+        if !edit.dirty(cx) {
+            return true;
+        }
+        let Some(document) = &mut self.sheets.document else {
+            return false;
+        };
+        let value = edit.input.read(cx).text().to_owned();
+        match Arc::make_mut(document).workbook.set_cell(
+            self.sheets.tab,
+            edit.row,
+            edit.column,
+            &value,
+        ) {
+            Ok(changed) => {
+                self.sheets.dirty |= changed;
+                if changed {
+                    self.sheets.notice = None;
+                }
+                edit.original = value;
+                self.sheets.error = None;
+                cx.notify();
+                true
+            }
+            Err(error) => {
+                self.sheets.error = Some(format!("{error:#}"));
+                cx.notify();
+                false
+            }
+        }
+    }
+
+    pub(in crate::ui) fn revert_sheet_field(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(edit) = &self.sheets.edit else {
+            return false;
+        };
+        if !edit.dirty(cx) {
+            return false;
+        }
+        let value = edit.original.clone();
+        edit.input.update(cx, |input, cx| input.set_text(value, cx));
+        self.sheets.error = None;
+        cx.notify();
+        true
+    }
+
+    pub(super) fn render_sheet_editor(&self, cx: &mut Context<Self>) -> Div {
+        let Some(edit) = &self.sheets.edit else {
+            return div();
+        };
+        div()
+            .flex()
+            .gap_2()
+            .items_center()
+            .p_2()
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .child(div().text_sm().text_color(rgb(MUTED)).child(format!(
+                "{}{}",
+                spreadsheet_column_label(edit.column),
+                edit.row + 1
+            )))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(28.))
+                    .child(edit.input.clone()),
+            )
+            .child(
+                sheet_button("apply-sheet-cell", "Apply", false).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.apply_sheet_cell(cx);
+                    },
+                )),
+            )
+            .when(edit.dirty(cx), |bar| {
+                bar.child(
+                    sheet_button("revert-sheet-field", "Revert cell", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.revert_sheet_field(cx);
+                        },
+                    )),
+                )
+            })
+    }
+
+    pub(super) fn discard_sheet_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sheets.writing || self.sheets.opening {
+            return;
+        }
+        let generation = self.sheets.generation;
+        let reply = window.prompt(
+            PromptLevel::Warning,
+            "Discard spreadsheet changes?",
+            None,
+            &["Discard Changes", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            if reply.await.ok() != Some(0) {
+                return;
+            }
+            let _ = this.update(cx, |this, cx| {
+                if this.sheets.generation != generation || this.sheets.writing {
+                    return;
+                }
+                let local = this.sheets.local_path.clone();
+                this.sheets.change_route();
+                if let Some(path) = local {
+                    this.open_sheet(super::OpenSheet::Local(path), cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(in crate::ui) fn save_sheet_action(&mut self, cx: &mut Context<Self>) {
+        if self.sheets.local_path.is_some() {
+            self.export_sheet(cx);
+            return;
+        }
+        if self.sheets.opening
+            || self.sheets.writing
+            || !self.apply_sheet_cell(cx)
+            || !self.sheets.dirty
+        {
+            return;
+        }
+        let (Some(client), Some(document)) = (self.client.clone(), self.sheets.document.clone())
+        else {
+            return;
+        };
+        let epoch = client.epoch();
+        let generation = self.sheets.generation;
+        self.sheets.writing = true;
+        self.sheets.error = None;
+        let background = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let result = background
+                .spawn(async move {
+                    client.save_sheet(
+                        document.file.relative_path.clone(),
+                        document.revision.clone(),
+                        document.workbook.clone(),
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.library_state.active_epoch() != Some(epoch)
+                    || this.sheets.generation != generation
+                {
+                    return;
+                }
+                this.sheets.writing = false;
+                match result {
+                    Ok(document) => {
+                        this.sheets.dirty = false;
+                        this.sheets.document = Some(Arc::new(document));
+                        this.sheets.edit = None;
+                        this.refresh_sheets(cx);
+                    }
+                    Err(error) => this.sheets.error = Some(format!("{error:#}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn export_sheet(&mut self, cx: &mut Context<Self>) {
+        if self.sheets.opening || self.sheets.writing || !self.apply_sheet_cell(cx) {
+            return;
+        }
+        let Some(document) = self.sheets.document.clone() else {
+            return;
+        };
+        let local = self.sheets.local_path.clone();
+        let managed = if local.is_none() {
+            self.library_state.snapshot().map(|library| {
+                library
+                    .library_root()
+                    .join("sheets")
+                    .join(&document.file.relative_path)
+            })
+        } else {
+            None
+        };
+        let directory = local
+            .as_ref()
+            .and_then(|path| path.parent())
+            .map(PathBuf::from)
+            .or_else(downloads_directory)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let selection = cx.prompt_for_new_path(&directory, Some(&document.file.name));
+        let edited = self.sheets.dirty;
+        let generation = self.sheets.generation;
+        let epoch = self.library_state.active_epoch();
+        let background = cx.background_executor().clone();
+        self.sheets.writing = true;
+        self.sheets.error = None;
+        cx.spawn(async move |this, cx| {
+            let result = match selection.await {
+                Ok(Ok(Some(target))) => background.spawn(async move {
+                    anyhow::ensure!(!managed.as_ref().is_some_and(|path| same_file(path, &target)),
+                        "Use Save to replace the managed spreadsheet or choose another export destination.");
+                    let expected = local.as_ref().filter(|path| same_file(path, &target)).map(|_| document.revision.as_str());
+                    let exported = document.export(&target, edited, expected)?;
+                    Ok::<_, anyhow::Error>(Some((target, exported)))
+                }).await.map_err(|error| format!("{error:#}")),
+                Ok(Ok(None)) | Err(_) => Ok(None),
+                Ok(Err(error)) => Err(format!("Could not open the export dialog: {error:#}")),
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.library_state.active_epoch() != epoch || this.sheets.generation != generation { return; }
+                this.sheets.writing = false;
+                match result {
+                    Ok(Some((target, document))) => {
+                        if this.sheets.local_path.is_some() {
+                            this.sheets.local_path = Some(target);
+                            this.sheets.document = Some(Arc::new(document));
+                            this.sheets.dirty = false;
+                            this.sheets.edit = None;
+                        }
+                        this.sheets.notice = Some("Spreadsheet exported.".into());
+                    }
+                    Ok(None) => {}
+                    Err(error) => this.sheets.error = Some(error),
+                }
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn is_sheet_route(&self) -> bool {
+        matches!(self.route, Route::Sheet(_) | Route::SheetLibrary(_))
+    }
+}

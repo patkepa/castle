@@ -79,6 +79,7 @@ pub(crate) enum TextInputKind {
     NewTask,
     LibraryEntry,
     FormField(&'static str),
+    SheetCell,
     Editor,
 }
 
@@ -304,6 +305,8 @@ impl TextInput {
             window.dispatch_action(Box::new(super::actions::OpenSearchResult), cx);
         } else if self.kind == TextInputKind::PeopleSearch {
             window.dispatch_action(Box::new(super::actions::OpenSelected), cx);
+        } else if self.kind == TextInputKind::SheetCell {
+            window.dispatch_action(Box::new(super::actions::ApplySheetCell), cx);
         } else if matches!(self.kind, TextInputKind::FormField(_)) {
             window.dispatch_action(Box::new(super::actions::SaveNote), cx);
         }
@@ -781,6 +784,7 @@ impl gpui::Render for TextInput {
                 TextInputKind::NewTask => "new-task-title-input",
                 TextInputKind::LibraryEntry => "library-entry-name-input",
                 TextInputKind::FormField(id) => id,
+                TextInputKind::SheetCell => "sheet-cell-value",
                 TextInputKind::Editor => "source-editor-input",
             })
             .key_context("CastleTextInput")
@@ -817,6 +821,7 @@ impl gpui::Render for TextInput {
             | TextInputKind::TaskSearch
             | TextInputKind::NewTask
             | TextInputKind::LibraryEntry
+            | TextInputKind::SheetCell
             | TextInputKind::FormField(_) => base
                 .h(px(if self.kind == TextInputKind::Palette {
                     40.0
@@ -826,14 +831,18 @@ impl gpui::Render for TextInput {
                 .when(
                     matches!(
                         self.kind,
-                        TextInputKind::Palette | TextInputKind::FormField(_)
+                        TextInputKind::Palette
+                            | TextInputKind::SheetCell
+                            | TextInputKind::FormField(_)
                     ),
                     |element| element.w_full(),
                 )
                 .when(
                     !matches!(
                         self.kind,
-                        TextInputKind::Palette | TextInputKind::FormField(_)
+                        TextInputKind::Palette
+                            | TextInputKind::SheetCell
+                            | TextInputKind::FormField(_)
                     ),
                     |element| {
                         element.w(px(match self.kind {

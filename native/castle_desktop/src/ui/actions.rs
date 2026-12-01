@@ -25,6 +25,7 @@ actions!(
         ZoomOutPeopleGraph,
         CanvasUndo,
         CanvasRedo,
+        ApplySheetCell,
         ToggleEdit,
         SaveNote,
         Cancel
@@ -65,6 +66,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-e", ToggleEdit, None),
         KeyBinding::new("cmd-s", SaveNote, None),
         KeyBinding::new("ctrl-s", SaveNote, Some("CastlePersonEditor")),
+        KeyBinding::new("ctrl-s", SaveNote, Some("CastleSheets")),
         KeyBinding::new("escape", Cancel, None),
     ]);
 }

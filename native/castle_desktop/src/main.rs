@@ -60,8 +60,8 @@ fn main() {
                     }
                     let answer = window.prompt(
                         PromptLevel::Warning,
-                        "Discard unsaved note changes?",
-                        Some("Your Markdown draft has not been saved."),
+                        "Discard unsaved changes?",
+                        Some("Your changes have not been saved."),
                         &["Discard Changes", "Cancel"],
                         cx,
                     );

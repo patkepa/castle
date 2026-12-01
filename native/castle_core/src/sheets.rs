@@ -1,5 +1,6 @@
 mod archive;
 mod library;
+mod write;
 
 use std::sync::Arc;
 
@@ -29,7 +30,7 @@ pub enum SheetCellKind {
     Error,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SheetCell {
     pub value: String,
     pub kind: SheetCellKind,
@@ -37,12 +38,13 @@ pub struct SheetCell {
     pub numeric_value: Option<f64>,
     pub currency: Option<String>,
     pub percentage: bool,
+    pub typed_value: Option<String>,
 }
 
 type Cell = Option<Arc<SheetCell>>;
 type Row = Arc<[Cell]>;
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Spreadsheet {
     pub name: String,
     pub rows: Vec<Row>,
@@ -51,7 +53,7 @@ pub struct Spreadsheet {
     pub truncated: bool,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SpreadsheetWorkbook {
     pub sheets: Vec<Spreadsheet>,
 }
@@ -90,6 +92,85 @@ impl SpreadsheetWorkbook {
             "The ODS file does not contain any sheets."
         );
         Ok(Self { sheets })
+    }
+}
+
+impl SheetCell {
+    pub fn input(&self) -> &str {
+        self.formula.as_deref().unwrap_or(&self.value)
+    }
+
+    fn from_input(input: &str) -> Option<Self> {
+        let trimmed = input.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let formula =
+            (trimmed.starts_with('=') || trimmed.starts_with("of:=")).then(|| trimmed.to_owned());
+        let numeric_value = trimmed
+            .replace(',', ".")
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite());
+        let (kind, value) = if formula.is_some() {
+            (SheetCellKind::Formula, String::new())
+        } else if trimmed.eq_ignore_ascii_case("true") || trimmed.eq_ignore_ascii_case("false") {
+            (SheetCellKind::Boolean, trimmed.to_ascii_uppercase())
+        } else if numeric_value.is_some() {
+            (SheetCellKind::Number, trimmed.to_owned())
+        } else {
+            (SheetCellKind::Text, input.to_owned())
+        };
+        Some(Self {
+            value,
+            kind,
+            formula,
+            numeric_value,
+            currency: None,
+            percentage: false,
+            typed_value: None,
+        })
+    }
+}
+
+impl SpreadsheetWorkbook {
+    pub fn set_cell(&mut self, tab: usize, row: usize, column: usize, input: &str) -> Result<bool> {
+        ensure!(
+            row < MAX_PREVIEW_ROWS && column < MAX_PREVIEW_COLUMNS,
+            "This cell exceeds the editable preview limits."
+        );
+        ensure!(
+            input.len() <= archive::MAX_XML_BYTES,
+            "This cell exceeds the editable preview limits."
+        );
+        let sheet = self
+            .sheets
+            .get_mut(tab)
+            .context("Worksheet no longer exists.")?;
+        let original = sheet
+            .rows
+            .get(row)
+            .and_then(|row| row.get(column))
+            .and_then(Option::as_deref);
+        if original.map_or("", SheetCell::input) == input {
+            return Ok(false);
+        }
+        let replacement = SheetCell::from_input(input);
+        if original.is_none() && replacement.is_none() {
+            return Ok(false);
+        }
+        if sheet.rows.len() <= row {
+            sheet.rows.resize_with(row + 1, Row::default);
+        }
+        let mut updated = sheet.rows[row].to_vec();
+        if updated.len() <= column {
+            updated.resize(column + 1, None);
+        }
+        updated[column] = replacement.map(Arc::new);
+        sheet.rows[row] = updated.into();
+        sheet.column_count = sheet.column_count.max(column + 1);
+        sheet.row_count = sheet.row_count.max(row + 1);
+        Ok(true)
     }
 }
 
@@ -233,6 +314,12 @@ fn parse_cell(node: Node<'_, '_>, budget: &mut usize) -> Result<Option<SheetCell
             .filter(|number| number.is_finite()),
         currency: node.attribute((OFFICE, "currency")).map(str::to_owned),
         percentage: value_type == "percentage",
+        typed_value: match value_type {
+            "date" => node.attribute((OFFICE, "date-value")).map(str::to_owned),
+            "time" => node.attribute((OFFICE, "time-value")).map(str::to_owned),
+            "boolean" => node.attribute((OFFICE, "boolean-value")).map(str::to_owned),
+            _ => None,
+        },
     }))
 }
 
@@ -401,6 +488,66 @@ mod tests {
             assert!(library.read("linked/Budget.ODS").is_err());
             assert_eq!(library.list().unwrap().len(), 1);
         }
+    }
+
+    #[test]
+    fn edited_workbooks_roundtrip_formulas_and_typed_values() {
+        let mut workbook = SpreadsheetWorkbook::from_content_xml(FIXTURE).unwrap();
+        assert!(workbook.to_ods().is_err());
+        workbook.sheets.remove(0);
+        assert!(workbook.set_cell(0, 0, 1, "<budget & travel>").unwrap());
+        assert!(workbook.set_cell(0, 1, 0, "4,5").unwrap());
+        assert!(workbook.set_cell(0, 1, 1, "=A2*2").unwrap());
+        assert!(workbook.set_cell(0, 2, 0, "false").unwrap());
+        assert!(!workbook.set_cell(0, 2, 0, "FALSE").unwrap());
+        assert!(workbook.set_cell(0, 0, 2, "erase me").unwrap());
+        assert!(workbook.set_cell(0, 0, 2, "").unwrap());
+        let bytes = workbook.to_ods().unwrap();
+        let reread = SpreadsheetWorkbook::from_ods(&bytes).unwrap();
+        let rows = &reread.sheets[0].rows;
+        let date = rows[0][0].as_ref().unwrap();
+        assert_eq!(date.kind, SheetCellKind::Date);
+        assert_eq!(date.typed_value.as_deref(), Some("2026-12-01"));
+        assert_eq!(rows[0][1].as_ref().unwrap().value, "<budget & travel>");
+        assert_eq!(rows[1][0].as_ref().unwrap().numeric_value, Some(4.5));
+        assert_eq!(rows[1][1].as_ref().unwrap().input(), "of:=A2*2");
+        assert_eq!(rows[2][0].as_ref().unwrap().value, "FALSE");
+        assert!(rows[0].get(2).is_none());
+    }
+
+    #[test]
+    fn managed_saves_check_revisions_and_local_exports_preserve_the_original() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("sheets")).unwrap();
+        let source = root.path().join("sheets/Report.ods");
+        let archive = archive_for(FIXTURE, true);
+        fs::write(&source, &archive).unwrap();
+        let library = SheetLibrary::new(root.path());
+        let document = library.read("Report.ods").unwrap();
+
+        let copy = root.path().join("Export.ods");
+        document.export(&copy, false, None).unwrap();
+        assert_eq!(fs::read(&copy).unwrap(), archive);
+        let mut edited = document.workbook.clone();
+        edited.sheets.remove(0);
+        edited.set_cell(0, 0, 1, "Paid").unwrap();
+        let saved = library
+            .save("Report.ods", &document.revision, &edited)
+            .unwrap();
+        let after_save = fs::read(&source).unwrap();
+        assert_ne!(saved.revision, document.revision);
+        assert_eq!(library.read("Report.ods").unwrap().workbook, saved.workbook);
+        assert!(
+            library
+                .save("Report.ods", &document.revision, &edited)
+                .is_err()
+        );
+        assert!(
+            document
+                .export(&source, false, Some(&document.revision))
+                .is_err()
+        );
+        assert_eq!(fs::read(&source).unwrap(), after_save);
     }
 
     #[test]

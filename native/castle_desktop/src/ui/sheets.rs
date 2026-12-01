@@ -1,3 +1,5 @@
+mod edit;
+
 use std::{collections::BTreeSet, ops::Range, path::PathBuf, sync::Arc};
 
 use castle_runtime::{
@@ -21,6 +23,11 @@ pub(super) struct SheetsState {
     requested: bool,
     generation: u64,
     document: Option<Arc<SpreadsheetDocument>>,
+    local_path: Option<PathBuf>,
+    edit: Option<edit::CellEdit>,
+    dirty: bool,
+    writing: bool,
+    notice: Option<String>,
     tab: usize,
     error: Option<String>,
 }
@@ -29,6 +36,11 @@ impl SheetsState {
     pub(super) fn change_route(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.document = None;
+        self.local_path = None;
+        self.edit = None;
+        self.dirty = false;
+        self.writing = false;
+        self.notice = None;
         self.opening = false;
         self.requested = false;
         self.error = None;
@@ -104,8 +116,11 @@ impl CastleApp {
             let result = background
                 .spawn(async move {
                     match source {
-                        OpenSheet::Managed(path) => client.open_sheet(path),
-                        OpenSheet::Local(path) => SpreadsheetDocument::open_local(&path),
+                        OpenSheet::Managed(path) => {
+                            client.open_sheet(path).map(|document| (document, None))
+                        }
+                        OpenSheet::Local(path) => SpreadsheetDocument::open_local(&path)
+                            .map(|document| (document, Some(path))),
                     }
                 })
                 .await;
@@ -117,8 +132,11 @@ impl CastleApp {
                 }
                 this.sheets.opening = false;
                 match result {
-                    Ok(document) => {
+                    Ok((document, local_path)) => {
                         this.sheets.document = Some(Arc::new(document));
+                        this.sheets.local_path = local_path;
+                        this.sheets.edit = None;
+                        this.sheets.notice = None;
                         this.sheets.tab = 0;
                     }
                     Err(error) => this.sheets.error = Some(format!("{error:#}")),
@@ -131,7 +149,7 @@ impl CastleApp {
     }
 
     fn pick_sheet(&mut self, cx: &mut Context<Self>) {
-        if self.sheets.opening {
+        if self.sheets.opening || !self.can_leave_sheet(cx) {
             return;
         }
         self.sheets.opening = true;
@@ -180,12 +198,20 @@ impl CastleApp {
             _ => &[],
         };
         let opened = self.sheets.document.as_ref();
+        let outside_preview = opened
+            .is_some_and(|document| document.workbook.sheets.iter().any(|sheet| sheet.truncated));
         let title = opened.map_or_else(
             || if is_library { "Sheets" } else { "Spreadsheet" }.to_owned(),
             |document| document.file.name.clone(),
         );
         div()
             .id("sheets")
+            .key_context("CastleSheets")
+            .on_action(
+                cx.listener(|this, _: &super::actions::ApplySheetCell, _, cx| {
+                    this.apply_sheet_cell(cx);
+                }),
+            )
             .flex()
             .flex_col()
             .flex_1()
@@ -196,6 +222,7 @@ impl CastleApp {
                 page.on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                     if !this.sheets.opening
                         && let Some(path) = paths.paths().first()
+                        && this.can_leave_sheet(cx)
                     {
                         this.open_sheet(OpenSheet::Local(path.clone()), cx);
                     }
@@ -223,8 +250,10 @@ impl CastleApp {
                                     cx.listener(move |this, _, _, cx| {
                                         let route = Route::SheetLibrary(parent.clone());
                                         if this.route == route {
-                                            this.sheets.change_route();
-                                            cx.notify();
+                                            if this.can_leave_sheet(cx) {
+                                                this.sheets.change_route();
+                                                cx.notify();
+                                            }
                                         } else {
                                             this.navigate(route, cx);
                                         }
@@ -248,7 +277,30 @@ impl CastleApp {
                         )
                     })
                     .child(div().flex_1())
-                    .when(is_library, |bar| {
+                    .when(opened.is_some(), |bar| {
+                        bar.when(
+                            self.sheets.local_path.is_none() && !outside_preview,
+                            |bar| {
+                                bar.child(sheet_button("save-sheet", "Save", false).on_click(
+                                    cx.listener(|this, _, _, cx| this.save_sheet_action(cx)),
+                                ))
+                            },
+                        )
+                        .child(
+                            sheet_button("export-sheet", "Export ODS…", false)
+                                .on_click(cx.listener(|this, _, _, cx| this.export_sheet(cx))),
+                        )
+                        .when(self.sheets.dirty, |bar| {
+                            bar.child(
+                                sheet_button("discard-sheet", "Discard changes…", false).on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.discard_sheet_changes(window, cx)
+                                    }),
+                                ),
+                            )
+                        })
+                    })
+                    .when(is_library && opened.is_none(), |bar| {
                         bar.child(
                             sheet_button("refresh-sheets", "Refresh", false)
                                 .on_click(cx.listener(|this, _, _, cx| this.refresh_sheets(cx))),
@@ -274,6 +326,39 @@ impl CastleApp {
                     )
                 },
             )
+            .when_some(
+                self.sheets
+                    .notice
+                    .as_deref()
+                    .filter(|_| self.sheets.error.is_none()),
+                |page, notice| {
+                    page.child(
+                        div()
+                            .p_3()
+                            .text_sm()
+                            .text_color(rgb(MUTED))
+                            .child(notice.to_owned()),
+                    )
+                },
+            )
+            .when(outside_preview, |page| {
+                page.child(div().px_3().py_2().text_xs().text_color(rgb(MUTED)).child(
+                    "Workbook exceeds the editing limits. Export preserves the original file.",
+                ))
+            })
+            .when(self.sheets.writing, |page| {
+                page.child(div().p_3().text_sm().child("Writing spreadsheet…"))
+            })
+            .when(self.sheets.dirty && !self.sheets.writing, |page| {
+                page.child(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .child("Unsaved spreadsheet changes"),
+                )
+            })
             .when(self.sheets.opening, |page| {
                 page.child(div().p_3().text_sm().child("Opening spreadsheet…"))
             })
@@ -378,6 +463,8 @@ impl CastleApp {
         let rows = sheet.row_count.clamp(30, MAX_PREVIEW_ROWS);
         let columns = sheet.column_count.clamp(12, MAX_PREVIEW_COLUMNS);
         let truncated = sheet.truncated;
+        let editable = !document.workbook.sheets.iter().any(|sheet| sheet.truncated);
+        let selected = self.sheets.edit.as_ref().map(edit::CellEdit::position);
         let tabs = document
             .workbook
             .sheets
@@ -390,8 +477,11 @@ impl CastleApp {
                     index == tab,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.sheets.tab = index;
-                    cx.notify();
+                    if !this.sheets.writing && this.apply_sheet_cell(cx) {
+                        this.sheets.tab = index;
+                        this.sheets.edit = None;
+                        cx.notify();
+                    }
                 }))
             })
             .collect::<Vec<_>>();
@@ -427,6 +517,7 @@ impl CastleApp {
                     .p_2()
                     .children(tabs),
             )
+            .when(self.sheets.edit.is_some() && !self.sheets.writing, |page| page.child(self.render_sheet_editor(cx)))
             .child(
                 div()
                     .id("worksheet-grid")
@@ -459,7 +550,7 @@ impl CastleApp {
                                 uniform_list(
                                     SharedString::from(format!("worksheet-rows-{tab}")),
                                     rows,
-                                    cx.processor(move |_, range: Range<usize>, _, _| {
+                                    cx.processor(move |_, range: Range<usize>, _, cx| {
                                         let sheet = &document.workbook.sheets[tab];
                                         range
                                             .map(|index| {
@@ -477,21 +568,27 @@ impl CastleApp {
                                                         let cell = row
                                                             .and_then(|row| row.get(column))
                                                             .and_then(Option::as_deref);
-                                                        let text =
-                                                            cell.map_or_else(String::new, |cell| {
-                                                                cell.value
-                                                                    .chars()
-                                                                    .take(500)
-                                                                    .collect::<String>()
-                                                            });
-                                                        grid_cell(
-                                                            text,
-                                                            120.,
-                                                            false,
-                                                            cell.is_some_and(|cell| {
-                                                                cell.kind == SheetCellKind::Error
-                                                            }),
-                                                        )
+                                                        let text = cell.map_or_else(String::new, |cell| {
+                                                            if cell.value.is_empty() {
+                                                                cell.input()
+                                                            } else {
+                                                                &cell.value
+                                                            }.chars().take(500).collect::<String>()
+                                                        });
+                                                        grid_cell(text, 120., false,
+                                                            cell.is_some_and(|cell| cell.kind == SheetCellKind::Error))
+                                                            .id(SharedString::from(format!("sheet-cell-{index}-{column}")))
+                                                            .when(selected == Some((index, column)), |cell| {
+                                                                cell.bg(rgb(ACTIVE)).border_color(rgb(ACCENT))
+                                                            })
+                                                            .when(editable, |cell| {
+                                                                cell.cursor_text()
+                                                                    .when(selected == Some((index, column)) || (selected.is_none() && index == 0 && column == 0), |cell| cell.tab_index(0))
+                                                                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                                                                        this.select_sheet_cell(index, column, event.click_count() > 1 || event.is_keyboard(), window, cx);
+                                                                    }))
+                                                            })
+
                                                     }))
                                             })
                                             .collect::<Vec<_>>()

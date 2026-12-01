@@ -113,3 +113,43 @@ fn u32_at(header: &[u8], offset: usize) -> usize {
         header[offset + 3],
     ]) as usize
 }
+
+pub(super) fn store(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut archive = Vec::new();
+    let mut central = Vec::new();
+    for &(name, bytes) in entries {
+        let local_offset = archive.len() as u32;
+        let size = bytes.len() as u32;
+        let crc = crc32fast::hash(bytes);
+        let name_size = name.len() as u16;
+        archive.extend_from_slice(LOCAL_ENTRY);
+        put_u16(&mut archive, &[20, 0, 0, 0, 0x21]);
+        put_u32(&mut archive, &[crc, size, size]);
+        put_u16(&mut archive, &[name_size, 0]);
+        archive.extend_from_slice(name.as_bytes());
+        archive.extend_from_slice(bytes);
+
+        central.extend_from_slice(CENTRAL_ENTRY);
+        put_u16(&mut central, &[20, 20, 0, 0, 0, 0x21]);
+        put_u32(&mut central, &[crc, size, size]);
+        put_u16(&mut central, &[name_size, 0, 0, 0, 0]);
+        put_u32(&mut central, &[0, local_offset]);
+        central.extend_from_slice(name.as_bytes());
+    }
+    let offset = archive.len() as u32;
+    archive.extend_from_slice(&central);
+    archive.extend_from_slice(DIRECTORY_END);
+    let count = entries.len() as u16;
+    put_u16(&mut archive, &[0, 0, count, count]);
+    put_u32(&mut archive, &[central.len() as u32, offset]);
+    put_u16(&mut archive, &[0]);
+    archive
+}
+
+fn put_u16(bytes: &mut Vec<u8>, values: &[u16]) {
+    bytes.extend(values.iter().flat_map(|value| value.to_le_bytes()));
+}
+
+fn put_u32(bytes: &mut Vec<u8>, values: &[u32]) {
+    bytes.extend(values.iter().flat_map(|value| value.to_le_bytes()));
+}

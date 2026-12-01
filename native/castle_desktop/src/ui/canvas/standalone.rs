@@ -4,6 +4,7 @@ use castle_runtime::CanvasDocument;
 use gpui::{Context, PathPromptOptions};
 
 use super::{CanvasLoad, CastleApp};
+use crate::ui::file_dialog::{downloads_directory, same_file};
 
 impl CastleApp {
     pub(super) fn pick_local_canvas(&mut self, cx: &mut Context<Self>) {
@@ -171,19 +172,4 @@ impl CastleApp {
         );
         self.load_canvas(load, cx);
     }
-}
-
-fn same_file(left: &std::path::Path, right: &std::path::Path) -> bool {
-    left == right
-        || left
-            .canonicalize()
-            .ok()
-            .zip(right.canonicalize().ok())
-            .is_some_and(|(left, right)| left == right)
-}
-
-fn downloads_directory() -> Option<PathBuf> {
-    std::env::home_dir()
-        .map(|home| home.join("Downloads"))
-        .filter(|path| path.is_dir())
 }

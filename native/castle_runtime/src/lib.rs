@@ -48,7 +48,7 @@ pub use castle_core::{
 use castle_core::{CanvasLibrary, SheetLibrary};
 pub use castle_core::{
     MAX_PREVIEW_COLUMNS, MAX_PREVIEW_ROWS, ManagedSheet, SheetCellKind, SpreadsheetDocument,
-    spreadsheet_column_label,
+    SpreadsheetWorkbook, spreadsheet_column_label,
 };
 pub use castle_core::{locale_compare, normalize_search_text, read_person_fields};
 pub use castle_index::{SearchRequest, SearchResponse};
@@ -481,6 +481,12 @@ type RuntimeResult<T> = std::result::Result<T, String>;
 type Reply<T> = mpsc::Sender<RuntimeResult<T>>;
 
 enum LibraryCommand {
+    SaveSheet {
+        path: String,
+        revision: String,
+        workbook: SpreadsheetWorkbook,
+        reply: Reply<SpreadsheetDocument>,
+    },
     ListSheets {
         reply: Reply<Vec<ManagedSheet>>,
     },
@@ -610,6 +616,20 @@ pub struct LibraryClient {
 }
 
 impl LibraryClient {
+    pub fn save_sheet(
+        &self,
+        path: String,
+        revision: String,
+        workbook: SpreadsheetWorkbook,
+    ) -> Result<SpreadsheetDocument> {
+        self.request(|reply| LibraryCommand::SaveSheet {
+            path,
+            revision,
+            workbook,
+            reply,
+        })
+    }
+
     pub fn list_sheets(&self) -> Result<Vec<ManagedSheet>> {
         self.request(|reply| LibraryCommand::ListSheets { reply })
     }
@@ -1121,6 +1141,18 @@ fn run_library_session(
                     ContentOperation::CreateFolder,
                     reply,
                     result,
+                );
+            }
+            LibraryCommand::SaveSheet {
+                path,
+                revision,
+                workbook,
+                reply,
+            } => {
+                let root = &service.publication_compilation().library_root;
+                send_reply(
+                    reply,
+                    SheetLibrary::new(root).save(&path, &revision, &workbook),
                 );
             }
             LibraryCommand::ListSheets { reply } => {
