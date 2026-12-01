@@ -1,7 +1,7 @@
 use castle_runtime::{AppSnapshot, CatalogNote, NoteContent, UpdateViewPreference, github_slug};
 use gpui::{
-    AnyElement, Context, Div, FontWeight, ScrollAnchor, SharedString, Stateful, Window, canvas,
-    div, fill, img, prelude::*, px, rgb,
+    AnyElement, App, Context, Corner, Div, FontWeight, ScrollAnchor, SharedString, Stateful,
+    Window, anchored, canvas, deferred, div, fill, img, point, prelude::*, px, rgb,
 };
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 
@@ -271,9 +271,8 @@ impl CastleApp {
                     .border_t_1()
                     .border_l_1()
                     .border_color(rgb(LINE));
-                table = table.child(self.table_row(headers, true, source_id, cx));
-                for row in rows {
-                    table = table.child(self.table_row(row, false, source_id, cx));
+                for (index, row) in std::iter::once(headers).chain(rows).enumerate() {
+                    table = table.child(self.table_row(row, index, source_id, cx));
                 }
                 table.into_any_element()
             }
@@ -476,22 +475,23 @@ impl CastleApp {
     fn table_row(
         &self,
         cells: Vec<Vec<Inline>>,
-        header: bool,
+        index: usize,
         source_id: &str,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let mut row = div().flex();
-        for cell in cells {
+        let mut row = div().id(("reader-table-row", index)).flex();
+        for (column, cell) in cells.into_iter().enumerate() {
             row = row.child(
                 div()
+                    .id(("reader-table-cell", column))
                     .min_w(px(120.0))
                     .flex_1()
                     .p_3()
                     .border_r_1()
                     .border_b_1()
                     .border_color(rgb(LINE))
-                    .bg(rgb(if header { PANEL } else { CANVAS }))
-                    .when(header, |cell| cell.font_weight(FontWeight::BOLD))
+                    .bg(rgb(if index == 0 { PANEL } else { CANVAS }))
+                    .when(index == 0, |cell| cell.font_weight(FontWeight::BOLD))
                     .child(self.inline_row(cell, source_id, cx)),
             );
         }
@@ -556,8 +556,13 @@ impl CastleApp {
                     label,
                     note_id,
                     heading,
-                } => row.child(
-                    markdown_link(format!("internal-link-{index}-{note_id}"), inside_canvas)
+                } => {
+                    let preview = self
+                        .library_state
+                        .snapshot()
+                        .and_then(|library| reader_note(library, &note_id));
+                    let id = format!("internal-link-{index}-{note_id}");
+                    let link = markdown_link(id.clone(), inside_canvas)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if inside_canvas {
                                 cx.stop_propagation();
@@ -569,20 +574,30 @@ impl CastleApp {
                                 cx,
                             )
                         }))
-                        .child(label),
-                ),
+                        .child(label);
+                    row.child(with_note_link_preview(id, link, preview))
+                }
                 Inline::Link { label, target } => {
+                    let preview = self.library_state.snapshot().and_then(|library| {
+                        if target.starts_with('#') {
+                            return None;
+                        }
+                        match resolve_reader_link(library, source_id, &target) {
+                            ReaderLink::Route(Route::Note(id), _) => reader_note(library, &id),
+                            _ => None,
+                        }
+                    });
+                    let id = format!("reader-link-{index}-{target}");
                     let source_id = source_id.to_owned();
-                    row.child(
-                        markdown_link(format!("reader-link-{index}-{target}"), inside_canvas)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if inside_canvas {
-                                    cx.stop_propagation();
-                                }
-                                this.follow_reader_link(&source_id, &target, window, cx)
-                            }))
-                            .child(label),
-                    )
+                    let link = markdown_link(id.clone(), inside_canvas)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if inside_canvas {
+                                cx.stop_propagation();
+                            }
+                            this.follow_reader_link(&source_id, &target, window, cx)
+                        }))
+                        .child(label);
+                    row.child(with_note_link_preview(id, link, preview))
                 }
             };
         }
@@ -623,50 +638,15 @@ impl CastleApp {
         let Some(library) = self.library_state.snapshot() else {
             return;
         };
-        let (path, heading) = target
-            .split_once('#')
-            .map_or((target, None), |(path, heading)| {
-                (
-                    path,
-                    Some(percent_decode_str(heading).decode_utf8_lossy().into_owned()),
-                )
-            });
-        let source = library
-            .note_by_id(source_id)
-            .map_or("", |note| note.source_file.as_str());
-        if let Some(asset) = asset_route(source, path)
-            && asset_kind(&asset).is_some()
-        {
-            self.open_note_attachment(&asset, path, false, cx);
-            return;
-        }
-        if target.starts_with('#') {
-            self.follow_reader_route(Route::Note(source_id.to_owned()), heading, window, cx);
-        } else if target.starts_with('/') && !target.starts_with("//") {
-            let route = Route::from_path(target, |path| {
-                library
-                    .note_by_route(path)
-                    .or_else(|| {
-                        let decoded = percent_decode_str(path).decode_utf8().ok()?;
-                        library.note_by_route(&decoded)
-                    })
-                    .map(|note| note.id.clone())
-            });
-            self.follow_reader_route(route, heading, window, cx);
-        } else if let Some((scheme, _)) = path.split_once(':') {
-            if matches!(
-                scheme.to_ascii_lowercase().as_str(),
-                "http" | "https" | "mailto" | "irc" | "ircs" | "xmpp"
-            ) {
-                cx.open_url(target);
+        match resolve_reader_link(library, source_id, target) {
+            ReaderLink::Attachment(route, label) => {
+                self.open_note_attachment(&route, label, false, cx);
             }
-        } else if let Some(current) = library.note_by_id(source_id) {
-            let decoded = percent_decode_str(path).decode_utf8_lossy();
-            let source = markdown::relative_source(&current.source_file, &decoded);
-            if let Some(note) = library.note_by_source(&source) {
-                let heading = heading.map(|heading| github_slug(&heading));
-                self.follow_reader_route(Route::Note(note.id.clone()), heading, window, cx);
+            ReaderLink::Route(route, heading) => {
+                self.follow_reader_route(route, heading, window, cx)
             }
+            ReaderLink::External => cx.open_url(target),
+            ReaderLink::Unresolved => {}
         }
     }
 
@@ -781,6 +761,75 @@ pub(super) fn reader_note<'a>(library: &'a AppSnapshot, note_id: &str) -> Option
         .or_else(|| (note_id == markdown_help::NOTE_ID).then(|| &markdown_help::DOCUMENT.0))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ReaderLink<'a> {
+    Attachment(String, &'a str),
+    Route(Route, Option<String>),
+    External,
+    Unresolved,
+}
+
+fn resolve_reader_link<'a>(
+    library: &AppSnapshot,
+    source_id: &str,
+    target: &'a str,
+) -> ReaderLink<'a> {
+    let (path, heading) = target
+        .split_once('#')
+        .map_or((target, None), |(path, heading)| {
+            (
+                path,
+                Some(percent_decode_str(heading).decode_utf8_lossy().into_owned()),
+            )
+        });
+    let current = reader_note(library, source_id);
+    let source_file = current.map_or("", |note| note.source_file.as_str());
+    if let Some(asset) = asset_route(source_file, path)
+        && asset_kind(&asset).is_some()
+    {
+        return ReaderLink::Attachment(asset, path);
+    }
+    if target.starts_with('#') {
+        return ReaderLink::Route(Route::Note(source_id.to_owned()), heading);
+    }
+    if path.starts_with('/') && !path.starts_with("//") {
+        let route = Route::from_path(target, |path| {
+            library
+                .note_by_route(path)
+                .or_else(|| {
+                    let decoded = percent_decode_str(path).decode_utf8().ok()?;
+                    library.note_by_route(&decoded)
+                })
+                .map(|note| note.id.clone())
+        });
+        return ReaderLink::Route(route, heading);
+    }
+    if let Some((scheme, _)) = path.split_once(':') {
+        return if matches!(
+            scheme.to_ascii_lowercase().as_str(),
+            "http" | "https" | "mailto" | "irc" | "ircs" | "xmpp"
+        ) {
+            ReaderLink::External
+        } else {
+            ReaderLink::Unresolved
+        };
+    }
+    if !path.starts_with("//") && current.is_some() {
+        let decoded = percent_decode_str(path).decode_utf8_lossy();
+        let source = markdown::relative_source(source_file, &decoded);
+        let note = library.note_by_source(&source).or_else(|| {
+            (source == markdown_help::DOCUMENT.0.source_file).then(|| &markdown_help::DOCUMENT.0)
+        });
+        if let Some(note) = note {
+            return ReaderLink::Route(
+                Route::Note(note.id.clone()),
+                heading.map(|heading| github_slug(&heading)),
+            );
+        }
+    }
+    ReaderLink::Unresolved
+}
+
 fn reading_progress(offset: f32, scrollable_distance: f32) -> Option<f32> {
     (scrollable_distance > 1.).then(|| (offset / scrollable_distance).clamp(0., 1.))
 }
@@ -836,9 +885,198 @@ fn markdown_link(id: String, inside_canvas: bool) -> gpui::Stateful<gpui::Div> {
         })
 }
 
+fn with_note_link_preview(
+    id: String,
+    link: Stateful<Div>,
+    note: Option<&CatalogNote>,
+) -> AnyElement {
+    let Some(note) = note else {
+        return link.into_any_element();
+    };
+    let excerpt = note
+        .preview
+        .as_deref()
+        .filter(|text| !text.is_empty())
+        .unwrap_or(&note.excerpt)
+        .trim();
+    NotePreviewLink {
+        id: id.into(),
+        link,
+        preview: NoteLinkPreview {
+            title: note.title.clone().into(),
+            section_label: note.section_label.clone().into(),
+            reading_minutes: note.reading_minutes,
+            excerpt: if excerpt.is_empty() {
+                "No preview available.".into()
+            } else {
+                excerpt.to_owned().into()
+            },
+        },
+    }
+    .into_any_element()
+}
+
+#[derive(IntoElement)]
+struct NotePreviewLink {
+    id: SharedString,
+    link: Stateful<Div>,
+    preview: NoteLinkPreview,
+}
+
+impl RenderOnce for NotePreviewLink {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state(self.id, cx, |_, cx| {
+            cx.focus_handle().tab_index(0).tab_stop(true)
+        });
+        let focus = state.read(cx);
+        let focused = focus.is_focused(window);
+        self.link
+            .track_focus(focus)
+            .when(focused, |link| {
+                link.child(
+                    div().absolute().top_0().left_0().child(deferred(
+                        anchored()
+                            .anchor(Corner::BottomLeft)
+                            .offset(point(px(0.), px(-6.)))
+                            .child(self.preview.card()),
+                    )),
+                )
+            })
+            .when(!focused, |link| {
+                link.hoverable_tooltip(move |_, cx| cx.new(|_| self.preview.clone()).into())
+            })
+    }
+}
+
+#[derive(Clone)]
+struct NoteLinkPreview {
+    title: SharedString,
+    section_label: SharedString,
+    reading_minutes: usize,
+    excerpt: SharedString,
+}
+
+impl NoteLinkPreview {
+    fn card(&self) -> Div {
+        div()
+            .w(px(300.))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(LINE))
+            .bg(rgb(PANEL))
+            .shadow_md()
+            .text_sm()
+            .text_color(rgb(TEXT))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .child(self.section_label.clone())
+                    .when(self.reading_minutes > 0, |row| {
+                        row.child(format!("{} min read", self.reading_minutes))
+                    }),
+            )
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.title.clone()),
+            )
+            .child(
+                div()
+                    .line_clamp(6)
+                    .text_color(rgb(TEXT_SECONDARY))
+                    .child(self.excerpt.clone()),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(ACCENT_HOVER))
+                    .child("Open note"),
+            )
+    }
+}
+
+impl Render for NoteLinkPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.card()
+    }
+}
+
 #[cfg(test)]
 mod asset_tests {
     use super::*;
+
+    #[test]
+    fn resolves_note_preview_destinations_and_preserves_other_links() {
+        use castle_runtime::{LibrarySession, LibrarySessionOptions, RuntimeEvent};
+        use std::{fs, path::Path, time::Duration};
+
+        let temporary = tempfile::tempdir().unwrap();
+        let library = temporary.path().join("library");
+        fs::create_dir_all(library.join("notes/Trips")).unwrap();
+        fs::write(library.join("notes/Trips/brief.md"), "# Brief\n").unwrap();
+        fs::write(
+            library.join("notes/Read me.md"),
+            "# Read me\n\n## Next steps\n\nWhat to do next.\n",
+        )
+        .unwrap();
+        let (_session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
+            &library,
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
+            temporary.path().join("cache"),
+        ));
+        let snapshot = loop {
+            if let RuntimeEvent::LibraryReady { snapshot, .. } =
+                events.recv_timeout(Duration::from_secs(30)).unwrap()
+            {
+                break snapshot;
+            }
+        };
+        let source = snapshot.note_by_source("notes/Trips/brief.md").unwrap();
+        let destination = snapshot.note_by_source("notes/Read me.md").unwrap();
+        let route = Route::Note(destination.id.clone());
+
+        let relative = resolve_reader_link(&snapshot, &source.id, "../Read%20me.md#Next%20steps");
+        assert_eq!(
+            relative,
+            ReaderLink::Route(route.clone(), Some("next-steps".into()))
+        );
+        assert_eq!(
+            resolve_reader_link(
+                &snapshot,
+                &source.id,
+                &format!("{}#next-steps", destination.route)
+            ),
+            relative
+        );
+        assert_eq!(
+            resolve_reader_link(&snapshot, &source.id, "../castle_help.md"),
+            ReaderLink::Route(Route::Note(markdown_help::NOTE_ID.into()), None)
+        );
+        assert_eq!(
+            resolve_reader_link(&snapshot, &source.id, "#here"),
+            ReaderLink::Route(Route::Note(source.id.clone()), Some("here".into()))
+        );
+        assert_eq!(
+            resolve_reader_link(&snapshot, &source.id, "./map.png"),
+            ReaderLink::Attachment("/notes/Trips/map.png".into(), "./map.png")
+        );
+        assert_eq!(
+            resolve_reader_link(&snapshot, &source.id, "https://example.test/Read%20me.md"),
+            ReaderLink::External
+        );
+        assert_eq!(
+            resolve_reader_link(&snapshot, &source.id, "../Missing.md"),
+            ReaderLink::Unresolved
+        );
+    }
 
     #[test]
     fn reading_progress_matches_electrons_scroll_limits() {

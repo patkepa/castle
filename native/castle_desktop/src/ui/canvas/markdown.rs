@@ -121,16 +121,20 @@ impl CastleApp {
             Block::Table { headers, rows } => {
                 div().children(std::iter::once(headers).chain(rows).enumerate().map(
                     |(row, cells)| {
-                        div().flex().border_b_1().border_color(rgb(LINE)).children(
-                            cells.into_iter().map(|cell| {
+                        div()
+                            .id(("canvas-markdown-table-row", row))
+                            .flex()
+                            .border_b_1()
+                            .border_color(rgb(LINE))
+                            .children(cells.into_iter().enumerate().map(|(column, cell)| {
                                 div()
+                                    .id(("canvas-markdown-table-cell", column))
                                     .min_w_0()
                                     .flex_1()
                                     .p(scale(4.))
                                     .when(row == 0, |cell| cell.font_weight(FontWeight::SEMIBOLD))
                                     .child(self.canvas_inline_row(cell, source_id, cx))
-                            }),
-                        )
+                            }))
                     },
                 ))
             }

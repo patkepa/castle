@@ -72,9 +72,14 @@ remain open.
 The note reader and Canvas cards share Markdown parsing for nested lists
 and quotes, ordered list starting values, read-only checklists, paragraph
 line breaks, and strikethrough. Parser fixtures cover these structures,
-Setext headings, escaped table pipes, and tilde fences. Full CommonMark
-and GFM coverage, rich link previews, and live comparison with the
-Electron reader remain open.
+Setext headings, escaped table pipes, and tilde fences. Resolved note
+links in the reader and Canvas show the destination’s section, reading
+time, title, and excerpt on hover or keyboard focus. Preview and click
+use the same destination lookup for relative and routed Markdown links.
+A fixture covers encoded paths, heading fragments, built-in Help,
+attachments, and external links. Full CommonMark and GFM coverage, live
+preview interactions and dismissal timing, and side-by-side reader
+verification remain open.
 
 Library folder and note tiles and the note reader now offer context
 actions by right-click or Shift+F10. Folder actions include copying the
