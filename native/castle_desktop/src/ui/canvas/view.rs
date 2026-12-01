@@ -8,6 +8,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, ObjectFit, PathBuilder, Pixels, Point, ScrollHandle,
     SharedString, StyledImage, Window, canvas, div, img, point, prelude::*, px, rgb, rgba,
 };
+use percent_encoding::percent_decode_str;
 use url::Url;
 
 use super::{CastleApp, MediaPlacement, OpenCanvas, canvas_button, canvas_file_name, field_for};
@@ -72,6 +73,31 @@ impl CanvasViewport {
             px(display((y as f64 - self.y) * self.zoom)),
         )
     }
+}
+
+fn canvas_web_url(raw: &str) -> Option<Url> {
+    let raw = raw.trim();
+    let has_scheme = raw.split_once("://").is_some_and(|(prefix, _)| {
+        let mut bytes = prefix.bytes();
+        bytes
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic())
+            && bytes.all(|byte| byte.is_ascii_alphanumeric() || b"+.-".contains(&byte))
+    });
+    let url = if has_scheme {
+        Url::parse(raw)
+    } else {
+        Url::parse(&format!("https://{raw}"))
+    }
+    .ok()?;
+    (matches!(url.scheme(), "http" | "https") && url.host().is_some()).then_some(url)
+}
+
+fn canvas_note_heading(node: &CanvasNode) -> Option<String> {
+    let fragment = node.text("subpath")?.strip_prefix('#')?;
+    let heading = percent_decode_str(fragment).decode_utf8().ok()?;
+    let slug = castle_runtime::github_slug(&heading);
+    (!slug.is_empty()).then_some(slug)
 }
 
 fn display(value: f64) -> f32 {
@@ -713,19 +739,27 @@ impl CastleApp {
         let image = cover
             .filter(|_| media == Some(CanvasMediaKind::Image))
             .and_then(|path| resolve_canvas_media(library.library_root(), path).ok());
-        let media_file = file.filter(|_| media.is_some()).map(str::to_owned);
+        let note = file
+            .filter(|_| media.is_none())
+            .and_then(|path| library.note_by_source(path.trim_start_matches('/')));
+        let link = (node.kind == CanvasNodeKind::Link)
+            .then(|| node.text("url"))
+            .flatten();
+        let link_host = link.and_then(canvas_web_url).and_then(|url| {
+            url.host_str()
+                .map(|host| host.trim_start_matches("www.").to_owned())
+        });
         let title = match node.kind {
-            CanvasNodeKind::Text => node.text("text").unwrap_or_default(),
-            CanvasNodeKind::File => file
-                .and_then(|source| library.note_by_source(source))
+            CanvasNodeKind::Text => "",
+            CanvasNodeKind::File => note
                 .map(|note| note.title.as_str())
-                .or(file)
+                .or_else(|| file.and_then(|path| Path::new(path).file_stem()?.to_str()))
                 .unwrap_or_default(),
-            CanvasNodeKind::Link => node.text("url").unwrap_or_default(),
+            CanvasNodeKind::Link => link_host.as_deref().or(link).unwrap_or_default(),
             CanvasNodeKind::Group => node.text("label").unwrap_or("Group"),
         };
-        let media_name = media_file
-            .as_deref()
+        let media_name = file
+            .filter(|_| media.is_some())
             .and_then(|file| Path::new(file).file_stem()?.to_str())
             .map(|stem| stem.replace('_', " "));
         let preview = media_name
@@ -734,6 +768,21 @@ impl CastleApp {
             .chars()
             .take(1000)
             .collect::<String>();
+        let note_path = file
+            .filter(|_| media.is_none())
+            .map(|file| format!("{file}{}", node.text("subpath").unwrap_or_default()));
+        let markdown = if node.kind == CanvasNodeKind::Text {
+            node.text("text").map(|text| (text, ""))
+        } else {
+            note.map(|note| {
+                (
+                    library
+                        .note_content(&note.id)
+                        .map_or(note.excerpt.as_str(), |content| content.content.as_str()),
+                    note.id.as_str(),
+                )
+            })
+        };
         div()
             .id(SharedString::from(format!("canvas-item-{id}")))
             .tab_index(0)
@@ -757,17 +806,16 @@ impl CastleApp {
             })
             .when(active.media_placement.is_none(), |card| {
                 card.cursor_pointer()
-                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         cx.stop_propagation();
-                        if let Some(file) = &media_file
-                            && event.click_count() == 2
+                        if (event.click_count() == 2 || event.is_keyboard())
                             && this
                                 .canvas
                                 .active
                                 .as_ref()
                                 .is_some_and(|active| active.connecting.is_none())
                         {
-                            this.open_canvas_asset(file, cx);
+                            this.activate_canvas_card(&id, window, cx);
                         } else {
                             this.click_canvas_node(&id, cx);
                         }
@@ -779,18 +827,44 @@ impl CastleApp {
                         }),
                     )
             })
-            .child(
-                div()
-                    .p_2()
-                    .text_size(px(display(15. * viewport.zoom).clamp(7., 22.)))
-                    .font_weight(if group {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::NORMAL
-                    })
-                    .flex_none()
-                    .line_clamp(if group || media.is_some() { 1 } else { 6 })
-                    .child(preview),
+            .when(node.kind != CanvasNodeKind::Text, |card| {
+                card.child(
+                    div()
+                        .p_2()
+                        .flex_none()
+                        .text_size(px(display(15. * viewport.zoom).clamp(7., 22.)))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .line_clamp(1)
+                        .child(preview)
+                        .when_some(
+                            note_path.or_else(|| link.map(str::to_owned)),
+                            |header, detail| {
+                                header.child(
+                                    div()
+                                        .mt_1()
+                                        .text_size(px(display(10. * viewport.zoom).clamp(7., 19.)))
+                                        .text_color(rgb(MUTED))
+                                        .line_clamp(1)
+                                        .child(detail),
+                                )
+                            },
+                        ),
+                )
+            })
+            .when_some(markdown, |card, (text, source_id)| {
+                card.child(self.render_canvas_markdown(text, source_id, library, viewport.zoom, cx))
+            })
+            .when(
+                file.is_some() && media.is_none() && note.is_none(),
+                |card| {
+                    card.child(
+                        div()
+                            .px_2()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child("File unavailable"),
+                    )
+                },
             )
             .when(
                 media == Some(CanvasMediaKind::Image) && image.is_none(),
@@ -860,8 +934,7 @@ impl CastleApp {
         let link = (node.kind == CanvasNodeKind::Link)
             .then(|| node.text("url"))
             .flatten()
-            .and_then(|raw| Url::parse(raw).ok())
-            .filter(|url| matches!(url.scheme(), "http" | "https"));
+            .and_then(canvas_web_url);
         let media = (node.kind == CanvasNodeKind::File)
             .then(|| node.text("file"))
             .flatten()
@@ -919,10 +992,7 @@ impl CastleApp {
             )
             .when_some(note, |pane, note| {
                 let id = note.id.clone();
-                let heading = node
-                    .text("subpath")
-                    .and_then(|path| path.strip_prefix('#'))
-                    .map(str::to_owned);
+                let heading = canvas_note_heading(node);
                 pane.child(
                     canvas_button("canvas-open-note", "Open note", false).on_click(cx.listener(
                         move |this, _, window, cx| {
@@ -997,6 +1067,53 @@ impl CastleApp {
                 canvas_button("canvas-remove-card", "Delete card", false)
                     .on_click(cx.listener(|this, _, _, cx| this.delete_canvas_node(cx))),
             )
+    }
+
+    fn activate_canvas_card(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(node) = self
+            .canvas
+            .active
+            .as_ref()
+            .and_then(|active| active.document.data.nodes.iter().find(|node| node.id == id))
+        else {
+            return;
+        };
+        match node.kind {
+            CanvasNodeKind::File => {
+                let Some(file) = node.text("file") else {
+                    return;
+                };
+                if CanvasMediaKind::from_path(Path::new(file)).is_some() {
+                    let file = file.to_owned();
+                    self.open_canvas_asset(&file, cx);
+                } else if let Some(note) = self
+                    .library_state
+                    .snapshot()
+                    .and_then(|library| library.note_by_source(file.trim_start_matches('/')))
+                {
+                    let route = Route::Note(note.id.clone());
+                    let heading = canvas_note_heading(node);
+                    self.follow_reader_route(route, heading, window, cx);
+                }
+            }
+            CanvasNodeKind::Link => {
+                if let Some(url) = node.text("url").and_then(canvas_web_url) {
+                    cx.open_url(url.as_str());
+                }
+            }
+            CanvasNodeKind::Text | CanvasNodeKind::Group => {
+                self.select_canvas_node(id, cx);
+                if let Some(input) = self
+                    .canvas
+                    .active
+                    .as_ref()
+                    .filter(|active| active.selected.as_deref() == Some(id))
+                    .and_then(|active| active.value.as_ref())
+                {
+                    gpui::Focusable::focus_handle(input, cx).focus(window);
+                }
+            }
+        }
     }
 
     fn click_canvas_node(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -1348,6 +1465,46 @@ impl EdgeCurve {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canvas_card_links_normalize_bare_hosts_and_require_web_schemes() {
+        assert_eq!(
+            canvas_web_url("example.com/path").unwrap().as_str(),
+            "https://example.com/path"
+        );
+        assert_eq!(
+            canvas_web_url("HTTP://Example.com").unwrap().as_str(),
+            "http://example.com/"
+        );
+        assert_eq!(
+            canvas_web_url("example.com/?next=https://example.net")
+                .unwrap()
+                .as_str(),
+            "https://example.com/?next=https://example.net",
+        );
+        assert!(canvas_web_url("file:///private/notes.md").is_none());
+        assert!(canvas_web_url("javascript:alert(1)").is_none());
+    }
+
+    #[test]
+    fn canvas_note_links_decode_heading_fragments() {
+        let mut node = CanvasNode {
+            id: "note".into(),
+            kind: CanvasNodeKind::File,
+            x: 0,
+            y: 0,
+            width: 240,
+            height: 150,
+            properties: Default::default(),
+        };
+        node.set_text("subpath", "#Release%20Notes-1");
+        assert_eq!(
+            canvas_note_heading(&node).as_deref(),
+            Some("release-notes-1")
+        );
+        node.set_text("subpath", "#");
+        assert!(canvas_note_heading(&node).is_none());
+    }
 
     #[test]
     fn canvas_pointer_and_preview_share_the_zoomed_coordinates() {

@@ -290,6 +290,25 @@ impl CastleApp {
     }
 
     fn inline_row(&self, parts: Vec<Inline>, source_id: &str, cx: &mut Context<Self>) -> gpui::Div {
+        self.render_inline_row(parts, source_id, false, cx)
+    }
+
+    pub(super) fn canvas_inline_row(
+        &self,
+        parts: Vec<Inline>,
+        source_id: &str,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        self.render_inline_row(parts, source_id, true, cx)
+    }
+
+    fn render_inline_row(
+        &self,
+        parts: Vec<Inline>,
+        source_id: &str,
+        inside_canvas: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let mut row = div()
             .min_w_0()
             .flex()
@@ -320,16 +339,11 @@ impl CastleApp {
                     note_id,
                     heading,
                 } => row.child(
-                    div()
-                        .id(SharedString::from(format!(
-                            "internal-link-{index}-{note_id}"
-                        )))
-                        .tab_index(0)
-                        .cursor_pointer()
-                        .text_color(rgb(ACCENT_HOVER))
-                        .hover(|style| style.text_color(rgb(TEXT)))
-                        .focus(|style| style.text_color(rgb(TEXT)))
+                    markdown_link(format!("internal-link-{index}-{note_id}"), inside_canvas)
                         .on_click(cx.listener(move |this, _, window, cx| {
+                            if inside_canvas {
+                                cx.stop_propagation();
+                            }
                             this.follow_reader_route(
                                 Route::Note(note_id.clone()),
                                 heading.clone(),
@@ -342,14 +356,11 @@ impl CastleApp {
                 Inline::Link { label, target } => {
                     let source_id = source_id.to_owned();
                     row.child(
-                        div()
-                            .id(SharedString::from(format!("reader-link-{index}-{target}")))
-                            .tab_index(0)
-                            .cursor_pointer()
-                            .text_color(rgb(ACCENT_HOVER))
-                            .hover(|style| style.text_color(rgb(TEXT)))
-                            .focus(|style| style.text_color(rgb(TEXT)))
+                        markdown_link(format!("reader-link-{index}-{target}"), inside_canvas)
                             .on_click(cx.listener(move |this, _, window, cx| {
+                                if inside_canvas {
+                                    cx.stop_propagation();
+                                }
                                 this.follow_reader_link(&source_id, &target, window, cx)
                             }))
                             .child(label),
@@ -533,4 +544,17 @@ impl CastleApp {
             .text_color(rgb(MUTED))
             .child(label)
     }
+}
+
+fn markdown_link(id: String, inside_canvas: bool) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(SharedString::from(id))
+        .tab_index(0)
+        .cursor_pointer()
+        .text_color(rgb(ACCENT_HOVER))
+        .hover(|style| style.text_color(rgb(TEXT)))
+        .focus(|style| style.text_color(rgb(TEXT)))
+        .when(inside_canvas, |link| {
+            link.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        })
 }

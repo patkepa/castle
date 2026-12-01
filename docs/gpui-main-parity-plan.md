@@ -101,8 +101,12 @@ The Electron parser and media URL helper resolved a native-written PDF
 reference. The media placement tool supports a default-size click, a
 drag-sized rectangle with a live preview, and Escape to cancel. Native
 tests cover grid snapping, reverse drags, minimum dimensions, and zoomed
-coordinates. Embedded web previews and side-by-side interaction testing
-remain open.
+coordinates. Text cards and linked note cards render scrollable Markdown.
+Double-clicking a note card opens the reader at the referenced heading,
+a link card opens the browser, and a text or group card focuses its
+inspector field. Tests cover URL normalization and decoded note anchors.
+The embedded web preview still needs an isolated, pointer-passive page
+surface. Side-by-side interaction testing remains open.
 
 ## 3. Verify and cut over
 

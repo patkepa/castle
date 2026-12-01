@@ -1,4 +1,5 @@
 mod edges;
+mod markdown;
 mod media;
 mod standalone;
 mod view;
