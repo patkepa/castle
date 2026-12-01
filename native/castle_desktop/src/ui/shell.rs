@@ -26,6 +26,7 @@ impl Render for CastleApp {
                     this.step_search_selection(1, cx);
                 } else {
                     window.focus_next();
+                    this.scroll_focused_playlist_row(window);
                 }
             }))
             .on_action(cx.listener(|this, _: &FocusPrevious, window, cx| {
@@ -33,6 +34,7 @@ impl Render for CastleApp {
                     this.step_search_selection(-1, cx);
                 } else {
                     window.focus_prev();
+                    this.scroll_focused_playlist_row(window);
                 }
             }))
             .on_action(cx.listener(Self::focus_search))

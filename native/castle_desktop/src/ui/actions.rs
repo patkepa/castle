@@ -20,6 +20,8 @@ actions!(
         LibraryRight,
         OpenSelected,
         TogglePlaylistFullscreen,
+        PlaylistQueueFirst,
+        PlaylistQueueLast,
         SubmitLibraryEntry,
         SubmitStashCapture,
         TogglePeopleSimulation,
@@ -86,6 +88,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("left", LibraryLeft, Some("Castle")),
         KeyBinding::new("right", LibraryRight, Some("Castle")),
         KeyBinding::new("enter", OpenSelected, Some("Castle")),
+        KeyBinding::new("home", PlaylistQueueFirst, Some("CastlePlaylistQueue")),
+        KeyBinding::new("end", PlaylistQueueLast, Some("CastlePlaylistQueue")),
         KeyBinding::new(
             "f",
             TogglePlaylistFullscreen,

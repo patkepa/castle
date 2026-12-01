@@ -170,6 +170,10 @@ Scripted fixtures cover progress, pause, replay, and message validation.
 The playlist note panel shows the current video's full Markdown alongside
 the player. Close or Escape restores the queue, and Open full note opens
 the reader. Filtering the queue keeps the active video visible.
+Up, Down, Home, and End move focus through the visible queue and scroll
+the focused row into view. Enter or Space activates the focused row.
+Moving focus and reselecting the active video preserve the current
+playback session.
 The Fullscreen control and the F shortcut expand the active playlist
 player. F, Escape, or Exit fullscreen restores the queue or note panel
 using the same playback session. Tests cover ownership of the window's
