@@ -26,7 +26,8 @@ fn main() {
         .and_then(|startup| launcher.launch(startup.library.as_deref()))
         .map_err(|error| SharedString::from(format!("{error:#}")));
 
-    Application::new().run(move |cx: &mut App| {
+    let application = Application::new().with_assets(ui::icons::IconAssets);
+    application.run(move |cx: &mut App| {
         #[cfg(target_os = "macos")]
         set_app_icon();
         ui::bind_keys(cx);

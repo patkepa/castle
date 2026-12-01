@@ -5,6 +5,7 @@ mod editor;
 mod file_dialog;
 mod folder_removal;
 mod home;
+pub(crate) mod icons;
 mod library;
 mod library_creation;
 mod markdown;
@@ -43,6 +44,7 @@ use gpui::{
 
 use crate::{library_state::LibraryState, route::Route, theme::*};
 use actions::FocusSearch;
+use icons::icon;
 use library::*;
 use text_input::{TextInput, TextInputKind};
 
@@ -569,10 +571,10 @@ impl CastleApp {
 
         navigation = navigation.child(self.sidebar_group_label("The Castle"));
         navigation = navigation
-            .child(self.sidebar_item("home", "⌂", "Home", Route::Home, cx))
+            .child(self.sidebar_item("home", "home", "Home", Route::Home, cx))
             .child(self.sidebar_item(
                 "library",
-                "◇",
+                "folder-open",
                 "Library",
                 Route::Library {
                     section: None,
@@ -580,31 +582,32 @@ impl CastleApp {
                 },
                 cx,
             ))
-            .child(self.sidebar_item("people", "⌘", "People", Route::RelationshipGraph, cx));
+            .child(self.sidebar_item("people", "graph", "People", Route::RelationshipGraph, cx));
 
         navigation = navigation.child(self.sidebar_group_label("Workspace"));
-        navigation = navigation.child(self.sidebar_item("tasks", "✓", "Tasks", Route::Tasks, cx));
-        for (id, glyph, label, route) in [
+        navigation =
+            navigation.child(self.sidebar_item("tasks", "tick-circle", "Tasks", Route::Tasks, cx));
+        for (id, icon_name, label, route) in [
             (
                 "calendar",
-                "□",
+                "calendar",
                 "Calendar",
                 Route::Calendar {
                     date: None,
                     event: None,
                 },
             ),
-            ("projects", "▤", "Projects", Route::Projects),
-            ("canvas", "⊞", "Canvas", Route::Canvas),
-            ("sheets", "▦", "Sheets", Route::SheetLibrary(Vec::new())),
+            ("projects", "projects", "Projects", Route::Projects),
+            ("canvas", "grid-view", "Canvas", Route::Canvas),
+            ("sheets", "th", "Sheets", Route::SheetLibrary(Vec::new())),
             (
                 "stash",
-                "↓",
+                "inbox",
                 "Stash",
                 Route::from_path("/browse/stash", |_| None),
             ),
         ] {
-            navigation = navigation.child(self.sidebar_item(id, glyph, label, route, cx));
+            navigation = navigation.child(self.sidebar_item(id, icon_name, label, route, cx));
         }
 
         if !self.sidebar_collapsed()
@@ -622,6 +625,7 @@ impl CastleApp {
                 .flex_none()
                 .flex()
                 .items_center()
+                .gap_2()
                 .px_5()
                 .border_t_1()
                 .border_color(rgb(LINE_SOFT))
@@ -630,16 +634,17 @@ impl CastleApp {
                 .cursor_pointer()
                 .hover(|style| style.bg(rgb(HOVER)).text_color(rgb(TEXT)))
                 .on_click(cx.listener(|this, _, _, cx| this.show_library_chooser(cx)))
-                .child(if self.sidebar_collapsed() {
-                    "⇄".to_owned()
-                } else if self.switching_library {
-                    "OPENING LIBRARY…".to_owned()
-                } else if self.chooser_open {
-                    "CHOOSING LIBRARY…".to_owned()
-                } else if self.library_chooser_visible {
-                    "LIBRARY CHOOSER".to_owned()
-                } else {
-                    "⇄  SWITCH LIBRARY".to_owned()
+                .child(icon("exchange", 16, MUTED))
+                .when(!self.sidebar_collapsed(), |button| {
+                    button.child(if self.switching_library {
+                        "OPENING LIBRARY…"
+                    } else if self.chooser_open {
+                        "CHOOSING LIBRARY…"
+                    } else if self.library_chooser_visible {
+                        "LIBRARY CHOOSER"
+                    } else {
+                        "SWITCH LIBRARY"
+                    })
                 }),
         )
     }
@@ -661,7 +666,7 @@ impl CastleApp {
     fn sidebar_item(
         &self,
         id: &'static str,
-        glyph: &'static str,
+        icon_name: &'static str,
         label: &'static str,
         destination: Route,
         cx: &mut Context<Self>,
@@ -696,10 +701,13 @@ impl CastleApp {
                 div()
                     .w(px(18.0))
                     .flex_none()
-                    .text_center()
-                    .text_base()
-                    .text_color(rgb(if active { ACCENT_HOVER } else { MUTED }))
-                    .child(glyph),
+                    .flex()
+                    .justify_center()
+                    .child(icon(
+                        icon_name,
+                        16,
+                        if active { ACCENT_HOVER } else { MUTED },
+                    )),
             )
             .when(!self.sidebar_collapsed(), |item| {
                 item.child(div().truncate().child(label))
@@ -801,16 +809,20 @@ impl CastleApp {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.toggle_sidebar(cx);
                     }))
-                    .child("☰"),
+                    .child(icon("panel-stats", 16, MUTED)),
             )
             .child(self.render_breadcrumb(cx))
             .child(div().flex_1())
             .child(self.search_button(cx))
-            .child(self.chrome_button("✦", "Castle AI"))
-            .child(self.chrome_button("•••", "View settings"))
+            .child(self.chrome_button("chat", "Castle AI"))
+            .child(self.chrome_button("menu", "View settings"))
     }
 
-    fn chrome_button(&self, glyph: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
+    fn chrome_button(
+        &self,
+        icon_name: &'static str,
+        label: &'static str,
+    ) -> gpui::Stateful<gpui::Div> {
         div()
             .id(SharedString::from(format!("chrome-{label}")))
             .size_7()
@@ -822,7 +834,7 @@ impl CastleApp {
             .text_xs()
             .text_color(rgb(MUTED))
             .hover(|style| style.bg(rgb(RAISED)).text_color(rgb(TEXT)))
-            .child(glyph)
+            .child(icon(icon_name, 16, MUTED))
     }
 
     fn render_breadcrumb(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -992,7 +1004,7 @@ impl CastleApp {
                             };
                             this.navigate(next, cx);
                         }))
-                        .child("←"),
+                        .child(icon("arrow-left", 16, MUTED)),
                 )
             })
             .child(
@@ -1028,8 +1040,8 @@ impl CastleApp {
                         .flex()
                         .border_1()
                         .border_color(rgb(LINE))
-                        .child(self.view_toggle("list-view", "☷", ViewMode::List, cx))
-                        .child(self.view_toggle("grid-view", "⊞", ViewMode::Grid, cx)),
+                        .child(self.view_toggle("list-view", "list", ViewMode::List, cx))
+                        .child(self.view_toggle("grid-view", "grid-view", ViewMode::Grid, cx)),
                 )
             })
     }
@@ -1037,7 +1049,7 @@ impl CastleApp {
     fn view_toggle(
         &self,
         id: &'static str,
-        glyph: &'static str,
+        icon_name: &'static str,
         mode: ViewMode,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -1059,7 +1071,11 @@ impl CastleApp {
                 this.update_preference(castle_runtime::UpdateViewPreference::LibraryMode(mode), cx);
                 cx.notify();
             }))
-            .child(glyph)
+            .child(icon(
+                icon_name,
+                16,
+                if selected { ACCENT_HOVER } else { MUTED },
+            ))
     }
 
     fn render_note_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1124,9 +1140,9 @@ impl CastleApp {
                     .text_color(rgb(MUTED))
                     .hover(|style| style.bg(rgb(RAISED)).text_color(rgb(TEXT)))
                     .on_click(cx.listener(|this, _, window, cx| this.start_editing(window, cx)))
-                    .child("✎"),
+                    .child(icon("edit", 16, MUTED)),
             )
-            .child(self.chrome_button("ⓘ", "Note details"))
+            .child(self.chrome_button("panel-stats", "Note details"))
     }
 
     fn toolbar_pill(&self, label: &'static str, selected: bool) -> gpui::Div {
@@ -1176,8 +1192,11 @@ impl CastleApp {
                         .justify_center()
                         .border_1()
                         .border_color(rgb(LINE))
-                        .text_color(rgb(if available { ACCENT_HOVER } else { MUTED }))
-                        .child("◇"),
+                        .child(icon(
+                            if available { "database" } else { "offline" },
+                            16,
+                            if available { ACCENT_HOVER } else { MUTED },
+                        )),
                 )
                 .child(
                     div()
@@ -1581,7 +1600,7 @@ impl CastleApp {
                     cx,
                 );
             }))
-            .child(self.library_icon(section_glyph(&section.icon), false))
+            .child(self.library_icon(&section.icon, false))
             .child(
                 div()
                     .min_w_0()
@@ -1605,7 +1624,7 @@ impl CastleApp {
                             )),
                     ),
             )
-            .child(div().ml_auto().text_color(rgb(MUTED)).child("›"))
+            .child(div().ml_auto().child(icon("chevron-right", 16, MUTED)))
     }
 
     fn render_entries(
@@ -1706,7 +1725,7 @@ impl CastleApp {
                 section_id,
                 folder.directory.join("-")
             )),
-            "◇",
+            "folder-close",
             name,
             detail,
             false,
@@ -1725,7 +1744,7 @@ impl CastleApp {
         let note_id = note.id.clone();
         self.entry_tile(
             SharedString::from(format!("note-tile-{}", note.id)),
-            "▧",
+            "document",
             note.title.clone(),
             if note.tags.is_empty() {
                 format!("{} words", note.word_count)
@@ -1743,7 +1762,7 @@ impl CastleApp {
     fn entry_tile(
         &self,
         id: SharedString,
-        glyph: &'static str,
+        icon_name: &'static str,
         title: String,
         detail: String,
         note: bool,
@@ -1770,7 +1789,7 @@ impl CastleApp {
                 this.focus_shell(window);
                 on_open(this, cx)
             }))
-            .child(self.library_icon(glyph, note))
+            .child(self.library_icon(icon_name, note))
             .child(
                 div()
                     .min_w_0()
@@ -1796,12 +1815,11 @@ impl CastleApp {
                 div()
                     .ml_auto()
                     .when(grid, |arrow| arrow.mt_auto())
-                    .text_color(rgb(MUTED))
-                    .child("›"),
+                    .child(icon("chevron-right", 16, MUTED)),
             )
     }
 
-    fn library_icon(&self, glyph: &'static str, note: bool) -> impl IntoElement {
+    fn library_icon(&self, icon_name: &str, note: bool) -> impl IntoElement {
         div()
             .size_9()
             .flex_none()
@@ -1811,9 +1829,11 @@ impl CastleApp {
             .border_1()
             .border_color(rgb(if note { LINE } else { 0x28466b }))
             .bg(rgb(if note { RAISED } else { 0x0d1928 }))
-            .text_base()
-            .text_color(rgb(if note { TEXT_SECONDARY } else { ACCENT_HOVER }))
-            .child(glyph)
+            .child(icon(
+                icon_name,
+                18,
+                if note { TEXT_SECONDARY } else { ACCENT_HOVER },
+            ))
     }
 
     fn empty_library(&self) -> impl IntoElement {
@@ -1828,7 +1848,7 @@ impl CastleApp {
             .border_1()
             .border_color(rgb(LINE))
             .text_color(rgb(MUTED))
-            .child(div().text_2xl().text_color(rgb(ACCENT_HOVER)).child("◇"))
+            .child(icon("folder-open", 24, ACCENT_HOVER))
             .child(
                 div()
                     .text_sm()
@@ -1854,7 +1874,7 @@ impl CastleApp {
             .border_1()
             .border_color(rgb(LINE))
             .text_color(rgb(MUTED))
-            .child(div().text_2xl().text_color(rgb(ACCENT_HOVER)).child("⌕"))
+            .child(icon("search", 24, ACCENT_HOVER))
             .child(
                 div()
                     .text_sm()

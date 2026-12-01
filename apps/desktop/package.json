@@ -11,7 +11,7 @@
     "start": "electron-forge start",
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build",
-    "generate:icons": "node scripts/generate-blueprint-icon-loader.mjs",
+    "generate:icons": "node scripts/generate-blueprint-icon-loader.mjs && node scripts/generate-gpui-icons.mjs",
     "preview": "vite preview --host 127.0.0.1",
     "test": "node --preserve-symlinks --import ./scripts/register-desktop-tsx.mjs --test test/*.test.js",
     "typecheck": "tsc --noEmit && tsc -p config/tsconfig.electron.json",

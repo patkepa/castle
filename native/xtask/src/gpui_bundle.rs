@@ -59,6 +59,10 @@ pub(super) fn package(xtask: &Xtask, args: PackageArgs) -> Result<()> {
         root.join("resources/app-icons/castle.icns"),
         resources.join("Castle.icns"),
     )?;
+    fs::copy(
+        root.join("native/castle_desktop/assets/blueprint-icons-LICENSE"),
+        resources.join("blueprint-icons-LICENSE"),
+    )?;
     fs::write(
         contents.join("Info.plist"),
         desktop_info_plist(
