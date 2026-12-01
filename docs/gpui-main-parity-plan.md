@@ -123,9 +123,14 @@ Cells in workbooks within the preview limits can be edited and cleared.
 Managed save uses atomic replacement with revision checks. Export
 preserves the original bytes for an unedited workbook. Electron's ODS
 parser reopened a native export with edits and recalculated its formula.
-GPUI still needs formula recalculation, grid keyboard and clipboard
-editing, history, editing behavior for truncated previews, and
-side-by-side UI verification.
+GPUI recalculates on open and after cell edits. It supports the
+reference's ten worksheet functions, arithmetic, ranges, and error
+states, and retains cached values for unsupported formulas loaded from
+disk. A shared ODS fixture matched Electron's display values and errors
+for 33 expressions. GPUI also supports qualified OpenFormula references
+to other worksheets. Grid keyboard and clipboard editing, history,
+editing behavior for truncated previews, and side-by-side UI
+verification remain open.
 
 ## 3. Verify and cut over
 

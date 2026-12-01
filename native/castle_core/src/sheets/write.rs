@@ -113,7 +113,7 @@ fn serialize_cell(xml: &mut String, cell: &SheetCell) -> Result<()> {
         _ if numeric.is_some() => {
             let label = if cell.percentage {
                 "percentage"
-            } else if cell.kind == SheetCellKind::Currency {
+            } else if cell.kind == SheetCellKind::Currency || cell.currency.is_some() {
                 "currency"
             } else {
                 "float"

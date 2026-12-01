@@ -152,6 +152,19 @@ impl CastleApp {
         let Some(edit) = &self.sheets.edit else {
             return div();
         };
+        let error = self
+            .sheets
+            .document
+            .as_ref()
+            .and_then(|document| {
+                document.workbook.sheets[self.sheets.tab]
+                    .rows
+                    .get(edit.row)?
+                    .get(edit.column)?
+                    .as_ref()?
+                    .calculation_error
+            })
+            .filter(|_| !edit.dirty(cx));
         div()
             .flex()
             .gap_2()
@@ -178,6 +191,15 @@ impl CastleApp {
                     },
                 )),
             )
+            .when_some(error, |bar, error| {
+                bar.child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(rgb(DANGER))
+                        .child(error.label()),
+                )
+            })
             .when(edit.dirty(cx), |bar| {
                 bar.child(
                     sheet_button("revert-sheet-field", "Revert cell", false).on_click(cx.listener(

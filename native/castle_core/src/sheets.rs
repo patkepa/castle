@@ -1,4 +1,5 @@
 mod archive;
+mod calculation;
 mod library;
 mod write;
 
@@ -7,6 +8,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, ensure};
 use roxmltree::{Document, Node, ParsingOptions};
 
+pub use calculation::CalculationError;
 pub use library::{ManagedSheet, SheetLibrary, SpreadsheetDocument};
 
 pub const MAX_PREVIEW_ROWS: usize = 500;
@@ -39,6 +41,8 @@ pub struct SheetCell {
     pub currency: Option<String>,
     pub percentage: bool,
     pub typed_value: Option<String>,
+    pub calculation_error: Option<CalculationError>,
+    formula_from_input: bool,
 }
 
 type Cell = Option<Arc<SheetCell>>;
@@ -91,7 +95,9 @@ impl SpreadsheetWorkbook {
             !sheets.is_empty(),
             "The ODS file does not contain any sheets."
         );
-        Ok(Self { sheets })
+        let mut workbook = Self { sheets };
+        workbook.recalculate();
+        Ok(workbook)
     }
 }
 
@@ -129,6 +135,8 @@ impl SheetCell {
             currency: None,
             percentage: false,
             typed_value: None,
+            calculation_error: None,
+            formula_from_input: kind == SheetCellKind::Formula,
         })
     }
 }
@@ -170,6 +178,7 @@ impl SpreadsheetWorkbook {
         sheet.rows[row] = updated.into();
         sheet.column_count = sheet.column_count.max(column + 1);
         sheet.row_count = sheet.row_count.max(row + 1);
+        self.recalculate();
         Ok(true)
     }
 }
@@ -320,6 +329,8 @@ fn parse_cell(node: Node<'_, '_>, budget: &mut usize) -> Result<Option<SheetCell
             "boolean" => node.attribute((OFFICE, "boolean-value")).map(str::to_owned),
             _ => None,
         },
+        calculation_error: None,
+        formula_from_input: false,
     }))
 }
 

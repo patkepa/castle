@@ -576,7 +576,7 @@ impl CastleApp {
                                                             }.chars().take(500).collect::<String>()
                                                         });
                                                         grid_cell(text, 120., false,
-                                                            cell.is_some_and(|cell| cell.kind == SheetCellKind::Error))
+                                                            cell.is_some_and(|cell| cell.kind == SheetCellKind::Error || cell.calculation_error.is_some()))
                                                             .id(SharedString::from(format!("sheet-cell-{index}-{column}")))
                                                             .when(selected == Some((index, column)), |cell| {
                                                                 cell.bg(rgb(ACTIVE)).border_color(rgb(ACCENT))
