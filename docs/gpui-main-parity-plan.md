@@ -60,8 +60,12 @@ builds share the same per-library settings keys. Markdown Help opens the
 shared bundled guide and uses `notes/castle_help.md` when the library
 provides an override. The editor creates that file on first edit.
 Removing the override restores the bundled guide. View settings lists
-the Search and Sidebar shortcuts. The remaining shortcut entries and
-packaged-app menu and sidebar interaction checks remain open.
+Search, Sidebar, and the focus-region shortcuts. F6 and Shift+Left focus
+the current sidebar destination when visible, with Home as the fallback
+for hidden workspace tabs. Shift+Right restores the prior content focus
+when it is still mounted. These shortcuts leave text fields and open
+overlays alone. The Castle AI shortcut and packaged-app menu and
+sidebar interaction checks remain open.
 
 GPUI Calendar includes day, week, month, and year views, scheduled tasks,
 recurring events, and event details. Its structured form creates and edits

@@ -107,6 +107,10 @@ impl CastleApp {
                     SharedString::from(note.title.clone()),
                     self.route == destination,
                 )
+                .when(self.route == destination, |item| {
+                    item.track_focus(&self.focus_regions.sidebar_entry)
+                        .anchor_scroll(Some(self.focus_regions.sidebar_entry_anchor.clone()))
+                })
                 .mx_2()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.navigate(destination.clone(), cx);
@@ -221,6 +225,10 @@ impl CastleApp {
                     SharedString::from(label),
                     selected,
                 )
+                .when(selected, |item| {
+                    item.track_focus(&self.focus_regions.sidebar_entry)
+                        .anchor_scroll(Some(self.focus_regions.sidebar_entry_anchor.clone()))
+                })
                 .mx_2()
                 .on_click(cx.listener(move |this, _, _, cx| this.navigate(route.clone(), cx)))
             }))

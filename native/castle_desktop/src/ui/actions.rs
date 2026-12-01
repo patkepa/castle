@@ -1,6 +1,7 @@
 use gpui::{App, KeyBinding, actions};
 
 const PLAYLIST_FULLSCREEN_CONTEXT: &str = "CastlePlaylistView && !CastleTextInput";
+const FOCUS_REGION_CONTEXT: &str = "Castle && !CastleTextInput";
 
 actions!(
     castle,
@@ -8,6 +9,9 @@ actions!(
         FocusSearch,
         ToggleSearchPalette,
         ToggleSidebar,
+        FocusSidebar,
+        FocusRegionLeft,
+        FocusRegionRight,
         SearchPrevious,
         SearchNext,
         OpenSearchResult,
@@ -51,6 +55,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-k", ToggleSearchPalette, None),
         KeyBinding::new("cmd-b", ToggleSidebar, Some("Castle && !CastleTextInput")),
         KeyBinding::new("ctrl-b", ToggleSidebar, Some("Castle && !CastleTextInput")),
+        KeyBinding::new("f6", FocusSidebar, Some(FOCUS_REGION_CONTEXT)),
+        KeyBinding::new("shift-left", FocusRegionLeft, Some(FOCUS_REGION_CONTEXT)),
+        KeyBinding::new("shift-right", FocusRegionRight, Some(FOCUS_REGION_CONTEXT)),
         KeyBinding::new("cmd-enter", OpenSearchResult, Some("CastlePalette")),
         KeyBinding::new("ctrl-enter", OpenSearchResult, Some("CastlePalette")),
         KeyBinding::new("cmd-enter", SubmitStashCapture, Some("CastleStashComposer")),
@@ -110,6 +117,15 @@ pub(crate) fn bind_keys(cx: &mut App) {
 mod tests {
     use super::*;
     use gpui::{KeyBindingContextPredicate, KeyContext};
+
+    #[test]
+    fn focus_region_bindings_preserve_editable_text_navigation() {
+        let binding = KeyBindingContextPredicate::parse(FOCUS_REGION_CONTEXT).unwrap();
+        let shell = KeyContext::parse("Castle").unwrap();
+        let input = KeyContext::parse("CastleTextInput").unwrap();
+        assert!(binding.depth_of(std::slice::from_ref(&shell)).is_some());
+        assert!(binding.depth_of(&[shell, input]).is_none());
+    }
 
     #[test]
     fn fullscreen_shortcut_applies_to_the_playlist_and_preserves_filter_typing() {

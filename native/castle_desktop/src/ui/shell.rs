@@ -2,7 +2,10 @@ use gpui::{Context, Render, Window, deferred, div, prelude::*, rgb};
 
 use super::{
     CastleApp,
-    actions::{FocusNext, FocusPrevious, TogglePlaylistFullscreen, ToggleSidebar},
+    actions::{
+        FocusNext, FocusPrevious, FocusRegionLeft, FocusRegionRight, FocusSidebar,
+        TogglePlaylistFullscreen, ToggleSidebar,
+    },
 };
 use crate::theme::{CANVAS, TEXT};
 
@@ -58,6 +61,15 @@ impl Render for CastleApp {
             .on_action(cx.listener(Self::find_previous_action))
             .when(fullscreen.is_none(), |shell| {
                 shell
+                    .on_action(cx.listener(|this, _: &FocusSidebar, window, cx| {
+                        this.focus_sidebar(window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &FocusRegionLeft, window, cx| {
+                        this.focus_sidebar_region(window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &FocusRegionRight, window, cx| {
+                        this.focus_main_region(window, cx);
+                    }))
                     .on_action(cx.listener(Self::library_up))
                     .on_action(cx.listener(Self::library_down))
                     .on_action(cx.listener(Self::library_left))

@@ -3,6 +3,7 @@ mod calendar;
 mod canvas;
 mod editor;
 mod file_dialog;
+mod focus_regions;
 mod folder_removal;
 mod home;
 pub(crate) mod icons;
@@ -81,6 +82,7 @@ pub struct CastleApp {
     editor: Option<editor::NoteEditor>,
     allow_close: bool,
     shell_focus: FocusHandle,
+    focus_regions: focus_regions::FocusRegions,
     library_selection: usize,
     library_scroll: UniformListScrollHandle,
     task_search_input: Entity<TextInput>,
@@ -164,6 +166,7 @@ impl CastleApp {
             editor: None,
             allow_close: false,
             shell_focus: cx.focus_handle(),
+            focus_regions: focus_regions::FocusRegions::new(cx),
             library_selection: 0,
             library_scroll: UniformListScrollHandle::new(),
             task_search_input,
@@ -515,6 +518,9 @@ impl CastleApp {
             view_settings::SIDEBAR_WIDTH
         };
         let mut sidebar = div()
+            .id("castle-sidebar")
+            .track_focus(&self.focus_regions.sidebar)
+            .on_action(cx.listener(|_, _: &actions::OpenSelected, _, cx| cx.stop_propagation()))
             .w(px(width))
             .h_full()
             .flex_none()
@@ -568,6 +574,7 @@ impl CastleApp {
 
         let mut navigation = div()
             .id("castle-navigation")
+            .track_scroll(&self.focus_regions.sidebar_scroll)
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -688,6 +695,10 @@ impl CastleApp {
         div()
             .id(SharedString::from(format!("nav-{id}")))
             .tab_index(0)
+            .when(id == self.sidebar_focus_page(), |item| {
+                item.track_focus(&self.focus_regions.sidebar_page)
+                    .anchor_scroll(Some(self.focus_regions.sidebar_page_anchor.clone()))
+            })
             .mx_2()
             .h(px(36.0))
             .flex()
@@ -734,6 +745,9 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         div()
+            .track_focus(&self.focus_regions.main)
+            .tab_index(0)
+            .tab_stop(false)
             .min_w_0()
             .h_full()
             .flex_1()
