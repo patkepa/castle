@@ -730,13 +730,6 @@ impl CastleApp {
             ),
             ("projects", "projects", "Projects", Route::Projects),
             ("canvas", "grid-view", "Canvas", Route::Canvas),
-            ("sheets", "th", "Sheets", Route::SheetLibrary(Vec::new())),
-            (
-                "stash",
-                "inbox",
-                "Stash",
-                Route::from_path("/browse/stash", |_| None),
-            ),
         ] {
             if self.sidebar_tab_visible(id) {
                 navigation = navigation.child(self.sidebar_item(id, icon_name, label, route, cx));
