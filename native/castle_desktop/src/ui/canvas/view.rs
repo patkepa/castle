@@ -6,11 +6,11 @@ use castle_runtime::{
 use gpui::{
     AnyElement, ClickEvent, Context, Div, ExternalPaths, FontWeight, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ObjectFit, PathBuilder, Pixels, Point, ScrollHandle,
-    SharedString, StyledImage, Window, canvas, div, img, point, prelude::*, px, rgb,
+    SharedString, StyledImage, Window, canvas, div, img, point, prelude::*, px, rgb, rgba,
 };
 use url::Url;
 
-use super::{CastleApp, OpenCanvas, canvas_button, canvas_file_name, field_for};
+use super::{CastleApp, MediaPlacement, OpenCanvas, canvas_button, canvas_file_name, field_for};
 use crate::ui::actions::{CanvasRedo, CanvasUndo};
 use crate::{route::Route, theme::*};
 
@@ -59,6 +59,13 @@ impl CanvasViewport {
         }
     }
 
+    fn world_at(self, location: Point<Pixels>) -> (f64, f64) {
+        (
+            self.x + f64::from(f32::from(location.x)) / self.zoom,
+            self.y + f64::from(f32::from(location.y)) / self.zoom,
+        )
+    }
+
     fn position(self, x: i64, y: i64) -> Point<Pixels> {
         point(
             px(display((x as f64 - self.x) * self.zoom)),
@@ -72,11 +79,11 @@ fn display(value: f64) -> f32 {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Rect {
-    x: i64,
-    y: i64,
-    width: i64,
-    height: i64,
+pub(super) struct Rect {
+    pub x: i64,
+    pub y: i64,
+    pub width: i64,
+    pub height: i64,
 }
 
 impl From<&CanvasNode> for Rect {
@@ -112,16 +119,13 @@ impl OpenCanvas {
             .map_or_else(|| Rect::from(node), |drag| drag.rect)
     }
 
-    pub(super) fn media_insertion_point(&self, pointer: Option<Point<Pixels>>) -> (f64, f64) {
+    pub(super) fn canvas_world_point(&self, pointer: Option<Point<Pixels>>) -> (f64, f64) {
         let bounds = self.scroll.bounds();
         let location = pointer.map_or_else(
             || point(bounds.size.width / 2., bounds.size.height / 2.),
             |p| p - bounds.origin,
         ) - self.scroll.offset();
-        (
-            self.viewport.x + f64::from(f32::from(location.x)) / self.viewport.zoom,
-            self.viewport.y + f64::from(f32::from(location.y)) / self.viewport.zoom,
-        )
+        self.viewport.world_at(location)
     }
 
     pub(super) fn unique_id(&mut self, prefix: &str) -> String {
@@ -398,8 +402,12 @@ impl CastleApp {
                     })
                     .when(active.local_path.is_none(), |bar| {
                         bar.child(
+                            canvas_button("canvas-place-media", "Place media", active.media_placement.is_some())
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_canvas_media_placement(cx))),
+                        )
+                        .child(
                             canvas_button("canvas-import", "Import media…", false)
-                                .on_click(cx.listener(|this, _, _, cx| this.pick_canvas_media(cx))),
+                                .on_click(cx.listener(|this, _, _, cx| this.pick_canvas_media(None, cx))),
                         )
                         .child(
                             canvas_button("canvas-save", "Save", false).on_click(
@@ -435,6 +443,13 @@ impl CastleApp {
                         },
                     ),
             )
+            .when(active.media_placement.is_some(), |canvas| {
+                canvas.child(
+                    div().px_4().py_2().text_sm().text_color(rgb(MUTED))
+                        .border_b_1().border_color(rgb(LINE))
+                        .child("Click to place or drag to size an image or PDF. Press Escape to cancel."),
+                )
+            })
             .when(self.canvas.confirm_reload, |canvas| {
                 canvas.child(
                     div()
@@ -478,6 +493,7 @@ impl CastleApp {
         let viewport = active.viewport;
         let width = px(display(viewport.width * viewport.zoom));
         let height = px(display(viewport.height * viewport.zoom));
+        let placing_media = active.media_placement.is_some();
         let data = &active.document.data;
         let nodes = data
             .nodes
@@ -577,17 +593,38 @@ impl CastleApp {
                 .justify_center()
                 .text_xs()
                 .truncate()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.select_canvas_edge(&id, cx);
-                }))
+                .when(!placing_media, |button| {
+                    button.on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.select_canvas_edge(&id, cx);
+                    }))
+                })
+                .when(placing_media, |button| button.cursor_crosshair())
             }))
             .children(
                 data.nodes
                     .iter()
                     .filter(|node| node.kind != CanvasNodeKind::Group)
                     .map(|node| self.render_canvas_card(library, active, node, cx)),
-            );
+            )
+            .when_some(active.media_placement, |stage, placement| {
+                if let MediaPlacement::Drawing { bounds, .. } = placement {
+                    let origin = viewport.position(bounds.x, bounds.y);
+                    stage.child(
+                        div()
+                            .absolute()
+                            .left(origin.x)
+                            .top(origin.y)
+                            .w(px(display(bounds.width as f64 * viewport.zoom)))
+                            .h(px(display(bounds.height as f64 * viewport.zoom)))
+                            .border_1()
+                            .border_color(rgb(ACCENT))
+                            .bg(rgba((ACCENT << 8) | 0x26)),
+                    )
+                } else {
+                    stage
+                }
+            });
         div()
             .id("canvas-scroll")
             .flex_1()
@@ -606,6 +643,9 @@ impl CastleApp {
                 let Some(active) = &this.canvas.active else {
                     return;
                 };
+                if active.media_placement.is_some() {
+                    return;
+                }
                 let location =
                     click.up.position - active.scroll.bounds().origin - active.scroll.offset();
                 let hit = hit_paths
@@ -622,16 +662,26 @@ impl CastleApp {
             .track_scroll(&active.scroll)
             .when(active.local_path.is_none(), |surface| {
                 surface.on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                    this.import_canvas_media(
-                        paths.paths().to_vec(),
-                        Some(window.mouse_position()),
-                        cx,
-                    );
+                    this.drop_canvas_media(paths.paths().to_vec(), window, cx);
                 }))
             })
-            .on_mouse_move(cx.listener(Self::drag_canvas_node))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::finish_canvas_drag))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::finish_canvas_drag))
+            .when(placing_media, |surface| {
+                surface
+                    .cursor_crosshair()
+                    .capture_any_mouse_down(cx.listener(Self::begin_canvas_media_placement))
+                    .capture_any_mouse_up(cx.listener(Self::finish_canvas_media_placement))
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(Self::finish_canvas_media_placement),
+                    )
+                    .on_mouse_move(cx.listener(Self::move_canvas_media_placement))
+            })
+            .when(!placing_media, |surface| {
+                surface
+                    .on_mouse_move(cx.listener(Self::drag_canvas_node))
+                    .on_mouse_up(MouseButton::Left, cx.listener(Self::finish_canvas_drag))
+                    .on_mouse_up_out(MouseButton::Left, cx.listener(Self::finish_canvas_drag))
+            })
             .child(stage)
             .into_any_element()
     }
@@ -702,28 +752,33 @@ impl CastleApp {
                 card.bg(rgb(if selected { ACTIVE } else { PANEL }))
             })
             .when(group, |group| group.bg(rgb(NAV)))
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                cx.stop_propagation();
-                if let Some(file) = &media_file
-                    && event.click_count() == 2
-                    && this
-                        .canvas
-                        .active
-                        .as_ref()
-                        .is_some_and(|active| active.connecting.is_none())
-                {
-                    this.open_canvas_asset(file, cx);
-                } else {
-                    this.click_canvas_node(&id, cx);
-                }
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    this.begin_canvas_drag(&drag_id, event.position, false, cx);
-                }),
-            )
+            .when(active.media_placement.is_some(), |card| {
+                card.cursor_crosshair()
+            })
+            .when(active.media_placement.is_none(), |card| {
+                card.cursor_pointer()
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        if let Some(file) = &media_file
+                            && event.click_count() == 2
+                            && this
+                                .canvas
+                                .active
+                                .as_ref()
+                                .is_some_and(|active| active.connecting.is_none())
+                        {
+                            this.open_canvas_asset(file, cx);
+                        } else {
+                            this.click_canvas_node(&id, cx);
+                        }
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            this.begin_canvas_drag(&drag_id, event.position, false, cx);
+                        }),
+                    )
+            })
             .child(
                 div()
                     .p_2()
@@ -770,7 +825,7 @@ impl CastleApp {
                         .child("PDF document"),
                 )
             })
-            .when(selected, |card| {
+            .when(selected && active.media_placement.is_none(), |card| {
                 card.child(
                     div()
                         .id("canvas-resize-handle")
@@ -920,6 +975,7 @@ impl CastleApp {
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     if let Some(active) = &mut this.canvas.active {
+                        active.media_placement = None;
                         active.connecting = if active.connecting.is_some() {
                             None
                         } else {
@@ -1073,11 +1129,9 @@ impl CastleApp {
             cx.notify();
             return;
         }
+        active.media_placement = None;
         let id = active.unique_id("node");
-        let size = active.scroll.bounds().size;
-        let offset = active.scroll.offset();
-        let center_x = f64::from(f32::from(size.width / 2. - offset.x));
-        let center_y = f64::from(f32::from(size.height / 2. - offset.y));
+        let (center_x, center_y) = active.canvas_world_point(None);
         let (width, height) = if kind == CanvasNodeKind::Group {
             (440, 300)
         } else {
@@ -1086,12 +1140,10 @@ impl CastleApp {
         let mut node = CanvasNode {
             id: id.clone(),
             kind,
-            x: ((active.viewport.x + center_x / active.viewport.zoom).round() as i64)
-                .clamp(-SAFE_INTEGER, SAFE_INTEGER)
+            x: canvas_coordinate(center_x)
                 .saturating_sub(width / 2)
                 .max(-SAFE_INTEGER),
-            y: ((active.viewport.y + center_y / active.viewport.zoom).round() as i64)
-                .clamp(-SAFE_INTEGER, SAFE_INTEGER)
+            y: canvas_coordinate(center_y)
                 .saturating_sub(height / 2)
                 .max(-SAFE_INTEGER),
             width,
@@ -1296,6 +1348,20 @@ impl EdgeCurve {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canvas_pointer_and_preview_share_the_zoomed_coordinates() {
+        let view = CanvasViewport {
+            x: -350.,
+            y: 120.,
+            width: 800.,
+            height: 500.,
+            zoom: 0.5,
+        };
+        let canvas_position = view.position(-100, 280);
+        assert_eq!(canvas_position, point(px(125.), px(80.)));
+        assert_eq!(view.world_at(canvas_position), (-100., 280.));
+    }
 
     #[test]
     fn connector_uses_vertical_anchors_and_hit_testing_follows_the_curve() {

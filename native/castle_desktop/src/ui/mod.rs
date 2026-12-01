@@ -427,6 +427,9 @@ impl CastleApp {
         if self.route == Route::RelationshipGraph {
             self.people.reset(cx);
         }
+        if self.route == Route::Canvas {
+            self.stop_canvas_media_placement();
+        }
         self.route = route;
         self.stash.reset_list();
         self.library_selection = 0;

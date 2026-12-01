@@ -19,6 +19,7 @@ use super::{
     text_input::{TextInput, TextInputKind},
 };
 use crate::{route::Route, theme::*};
+use media::MediaPlacement;
 use view::{CanvasViewport, Drag};
 
 pub(super) struct CanvasState {
@@ -46,6 +47,7 @@ struct OpenCanvas {
     viewport: CanvasViewport,
     scroll: ScrollHandle,
     drag: Option<Drag>,
+    media_placement: Option<MediaPlacement>,
     connecting: Option<String>,
     next_id: u64,
     autosave: Option<gpui::Task<()>>,
@@ -106,6 +108,7 @@ impl OpenCanvas {
             viewport,
             scroll: ScrollHandle::new(),
             drag: None,
+            media_placement: None,
             connecting: None,
             next_id: 1,
             autosave: None,
@@ -302,6 +305,10 @@ impl CastleApp {
     pub(super) fn cancel_canvas_action(&mut self, cx: &mut Context<Self>) -> bool {
         if self.route != Route::Canvas || self.canvas.opening {
             return false;
+        }
+        if self.stop_canvas_media_placement() {
+            cx.notify();
+            return true;
         }
         if self.canvas.confirm_reload {
             self.canvas.confirm_reload = false;

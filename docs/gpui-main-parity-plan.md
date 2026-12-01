@@ -98,8 +98,11 @@ drop onto the canvas. Image cards display an inline preview, and image and
 PDF cards open in the system viewer from the library assets directory.
 The native runtime test saves and reopens an imported file reference.
 The Electron parser and media URL helper resolved a native-written PDF
-reference. The media placement tool, embedded web previews, and side-by-side
-interaction testing remain open.
+reference. The media placement tool supports a default-size click, a
+drag-sized rectangle with a live preview, and Escape to cancel. Native
+tests cover grid snapping, reverse drags, minimum dimensions, and zoomed
+coordinates. Embedded web previews and side-by-side interaction testing
+remain open.
 
 ## 3. Verify and cut over
 
