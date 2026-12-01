@@ -251,7 +251,9 @@ impl CastleApp {
         fullscreen: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let visible = !self.library_chooser_visible && self.search_palette.is_none();
+        let visible = !self.library_chooser_visible
+            && self.search_palette.is_none()
+            && !self.view_settings.open;
         div()
             .id("web-video-player")
             .flex()

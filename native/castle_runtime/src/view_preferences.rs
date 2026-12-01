@@ -47,6 +47,10 @@ pub enum SidebarNoteView {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ViewPreferences {
     pub sidebar_collapsed: bool,
+    #[serde(default)]
+    pub auto_hide_sidebar: bool,
+    #[serde(default)]
+    pub hidden_navigation_tabs: Vec<String>,
     pub library_view_mode: LibraryViewMode,
     pub sidebar_note_view: SidebarNoteView,
     pub pinned_note_ids: Vec<String>,
@@ -66,6 +70,8 @@ impl Default for ViewPreferences {
     fn default() -> Self {
         Self {
             sidebar_collapsed: false,
+            auto_hide_sidebar: false,
+            hidden_navigation_tabs: Vec::new(),
             library_view_mode: LibraryViewMode::default(),
             sidebar_note_view: SidebarNoteView::default(),
             pinned_note_ids: Vec::new(),
@@ -79,6 +85,8 @@ impl Default for ViewPreferences {
 #[derive(Debug)]
 pub enum UpdateViewPreference {
     ToggleSidebar,
+    ToggleAutoHideSidebar,
+    ToggleNavigationTab(String),
     ToggleReadingProgress,
     ToggleTableOfContents,
     LibraryMode(LibraryViewMode),
@@ -99,9 +107,17 @@ pub(super) fn update(library: &Path, update: UpdateViewPreference) -> Result<Vie
             "sidebar_collapsed",
             serde_json::to_string(&!current.sidebar_collapsed)?,
         ),
+        UpdateViewPreference::ToggleAutoHideSidebar => (
+            "auto_hide_sidebar",
+            serde_json::to_string(&!current.auto_hide_sidebar)?,
+        ),
         UpdateViewPreference::ToggleReadingProgress => (
             "reading_progress",
             serde_json::to_string(&!current.reading_progress)?,
+        ),
+        UpdateViewPreference::ToggleNavigationTab(tab) => (
+            "hidden_navigation_tabs",
+            toggle_pin(current.hidden_navigation_tabs, tab)?,
         ),
         UpdateViewPreference::ToggleTableOfContents => (
             "table_of_contents",
@@ -241,6 +257,8 @@ fn parse(source: &str) -> Result<ViewPreferences> {
             key.as_ref(),
             "schema_version"
                 | "sidebar_collapsed"
+                | "auto_hide_sidebar"
+                | "hidden_navigation_tabs"
                 | "library_view_mode"
                 | "sidebar_note_view"
                 | "pinned_note_ids"
@@ -267,6 +285,7 @@ fn parse(source: &str) -> Result<ViewPreferences> {
     let mut preferences: ViewPreferences =
         serde_json::from_value(Value::Object(fields)).context("invalid Castle view settings")?;
     for entries in [
+        &mut preferences.hidden_navigation_tabs,
         &mut preferences.pinned_note_ids,
         &mut preferences.pinned_folder_routes,
     ] {
@@ -367,6 +386,36 @@ mod tests {
                 .reading_progress
         );
         assert!(read(library.path()).unwrap().reading_progress);
+    }
+
+    #[test]
+    fn shares_sidebar_auto_hide_and_navigation_settings_with_electron() {
+        let library = tempfile::tempdir().unwrap();
+        let directory = library.path().join(".castle");
+        fs::create_dir(&directory).unwrap();
+        let path = directory.join("settings.toml");
+        let source = DEFAULT_SETTINGS.replace(
+            "hidden_navigation_tabs = []",
+            r#"hidden_navigation_tabs = ["future-tab","canvas"]"#,
+        );
+        fs::write(&path, &source).unwrap();
+        let preferences =
+            update(library.path(), UpdateViewPreference::ToggleAutoHideSidebar).unwrap();
+        assert!(preferences.auto_hide_sidebar);
+        assert!(!preferences.sidebar_collapsed);
+        let preferences = update(
+            library.path(),
+            UpdateViewPreference::ToggleNavigationTab("canvas".into()),
+        )
+        .unwrap();
+        assert_eq!(preferences.hidden_navigation_tabs, ["future-tab"]);
+        assert_eq!(read(library.path()).unwrap(), preferences);
+        assert_eq!(
+            fs::read_to_string(path).unwrap(),
+            source
+                .replace("auto_hide_sidebar = false", "auto_hide_sidebar = true")
+                .replace(r#"["future-tab","canvas"]"#, r#"["future-tab"]"#)
+        );
     }
 
     #[test]

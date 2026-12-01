@@ -24,6 +24,7 @@ mod shell;
 mod stash;
 mod tasks;
 mod text_input;
+mod view_settings;
 
 use std::{
     ops::Range,
@@ -75,6 +76,7 @@ pub struct CastleApp {
     folder_removal_error: Option<String>,
     search_input: Entity<TextInput>,
     search_palette: Option<search_palette::SearchPalette>,
+    view_settings: view_settings::ViewSettings,
     editor: Option<editor::NoteEditor>,
     allow_close: bool,
     shell_focus: FocusHandle,
@@ -157,6 +159,7 @@ impl CastleApp {
             folder_removal_error: None,
             search_input,
             search_palette: None,
+            view_settings: view_settings::ViewSettings::new(cx),
             editor: None,
             allow_close: false,
             shell_focus: cx.focus_handle(),
@@ -508,7 +511,7 @@ impl CastleApp {
         let width = if self.sidebar_collapsed() {
             60.0
         } else {
-            260.0
+            view_settings::SIDEBAR_WIDTH
         };
         let mut sidebar = div()
             .w(px(width))
@@ -585,8 +588,15 @@ impl CastleApp {
             .child(self.sidebar_item("people", "graph", "People", Route::RelationshipGraph, cx));
 
         navigation = navigation.child(self.sidebar_group_label("Workspace"));
-        navigation =
-            navigation.child(self.sidebar_item("tasks", "tick-circle", "Tasks", Route::Tasks, cx));
+        if self.sidebar_tab_visible("tasks") {
+            navigation = navigation.child(self.sidebar_item(
+                "tasks",
+                "tick-circle",
+                "Tasks",
+                Route::Tasks,
+                cx,
+            ));
+        }
         for (id, icon_name, label, route) in [
             (
                 "calendar",
@@ -607,7 +617,9 @@ impl CastleApp {
                 Route::from_path("/browse/stash", |_| None),
             ),
         ] {
-            navigation = navigation.child(self.sidebar_item(id, icon_name, label, route, cx));
+            if self.sidebar_tab_visible(id) {
+                navigation = navigation.child(self.sidebar_item(id, icon_name, label, route, cx));
+            }
         }
 
         if !self.sidebar_collapsed()
@@ -818,7 +830,7 @@ impl CastleApp {
             .child(div().flex_1())
             .child(self.search_button(cx))
             .child(self.chrome_button("chat", "Castle AI"))
-            .child(self.chrome_button("menu", "View settings"))
+            .child(self.render_view_settings_trigger(cx))
     }
 
     fn chrome_button(

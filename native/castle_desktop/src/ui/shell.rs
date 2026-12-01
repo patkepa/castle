@@ -14,13 +14,24 @@ impl Render for CastleApp {
         self.ensure_canvas_catalog(cx);
         self.ensure_sheets(cx);
         self.reconcile_playlist_note_panel();
-        if self.search_palette.is_some() || self.library_chooser_visible {
+        self.sync_view_settings(window);
+        if self.search_palette.is_some() || self.library_chooser_visible || self.view_settings.open
+        {
             self.hide_provider_player();
         }
         let fullscreen = self.prepare_playlist_fullscreen(window, cx);
         let shell = div()
             .key_context(self.playlist_key_context())
             .track_focus(&self.shell_focus)
+            .on_mouse_move(
+                cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
+                    this.move_sidebar_pointer(
+                        event.position.x.into(),
+                        window.viewport_size().width.into(),
+                        cx,
+                    );
+                }),
+            )
             .on_action(cx.listener(|this, _: &FocusNext, window, cx| {
                 if this.search_palette.is_some() {
                     this.step_search_selection(1, cx);
@@ -77,6 +88,9 @@ impl Render for CastleApp {
         }
         .when_some(self.search_palette.as_ref(), |shell, palette| {
             shell.child(deferred(self.render_search_palette(palette, cx)))
+        })
+        .when(self.view_settings.open, |shell| {
+            shell.child(deferred(self.render_view_settings(cx)))
         })
     }
 }

@@ -67,6 +67,7 @@ impl CastleApp {
         if self.open_playlist_folder().is_some()
             && self.search_palette.is_none()
             && !self.library_chooser_visible
+            && !self.view_settings.open
         {
             "Castle CastlePlaylistView"
         } else {

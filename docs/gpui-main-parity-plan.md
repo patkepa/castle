@@ -53,6 +53,12 @@ Castle creation actions in the palette. The note reader shows progress
 above scrollable notes and exposes a toolbar toggle. It uses Electron's
 per-library `reading_progress` setting and defaults to on for older
 settings files.
+The GPUI View settings menu opens the library chooser and controls the
+sidebar, edge auto-hide, visibility for the four configurable workspace
+tabs, reading progress, and note outlines. The desktop and Electron
+builds share the same per-library settings keys. Markdown Help and
+shortcut entries, packaged-app menu interaction, and sidebar reveal
+verification remain open.
 
 GPUI Calendar includes day, week, month, and year views, scheduled tasks,
 recurring events, and event details. Its structured form creates and edits

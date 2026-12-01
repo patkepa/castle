@@ -21,11 +21,21 @@ impl CastleApp {
     }
 
     pub(super) fn sidebar_collapsed(&self) -> bool {
-        self.library_state.preferences().sidebar_collapsed
+        let preferences = self.library_state.preferences();
+        if preferences.auto_hide_sidebar {
+            !self.view_settings.sidebar_revealed
+        } else {
+            preferences.sidebar_collapsed
+        }
     }
 
     pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.update_preference(UpdateViewPreference::ToggleSidebar, cx);
+        if self.library_state.preferences().auto_hide_sidebar {
+            self.view_settings.sidebar_revealed = !self.view_settings.sidebar_revealed;
+            cx.notify();
+        } else {
+            self.update_preference(UpdateViewPreference::ToggleSidebar, cx);
+        }
     }
 
     pub(super) fn update_preference(

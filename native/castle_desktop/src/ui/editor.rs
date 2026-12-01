@@ -491,6 +491,8 @@ impl CastleApp {
     pub(super) fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
         if self.search_palette.is_some() {
             self.close_search_palette(window, cx);
+        } else if self.view_settings.open {
+            self.close_view_settings(window, cx);
         } else if self.editor.is_some() {
             self.request_close_editor(cx);
         } else if self.note_placement.is_some() {
