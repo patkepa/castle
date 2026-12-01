@@ -12,6 +12,7 @@ impl Render for CastleApp {
         self.open_linked_calendar_event(window, cx);
         self.animate_people_graph(window);
         self.ensure_canvas_catalog(cx);
+        self.ensure_sheets(cx);
         div()
             .key_context("Castle")
             .track_focus(&self.shell_focus)

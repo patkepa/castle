@@ -17,6 +17,7 @@ mod records;
 mod references;
 mod relationships;
 mod service;
+mod sheets;
 mod shortcuts;
 mod sidebar;
 mod snapshot;
@@ -61,3 +62,8 @@ pub use snapshot::{
 pub use source_storage::{SourceConflict, source_revision};
 
 pub use structured_mutations::read_person_fields;
+
+pub use sheets::{
+    MAX_PREVIEW_COLUMNS, MAX_PREVIEW_ROWS, ManagedSheet, SheetCell, SheetCellKind, SheetLibrary,
+    Spreadsheet, SpreadsheetDocument, SpreadsheetWorkbook, spreadsheet_column_label,
+};

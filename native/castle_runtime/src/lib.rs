@@ -37,7 +37,6 @@ use serde::Deserialize;
 pub use castle_contracts::{
     CalendarEvent, CalendarEventKind, CalendarEventRecurrence, Project, ProjectStatus,
 };
-use castle_core::CanvasLibrary;
 pub use castle_core::{BacklinkGroup, BacklinkOccurrence, Heading, NoteContent, github_slug};
 pub use castle_core::{
     CalendarEventEdit, CalendarEventFields, CastleCreation, CastleCreationResult,
@@ -45,6 +44,11 @@ pub use castle_core::{
 pub use castle_core::{
     CanvasDocument, CanvasEdge, CanvasMediaKind, CanvasNode, CanvasNodeKind, JsonCanvas,
     ManagedCanvas, canvas_file_name, resolve_canvas_media,
+};
+use castle_core::{CanvasLibrary, SheetLibrary};
+pub use castle_core::{
+    MAX_PREVIEW_COLUMNS, MAX_PREVIEW_ROWS, ManagedSheet, SheetCellKind, SpreadsheetDocument,
+    spreadsheet_column_label,
 };
 pub use castle_core::{locale_compare, normalize_search_text, read_person_fields};
 pub use castle_index::{SearchRequest, SearchResponse};
@@ -477,6 +481,13 @@ type RuntimeResult<T> = std::result::Result<T, String>;
 type Reply<T> = mpsc::Sender<RuntimeResult<T>>;
 
 enum LibraryCommand {
+    ListSheets {
+        reply: Reply<Vec<ManagedSheet>>,
+    },
+    OpenSheet {
+        path: String,
+        reply: Reply<SpreadsheetDocument>,
+    },
     ImportCanvasMedia {
         path: PathBuf,
         reply: Reply<String>,
@@ -599,6 +610,14 @@ pub struct LibraryClient {
 }
 
 impl LibraryClient {
+    pub fn list_sheets(&self) -> Result<Vec<ManagedSheet>> {
+        self.request(|reply| LibraryCommand::ListSheets { reply })
+    }
+
+    pub fn open_sheet(&self, path: String) -> Result<SpreadsheetDocument> {
+        self.request(|reply| LibraryCommand::OpenSheet { path, reply })
+    }
+
     pub fn import_canvas_media(&self, path: PathBuf) -> Result<String> {
         self.request(|reply| LibraryCommand::ImportCanvasMedia { path, reply })
     }
@@ -1103,6 +1122,14 @@ fn run_library_session(
                     reply,
                     result,
                 );
+            }
+            LibraryCommand::ListSheets { reply } => {
+                let root = &service.publication_compilation().library_root;
+                send_reply(reply, SheetLibrary::new(root).list());
+            }
+            LibraryCommand::OpenSheet { path, reply } => {
+                let root = &service.publication_compilation().library_root;
+                send_reply(reply, SheetLibrary::new(root).read(&path));
             }
             LibraryCommand::ImportCanvasMedia { path, reply } => {
                 let root = &service.publication_compilation().library_root;

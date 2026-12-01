@@ -11,11 +11,14 @@ publish.workspace = true
 anyhow.workspace = true
 castle-contracts = { path = "../castle_contracts" }
 chrono.workspace = true
+crc32fast = "1"
+flate2 = "1"
 jsonschema.workspace = true
 icu_collator.workspace = true
 icu_locale.workspace = true
 image.workspace = true
 regex.workspace = true
+roxmltree = "0.20"
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true

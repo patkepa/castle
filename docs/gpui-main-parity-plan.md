@@ -113,6 +113,15 @@ during the fixture smoke test. Packaged-app page capture, live page
 updates, other platforms, and side-by-side interaction testing remain
 open.
 
+GPUI Sheets has a folder browser for managed ODS files and opens local
+workbooks from the native picker or a file drop. Workbook tabs show a
+scrollable grid with row and column labels. The reader accepts stored and
+DEFLATE ZIP entries, retains typed cells and cached formula values, and
+bounds preview expansion to 500 rows and 64 columns per tab. The native
+reader opened an Electron-generated ODS archive and its compressed copy.
+Formula recalculation, cell editing, managed save and export, and
+side-by-side UI verification remain open.
+
 ## 3. Verify and cut over
 
 - **Per feature.** Exercise the normal app entry point and the same fixture in both builds. A parity result covers enabled controls, keyboard interaction, navigation, normal and failure states, and persisted effects. For a write, include validation failure, revision conflict, external changes, interrupted operations, undo or restore where available, and reopening the library.

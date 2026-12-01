@@ -14,6 +14,7 @@ mod people;
 mod preferences;
 mod projects;
 mod search_palette;
+mod sheets;
 mod shell;
 mod stash;
 mod tasks;
@@ -78,6 +79,7 @@ pub struct CastleApp {
     tasks: tasks::TasksState,
     calendar: calendar::CalendarState,
     canvas: canvas::CanvasState,
+    sheets: sheets::SheetsState,
     projects: projects::ProjectsState,
     people: people::PeopleState,
     stash: stash::StashState,
@@ -150,6 +152,7 @@ impl CastleApp {
             tasks: tasks::TasksState::default(),
             calendar: calendar::CalendarState::default(),
             canvas: canvas::CanvasState::new(cx),
+            sheets: sheets::SheetsState::default(),
             projects: projects::ProjectsState::new(cx),
             people: people::PeopleState::new(cx),
             stash: stash::StashState::new(cx),
@@ -316,6 +319,7 @@ impl CastleApp {
         self.route = Route::Home;
         self.calendar = calendar::CalendarState::default();
         self.canvas.reset(cx);
+        self.sheets = sheets::SheetsState::default();
         self.projects.reset(cx);
         self.people.reset(cx);
         self.stash.reset(cx);
@@ -426,6 +430,11 @@ impl CastleApp {
         }
         if self.route == Route::RelationshipGraph {
             self.people.reset(cx);
+        }
+        if matches!(self.route, Route::Sheet(_) | Route::SheetLibrary(_))
+            || matches!(route, Route::Sheet(_) | Route::SheetLibrary(_))
+        {
+            self.sheets.change_route();
         }
         let was_canvas = self.route == Route::Canvas;
         if was_canvas {
@@ -560,6 +569,7 @@ impl CastleApp {
             ),
             ("projects", "▤", "Projects", Route::Projects),
             ("canvas", "⊞", "Canvas", Route::Canvas),
+            ("sheets", "▦", "Sheets", Route::SheetLibrary(Vec::new())),
             (
                 "stash",
                 "↓",
@@ -1304,6 +1314,7 @@ impl CastleApp {
             Route::Note(note_id) => self.render_note(library, note_id, heading, window, cx),
             Route::Tasks => self.render_tasks(cx),
             Route::Canvas => self.render_canvas(library, cx).into_any_element(),
+            Route::Sheet(_) | Route::SheetLibrary(_) => self.render_sheets(cx),
             Route::Projects => self.render_projects(library, cx).into_any_element(),
             Route::RelationshipGraph => self.render_people(library, cx).into_any_element(),
             Route::Calendar { .. } => self.render_calendar(library, cx).into_any_element(),
@@ -1327,7 +1338,6 @@ impl CastleApp {
                         .child("Return to library"),
                 )
                 .into_any_element(),
-            route => self.render_placeholder(route.label()).into_any_element(),
         }
     }
 
@@ -1819,47 +1829,6 @@ impl CastleApp {
                 div()
                     .text_xs()
                     .child("Try a different collection or note name."),
-            )
-    }
-
-    fn render_placeholder(&self, label: &'static str) -> impl IntoElement {
-        div()
-            .min_h_0()
-            .flex_1()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgb(CANVAS))
-            .child(
-                div()
-                    .w(px(420.0))
-                    .p_8()
-                    .border_1()
-                    .border_color(rgb(LINE))
-                    .bg(rgb(PANEL))
-                    .child(
-                        div()
-                            .text_size(px(9.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(ACCENT_HOVER))
-                            .child("PORTING ROADMAP"),
-                    )
-                    .child(
-                        div()
-                            .mt_3()
-                            .text_2xl()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(TEXT))
-                            .child(label),
-                    )
-                    .child(
-                        div()
-                            .mt_3()
-                            .text_sm()
-                            .line_height(px(22.0))
-                            .text_color(rgb(MUTED))
-                            .child("The native workspace shell is in place. This feature has not been migrated yet; Library is the active vertical slice."),
-                    ),
             )
     }
 }
