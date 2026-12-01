@@ -12,6 +12,7 @@ anyhow.workspace = true
 castle-runtime = { path = "../castle_runtime" }
 chrono.workspace = true
 gpui.workspace = true
+image.workspace = true
 percent-encoding = "2.3.2"
 regex.workspace = true
 tempfile.workspace = true
@@ -21,7 +22,6 @@ unicode-segmentation.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 futures-channel = "0.3"
-image.workspace = true
 
 [build-dependencies]
 cc = "1"

@@ -1,3 +1,6 @@
+mod poster_fetch;
+mod posters;
+
 use std::{
     collections::{BTreeMap, HashSet},
     path::Path,
@@ -40,6 +43,7 @@ pub(super) struct PlaylistsState {
     state: PlaylistState,
     store: Option<PlaylistStore>,
     saved_progress: BTreeMap<String, PlaylistProgress>,
+    posters: posters::Posters,
 }
 
 struct Entry {
@@ -173,6 +177,7 @@ impl CastleApp {
         .on_click(cx.listener(move |this, _, _, cx| {
             if this.playlists.enabled.remove(&toggle_folder) {
                 this.stop_other_playlist_playback(&toggle_folder, None, cx);
+                this.clear_playlist_poster_queue();
             } else {
                 this.set_playlist_entry(&toggle_folder, &default_entry, cx);
             }
@@ -332,9 +337,9 @@ impl CastleApp {
                         let folder = folder.clone();
                         let id = entry.id.clone();
                         let video = entry.video.clone();
-                        playlist_button(
+                        let poster = self.render_playlist_poster(&entry.video, None, 112., cx);
+                        playlist_control(
                             SharedString::from(format!("playlist-video-{}", entry.id)),
-                            note.title.clone(),
                             false,
                         )
                         .flex()
@@ -343,6 +348,8 @@ impl CastleApp {
                         .justify_center()
                         .w(px(224.))
                         .min_h(px(100.))
+                        .child(poster)
+                        .child(div().mt_2().line_clamp(2).child(note.title.clone()))
                         .child(
                             div()
                                 .mt_2()
@@ -392,6 +399,9 @@ impl CastleApp {
         let open_url = entry.video.url.clone();
         let direct = NATIVE_PLAYBACK_AVAILABLE && entry.video.kind == VideoKind::Direct;
         let playback = self.render_playlist_playback(folder, &entry.id, cx);
+        let poster = playback
+            .is_none()
+            .then(|| self.render_playlist_poster(&entry.video, None, 240., cx));
         let start_entry = entry.id.clone();
         let start_folder = folder.clone();
         let start_video = entry.video.clone();
@@ -539,6 +549,7 @@ impl CastleApp {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(note.title.clone()),
                     )
+                    .children(poster)
                     .children(playback)
                     .child(toolbar)
                     .when(!note.excerpt.is_empty(), |body| {
@@ -581,10 +592,28 @@ impl CastleApp {
                                 let folder = folder.clone();
                                 let id = item.id.clone();
                                 let video = item.video.clone();
-                                playlist_button(
+                                let poster = self.render_playlist_poster(
+                                    &item.video,
+                                    Some(px(72.)),
+                                    42.,
+                                    cx,
+                                );
+                                let title = div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .line_clamp(2)
+                                    .child(library.notes[item.note].title.clone());
+                                playlist_control(
                                     SharedString::from(format!("playlist-entry-{id}")),
-                                    library.notes[item.note].title.clone(),
                                     item.id == entry.id,
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(poster)
+                                        .child(title),
                                 )
                                 .children(
                                     self.playlists
@@ -657,6 +686,10 @@ fn playlist_button(
     label: impl Into<SharedString>,
     selected: bool,
 ) -> Stateful<Div> {
+    playlist_control(id, selected).child(div().line_clamp(2).child(label.into()))
+}
+
+fn playlist_control(id: impl Into<SharedString>, selected: bool) -> Stateful<Div> {
     div()
         .id(id.into())
         .tab_index(0)
@@ -671,7 +704,6 @@ fn playlist_button(
         .bg(rgb(if selected { ACTIVE } else { PANEL }))
         .hover(|style| style.bg(rgb(ACTIVE)))
         .focus(|style| style.border_color(rgb(ACCENT)))
-        .child(div().line_clamp(2).child(label.into()))
 }
 
 #[cfg(test)]

@@ -341,6 +341,7 @@ impl CastleApp {
         self.canvas.reset(cx);
         self.sheets = sheets::SheetsState::default();
         self.stop_playback(cx);
+        self.drop_playlist_posters(cx);
         self.playlists = playlists::PlaylistsState::default();
         self.note_media_error = None;
         self.projects.reset(cx);
@@ -465,6 +466,7 @@ impl CastleApp {
             self.stop_canvas_media_placement();
         }
         self.stop_playback(cx);
+        self.clear_playlist_poster_queue();
         self.route = route;
         if was_canvas || self.route == Route::Canvas {
             self.refresh_canvas_web_previews(cx);

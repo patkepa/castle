@@ -151,8 +151,14 @@ Playlist selection, autoplay settings, and watched progress are saved
 per library in desktop state. Direct media resumes from saved progress
 once the player is ready. Tests cover the resume and completion
 thresholds, library isolation, and progress history limits. The native
-bridge resumed a WAV fixture near its saved seek position. Packaged-app
-video verification, embedded providers, posters, and cross-platform UI
+bridge resumed a WAV fixture near its saved seek position. Playlist
+tiles and queue rows show YouTube thumbnails and provider posters from
+Open Graph or Twitter metadata. Fetches are limited to visible items,
+check the destination and resolved IP addresses, and fall back when an
+image is unavailable. Tests cover metadata priority, decoding, private
+targets, and request deduplication. The workspace could not resolve the
+YouTube image host during the live smoke test. Packaged-app video
+verification, embedded provider playback, and cross-platform UI
 verification remain open.
 
 ## 3. Verify and cut over
