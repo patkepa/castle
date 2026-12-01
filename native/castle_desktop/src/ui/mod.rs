@@ -1125,6 +1125,9 @@ impl CastleApp {
                         .child(if dirty { "SAVE" } else { "SAVED" }),
                 )
             })
+            .when(!editing, |toolbar| {
+                toolbar.children(self.note_reading_progress_button(cx))
+            })
             .children(self.pin_note_button(cx))
             .children(self.note_placement_buttons(cx))
             .child(

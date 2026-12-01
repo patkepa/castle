@@ -52,11 +52,13 @@ pub struct ViewPreferences {
     pub pinned_note_ids: Vec<String>,
     #[serde(default)]
     pub pinned_folder_routes: Vec<String>,
-    #[serde(default = "show_outline_by_default")]
+    #[serde(default = "enabled_by_default")]
+    pub reading_progress: bool,
+    #[serde(default = "enabled_by_default")]
     pub table_of_contents: bool,
 }
 
-fn show_outline_by_default() -> bool {
+fn enabled_by_default() -> bool {
     true
 }
 
@@ -68,7 +70,8 @@ impl Default for ViewPreferences {
             sidebar_note_view: SidebarNoteView::default(),
             pinned_note_ids: Vec::new(),
             pinned_folder_routes: Vec::new(),
-            table_of_contents: show_outline_by_default(),
+            reading_progress: enabled_by_default(),
+            table_of_contents: enabled_by_default(),
         }
     }
 }
@@ -76,6 +79,7 @@ impl Default for ViewPreferences {
 #[derive(Debug)]
 pub enum UpdateViewPreference {
     ToggleSidebar,
+    ToggleReadingProgress,
     ToggleTableOfContents,
     LibraryMode(LibraryViewMode),
     SidebarNotes(SidebarNoteView),
@@ -94,6 +98,10 @@ pub(super) fn update(library: &Path, update: UpdateViewPreference) -> Result<Vie
         UpdateViewPreference::ToggleSidebar => (
             "sidebar_collapsed",
             serde_json::to_string(&!current.sidebar_collapsed)?,
+        ),
+        UpdateViewPreference::ToggleReadingProgress => (
+            "reading_progress",
+            serde_json::to_string(&!current.reading_progress)?,
         ),
         UpdateViewPreference::ToggleTableOfContents => (
             "table_of_contents",
@@ -237,6 +245,7 @@ fn parse(source: &str) -> Result<ViewPreferences> {
                 | "sidebar_note_view"
                 | "pinned_note_ids"
                 | "pinned_folder_routes"
+                | "reading_progress"
                 | "table_of_contents"
         ) {
             let value =
@@ -331,6 +340,33 @@ mod tests {
         fs::write(&path, "schema_version = 2\n").unwrap();
         assert!(update(library.path(), UpdateViewPreference::ToggleSidebar).is_err());
         assert_eq!(fs::read_to_string(path).unwrap(), "schema_version = 2\n");
+    }
+
+    #[test]
+    fn reads_writes_and_defaults_electrons_reading_progress_setting() {
+        let library = tempfile::tempdir().unwrap();
+        let directory = library.path().join(".castle");
+        fs::create_dir(&directory).unwrap();
+        let path = directory.join("settings.toml");
+        let source = DEFAULT_SETTINGS.replace("reading_progress = true\n", "");
+        fs::write(&path, &source).unwrap();
+        assert!(read(library.path()).unwrap().reading_progress);
+        assert!(
+            !update(library.path(), UpdateViewPreference::ToggleReadingProgress)
+                .unwrap()
+                .reading_progress
+        );
+        assert!(!read(library.path()).unwrap().reading_progress);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            source.replace("[task_groups]", "reading_progress = false\n[task_groups]"),
+        );
+        assert!(
+            update(library.path(), UpdateViewPreference::ToggleReadingProgress)
+                .unwrap()
+                .reading_progress
+        );
+        assert!(read(library.path()).unwrap().reading_progress);
     }
 
     #[test]

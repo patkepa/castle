@@ -1,7 +1,7 @@
-use castle_runtime::{AppSnapshot, CatalogNote, github_slug};
+use castle_runtime::{AppSnapshot, CatalogNote, UpdateViewPreference, github_slug};
 use gpui::{
-    AnyElement, Context, FontWeight, ScrollAnchor, SharedString, Window, div, img, prelude::*, px,
-    rgb,
+    AnyElement, Context, Div, FontWeight, ScrollAnchor, SharedString, Stateful, Window, canvas,
+    div, fill, img, prelude::*, px, rgb,
 };
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 
@@ -80,7 +80,7 @@ impl CastleApp {
             );
         }
 
-        div()
+        let reader = div()
             .id(SharedString::from(format!("note-reader-{note_id}")))
             .min_h_0()
             .flex_1()
@@ -95,8 +95,58 @@ impl CastleApp {
                     .items_start()
                     .child(article)
                     .child(self.note_outline(library, note_id, cx)),
+            );
+        let scroll = self.note_scroll.clone();
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(reader)
+            .when(
+                self.library_state.preferences().reading_progress,
+                |layout| {
+                    layout.child(
+                        canvas(
+                            |_, _, _| {},
+                            move |mut bounds, (), window, _| {
+                                if let Some(progress) = reading_progress(
+                                    (-scroll.offset().y).into(),
+                                    scroll.max_offset().height.into(),
+                                ) {
+                                    bounds.size.width *= progress;
+                                    window.paint_quad(fill(bounds, rgb(ACCENT)));
+                                }
+                            },
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w_full()
+                        .h(px(2.)),
+                    )
+                },
             )
             .into_any_element()
+    }
+
+    pub(super) fn note_reading_progress_button(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        self.client.as_ref()?;
+        let enabled = self.library_state.preferences().reading_progress;
+        Some(
+            self.toolbar_pill("READING PROGRESS", enabled)
+                .id("note-reading-progress")
+                .tab_index(0)
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.update_preference(UpdateViewPreference::ToggleReadingProgress, cx);
+                })),
+        )
     }
 
     fn note_header(&self, note: &CatalogNote) -> impl IntoElement {
@@ -676,6 +726,10 @@ impl CastleApp {
     }
 }
 
+fn reading_progress(offset: f32, scrollable_distance: f32) -> Option<f32> {
+    (scrollable_distance > 1.).then(|| (offset / scrollable_distance).clamp(0., 1.))
+}
+
 fn asset_kind(path: &str) -> Option<NoteAssetKind> {
     NoteAssetKind::from_path(&percent_decode_str(path).decode_utf8().ok()?)
 }
@@ -730,6 +784,15 @@ fn markdown_link(id: String, inside_canvas: bool) -> gpui::Stateful<gpui::Div> {
 #[cfg(test)]
 mod asset_tests {
     use super::*;
+
+    #[test]
+    fn reading_progress_matches_electrons_scroll_limits() {
+        assert_eq!(reading_progress(0., 1.), None);
+        assert_eq!(reading_progress(-5., 200.), Some(0.));
+        assert_eq!(reading_progress(50., 200.), Some(0.25));
+        assert_eq!(reading_progress(200., 200.), Some(1.));
+        assert_eq!(reading_progress(220., 200.), Some(1.));
+    }
 
     #[test]
     fn resolves_note_relative_and_root_assets_without_crossing_the_library_boundary() {

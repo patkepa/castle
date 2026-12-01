@@ -49,7 +49,10 @@ GitHub's `main` was verified at `56726d4` on December 1, 2026. The local
 merge `1594557`. GPUI now has Home shortcuts, note history, shared layout
 and pin settings, Markdown link and heading navigation, note and folder
 creation, folder removal, note moves and renames, indexed search, and
-Castle creation actions in the palette.
+Castle creation actions in the palette. The note reader shows progress
+above scrollable notes and exposes a toolbar toggle. It uses Electron's
+per-library `reading_progress` setting and defaults to on for older
+settings files.
 
 GPUI Calendar includes day, week, month, and year views, scheduled tasks,
 recurring events, and event details. Its structured form creates and edits
