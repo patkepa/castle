@@ -544,7 +544,7 @@ impl CastleApp {
         } else if !self.close_playlist_fullscreen(window, cx)
             && !self.close_playlist_note_panel(window, cx)
             && !self.revert_sheet_field(cx)
-            && !self.cancel_canvas_action(cx)
+            && !self.cancel_canvas_action(window,cx)
             && !self.escape_people(cx)
             && !self.dismiss_stash_actions(cx)
             && !self.dismiss_project_actions(cx)

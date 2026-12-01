@@ -14,6 +14,8 @@ static BOOL isWebURL(NSURL *url) {
 @property(nonatomic) CastlePreviewCallback callback;
 @property(nonatomic) void *context;
 @property(nonatomic) BOOL capturing;
+@property(nonatomic) NSUInteger generation;
+- (void)captureFrame;
 - (void)finishWithImage:(NSData *)png;
 - (void)failAfterDecision;
 @end
@@ -26,10 +28,8 @@ static BOOL isWebURL(NSURL *url) {
         return;
     }
     self.callback = NULL;
-    self.view.navigationDelegate = nil;
-    self.view.UIDelegate = nil;
-    [self.view stopLoading];
-    self.view = nil;
+    self.capturing = NO;
+    self.generation++;
     callback(self.context, png.bytes, png.length);
     self.context = NULL;
 }
@@ -86,12 +86,16 @@ static BOOL isWebURL(NSURL *url) {
 }
 
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
-    if (self.capturing) {
+    [self captureFrame];
+}
+
+- (void)captureFrame {
+    if (self.capturing || !self.callback) {
         return;
     }
     self.capturing = YES;
     __weak CastleCanvasWebPreview *preview = self;
-    [webView takeSnapshotWithConfiguration:nil completionHandler:^(NSImage *image, NSError *error) {
+    [self.view takeSnapshotWithConfiguration:nil completionHandler:^(NSImage *image, NSError *error) {
         NSData *tiff = error == nil ? image.TIFFRepresentation : nil;
         NSBitmapImageRep *bitmap = tiff ? [NSBitmapImageRep imageRepWithData:tiff] : nil;
         NSData *png = [bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
@@ -143,16 +147,31 @@ void *castle_canvas_web_preview_start(
         [preview finishWithImage:nil];
         return NULL;
     }
+    NSUInteger generation = preview.generation;
     __weak CastleCanvasWebPreview *weakPreview = preview;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        [weakPreview finishWithImage:nil];
+        if (weakPreview.generation == generation) [weakPreview finishWithImage:nil];
     });
     return (__bridge_retained void *)preview;
+}
+
+void castle_canvas_web_preview_frame(void *job, void *context, CastlePreviewCallback callback) {
+    CastleCanvasWebPreview *preview = (__bridge CastleCanvasWebPreview *)job;
+    if (!preview || preview.callback) {
+        callback(context, NULL, 0);
+        return;
+    }
+    preview.context = context;
+    preview.callback = callback;
+    [preview captureFrame];
 }
 
 void castle_canvas_web_preview_stop(void *job) {
     if (job != NULL) {
         CastleCanvasWebPreview *preview = (__bridge_transfer CastleCanvasWebPreview *)job;
+        preview.view.navigationDelegate = nil;
+        preview.view.UIDelegate = nil;
+        [preview.view stopLoading];
         [preview finishWithImage:nil];
     }
 }

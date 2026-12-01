@@ -6,10 +6,11 @@ use std::{
 use castle_runtime::{CanvasNode, CanvasNodeKind};
 use gpui::{Context, Div, ObjectFit, RenderImage, StyledImage, Task, div, img, prelude::*, rgb};
 
-use super::{CastleApp, view::canvas_web_url};
+use super::{CastleApp, cards::canvas_web_url};
 use crate::{route::Route, theme::*};
 
 const CONCURRENT_PREVIEWS: usize = 3;
+const LIVE_PREVIEWS: usize = 6;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) struct PreviewKey {
@@ -34,7 +35,10 @@ impl PreviewKey {
 
 enum Preview {
     Queued,
-    Loading { _task: Task<()> },
+    Loading {
+        _task: Task<()>,
+        image: Option<Arc<RenderImage>>,
+    },
     Ready(Arc<RenderImage>),
     Failed,
 }
@@ -67,7 +71,12 @@ impl WebPreviews {
             .border_t_1()
             .border_color(rgb(LINE));
         let state = match key.and_then(|key| self.entries.get(key)) {
-            Some(Preview::Ready(image)) => {
+            Some(
+                Preview::Ready(image)
+                | Preview::Loading {
+                    image: Some(image), ..
+                },
+            ) => {
                 return container.bg(rgb(0xffffff)).child(
                     img(image.clone())
                         .absolute()
@@ -93,20 +102,37 @@ impl WebPreviews {
     }
 }
 
+impl super::OpenCanvas {
+    fn visible_web_previews(&self) -> impl Iterator<Item = PreviewKey> + '_ {
+        self.document
+            .data
+            .nodes
+            .iter()
+            .filter(|node| {
+                node.kind == CanvasNodeKind::Link && self.visible_rect(self.rect_for(node))
+            })
+            .filter_map(PreviewKey::for_card)
+    }
+
+    pub(super) fn previews_changed(&self) -> bool {
+        if !cfg!(all(target_os = "macos", not(test))) {
+            return false;
+        }
+        let keys: HashSet<_> = self.visible_web_previews().collect();
+        keys.len() != self.web_previews.entries.len()
+            || keys
+                .iter()
+                .any(|k| !self.web_previews.entries.contains_key(k))
+    }
+}
 impl CastleApp {
     pub(in crate::ui) fn refresh_canvas_web_previews(&mut self, cx: &mut Context<Self>) {
         let Some(active) = &mut self.canvas.active else {
             return;
         };
-        if self.route == Route::Canvas && cfg!(target_os = "macos") {
-            active.web_previews.reconcile(
-                active
-                    .document
-                    .data
-                    .nodes
-                    .iter()
-                    .filter_map(PreviewKey::for_card),
-            );
+        if self.route == Route::Canvas && cfg!(all(target_os = "macos", not(test))) {
+            let keys = active.visible_web_previews().collect::<Vec<_>>();
+            active.web_previews.reconcile(keys.into_iter());
             self.load_canvas_web_previews(cx);
         } else {
             active.web_previews = WebPreviews::default();
@@ -121,7 +147,7 @@ impl CastleApp {
         let running = previews
             .entries
             .values()
-            .filter(|preview| matches!(preview, Preview::Loading { .. }))
+            .filter(|preview| matches!(preview, Preview::Loading { image: None, .. }))
             .count();
         for _ in running..CONCURRENT_PREVIEWS {
             let Some(key) = previews.pending.pop_front() else {
@@ -129,24 +155,64 @@ impl CastleApp {
             };
             let request = key.clone();
             let background = cx.background_executor().clone();
-            let task = cx.spawn(async move |this, cx| {
-                let image = platform::capture(&request, background).await;
-                let _ = this.update(cx, |this, cx| {
-                    let Some(active) = &mut this.canvas.active else {
-                        return;
-                    };
-                    if let Some(preview @ Preview::Loading { .. }) =
-                        active.web_previews.entries.get_mut(&request)
-                    {
-                        *preview = image.map_or(Preview::Failed, Preview::Ready);
-                    }
-                    this.load_canvas_web_previews(cx);
-                    cx.notify();
-                });
-            });
-            previews
+            let live = previews
                 .entries
-                .insert(key, Preview::Loading { _task: task });
+                .values()
+                .filter(|p| matches!(p, Preview::Loading { .. }))
+                .count()
+                < LIVE_PREVIEWS;
+            let task = cx.spawn(async move |this, cx| {
+                let mut next = platform::open(&request, &background).await;
+                loop {
+                    let Some((job, image)) = next.take() else {
+                        let _ = this.update(cx, |this, cx| {
+                            if let Some(active) = &mut this.canvas.active {
+                                active
+                                    .web_previews
+                                    .entries
+                                    .insert(request.clone(), Preview::Failed);
+                                this.load_canvas_web_previews(cx);
+                                cx.notify();
+                            }
+                        });
+                        break;
+                    };
+                    let keep = this
+                        .update(cx, |this, cx| {
+                            let Some(active) = &mut this.canvas.active else {
+                                return false;
+                            };
+                            let Some(state @ Preview::Loading { .. }) =
+                                active.web_previews.entries.get_mut(&request)
+                            else {
+                                return false;
+                            };
+                            if live {
+                                if let Preview::Loading { image: frame, .. } = state {
+                                    *frame = Some(image);
+                                }
+                            } else {
+                                *state = Preview::Ready(image);
+                            }
+                            this.load_canvas_web_previews(cx);
+                            cx.notify();
+                            live
+                        })
+                        .unwrap_or(false);
+                    if !keep {
+                        break;
+                    }
+                    background.timer(std::time::Duration::from_secs(1)).await;
+                    next = job.frame(&background).await.map(|frame| (job, frame));
+                }
+            });
+            previews.entries.insert(
+                key,
+                Preview::Loading {
+                    _task: task,
+                    image: None,
+                },
+            );
         }
     }
 }
@@ -175,10 +241,15 @@ mod platform {
             context: *mut c_void,
             callback: Callback,
         ) -> *mut c_void;
+        fn castle_canvas_web_preview_frame(
+            job: *mut c_void,
+            context: *mut c_void,
+            callback: Callback,
+        );
         fn castle_canvas_web_preview_stop(job: *mut c_void);
     }
 
-    struct Job(*mut c_void);
+    pub(super) struct Job(*mut c_void);
 
     impl Drop for Job {
         fn drop(&mut self) {
@@ -218,10 +289,10 @@ mod platform {
         assert_eq!(receiver.try_recv().unwrap(), Some(None));
     }
 
-    pub(super) async fn capture(
+    pub(super) async fn open(
         key: &PreviewKey,
-        background: BackgroundExecutor,
-    ) -> Option<Arc<RenderImage>> {
+        background: &BackgroundExecutor,
+    ) -> Option<(Job, Arc<RenderImage>)> {
         let url = CString::new(key.url.as_str()).ok()?;
         let (sender, receiver) = oneshot::channel::<Option<Vec<u8>>>();
         let context = Box::into_raw(Box::new(sender)).cast::<c_void>();
@@ -229,9 +300,27 @@ mod platform {
         let job = Job(unsafe {
             castle_canvas_web_preview_start(url.as_ptr(), key.width, key.height, context, complete)
         });
-        let result = receiver.await;
-        drop(job);
-        let png = result.ok()??;
+        let image = decode(receiver, background).await?;
+        Some((job, image))
+    }
+
+    impl Job {
+        pub(super) async fn frame(
+            &self,
+            background: &BackgroundExecutor,
+        ) -> Option<Arc<RenderImage>> {
+            let (sender, receiver) = oneshot::channel::<Option<Vec<u8>>>();
+            let context = Box::into_raw(Box::new(sender)).cast::<c_void>();
+            unsafe { castle_canvas_web_preview_frame(self.0, context, complete) };
+            decode(receiver, background).await
+        }
+    }
+
+    async fn decode(
+        receiver: oneshot::Receiver<Option<Vec<u8>>>,
+        background: &BackgroundExecutor,
+    ) -> Option<Arc<RenderImage>> {
+        let png = receiver.await.ok()??;
         background
             .spawn(async move {
                 let mut pixels = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
@@ -252,7 +341,16 @@ mod platform {
     use gpui::{BackgroundExecutor, RenderImage};
     use std::sync::Arc;
 
-    pub(super) async fn capture(_: &PreviewKey, _: BackgroundExecutor) -> Option<Arc<RenderImage>> {
+    pub(super) struct Job;
+    impl Job {
+        pub(super) async fn frame(&self, _: &BackgroundExecutor) -> Option<Arc<RenderImage>> {
+            None
+        }
+    }
+    pub(super) async fn open(
+        _: &PreviewKey,
+        _: &BackgroundExecutor,
+    ) -> Option<(Job, Arc<RenderImage>)> {
         None
     }
 }

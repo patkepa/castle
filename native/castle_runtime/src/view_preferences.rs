@@ -61,6 +61,8 @@ pub struct ViewPreferences {
     pub auto_hide_sidebar: bool,
     #[serde(default)]
     pub hidden_navigation_tabs: Vec<String>,
+    #[serde(default)]
+    pub last_opened_canvas: String,
     pub library_view_mode: LibraryViewMode,
     #[serde(default)]
     pub task_view_mode: TaskViewMode,
@@ -90,6 +92,7 @@ impl Default for ViewPreferences {
             sidebar_collapsed: false,
             auto_hide_sidebar: false,
             hidden_navigation_tabs: Vec::new(),
+            last_opened_canvas: String::new(),
             library_view_mode: LibraryViewMode::default(),
             task_view_mode: TaskViewMode::default(),
             task_groups: BTreeMap::new(),
@@ -106,6 +109,7 @@ impl Default for ViewPreferences {
 
 #[derive(Debug)]
 pub enum UpdateViewPreference {
+    LastOpenedCanvas(String),
     ToggleSidebar,
     ToggleAutoHideSidebar,
     ToggleNavigationTab(String),
@@ -196,6 +200,9 @@ fn top_level_update(
     update: UpdateViewPreference,
 ) -> Result<(&'static str, String)> {
     let (key, value) = match update {
+        UpdateViewPreference::LastOpenedCanvas(path) => {
+            ("last_opened_canvas", serde_json::to_string(&path)?)
+        }
         UpdateViewPreference::ToggleSidebar => (
             "sidebar_collapsed",
             serde_json::to_string(&!current.sidebar_collapsed)?,
@@ -387,6 +394,7 @@ fn parse(source: &str) -> Result<ViewPreferences> {
                 | "sidebar_collapsed"
                 | "auto_hide_sidebar"
                 | "hidden_navigation_tabs"
+                | "last_opened_canvas"
                 | "library_view_mode"
                 | "task_view_mode"
                 | "task_project_folders"
@@ -460,6 +468,20 @@ fn assignment(line: &str) -> Option<(Cow<'_, str>, &str)> {
 mod tests {
     use super::*;
     use crate::{TaskDropEdge, TaskProjectTab};
+
+    #[test]
+    fn reopens_the_last_managed_canvas_for_each_library() {
+        let library = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let path = "design/Board.canvas";
+        update(
+            library.path(),
+            UpdateViewPreference::LastOpenedCanvas(path.into()),
+        )
+        .unwrap();
+        assert_eq!(read(library.path()).unwrap().last_opened_canvas, path);
+        assert!(read(other.path()).unwrap().last_opened_canvas.is_empty());
+    }
 
     #[test]
     fn organizes_projects_in_electrons_settings_without_overwriting_other_preferences() {

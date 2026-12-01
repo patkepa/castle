@@ -1,11 +1,30 @@
+mod card_view;
+mod cards;
+mod connections;
+mod edge_path;
 mod edges;
+mod geometry;
+mod gestures;
+#[cfg(test)]
+mod interaction_tests;
+#[cfg(all(target_os = "macos", not(test)))]
+mod magnify;
 mod markdown;
 mod media;
+#[cfg(test)]
+mod render_tests;
+mod selection;
 mod standalone;
+mod surface;
 mod view;
+mod viewport;
 mod web_preview;
 
-use std::{collections::VecDeque, path::PathBuf, time::Duration};
+use std::{
+    collections::{HashSet, VecDeque},
+    path::PathBuf,
+    time::Duration,
+};
 
 use castle_runtime::{
     CanvasDocument, CanvasEdge, CanvasNode, CanvasNodeKind, JsonCanvas, ManagedCanvas,
@@ -20,13 +39,15 @@ use super::{
     text_input::{TextInput, TextInputKind},
 };
 use crate::{route::Route, theme::*};
-use media::MediaPlacement;
-use view::{CanvasViewport, Drag};
+use gestures::Drag;
+use gestures::PlacementTool;
+use viewport::CanvasViewport;
 use web_preview::WebPreviews;
 
 pub(super) struct CanvasState {
     files: Vec<ManagedCanvas>,
     catalog_started: bool,
+    restore_pending: bool,
     loading: bool,
     opening: bool,
     importing: bool,
@@ -43,15 +64,23 @@ struct OpenCanvas {
     change: u64,
     saved: u64,
     saving: bool,
-    selected: Option<String>,
+    selected: HashSet<String>,
     selected_edge: Option<String>,
     value: Option<Entity<TextInput>>,
     viewport: CanvasViewport,
     web_previews: WebPreviews,
     scroll: ScrollHandle,
     drag: Option<Drag>,
-    media_placement: Option<MediaPlacement>,
-    connecting: Option<String>,
+    gesture: Option<gestures::SurfaceGesture>,
+    tool: Option<PlacementTool>,
+    connection: connections::Connection,
+    card_dialog: Option<cards::CardDialog>,
+    inline_text: bool,
+    initial_fit: bool,
+    space_pan: bool,
+    focus: gpui::FocusHandle,
+    blur: Option<gpui::Subscription>,
+    activation: Option<gpui::Subscription>,
     next_id: u64,
     autosave: Option<gpui::Task<()>>,
     undo: VecDeque<JsonCanvas>,
@@ -71,6 +100,7 @@ impl CanvasState {
         Self {
             files: Vec::new(),
             catalog_started: false,
+            restore_pending: true,
             loading: false,
             opening: false,
             importing: false,
@@ -85,6 +115,7 @@ impl CanvasState {
     pub(super) fn reset(&mut self, cx: &mut Context<CastleApp>) {
         self.files.clear();
         self.catalog_started = false;
+        self.restore_pending = true;
         self.loading = false;
         self.opening = false;
         self.importing = false;
@@ -97,23 +128,35 @@ impl CanvasState {
 }
 
 impl OpenCanvas {
-    fn new(document: CanvasDocument, local_path: Option<PathBuf>) -> Self {
+    fn new(
+        document: CanvasDocument,
+        local_path: Option<PathBuf>,
+        focus: gpui::FocusHandle,
+    ) -> Self {
         let viewport = CanvasViewport::fit(&document.data.nodes);
         Self {
             document,
             local_path,
+            focus,
+            blur: None,
+            activation: None,
             change: 0,
             saved: 0,
             saving: false,
-            selected: None,
+            selected: HashSet::new(),
             selected_edge: None,
             value: None,
             viewport,
             web_previews: WebPreviews::default(),
             scroll: ScrollHandle::new(),
             drag: None,
-            media_placement: None,
-            connecting: None,
+            gesture: None,
+            tool: None,
+            connection: Default::default(),
+            card_dialog: None,
+            inline_text: false,
+            initial_fit: true,
+            space_pan: false,
             next_id: 1,
             autosave: None,
             undo: VecDeque::new(),
@@ -122,7 +165,7 @@ impl OpenCanvas {
     }
 
     fn remember(&mut self) {
-        let capacity = ((32 * 1024 * 1024) / self.document.file.size.max(1)).clamp(1, 24) as usize;
+        let capacity = ((32 * 1024 * 1024) / self.document.file.size.max(1)).clamp(1, 50) as usize;
         while self.undo.len() >= capacity {
             self.undo.pop_front();
         }
@@ -131,8 +174,11 @@ impl OpenCanvas {
     }
 
     fn selected_node(&self) -> Option<&CanvasNode> {
-        let id = self.selected.as_deref()?;
-        self.document.data.nodes.iter().find(|node| node.id == id)
+        if self.selected.len() != 1 {
+            return None;
+        }
+        let id = self.selected.iter().next()?;
+        self.document.data.nodes.iter().find(|node| &node.id == id)
     }
 
     fn selected_edge(&self) -> Option<&CanvasEdge> {
@@ -166,12 +212,30 @@ impl OpenCanvas {
 
 impl CastleApp {
     pub(super) fn ensure_canvas_catalog(&mut self, cx: &mut Context<Self>) {
-        if self.route == Route::Canvas
-            && !self.canvas.catalog_started
-            && !self.library_chooser_visible
-            && self.library_state.snapshot().is_some()
+        if self.route != Route::Canvas
+            || self.library_chooser_visible
+            || self.library_state.snapshot().is_none()
         {
+            return;
+        }
+        if !self.canvas.catalog_started {
             self.refresh_canvas_catalog(cx);
+        } else if self.canvas.restore_pending
+            && !self.canvas.loading
+            && !self.canvas.opening
+            && !self.canvas.creating
+        {
+            self.canvas.restore_pending = false;
+            let path = &self.library_state.preferences().last_opened_canvas;
+            if self.canvas.active.is_none()
+                && self
+                    .canvas
+                    .files
+                    .iter()
+                    .any(|file| file.relative_path == *path)
+            {
+                self.open_managed_canvas(path.clone(), false, cx);
+            }
         }
     }
 
@@ -292,7 +356,19 @@ impl CastleApp {
                 this.canvas.opening = false;
                 match result {
                     Ok((document, local_path)) => {
-                        this.canvas.active = Some(OpenCanvas::new(document, local_path));
+                        if local_path.is_none()
+                            && this.library_state.preferences().last_opened_canvas
+                                != document.file.relative_path
+                        {
+                            this.update_preference(
+                                castle_runtime::UpdateViewPreference::LastOpenedCanvas(
+                                    document.file.relative_path.clone(),
+                                ),
+                                cx,
+                            );
+                        }
+                        this.canvas.active =
+                            Some(OpenCanvas::new(document, local_path, cx.focus_handle()));
                         this.canvas.creating = false;
                         this.canvas.name.update(cx, |input, cx| input.clear(cx));
                         this.refresh_canvas_catalog(cx);
@@ -307,18 +383,21 @@ impl CastleApp {
         cx.notify();
     }
 
-    pub(super) fn cancel_canvas_action(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn cancel_canvas_action(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.route != Route::Canvas || self.canvas.opening {
             return false;
-        }
-        if self.stop_canvas_media_placement() {
-            cx.notify();
-            return true;
         }
         if self.canvas.confirm_reload {
             self.canvas.confirm_reload = false;
         } else if self.canvas.creating {
             self.canvas.creating = false;
+        } else if let Some(active) = &mut self.canvas.active {
+            active.cancel_gesture();
+            active.focus.focus(window);
         } else {
             return false;
         }
@@ -425,7 +504,7 @@ impl CastleApp {
         let Some(active) = &mut self.canvas.active else {
             return;
         };
-        if active.selected.as_deref() == Some(id) {
+        if active.selected.len() == 1 && active.selected.contains(id) {
             return;
         }
         if active.has_draft(cx) {
@@ -449,8 +528,17 @@ impl CastleApp {
             input.set_text(value, cx);
             input
         });
-        cx.observe(&input, |_, _, cx| cx.notify()).detach();
-        active.selected = Some(id.to_owned());
+        cx.observe(&input, |this, input, cx| {
+            if this.canvas.active.as_ref().is_some_and(|active| {
+                active.inline_text && active.value.as_ref() == Some(&input) && active.has_draft(cx)
+            }) {
+                this.apply_canvas_value(cx);
+            }
+            cx.notify();
+        })
+        .detach();
+        active.inline_text = false;
+        active.selected = HashSet::from([id.to_owned()]);
         active.selected_edge = None;
         active.value = Some(input);
         cx.notify();
@@ -470,7 +558,7 @@ impl CastleApp {
                 .map(|input| input.read(cx).text().to_owned());
             return self.apply_edge_label(text, cx);
         }
-        let Some(id) = active.selected.as_deref() else {
+        let Some(id) = active.selected.iter().next() else {
             return false;
         };
         let Some(index) = active
@@ -478,7 +566,7 @@ impl CastleApp {
             .data
             .nodes
             .iter()
-            .position(|node| node.id == id)
+            .position(|node| &node.id == id)
         else {
             return false;
         };
@@ -521,11 +609,10 @@ impl CastleApp {
         } else {
             active.redo.push(previous);
         }
-        active.selected = None;
+        active.cancel_gesture();
+        active.selected.clear();
         active.selected_edge = None;
         active.value = None;
-        active.connecting = None;
-        active.drag = None;
         self.change_canvas(cx);
     }
 
@@ -578,4 +665,49 @@ fn canvas_button(
         .hover(|style| style.bg(rgb(HOVER)))
         .focus(|style| style.bg(rgb(HOVER)))
         .child(label)
+}
+
+impl OpenCanvas {
+    pub(super) fn unique_id(&mut self, prefix: &str) -> String {
+        loop {
+            let id = format!("{prefix}-{}", self.next_id);
+            self.next_id = self.next_id.wrapping_add(1);
+            if !self.document.data.nodes.iter().any(|node| node.id == id)
+                && !self.document.data.edges.iter().any(|edge| edge.id == id)
+            {
+                return id;
+            }
+        }
+    }
+}
+impl CastleApp {
+    pub(super) fn revert_canvas_field(&mut self, cx: &mut Context<Self>) {
+        if let Some(active) = &self.canvas.active
+            && let Some((value, input)) = active.selected_text().zip(active.value.as_ref())
+        {
+            let value = value.to_owned();
+            input.update(cx, |input, cx| input.set_text(value, cx));
+            self.canvas.error = None;
+            cx.notify();
+        }
+    }
+}
+
+impl OpenCanvas {
+    fn cancel_gesture(&mut self) {
+        self.drag = None;
+        self.gesture = None;
+        self.connection = Default::default();
+        self.tool = None;
+        self.card_dialog = None;
+        self.inline_text = false;
+        self.space_pan = false;
+    }
+}
+impl CastleApp {
+    pub(in crate::ui) fn leave_canvas_surface(&mut self) {
+        if let Some(active) = &mut self.canvas.active {
+            active.cancel_gesture();
+        }
+    }
 }

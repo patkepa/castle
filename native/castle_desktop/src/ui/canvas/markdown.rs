@@ -185,7 +185,9 @@ impl CastleApp {
                     }
                 });
                 if let Some(path) = asset {
-                    div().child(local_markdown_image(path).max_h(scale(300.)))
+                    div()
+                        .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::pan_canvas_image))
+                        .child(local_markdown_image(path).max_h(scale(300.)))
                 } else {
                     div()
                         .text_color(rgb(MUTED))

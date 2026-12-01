@@ -4,6 +4,7 @@ fn main() {
     }
     let sources = [
         "platform/macos/app_icon.m",
+        "platform/macos/canvas_magnify.m",
         "platform/macos/canvas_web_preview.m",
         "platform/macos/external_chat_prompt.m",
         "platform/macos/media_playback.m",

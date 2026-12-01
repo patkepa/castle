@@ -579,7 +579,7 @@ impl CastleApp {
         }
         let was_canvas = self.route == Route::Canvas;
         if was_canvas {
-            self.stop_canvas_media_placement();
+            self.leave_canvas_surface();
         }
         self.stop_playback(cx);
         self.clear_playlist_poster_queue();

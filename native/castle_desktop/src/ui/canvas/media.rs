@@ -1,48 +1,17 @@
 use std::path::PathBuf;
 
 use castle_runtime::{CanvasNode, CanvasNodeKind, resolve_canvas_media};
-use gpui::{
-    Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Window,
-};
+use gpui::{Context, PathPromptOptions, Window};
 
 use super::{
     CastleApp,
-    view::{Rect, canvas_coordinate},
+    geometry::{Rect, snap},
 };
 
-const MEDIA_WIDTH: i64 = 360;
-const MEDIA_HEIGHT: i64 = 260;
-const SNAP_GRID: f64 = 10.;
+use super::gestures::PlacementTool;
 
-type WorldPoint = (f64, f64);
-
-#[derive(Clone, Copy)]
-pub(super) enum MediaPlacement {
-    Ready,
-    Drawing { start: WorldPoint, bounds: Rect },
-}
-
-fn snap(value: f64) -> i64 {
-    canvas_coordinate((value / SNAP_GRID + 0.5).floor() * SNAP_GRID)
-}
-
-fn placement_bounds(start: WorldPoint, end: WorldPoint) -> Rect {
-    let width = (end.0 - start.0).abs();
-    let height = (end.1 - start.1).abs();
-    if width < 4. && height < 4. {
-        return Rect {
-            x: snap(start.0 - MEDIA_WIDTH as f64 / 2.),
-            y: snap(start.1 - MEDIA_HEIGHT as f64 / 2.),
-            width: MEDIA_WIDTH,
-            height: MEDIA_HEIGHT,
-        };
-    }
-    Rect {
-        x: snap(start.0.min(end.0)),
-        y: snap(start.1.min(end.1)),
-        width: snap(width).max(140),
-        height: snap(height).max(80),
-    }
+fn placement_bounds(start: (f64, f64), end: (f64, f64)) -> Rect {
+    PlacementTool::Media.bounds(start, end)
 }
 
 impl CastleApp {
@@ -65,103 +34,18 @@ impl CastleApp {
         true
     }
 
-    pub(in crate::ui) fn stop_canvas_media_placement(&mut self) -> bool {
-        self.canvas
-            .active
-            .as_mut()
-            .and_then(|active| active.media_placement.take())
-            .is_some()
-    }
-
     pub(super) fn toggle_canvas_media_placement(&mut self, cx: &mut Context<Self>) {
-        if self.stop_canvas_media_placement() {
-            cx.notify();
-            return;
-        }
-        if self.can_import_canvas_media(cx)
-            && let Some(active) = &mut self.canvas.active
+        if self
+            .canvas
+            .active
+            .as_ref()
+            .is_some_and(|a| a.tool == Some(PlacementTool::Media))
         {
-            active.connecting = None;
-            active.drag = None;
-            active.media_placement = Some(MediaPlacement::Ready);
-            self.canvas.error = None;
-            cx.notify();
+            self.choose_canvas_tool(None, cx);
+        } else if self.can_import_canvas_media(cx) {
+            self.choose_canvas_tool(Some(PlacementTool::Media), cx);
         }
     }
-
-    pub(super) fn begin_canvas_media_placement(
-        &mut self,
-        event: &MouseDownEvent,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if event.button != MouseButton::Left || !self.can_import_canvas_media(cx) {
-            return;
-        }
-        let Some(active) = &mut self.canvas.active else {
-            return;
-        };
-        if active.media_placement.is_none() {
-            return;
-        }
-        let start = active.canvas_world_point(Some(event.position));
-        active.media_placement = Some(MediaPlacement::Drawing {
-            start,
-            bounds: placement_bounds(start, start),
-        });
-        cx.stop_propagation();
-        cx.notify();
-    }
-
-    pub(super) fn move_canvas_media_placement(
-        &mut self,
-        event: &MouseMoveEvent,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(active) = &mut self.canvas.active else {
-            return;
-        };
-        let Some(MediaPlacement::Drawing { start, bounds }) = active.media_placement else {
-            return;
-        };
-        if event.pressed_button == Some(MouseButton::Left) {
-            let next = placement_bounds(start, active.canvas_world_point(Some(event.position)));
-            if bounds == next {
-                return;
-            }
-            active.media_placement = Some(MediaPlacement::Drawing {
-                start,
-                bounds: next,
-            });
-        } else {
-            active.media_placement = Some(MediaPlacement::Ready);
-        }
-        cx.notify();
-    }
-
-    pub(super) fn finish_canvas_media_placement(
-        &mut self,
-        event: &MouseUpEvent,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(active) = &mut self.canvas.active else {
-            return;
-        };
-        if event.button != MouseButton::Left {
-            return;
-        }
-        let Some(MediaPlacement::Drawing { start, .. }) = active.media_placement else {
-            return;
-        };
-        active.media_placement = None;
-        let bounds = placement_bounds(start, active.canvas_world_point(Some(event.position)));
-        cx.stop_propagation();
-        self.pick_canvas_media(Some(bounds), cx);
-        cx.notify();
-    }
-
     pub(super) fn pick_canvas_media(&mut self, bounds: Option<Rect>, cx: &mut Context<Self>) {
         if !self.can_import_canvas_media(cx) {
             return;
@@ -173,7 +57,7 @@ impl CastleApp {
             })
         });
         let Some(bounds) = bounds else { return };
-        self.stop_canvas_media_placement();
+        self.choose_canvas_tool(None, cx);
         self.canvas.importing = true;
         self.canvas.error = None;
         let epoch = self.library_state.active_epoch();
@@ -226,7 +110,7 @@ impl CastleApp {
         let Some(client) = self.client.clone() else {
             return;
         };
-        self.stop_canvas_media_placement();
+        self.choose_canvas_tool(None, cx);
         let epoch = client.epoch();
         let background = cx.background_executor().clone();
         self.canvas.importing = true;
@@ -267,10 +151,10 @@ impl CastleApp {
                 }
                 if !files.is_empty() {
                     active.remember();
-                    let mut first = None;
+                    let mut ids = std::collections::HashSet::new();
                     for (index, file) in files {
                         let id = active.unique_id("node");
-                        first.get_or_insert_with(|| id.clone());
+                        ids.insert(id.clone());
                         let offset = index as f64 * 32.;
                         let mut node = CanvasNode {
                             id,
@@ -284,10 +168,10 @@ impl CastleApp {
                         node.set_text("file", file);
                         active.document.data.nodes.push(node);
                     }
-                    let selection = first.filter(|_| !active.has_draft(cx));
+                    let select = !active.has_draft(cx);
                     this.change_canvas(cx);
-                    if let Some(id) = selection {
-                        this.select_canvas_node(&id, cx);
+                    if select {
+                        this.set_canvas_selection(ids, cx);
                     }
                 }
                 if let Some(first) = errors.first() {

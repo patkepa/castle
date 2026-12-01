@@ -1,0 +1,274 @@
+use super::*;
+use castle_desktop::SessionLauncher;
+use castle_runtime::{LibrarySession, LibrarySessionOptions, RuntimeEvent};
+use gpui::{Modifiers, MouseButton, TestAppContext, point, px};
+use std::{fs, path::Path};
+
+fn canvas_window(
+    cx: &mut TestAppContext,
+) -> (
+    Entity<CastleApp>,
+    &mut gpui::VisualTestContext,
+    tempfile::TempDir,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let library = dir.path().join("library");
+    fs::create_dir(&library).unwrap();
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
+        &library,
+        &repo,
+        dir.path().join("cache"),
+    ));
+    let ready = loop {
+        let event = events.recv_timeout(Duration::from_secs(30)).unwrap();
+        if matches!(event, RuntimeEvent::LibraryReady { .. }) {
+            break event;
+        }
+    };
+    let path = dir.path().join("test.canvas");
+    fs::write(
+        &path,
+        r#"{
+        "nodes": [
+            {"id":"a","type":"text","text":"First","x":0,"y":0,"width":200,"height":120},
+            {"id":"b","type":"text","text":"Second","x":300,"y":0,"width":200,"height":120}
+        ],
+        "edges":[{"id":"ab","fromNode":"a","toNode":"b","label":"Original"}]
+    }"#,
+    )
+    .unwrap();
+    let document = CanvasDocument::open_local(&path).unwrap();
+    cx.update(crate::ui::bind_keys);
+    let (app, cx) = cx.add_window_view(|_, cx| {
+        let mut app = CastleApp::new(
+            SessionLauncher::new(repo, dir.path().join("cache")),
+            Ok(vec![]),
+            Ok(None),
+            cx,
+        );
+        app.library_chooser_visible = false;
+        app.library_state.activate(session.epoch());
+        app.library_state.apply(ready);
+        app.route = Route::Canvas;
+        app.canvas.active = Some(OpenCanvas::new(document, Some(path), cx.focus_handle()));
+        app
+    });
+    (app, cx, dir)
+}
+
+fn position(
+    app: &Entity<CastleApp>,
+    cx: &gpui::VisualTestContext,
+    x: i64,
+    y: i64,
+) -> gpui::Point<gpui::Pixels> {
+    cx.read(|cx| {
+        let a = app.read(cx).canvas.active.as_ref().unwrap();
+        a.scroll.bounds().origin + a.viewport.position(x, y)
+    })
+}
+
+#[gpui::test]
+fn canvas_pointer_and_keyboard_edits_share_selection_and_history(cx: &mut TestAppContext) {
+    let (app, cx, _fixture) = canvas_window(cx);
+    let pos = |x, y, cx: &gpui::VisualTestContext| position(&app, cx, x, y);
+    let first = pos(100, 50, cx);
+    cx.simulate_click(first, Modifiers::default());
+    let second = pos(400, 50, cx);
+    cx.simulate_click(
+        second,
+        Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    let counts = |cx: &gpui::VisualTestContext| {
+        cx.read(|cx| {
+            let active = app.read(cx).canvas.active.as_ref().unwrap();
+            (
+                active.selected.len(),
+                active.document.data.nodes.len(),
+                active.document.data.edges.len(),
+            )
+        })
+    };
+    assert_eq!(counts(cx), (2, 2, 1));
+    let second = pos(400, 50, cx);
+    let end = second + point(px(34.), px(10.));
+    cx.simulate_mouse_down(second, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    cx.read(|cx| {
+        let data = &app.read(cx).canvas.active.as_ref().unwrap().document.data;
+        assert!(data.nodes[0].x > 0);
+        assert_eq!(data.nodes[1].x - data.nodes[0].x, 300);
+    });
+    cx.simulate_keystrokes("cmd-d");
+    assert_eq!(counts(cx), (2, 4, 2));
+    cx.simulate_keystrokes("backspace");
+    assert_eq!(counts(cx), (0, 2, 1));
+    cx.simulate_keystrokes("cmd-z cmd-a");
+    assert_eq!(counts(cx), (4, 4, 2));
+    cx.simulate_keystrokes("t");
+    let position = pos(220, 180, cx);
+    cx.simulate_click(position, Modifiers::default());
+    cx.simulate_input("A new card");
+    cx.read(|cx| {
+        let active = app.read(cx).canvas.active.as_ref().unwrap();
+        assert_eq!(
+            active.document.data.nodes.last().unwrap().text("text"),
+            Some("A new card")
+        );
+        assert!(active.inline_text);
+    });
+}
+
+#[gpui::test]
+fn canvas_marquee_group_resize_and_pointer_zoom(cx: &mut TestAppContext) {
+    let (app, cx, _fixture) = canvas_window(cx);
+    let start = position(&app, cx, -15, -15);
+    let end = position(&app, cx, 510, 135);
+    let shift = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    cx.simulate_mouse_down(start, MouseButton::Left, shift);
+    cx.simulate_mouse_move(end, MouseButton::Left, shift);
+    cx.simulate_mouse_up(end, MouseButton::Left, shift);
+    cx.read(|cx| {
+        assert_eq!(
+            app.read(cx).canvas.active.as_ref().unwrap().selected.len(),
+            2
+        )
+    });
+    let group = cx.debug_bounds("group-canvas-selection").unwrap().center();
+    cx.simulate_click(group, Modifiers::default());
+    cx.read(|cx| {
+        let active = app.read(cx).canvas.active.as_ref().unwrap();
+        let group = active.selected_node().unwrap();
+        assert_eq!(group.kind, CanvasNodeKind::Group);
+        assert!(group.x < 0 && group.y < 0 && group.width > 500);
+    });
+    let corner = cx
+        .debug_bounds("canvas-selected-bottom-right")
+        .unwrap()
+        .center();
+    cx.simulate_mouse_down(corner, MouseButton::Left, Modifiers::default());
+    let release = corner + point(px(27.), px(43.));
+    cx.simulate_mouse_move(release, MouseButton::Left, shift);
+    cx.simulate_mouse_up(release, MouseButton::Left, shift);
+    cx.read(|cx| {
+        let active = app.read(cx).canvas.active.as_ref().unwrap();
+        let original = &active.undo.back().unwrap().nodes[0];
+        let resized = active.selected_node().unwrap();
+        assert!(resized.width > original.width);
+        assert!(
+            (resized.height as f64 * original.width as f64 / original.height as f64
+                - resized.width as f64)
+                .abs()
+                < 2.
+        );
+    });
+    let pointer = position(&app, cx, 100, 50);
+    let world = |cx: &gpui::VisualTestContext| {
+        cx.read(|cx| {
+            app.read(cx)
+                .canvas
+                .active
+                .as_ref()
+                .unwrap()
+                .canvas_world_point(Some(pointer))
+        })
+    };
+    let before = world(cx);
+    let zoom = |cx: &gpui::VisualTestContext| {
+        cx.read(|cx| app.read(cx).canvas.active.as_ref().unwrap().viewport.zoom)
+    };
+    let initial = zoom(cx);
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position: pointer,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(30.))),
+        ..Default::default()
+    });
+    assert!(zoom(cx) > initial);
+    let after = world(cx);
+    assert!((before.0 - after.0).abs() < 1e-4 && (before.1 - after.1).abs() < 1e-4);
+}
+
+#[gpui::test]
+fn canvas_connects_ports_and_creates_connected_cards_atomically(cx: &mut TestAppContext) {
+    let (app, cx, fixture) = canvas_window(cx);
+    let click = position(&app, cx, 70, 50);
+    cx.simulate_click(click, Modifiers::default());
+    let port = cx
+        .debug_bounds("canvas-selected-port-right")
+        .unwrap()
+        .center();
+    let target = position(&app, cx, 300, 65);
+    cx.simulate_mouse_down(port, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(target, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
+    cx.read(|cx| {
+        let active = app.read(cx).canvas.active.as_ref().unwrap();
+        let edge = active.selected_edge().unwrap();
+        assert_eq!((&*edge.from_node, &*edge.to_node), ("a", "b"));
+        assert_eq!(edge.properties["fromSide"], "right");
+        assert_eq!(edge.properties["toSide"], "left");
+    });
+    let click = position(&app, cx, 70, 50);
+    cx.simulate_click(click, Modifiers::default());
+    let port = cx
+        .debug_bounds("canvas-selected-port-right")
+        .unwrap()
+        .center();
+    let empty = position(&app, cx, 225, -45);
+    cx.simulate_mouse_down(port, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(empty, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(empty, MouseButton::Left, Modifiers::default());
+    let add = cx
+        .debug_bounds("canvas-connected-New card")
+        .unwrap()
+        .center();
+    cx.simulate_click(add, Modifiers::default());
+    cx.read(|cx| {
+        let active = app.read(cx).canvas.active.as_ref().unwrap();
+        assert_eq!(active.document.data.nodes.len(), 3);
+        assert_eq!(active.document.data.edges.len(), 3);
+    });
+    cx.simulate_keystrokes("escape cmd-z");
+    cx.read(|cx| {
+        let data = &app.read(cx).canvas.active.as_ref().unwrap().document.data;
+        assert_eq!((data.nodes.len(), data.edges.len()), (2, 2));
+    });
+    cx.simulate_keystrokes("l");
+    let empty = position(&app, cx, 220, 170);
+    cx.simulate_click(empty, Modifiers::default());
+    cx.simulate_input("example.invalid/path");
+    cx.simulate_keystrokes("enter");
+    cx.read(|cx| {
+        assert_eq!(
+            app.read(cx)
+                .canvas
+                .active
+                .as_ref()
+                .unwrap()
+                .selected_node()
+                .unwrap()
+                .text("url"),
+            Some("https://example.invalid/path")
+        )
+    });
+    cx.simulate_keystrokes("cmd-s");
+    assert!(cx.did_prompt_for_new_path());
+    let export = fixture.path().join("export.canvas");
+    cx.simulate_new_path_selection(|_| Some(export.clone()));
+    cx.run_until_parked();
+    let reopened = CanvasDocument::open_local(&export).unwrap();
+    cx.read(|cx| {
+        assert_eq!(
+            reopened.data,
+            app.read(cx).canvas.active.as_ref().unwrap().document.data
+        )
+    });
+}

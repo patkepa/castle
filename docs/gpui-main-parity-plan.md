@@ -228,16 +228,24 @@ reference. The media placement tool supports a default-size click, a
 drag-sized rectangle with a live preview, and Escape to cancel. Native
 tests cover grid snapping, reverse drags, minimum dimensions, and zoomed
 coordinates. Text cards and linked note cards render scrollable Markdown.
-Double-clicking a note card opens the reader at the referenced heading,
-a link card opens the browser, and a text or group card focuses its
-inspector field. Tests cover URL normalization and decoded note anchors.
-The GPUI macOS link card requests a snapshot from a nonpersistent
-WebKit session and draws it inside the card so Canvas retains pointer
-input. The native bridge rejects local URLs and cancels download
-navigation. The workspace sandbox terminated the WebKit content process
-during the fixture smoke test. Packaged-app page capture, live page
-updates, other platforms, and side-by-side interaction testing remain
-open.
+Double-clicking a note opens the reader at its heading. Double-clicking a
+text card edits Markdown in place. Cards support Shift-click and marquee
+selection, group movement, duplication with internal connectors, and
+eight resize handles. Shift constrains movement or preserves proportions.
+Dragging a connector to empty space can create a connected card in one
+undo step. The viewport supports pointer-centered zoom, pan, fit to
+selection, and macOS trackpad magnification. Canvas remembers the last
+managed document for each library. A native macOS window duplicated two
+connected cards, autosaved the result, and reopened it on relaunch. The
+Electron parser read all four cards, both connectors, and the original
+document and connector extension fields.
+
+On macOS, visible link cards use nonpersistent WebKit views. Up to six
+pages refresh once per second while the canvas retains pointer input.
+A macOS fixture verified that a page changing after load appears in a
+subsequent preview. GPUI interaction tests exercise card manipulation,
+inline editing, connections, undo, and standalone export. Physical
+trackpad input and interactive cross-platform parity remain unverified.
 
 GPUI Sheets has a folder browser for managed ODS files and opens local
 workbooks from the native picker or a file drop. Workbook tabs show a

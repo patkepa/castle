@@ -1,7 +1,7 @@
 use castle_runtime::CanvasEdge;
 use gpui::{Context, Div, SharedString, div, prelude::*, px, rgb};
 
-use super::{CastleApp, OpenCanvas, canvas_button, view::canvas_color};
+use super::{CastleApp, OpenCanvas, canvas_button};
 use crate::{
     theme::*,
     ui::text_input::{TextInput, TextInputKind},
@@ -40,10 +40,11 @@ impl CastleApp {
             input
         });
         cx.observe(&input, |_, _, cx| cx.notify()).detach();
-        active.selected = None;
+        active.inline_text = false;
+        active.selected.clear();
         active.selected_edge = Some(id.to_owned());
         active.value = Some(input);
-        active.connecting = None;
+        active.connection = Default::default();
         cx.notify();
     }
 
@@ -114,32 +115,29 @@ impl CastleApp {
             self.set_edge_property("color", color, cx);
             return;
         }
-        let Some(id) = active.selected.as_ref() else {
-            return;
-        };
-        let Some(index) = active
+        if !active
             .document
             .data
             .nodes
             .iter()
-            .position(|node| &node.id == id)
-        else {
-            return;
-        };
-        if active.document.data.nodes[index].text("color") == color {
+            .any(|n| active.selected.contains(&n.id) && n.text("color") != color)
+        {
             return;
         }
         active.remember();
-        let node = &mut active.document.data.nodes[index];
-        if let Some(color) = color {
-            node.set_text("color", color);
-        } else {
-            node.properties.remove("color");
+        for node in &mut active.document.data.nodes {
+            if active.selected.contains(&node.id) {
+                if let Some(color) = color {
+                    node.set_text("color", color);
+                } else {
+                    node.properties.remove("color");
+                }
+            }
         }
         self.change_canvas(cx);
     }
 
-    fn delete_canvas_edge(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn delete_canvas_edge(&mut self, cx: &mut Context<Self>) {
         let Some(active) = &mut self.canvas.active else {
             return;
         };
@@ -292,5 +290,21 @@ impl CastleApp {
                         }))
                     })),
             )
+    }
+}
+
+pub(super) fn canvas_color(value: Option<&str>, fallback: u32) -> u32 {
+    match value {
+        Some("1") => 0xe06c75,
+        Some("2") => 0xf0a576,
+        Some("3") => 0xf8d276,
+        Some("4") => 0x7ab889,
+        Some("5") => ACCENT,
+        Some("6") => 0xa999ec,
+        Some(hex) => hex
+            .strip_prefix('#')
+            .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+            .unwrap_or(fallback),
+        None => fallback,
     }
 }
