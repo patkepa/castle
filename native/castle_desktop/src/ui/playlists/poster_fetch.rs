@@ -36,13 +36,27 @@ const POSTER_KEYS: [&str; 4] = [
 pub(super) enum PosterSource {
     YouTube(String),
     Provider(Url),
+    Picture(Url),
 }
 
 impl PosterSource {
+    pub(super) fn for_picture(source: &str) -> Option<Self> {
+        let mut url = Url::parse(source).ok()?;
+        if !allowed_url(&url) {
+            return None;
+        }
+        url.set_fragment(None);
+        Some(Self::Picture(url))
+    }
+
     pub(super) fn load(self) -> Result<Option<Arc<RenderImage>>> {
         let deadline = Instant::now() + POSTER_TIMEOUT;
-        let url = match self {
-            Self::YouTube(id) => Url::parse(&format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"))?,
+        let (url, thumbnail) = match self {
+            Self::Picture(url) => (url, None),
+            Self::YouTube(id) => (
+                Url::parse(&format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"))?,
+                Some((720, 432)),
+            ),
             Self::Provider(url) => {
                 let (url, mut response) =
                     fetch_public(url, "text/html,application/xhtml+xml", deadline)?;
@@ -58,7 +72,7 @@ impl PosterSource {
                 let Some(image) = extract_poster(&String::from_utf8_lossy(&html), &url) else {
                     return Ok(None);
                 };
-                image
+                (image, Some((720, 432)))
             }
         };
         let (_, mut response) = fetch_public(
@@ -71,7 +85,7 @@ impl PosterSource {
             .with_config()
             .limit(MAX_IMAGE)
             .read_to_vec()?;
-        decode_poster(bytes).map(Some)
+        decode_image(bytes, thumbnail).map(Some)
     }
 }
 
@@ -147,7 +161,7 @@ fn decode_entities(value: &str) -> String {
         .into_owned()
 }
 
-fn decode_poster(bytes: Vec<u8>) -> Result<Arc<RenderImage>> {
+fn decode_image(bytes: Vec<u8>, thumbnail: Option<(u32, u32)>) -> Result<Arc<RenderImage>> {
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     let mut limits = Limits::default();
     limits.max_image_width = Some(4096);
@@ -155,8 +169,10 @@ fn decode_poster(bytes: Vec<u8>) -> Result<Arc<RenderImage>> {
     limits.max_alloc = Some(64 * 1024 * 1024);
     reader.limits(limits);
     let decoded = reader.decode()?;
-    let decoded = if decoded.width() > 720 || decoded.height() > 432 {
-        decoded.thumbnail(720, 432)
+    let decoded = if let Some((width, height)) = thumbnail
+        && (decoded.width() > width || decoded.height() > height)
+    {
+        decoded.thumbnail(width, height)
     } else {
         decoded
     };
@@ -183,10 +199,13 @@ fn fetch_public(mut url: Url, accept: &str, deadline: Instant) -> Result<(Url, R
         )
     });
     for _ in 0..=MAX_REDIRECTS {
-        ensure!(allowed_url(&url), "Invalid video poster address.");
+        ensure!(
+            allowed_url(&url),
+            "Invalid remote image or preview address."
+        );
         let remaining = deadline
             .checked_duration_since(Instant::now())
-            .context("Video preview request timed out.")?;
+            .context("Remote image or preview request timed out.")?;
         let response = CLIENT
             .get(url.as_str())
             .header(header::ACCEPT, accept)
@@ -198,19 +217,19 @@ fn fetch_public(mut url: Url, accept: &str, deadline: Instant) -> Result<(Url, R
             let target = response
                 .headers()
                 .get(header::LOCATION)
-                .context("The video preview redirect is missing a location.")?
+                .context("The remote image or preview redirect is missing a location.")?
                 .to_str()?;
             url = url.join(target)?;
         } else {
             ensure!(
                 response.status().is_success(),
-                "Video preview request returned {}.",
+                "Remote image or preview request returned {}.",
                 response.status()
             );
             return Ok((url, response));
         }
     }
-    bail!("Too many video preview redirects.")
+    bail!("Too many remote image or preview redirects.")
 }
 
 fn allowed_url(url: &Url) -> bool {
@@ -341,6 +360,33 @@ mod tests {
     }
 
     #[test]
+    fn markdown_images_use_public_https_and_keep_their_intrinsic_size() {
+        assert_eq!(
+            PosterSource::for_picture("https://cdn.example.com/map.jpg#fragment"),
+            Some(PosterSource::Picture(
+                "https://cdn.example.com/map.jpg".parse().unwrap()
+            )),
+        );
+        for source in [
+            "http://cdn.example.com/map.png",
+            "https://127.0.0.1/map.png",
+            "https://reader:password@cdn.example.com/map.png",
+            "data:image/png;base64,",
+        ] {
+            assert!(PosterSource::for_picture(source).is_none());
+        }
+
+        let fixture = image::RgbaImage::new(900, 2);
+        let mut png = Cursor::new(Vec::new());
+        fixture.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let bytes = png.into_inner();
+        let picture = decode_image(bytes.clone(), None).unwrap();
+        let poster = decode_image(bytes, Some((720, 432))).unwrap();
+        assert_eq!(picture.as_bytes(0).unwrap().len(), 900 * 2 * 4);
+        assert_eq!(poster.size(0).width, gpui::DevicePixels::from(720));
+    }
+
+    #[test]
     fn stops_at_the_head_and_decodes_a_bounded_bgra_image() {
         let mut html = vec![b' '; 4094];
         html.extend_from_slice(b"</HEAD><body>This text is ignored.</body>");
@@ -349,9 +395,11 @@ mod tests {
         let mut png = Cursor::new(Vec::new());
         fixture.write_to(&mut png, image::ImageFormat::Png).unwrap();
         assert_eq!(
-            decode_poster(png.into_inner()).unwrap().as_bytes(0),
+            decode_image(png.into_inner(), Some((720, 432)))
+                .unwrap()
+                .as_bytes(0),
             Some([3, 2, 1, 255].as_slice())
         );
-        assert!(decode_poster(b"<html>not an image</html>".to_vec()).is_err());
+        assert!(decode_image(b"<html>not an image</html>".to_vec(), None).is_err());
     }
 }

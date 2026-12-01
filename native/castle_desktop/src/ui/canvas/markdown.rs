@@ -142,6 +142,11 @@ impl CastleApp {
                 ))
             }
             Block::Image { alt, source } => {
+                if let Some(image) =
+                    self.render_markdown_web_image(&source, &alt, Some(scale(300.)), cx)
+                {
+                    return image;
+                }
                 let asset = library.asset_path(&source).or_else(|| {
                     let path = source.strip_prefix("./").unwrap_or(&source);
                     if source.starts_with('/') || source.contains("://") {

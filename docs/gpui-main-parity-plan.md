@@ -97,8 +97,11 @@ packaged sidebar-to-reader flow remains open.
 The note reader and Canvas render nested emphasis and strikethrough,
 formatted link labels, and inline library images, including linked
 images. Fixtures verify Markdown parsing, local image resolution, and
-backlink positions inside formatted text. Remote and data-URL images
-and packaged image rendering comparisons remain open.
+backlink positions inside formatted text. Visible HTTPS raster images
+in the reader and Canvas use the same request queue and address checks
+as video posters. Cached images share a memory limit. Electron's
+Markdown URL filter drops data URLs before image rendering. Animated
+and SVG remote images and packaged image comparisons remain open.
 
 Library folder and note tiles and the note reader now offer context
 actions by right-click or Shift+F10. Folder actions include copying the

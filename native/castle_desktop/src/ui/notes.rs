@@ -366,6 +366,9 @@ impl CastleApp {
         } else {
             alt.to_owned()
         };
+        if let Some(image) = self.render_markdown_web_image(source, alt, None, cx) {
+            return div().mt_7().child(image).into_any_element();
+        }
         match (asset, kind) {
             (Some(path), Some(NoteAssetKind::Image)) => div()
                 .mt_7()
@@ -640,7 +643,7 @@ impl CastleApp {
                         .child(text),
                 ),
                 Inline::Image { alt, source } => {
-                    row.child(self.inline_image(source_id, &source, alt, inside_canvas))
+                    row.child(self.inline_image(source_id, &source, alt, inside_canvas, cx))
                 }
                 Inline::InternalLink {
                     label,
@@ -718,7 +721,12 @@ impl CastleApp {
         source: &str,
         alt: String,
         inside_canvas: bool,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
+        let max_height = inside_canvas.then(|| px(300.));
+        if let Some(image) = self.render_markdown_web_image(source, &alt, max_height, cx) {
+            return image.into_any_element();
+        }
         let local = self
             .library_state
             .snapshot()
@@ -737,7 +745,7 @@ impl CastleApp {
         if let Some(path) = local {
             img(path)
                 .max_w_full()
-                .when(inside_canvas, |image| image.max_h(px(300.)))
+                .when_some(max_height, |image, height| image.max_h(height))
                 .with_fallback(fallback)
                 .into_any_element()
         } else {

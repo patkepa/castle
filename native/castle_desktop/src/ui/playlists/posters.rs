@@ -4,8 +4,8 @@ use std::{
 };
 
 use gpui::{
-    Context, Div, ObjectFit, Pixels, RenderImage, StyledImage, canvas, div, img, prelude::*, px,
-    rgb,
+    AnyElement, Context, Div, ObjectFit, Pixels, RenderImage, StyledImage, canvas, div, img,
+    prelude::*, px, rgb,
 };
 
 use super::{CastleApp, PlayableVideo, VideoKind, poster_fetch::PosterSource};
@@ -14,6 +14,7 @@ use crate::{theme::*, ui::icons::icon};
 const MAX_CONCURRENT: usize = 3;
 const MAX_PENDING: usize = 96;
 const MAX_CACHED: usize = 96;
+const MAX_CACHED_BYTES: usize = 96 * 1024 * 1024;
 
 impl PosterSource {
     fn for_video(video: &PlayableVideo) -> Option<Self> {
@@ -31,6 +32,7 @@ pub(super) struct Posters {
     running: HashSet<PosterSource>,
     cached: HashMap<PosterSource, Option<Arc<RenderImage>>>,
     order: VecDeque<PosterSource>,
+    cached_bytes: usize,
 }
 
 impl Posters {
@@ -59,16 +61,25 @@ impl Posters {
         &mut self,
         source: PosterSource,
         image: Option<Arc<RenderImage>>,
-    ) -> Option<Arc<RenderImage>> {
+    ) -> Vec<Arc<RenderImage>> {
         self.running.remove(&source);
         self.order.push_back(source.clone());
+        self.cached_bytes += image
+            .as_ref()
+            .and_then(|image| image.as_bytes(0))
+            .map_or(0, <[u8]>::len);
         self.cached.insert(source, image);
-        if self.cached.len() > MAX_CACHED
-            && let Some(oldest) = self.order.pop_front()
-        {
-            return self.cached.remove(&oldest).flatten();
+        let mut evicted = Vec::new();
+        while self.cached.len() > MAX_CACHED || self.cached_bytes > MAX_CACHED_BYTES {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(image) = self.cached.remove(&oldest).flatten() {
+                self.cached_bytes -= image.as_bytes(0).map_or(0, <[u8]>::len);
+                evicted.push(image);
+            }
         }
-        None
+        evicted
     }
 }
 
@@ -102,31 +113,69 @@ impl CastleApp {
                     .object_fit(ObjectFit::Cover),
             );
         }
-        if posters.requested(&source) {
-            return frame.child(poster_placeholder());
+        frame
+            .child(poster_placeholder())
+            .children(self.request_image(source, cx))
+    }
+
+    pub(in crate::ui) fn render_markdown_web_image(
+        &self,
+        source: &str,
+        alt: &str,
+        max_height: Option<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let caption = if alt.is_empty() { source } else { alt };
+        let source = PosterSource::for_picture(source)?;
+        let frame = div().relative().min_w_0().max_w_full();
+        if let Some(Some(image)) = self.playlists.posters.cached.get(&source) {
+            return Some(
+                frame.child(
+                    img(image.clone())
+                        .max_w_full()
+                        .when_some(max_height, |image, height| image.max_h(height)),
+                ),
+            );
+        }
+        Some(
+            frame
+                .min_h(px(24.))
+                .child(div().text_color(rgb(MUTED)).child(caption.to_owned()))
+                .children(self.request_image(source, cx)),
+        )
+    }
+
+    fn request_image(&self, source: PosterSource, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let epoch = self.library_state.active_epoch()?;
+        if self.playlists.posters.requested(&source) {
+            return None;
         }
         let handle = cx.entity().downgrade();
         let route = self.route.clone();
-        let request = canvas(
-            move |bounds, window, cx| {
-                if window.content_mask().bounds.intersects(&bounds) {
-                    cx.defer(move |cx| {
-                        let _ = handle.update(cx, |this, cx| {
-                            if this.route == route {
-                                this.playlists.posters.enqueue(source);
-                                this.load_playlist_posters(cx);
-                            }
+        Some(
+            canvas(
+                move |bounds, window, cx| {
+                    if window.content_mask().bounds.intersects(&bounds) {
+                        cx.defer(move |cx| {
+                            let _ = handle.update(cx, |this, cx| {
+                                if this.route == route
+                                    && this.library_state.active_epoch() == Some(epoch)
+                                {
+                                    this.playlists.posters.enqueue(source);
+                                    this.load_playlist_posters(cx);
+                                }
+                            });
                         });
-                    });
-                }
-            },
-            |_, (), _, _| (),
+                    }
+                },
+                |_, (), _, _| (),
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .into_any_element(),
         )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full();
-        frame.child(poster_placeholder()).child(request)
     }
 
     fn load_playlist_posters(&mut self, cx: &mut Context<Self>) {
@@ -144,7 +193,7 @@ impl CastleApp {
                     if this.library_state.active_epoch() != Some(epoch) {
                         return;
                     }
-                    if let Some(evicted) = this.playlists.posters.finish(source, image) {
+                    for evicted in this.playlists.posters.finish(source, image) {
                         cx.drop_image(evicted, None);
                     }
                     this.load_playlist_posters(cx);
@@ -199,5 +248,23 @@ mod tests {
         assert_eq!(posters.pending.len(), 1);
         assert!(posters.cached.get(&first).is_some_and(Option::is_none));
         assert!(posters.next().is_some());
+    }
+
+    #[test]
+    fn evicts_old_images_when_the_decoded_byte_budget_is_full() {
+        let mut posters = Posters::default();
+        let image = Arc::new(RenderImage::new([image::Frame::new(
+            image::RgbaImage::new(2048, 2048),
+        )]));
+        let image_bytes = image.as_bytes(0).unwrap().len();
+        let capacity = MAX_CACHED_BYTES / image_bytes;
+        for index in 0..=capacity {
+            posters.enqueue(PosterSource::YouTube(index.to_string()));
+            let source = posters.next().unwrap();
+            let evicted = posters.finish(source, Some(image.clone()));
+            assert_eq!(evicted.len(), usize::from(index == capacity));
+        }
+        assert_eq!(posters.cached_bytes, capacity * image_bytes);
+        assert!(!posters.requested(&PosterSource::YouTube("0".into())));
     }
 }
