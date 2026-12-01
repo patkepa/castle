@@ -6,7 +6,10 @@ use crate::{
     theme::*,
     ui::{
         markdown::{self, Block},
-        notes::local_markdown_image,
+        notes::{
+            footnotes::{self, FootnoteNavigation, FootnoteScroll},
+            local_markdown_image,
+        },
     },
 };
 
@@ -21,7 +24,10 @@ impl CastleApp {
     ) -> AnyElement {
         let scale = |size| px((size * zoom) as f32);
         let font = |size: f64| px((size * zoom).clamp(7., 34.) as f32);
-        div()
+        let blocks = markdown::parse(text);
+        let footnotes =
+            matches!(blocks.last(), Some(Block::Footnotes(_))).then(FootnoteNavigation::default);
+        let content = div()
             .id("canvas-card-markdown")
             .min_h_0()
             .min_w_0()
@@ -34,13 +40,22 @@ impl CastleApp {
             .text_size(font(12.))
             .line_height(font(18.))
             .children(self.canvas_markdown_children(
-                markdown::parse(text),
+                blocks,
                 source_id,
                 library,
                 zoom,
+                footnotes.as_ref(),
                 cx,
-            ))
+            ));
+        if let Some(navigation) = footnotes {
+            FootnoteScroll {
+                content,
+                navigation,
+            }
             .into_any_element()
+        } else {
+            content.into_any_element()
+        }
     }
 
     fn canvas_markdown_children(
@@ -49,6 +64,7 @@ impl CastleApp {
         source_id: &str,
         library: &AppSnapshot,
         zoom: f64,
+        footnotes: Option<&FootnoteNavigation>,
         cx: &mut Context<Self>,
     ) -> Vec<Stateful<Div>> {
         blocks
@@ -58,7 +74,9 @@ impl CastleApp {
                 div()
                     .id(("canvas-markdown-block", index))
                     .flex_none()
-                    .child(self.render_canvas_markdown_block(block, source_id, library, zoom, cx))
+                    .child(self.render_canvas_markdown_block(
+                        block, source_id, library, zoom, footnotes, cx,
+                    ))
             })
             .collect()
     }
@@ -69,6 +87,7 @@ impl CastleApp {
         source_id: &str,
         library: &AppSnapshot,
         zoom: f64,
+        footnotes: Option<&FootnoteNavigation>,
         cx: &mut Context<Self>,
     ) -> Div {
         let scale = |size| px((size * zoom) as f32);
@@ -83,15 +102,17 @@ impl CastleApp {
                 }))
                 .text_color(rgb(TEXT))
                 .child(
-                    self.canvas_inline_row(parts, source_id, cx)
+                    self.canvas_inline_row(parts, source_id, footnotes, cx)
                         .text_color(rgb(TEXT)),
                 ),
-            Block::Paragraph(parts) => self.canvas_inline_row(parts, source_id, cx),
+            Block::Paragraph(parts) => self.canvas_inline_row(parts, source_id, footnotes, cx),
             Block::Quote(blocks) => div()
                 .pl(scale(7.))
                 .border_l_2()
                 .border_color(rgb(ACCENT))
-                .children(self.canvas_markdown_children(blocks, source_id, library, zoom, cx)),
+                .children(
+                    self.canvas_markdown_children(blocks, source_id, library, zoom, footnotes, cx),
+                ),
             Block::List { start, items } => {
                 div()
                     .flex()
@@ -114,6 +135,7 @@ impl CastleApp {
                                     source_id,
                                     library,
                                     zoom,
+                                    footnotes,
                                     cx,
                                 ),
                             ))
@@ -139,7 +161,7 @@ impl CastleApp {
                                     .flex_1()
                                     .p(scale(4.))
                                     .when(row == 0, |cell| cell.font_weight(FontWeight::SEMIBOLD))
-                                    .child(self.canvas_inline_row(cell, source_id, cx))
+                                    .child(self.canvas_inline_row(cell, source_id, footnotes, cx))
                             }))
                     },
                 ))
@@ -169,6 +191,14 @@ impl CastleApp {
                         .text_color(rgb(MUTED))
                         .child(if alt.is_empty() { source } else { alt })
                 }
+            }
+            Block::Footnotes(notes) => {
+                footnotes::render_section(notes, footnotes, true, |blocks| {
+                    self.canvas_markdown_children(blocks, source_id, library, zoom, footnotes, cx)
+                        .into_iter()
+                        .map(IntoElement::into_any_element)
+                        .collect()
+                })
             }
             Block::Rule => div().border_t_1().border_color(rgb(LINE)),
         }

@@ -85,6 +85,10 @@ and URLs inside code. Reference links and images resolve definitions
 throughout the document, including inside lists and quotes. Fixtures
 cover forward references, full, collapsed, and shortcut labels, Unicode
 case folding, multiline definitions, and the first-definition rule.
+Footnotes in the note reader and Canvas cards are numbered by first use.
+Each marker jumps to the definition, and each return link focuses its
+specific reference. Fixtures cover repeated, nested, and undefined
+references, and a headless GPUI window verified both jumps.
 Full CommonMark and GFM coverage, live preview interactions and
 dismissal timing, and side-by-side reader verification remain open.
 

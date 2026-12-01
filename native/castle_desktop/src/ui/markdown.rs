@@ -1,8 +1,10 @@
+mod footnotes;
 mod references;
 
 use std::sync::LazyLock;
 
 use castle_runtime::github_slug;
+use footnotes::Footnotes;
 use references::References;
 use regex::Regex;
 
@@ -35,12 +37,20 @@ pub(super) enum Block<Parts = Vec<Inline>> {
         alt: String,
         source: String,
     },
+    Footnotes(Vec<Footnote<Parts>>),
     Rule,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ListItem<Parts = Vec<Inline>> {
     pub(super) checked: Option<bool>,
+    pub(super) blocks: Vec<Block<Parts>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Footnote<Parts = Vec<Inline>> {
+    pub(super) number: usize,
+    pub(super) references: usize,
     pub(super) blocks: Vec<Block<Parts>>,
 }
 
@@ -67,6 +77,10 @@ pub(super) enum Inline {
     Strike(Vec<Inline>),
     Code(String),
     Break,
+    FootnoteReference {
+        number: usize,
+        occurrence: usize,
+    },
     Image {
         alt: String,
         source: String,
@@ -134,19 +148,54 @@ pub(super) fn parse(markdown: &str) -> Vec<Block> {
             text,
         })
         .collect::<Vec<_>>();
-    let mut references = References::default();
-    parse_lines(&lines, MAX_CONTAINER_DEPTH, &mut references)
+    let mut definitions = Definitions::default();
+    let mut blocks = parse_lines(&lines, MAX_CONTAINER_DEPTH, &mut definitions)
         .into_iter()
-        .map(|block| materialize(block, &references))
-        .collect()
+        .map(|block| materialize(block, &mut definitions))
+        .collect::<Vec<_>>();
+    let mut footnotes = Vec::new();
+    while let Some(label) = definitions.footnotes.order.get(footnotes.len()).cloned() {
+        let body = definitions
+            .footnotes
+            .source
+            .remove(&label)
+            .unwrap_or_default();
+        let note = body
+            .into_iter()
+            .map(|block| materialize(block, &mut definitions))
+            .collect();
+        footnotes.push(note);
+    }
+    if !footnotes.is_empty() {
+        blocks.push(Block::Footnotes(
+            footnotes
+                .into_iter()
+                .enumerate()
+                .map(|(index, blocks)| Footnote {
+                    number: index + 1,
+                    references: definitions
+                        .footnotes
+                        .count(&definitions.footnotes.order[index]),
+                    blocks,
+                })
+                .collect(),
+        ));
+    }
+    blocks
 }
 
 type SourceBlock<'a> = Block<Vec<Line<'a>>>;
 
+#[derive(Default)]
+struct Definitions<'a> {
+    references: References,
+    footnotes: Footnotes<'a>,
+}
+
 fn parse_lines<'a>(
     lines: &[Line<'a>],
     depth: usize,
-    references: &mut References,
+    definitions: &mut Definitions<'a>,
 ) -> Vec<SourceBlock<'a>> {
     if depth == 0 {
         return vec![Block::Paragraph(lines.to_vec())];
@@ -196,7 +245,21 @@ fn parse_lines<'a>(
                 language: String::new(),
                 code: rows.join("\n"),
             }
-        } else if let Some(consumed) = references.read_definition(&lines[index..]) {
+        } else if let Some((label, body, consumed)) = footnotes::definition(&lines[index..]) {
+            let first = !definitions.footnotes.source.contains_key(&label);
+            if first {
+                definitions
+                    .footnotes
+                    .source
+                    .insert(label.clone(), Vec::new());
+            }
+            let blocks = parse_lines(&body, depth - 1, definitions);
+            if first {
+                definitions.footnotes.source.insert(label, blocks);
+            }
+            index += consumed;
+            continue;
+        } else if let Some(consumed) = definitions.references.read_definition(&lines[index..]) {
             index += consumed;
             continue;
         } else if let Some((level, title)) = heading(text) {
@@ -219,7 +282,7 @@ fn parse_lines<'a>(
             index += 1;
             Block::Rule
         } else if let Some(marker) = list_marker(text) {
-            parse_list(lines, &mut index, marker, depth - 1, references)
+            parse_list(lines, &mut index, marker, depth - 1, definitions)
         } else if quote_text(text).is_some() {
             let mut quoted = Vec::new();
             while let Some(next) = lines.get(index).copied() {
@@ -229,7 +292,7 @@ fn parse_lines<'a>(
                 quoted.push(next.with_text(content));
                 index += 1;
             }
-            Block::Quote(parse_lines(&quoted, depth - 1, references))
+            Block::Quote(parse_lines(&quoted, depth - 1, definitions))
         } else {
             let mut paragraph = vec![line.with_text(text.trim())];
             index += 1;
@@ -262,9 +325,7 @@ fn parse_lines<'a>(
     blocks
 }
 
-fn materialize(block: SourceBlock<'_>, references: &References) -> Block {
-    let parts = |lines| paragraph_parts(lines, references);
-    let child = |block| materialize(block, references);
+fn materialize(block: SourceBlock<'_>, definitions: &mut Definitions<'_>) -> Block {
     match block {
         Block::Heading {
             line,
@@ -277,36 +338,66 @@ fn materialize(block: SourceBlock<'_>, references: &References) -> Block {
             level,
             text,
             id,
-            parts: parts(source),
+            parts: paragraph_parts(source, definitions),
         },
-        Block::Paragraph(source) => Block::Paragraph(parts(source)),
+        Block::Paragraph(source) => Block::Paragraph(paragraph_parts(source, definitions)),
         Block::List { start, items } => Block::List {
             start,
             items: items
                 .into_iter()
                 .map(|item| ListItem {
                     checked: item.checked,
-                    blocks: item.blocks.into_iter().map(child).collect(),
+                    blocks: item
+                        .blocks
+                        .into_iter()
+                        .map(|block| materialize(block, definitions))
+                        .collect(),
                 })
                 .collect(),
         },
-        Block::Quote(blocks) => Block::Quote(blocks.into_iter().map(child).collect()),
+        Block::Quote(blocks) => Block::Quote(
+            blocks
+                .into_iter()
+                .map(|block| materialize(block, definitions))
+                .collect(),
+        ),
         Block::Table { headers, rows } => Block::Table {
-            headers: headers.into_iter().map(parts).collect(),
+            headers: headers
+                .into_iter()
+                .map(|lines| paragraph_parts(lines, definitions))
+                .collect(),
             rows: rows
                 .into_iter()
-                .map(|row| row.into_iter().map(parts).collect())
+                .map(|row| {
+                    row.into_iter()
+                        .map(|lines| paragraph_parts(lines, definitions))
+                        .collect()
+                })
                 .collect(),
         },
         Block::Code { language, code } => Block::Code { language, code },
         Block::Image { alt, source } => Block::Image { alt, source },
+        Block::Footnotes(notes) => Block::Footnotes(
+            notes
+                .into_iter()
+                .map(|note| Footnote {
+                    number: note.number,
+                    references: note.references,
+                    blocks: note
+                        .blocks
+                        .into_iter()
+                        .map(|block| materialize(block, definitions))
+                        .collect(),
+                })
+                .collect(),
+        ),
         Block::Rule => Block::Rule,
     }
 }
 
-fn paragraph_parts(lines: Vec<Line<'_>>, references: &References) -> Vec<Inline> {
+fn paragraph_parts(lines: Vec<Line<'_>>, definitions: &mut Definitions<'_>) -> Vec<Inline> {
     if let [line] = lines.as_slice() {
-        return parse_inline_at(line.text, |offset| line.link_position(offset), references);
+        return parse_inline_at(line.text, |offset| line.link_position(offset), definitions);
     }
     let mut text = String::new();
     let mut starts = Vec::new();
@@ -324,7 +415,7 @@ fn paragraph_parts(lines: Vec<Line<'_>>, references: &References) -> Vec<Inline>
             let (start, line) = starts[index.checked_sub(1)?];
             line.link_position(offset - start)
         },
-        references,
+        definitions,
     )
 }
 
@@ -410,7 +501,7 @@ fn parse_list<'a>(
     index: &mut usize,
     first: ListMarker<'_>,
     depth: usize,
-    references: &mut References,
+    definitions: &mut Definitions<'a>,
 ) -> SourceBlock<'a> {
     let mut items = Vec::new();
     while let Some(line) = lines.get(*index).copied() {
@@ -440,7 +531,7 @@ fn parse_list<'a>(
         }
         items.push(ListItem {
             checked,
-            blocks: parse_lines(&item, depth, references),
+            blocks: parse_lines(&item, depth, definitions),
         });
     }
     Block::List {
@@ -490,22 +581,22 @@ fn parse_table_row(line: Line<'_>) -> Vec<Vec<Line<'_>>> {
 
 #[cfg(test)]
 fn parse_inline(text: &str) -> Vec<Inline> {
-    parse_inline_at(text, |_| None, &References::default())
+    parse_inline_at(text, |_| None, &mut Definitions::default())
 }
 
 fn parse_inline_at(
     text: &str,
     position: impl Fn(usize) -> Option<LinkPosition>,
-    references: &References,
+    definitions: &mut Definitions<'_>,
 ) -> Vec<Inline> {
-    parse_inline_tokens(text, &position, true, references)
+    parse_inline_tokens(text, &position, true, definitions)
 }
 
 fn parse_inline_tokens(
     text: &str,
     position: &dyn Fn(usize) -> Option<LinkPosition>,
     links: bool,
-    references: &References,
+    definitions: &mut Definitions<'_>,
 ) -> Vec<Inline> {
     let mut result = Vec::new();
     let mut remaining = text;
@@ -540,7 +631,7 @@ fn parse_inline_tokens(
         }
         if let Some((alt, source, rest)) = remaining
             .strip_prefix('!')
-            .and_then(|text| inline_link(text).or_else(|| references.link(text)))
+            .and_then(|text| inline_link(text).or_else(|| definitions.references.link(text)))
         {
             result.push(
                 Inline::Image {
@@ -589,7 +680,7 @@ fn parse_inline_tokens(
         }
         if links
             && let Some((label, target, rest)) =
-                inline_link(remaining).or_else(|| references.link(remaining))
+                inline_link(remaining).or_else(|| definitions.references.link(remaining))
         {
             let link = if let Some(note_id) = internal_note_id(&target) {
                 Inline::InternalLink {
@@ -601,12 +692,20 @@ fn parse_inline_tokens(
                 }
             } else {
                 Inline::Link {
-                    label: parse_inline_tokens(label, &|_| None, false, references),
+                    label: parse_inline_tokens(label, &|_| None, false, definitions),
                     target,
                     position: position(offset),
                 }
             };
             result.push(link.into());
+            remaining = rest;
+            continue;
+        }
+        if links
+            && let Some((label, rest)) = footnotes::label(remaining)
+            && let Some((number, occurrence)) = definitions.footnotes.call(label)
+        {
+            result.push(Inline::FootnoteReference { number, occurrence }.into());
             remaining = rest;
             continue;
         }
@@ -1005,6 +1104,7 @@ fn starts_block(lines: &[Line<'_>], index: usize) -> bool {
         || is_rule(text)
         || list_marker(text).is_some_and(|marker| marker.start.is_none_or(|start| start == 1))
         || quote_text(text).is_some()
+        || footnotes::starts_definition(text)
         || table_start(lines, index)
 }
 
@@ -1104,6 +1204,48 @@ pub(super) fn relative_source(source_file: &str, path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Block, Inline, list_marker_label, parse, parse_inline, relative_source};
+
+    #[test]
+    fn numbers_footnotes_by_first_use_and_retains_each_return_position() {
+        let blocks = parse(concat!(
+            "First[^Long], then [^short], then [^LONG] again. Unknown[^missing].\n\n",
+            "[^short]: A short note.\n\n",
+            "[^long]: First paragraph referencing [^nested].\n\n",
+            "    - A list inside the footnote\n\n",
+            "[^unused]: An unreferenced note.\n\n",
+            "[^nested]: Nested footnote, pointing back to [^long].\n",
+        ));
+        let [Block::Paragraph(parts), Block::Footnotes(notes)] = blocks.as_slice() else {
+            panic!("expected article and footnotes: {blocks:?}");
+        };
+        let references = parts
+            .iter()
+            .filter_map(|part| match part {
+                Inline::FootnoteReference { number, occurrence } => Some((*number, *occurrence)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(references, [(1, 1), (2, 1), (1, 2)]);
+        assert!(
+            parts
+                .iter()
+                .any(|part| matches!(part, Inline::Text(text) if text.contains("[^missing]")))
+        );
+        assert_eq!(
+            notes
+                .iter()
+                .map(|note| (note.number, note.references))
+                .collect::<Vec<_>>(),
+            [(1, 3), (2, 1), (3, 1)]
+        );
+        assert!(matches!(
+            notes[0].blocks.as_slice(),
+            [Block::Paragraph(_), Block::List { .. }]
+        ));
+        assert!(
+            matches!(&notes[2].blocks[0], Block::Paragraph(parts) if parts.contains(&Inline::FootnoteReference { number: 1, occurrence: 3 }))
+        );
+    }
 
     #[test]
     fn parses_reader_structures_and_links() {

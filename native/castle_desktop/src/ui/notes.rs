@@ -1,3 +1,5 @@
+pub(super) mod footnotes;
+
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -10,6 +12,7 @@ use gpui::{
 };
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 
+use self::footnotes::FootnoteNavigation;
 use super::{
     CastleApp,
     markdown::{self, Block, Inline, LinkPosition, ListItem},
@@ -26,7 +29,13 @@ struct MentionTarget<'a> {
 
 struct ReaderAnchors<'a> {
     heading: Option<ScrollAnchor>,
+    inline: InlineNavigation<'a>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct InlineNavigation<'a> {
     mention: Option<&'a MentionTarget<'a>>,
+    footnotes: Option<&'a FootnoteNavigation>,
 }
 
 impl CastleApp {
@@ -92,7 +101,14 @@ impl CastleApp {
                 scroll: &self.note_scroll,
             });
         let mut requested_heading = heading.filter(|_| mention.is_none());
-        for (index, mut block) in markdown::parse(&content.content).into_iter().enumerate() {
+        let blocks = markdown::parse(&content.content);
+        let footnotes = matches!(blocks.last(), Some(Block::Footnotes(_)))
+            .then(|| FootnoteNavigation::for_scroll(self.note_scroll.clone()));
+        let inline = InlineNavigation {
+            mention: mention.as_ref(),
+            footnotes: footnotes.as_ref(),
+        };
+        for (index, mut block) in blocks.into_iter().enumerate() {
             let mut anchor = None;
             if let Block::Heading { line, id, .. } = &mut block {
                 if let Some(compiled_id) = headings.get(line) {
@@ -112,7 +128,7 @@ impl CastleApp {
                     index,
                     ReaderAnchors {
                         heading: anchor,
-                        mention: mention.as_ref(),
+                        inline,
                     },
                     note_id,
                     library,
@@ -231,7 +247,7 @@ impl CastleApp {
             index,
             ReaderAnchors {
                 heading,
-                mention: None,
+                inline: InlineNavigation::default(),
             },
             source_id,
             library,
@@ -270,12 +286,12 @@ impl CastleApp {
                 .font_weight(FontWeight::BOLD)
                 .text_color(rgb(TEXT))
                 .child(
-                    self.inline_row(parts, source_id, anchors.mention, cx)
+                    self.inline_row(parts, source_id, anchors.inline, cx)
                         .text_color(rgb(TEXT)),
                 )
                 .into_any_element(),
             Block::Paragraph(parts) => self
-                .inline_row(parts, source_id, anchors.mention, cx)
+                .inline_row(parts, source_id, anchors.inline, cx)
                 .mt_5()
                 .text_base()
                 .line_height(px(28.0))
@@ -291,12 +307,12 @@ impl CastleApp {
                     blocks,
                     source_id,
                     library,
-                    anchors.mention,
+                    anchors.inline,
                     cx,
                 ))
                 .into_any_element(),
             Block::List { start, items } => {
-                self.render_markdown_list(items, start, source_id, library, anchors.mention, cx)
+                self.render_markdown_list(items, start, source_id, library, anchors.inline, cx)
             }
             Block::Code { language, code } => div()
                 .mt_6()
@@ -332,12 +348,18 @@ impl CastleApp {
                     .border_l_1()
                     .border_color(rgb(LINE));
                 for (index, row) in std::iter::once(headers).chain(rows).enumerate() {
-                    table = table.child(self.table_row(row, index, source_id, anchors.mention, cx));
+                    table = table.child(self.table_row(row, index, source_id, anchors.inline, cx));
                 }
                 table.into_any_element()
             }
             Block::Image { alt, source } => {
                 self.render_note_asset(library, source_id, &source, &alt, cx)
+            }
+            Block::Footnotes(notes) => {
+                footnotes::render_section(notes, anchors.inline.footnotes, false, |blocks| {
+                    self.render_markdown_children(blocks, source_id, library, anchors.inline, cx)
+                })
+                .into_any_element()
             }
             Block::Rule => div()
                 .mt_8()
@@ -483,7 +505,7 @@ impl CastleApp {
         start: Option<usize>,
         source_id: &str,
         library: &AppSnapshot,
-        mention: Option<&MentionTarget<'_>>,
+        inline: InlineNavigation<'_>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut list = div().mt_5().flex().flex_col().gap_2();
@@ -504,7 +526,7 @@ impl CastleApp {
                             .child(markdown::list_marker_label(start, item_index, item.checked)),
                     )
                     .child(div().min_w_0().flex_1().flex().flex_col().gap_1().children(
-                        self.render_markdown_children(item.blocks, source_id, library, mention, cx),
+                        self.render_markdown_children(item.blocks, source_id, library, inline, cx),
                     )),
             );
         }
@@ -516,7 +538,7 @@ impl CastleApp {
         blocks: Vec<Block>,
         source_id: &str,
         library: &AppSnapshot,
-        mention: Option<&MentionTarget<'_>>,
+        inline: InlineNavigation<'_>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         blocks
@@ -525,14 +547,14 @@ impl CastleApp {
             .map(|(index, block)| {
                 let child = match block {
                     Block::Paragraph(parts) => self
-                        .inline_row(parts, source_id, mention, cx)
+                        .inline_row(parts, source_id, inline, cx)
                         .into_any_element(),
                     other => self.render_reader_block(
                         other,
                         index,
                         ReaderAnchors {
                             heading: None,
-                            mention,
+                            inline,
                         },
                         source_id,
                         library,
@@ -552,7 +574,7 @@ impl CastleApp {
         cells: Vec<Vec<Inline>>,
         index: usize,
         source_id: &str,
-        mention: Option<&MentionTarget<'_>>,
+        inline: InlineNavigation<'_>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let mut row = div().id(("reader-table-row", index)).flex();
@@ -568,7 +590,7 @@ impl CastleApp {
                     .border_color(rgb(LINE))
                     .bg(rgb(if index == 0 { PANEL } else { CANVAS }))
                     .when(index == 0, |cell| cell.font_weight(FontWeight::BOLD))
-                    .child(self.inline_row(cell, source_id, mention, cx)),
+                    .child(self.inline_row(cell, source_id, inline, cx)),
             );
         }
         row
@@ -578,10 +600,10 @@ impl CastleApp {
         &self,
         parts: Vec<Inline>,
         source_id: &str,
-        mention: Option<&MentionTarget<'_>>,
+        inline: InlineNavigation<'_>,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        self.render_inline_row(parts, source_id, false, mention, cx)
+        self.render_inline_row(parts, source_id, false, inline, cx)
             .text_color(rgb(TEXT_SECONDARY))
     }
 
@@ -589,10 +611,20 @@ impl CastleApp {
         &self,
         parts: Vec<Inline>,
         source_id: &str,
+        footnotes: Option<&FootnoteNavigation>,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        self.render_inline_row(parts, source_id, true, None, cx)
-            .text_color(rgb(TEXT_SECONDARY))
+        self.render_inline_row(
+            parts,
+            source_id,
+            true,
+            InlineNavigation {
+                mention: None,
+                footnotes,
+            },
+            cx,
+        )
+        .text_color(rgb(TEXT_SECONDARY))
     }
 
     fn render_inline_row(
@@ -600,7 +632,7 @@ impl CastleApp {
         parts: Vec<Inline>,
         source_id: &str,
         inside_canvas: bool,
-        mention: Option<&MentionTarget<'_>>,
+        inline: InlineNavigation<'_>,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let line = || div().min_w_0().flex().flex_wrap();
@@ -615,27 +647,33 @@ impl CastleApp {
                         .min_w_0()
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb(TEXT))
-                        .child(self.render_inline_row(
-                            parts,
-                            source_id,
-                            inside_canvas,
-                            mention,
-                            cx,
-                        )),
+                        .child(self.render_inline_row(parts, source_id, inside_canvas, inline, cx)),
                 ),
                 Inline::Emphasis(parts) => {
-                    row.child(div().id(("emphasis", index)).min_w_0().italic().child(
-                        self.render_inline_row(parts, source_id, inside_canvas, mention, cx),
-                    ))
+                    row.child(
+                        div().id(("emphasis", index)).min_w_0().italic().child(
+                            self.render_inline_row(parts, source_id, inside_canvas, inline, cx),
+                        ),
+                    )
                 }
                 Inline::Strike(parts) => {
-                    row.child(div().id(("strike", index)).min_w_0().line_through().child(
-                        self.render_inline_row(parts, source_id, inside_canvas, mention, cx),
-                    ))
+                    row.child(
+                        div().id(("strike", index)).min_w_0().line_through().child(
+                            self.render_inline_row(parts, source_id, inside_canvas, inline, cx),
+                        ),
+                    )
                 }
                 Inline::Break => {
                     lines.push(row);
                     line()
+                }
+                Inline::FootnoteReference { number, occurrence } => {
+                    row.child(footnotes::render_reference(
+                        number,
+                        occurrence,
+                        inline.footnotes,
+                        inside_canvas,
+                    ))
                 }
                 Inline::Code(text) => row.child(
                     div()
@@ -694,10 +732,17 @@ impl CastleApp {
                         }
                     });
                     let id = format!("reader-link-{index}-{target}");
-                    let jump = mention
+                    let jump = inline
+                        .mention
                         .filter(|mention| position == Some(mention.position))
                         .map(|mention| mention.scroll.clone());
-                    let label = self.render_inline_row(label, source_id, inside_canvas, None, cx);
+                    let label = self.render_inline_row(
+                        label,
+                        source_id,
+                        inside_canvas,
+                        InlineNavigation::default(),
+                        cx,
+                    );
                     let source_id = source_id.to_owned();
                     let link = markdown_link(id.clone(), inside_canvas)
                         .on_click(cx.listener(move |this, _, window, cx| {
