@@ -182,7 +182,7 @@ impl CastleApp {
                 } else {
                     this.navigate(route.clone(), cx);
                     if this.route != Route::Home {
-                        this.focus_shell(window);
+                        this.focus_shell(window, cx);
                     }
                 }
             }))

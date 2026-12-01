@@ -54,7 +54,7 @@ impl Render for CastleApp {
                 if this.search_palette.is_some() {
                     this.step_search_selection(1, cx);
                 } else {
-                    window.focus_next();
+                    window.focus_next(cx);
                     this.scroll_focused_playlist_row(window);
                 }
             }))
@@ -62,7 +62,7 @@ impl Render for CastleApp {
                 if this.search_palette.is_some() {
                     this.step_search_selection(-1, cx);
                 } else {
-                    window.focus_prev();
+                    window.focus_prev(cx);
                     this.scroll_focused_playlist_row(window);
                 }
             }))

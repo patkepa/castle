@@ -54,7 +54,7 @@ impl CastleApp {
         } else {
             (&regions.sidebar_page, &regions.sidebar_page_anchor)
         };
-        target.focus(window);
+        target.focus(window, cx);
         anchor.scroll_to(window, cx);
         window.request_animation_frame();
     }
@@ -76,10 +76,10 @@ impl CastleApp {
             .and_then(WeakFocusHandle::upgrade)
             .filter(|handle| regions.main.contains(handle, window))
         {
-            previous.focus(window);
+            previous.focus(window, cx);
             self.scroll_focused_playlist_row(window);
         } else {
-            regions.main.focus(window);
+            regions.main.focus(window, cx);
         }
     }
 

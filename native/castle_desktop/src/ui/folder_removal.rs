@@ -130,7 +130,7 @@ impl CastleApp {
                     match result {
                         Ok(_) if remove_current => {
                             this.navigate(parent, cx);
-                            this.focus_shell(window);
+                            this.focus_shell(window, cx);
                         }
                         Ok(_) => {}
                         Err(error) => {

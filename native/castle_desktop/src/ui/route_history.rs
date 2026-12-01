@@ -98,7 +98,7 @@ impl CastleApp {
         if let Some(navigation) = self.route_history.step(direction)
             && self.navigate_with_history(navigation, cx)
         {
-            self.focus_shell(window);
+            self.focus_shell(window, cx);
         }
     }
 

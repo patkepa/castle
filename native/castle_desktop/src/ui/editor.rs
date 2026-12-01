@@ -89,7 +89,7 @@ impl CastleApp {
                 .as_ref()
                 .and_then(|editor| editor.buffer.as_ref())
             {
-                window.focus(&buffer.focus_handle(cx));
+                window.focus(&buffer.focus_handle(cx), cx);
             }
             return;
         }
@@ -534,17 +534,17 @@ impl CastleApp {
             self.cancel_library_creation(window, cx);
         } else if self.note_history_open {
             self.note_history_open = false;
-            self.focus_shell(window);
+            self.focus_shell(window, cx);
             cx.notify();
         } else if self.route.is_tasks() {
             self.close_task_overlays(cx);
             self.task_search_input
                 .update(cx, |input, cx| input.clear(cx));
-            self.focus_shell(window);
+            self.focus_shell(window, cx);
         } else if !self.close_playlist_fullscreen(window, cx)
             && !self.close_playlist_note_panel(window, cx)
             && !self.revert_sheet_field(cx)
-            && !self.cancel_canvas_action(window,cx)
+            && !self.cancel_canvas_action(window, cx)
             && !self.escape_people(cx)
             && !self.dismiss_stash_actions(cx)
             && !self.dismiss_project_actions(cx)
@@ -552,7 +552,7 @@ impl CastleApp {
             && !self.close_calendar_details(window, cx)
         {
             self.search_input.update(cx, |input, cx| input.clear(cx));
-            self.focus_shell(window);
+            self.focus_shell(window, cx);
         }
     }
 }

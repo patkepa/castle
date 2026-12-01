@@ -229,7 +229,7 @@ impl Xtask {
             Task::Dev(args) => self.dev(args),
             Task::CheckGpui => {
                 self.test(TestTarget::Gpui)?;
-                self.cargo([
+                self.gpui_cargo([
                     "clippy",
                     "--manifest-path",
                     "native/Cargo.toml",
@@ -305,7 +305,7 @@ impl Xtask {
                 "-p",
                 "castle-cli",
             ]),
-            BuildTarget::Gpui => self.cargo([
+            BuildTarget::Gpui => self.gpui_cargo([
                 "build",
                 "--manifest-path",
                 "native/Cargo.toml",
@@ -394,7 +394,7 @@ impl Xtask {
                     "--",
                 ]);
                 command.extend(args.args);
-                self.cargo(command)
+                self.gpui_cargo(command)
             }
         }
     }
@@ -544,7 +544,7 @@ impl Xtask {
                 "castle-desktop",
             ]),
             TestTarget::Javascript => self.npm(["run", "test", "--workspaces", "--if-present"]),
-            TestTarget::Gpui => self.cargo([
+            TestTarget::Gpui => self.gpui_cargo([
                 "test",
                 "--manifest-path",
                 "native/Cargo.toml",
@@ -583,6 +583,16 @@ impl Xtask {
     {
         let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
         self.command(cargo, args)
+    }
+
+    fn gpui_cargo<I, S>(&self, args: I) -> Result<()>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let mut command = strings(["run", "stable", "cargo"]);
+        command.extend(args.into_iter().map(|arg| arg.as_ref().to_owned()));
+        self.command("rustup", command)
     }
 
     fn node<I, S>(&self, args: I) -> Result<()>

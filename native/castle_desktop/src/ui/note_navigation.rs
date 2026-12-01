@@ -167,7 +167,7 @@ impl CastleApp {
         self.note_history.entries.truncate(index + 1);
         self.note_history_open = false;
         self.navigate(Route::Note(note_id), cx);
-        self.focus_shell(window);
+        self.focus_shell(window, cx);
         cx.notify();
     }
 }

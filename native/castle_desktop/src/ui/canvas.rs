@@ -397,7 +397,7 @@ impl CastleApp {
             self.canvas.creating = false;
         } else if let Some(active) = &mut self.canvas.active {
             active.cancel_gesture();
-            active.focus.focus(window);
+            active.focus.focus(window, cx);
         } else {
             return false;
         }
@@ -621,7 +621,7 @@ impl CastleApp {
             return;
         }
         self.canvas.creating = true;
-        self.canvas.name.focus_handle(cx).focus(window);
+        self.canvas.name.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 }

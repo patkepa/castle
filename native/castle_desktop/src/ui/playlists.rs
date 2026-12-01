@@ -134,7 +134,7 @@ impl CastleApp {
         if self.playlists.note_panel.take().is_none() {
             return false;
         }
-        self.focus_shell(window);
+        self.focus_shell(window, cx);
         cx.notify();
         true
     }

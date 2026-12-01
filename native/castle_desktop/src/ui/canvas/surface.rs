@@ -225,7 +225,7 @@ impl CastleApp {
                                 && let Some(input) =
                                     this.canvas.active.as_ref().and_then(|a| a.value.as_ref())
                             {
-                                gpui::Focusable::focus_handle(input, cx).focus(window);
+                                gpui::Focusable::focus_handle(input, cx).focus(window, cx);
                             }
                         },
                     ))
@@ -337,7 +337,7 @@ impl CastleApp {
                     if active.card_dialog.is_some() {
                         return;
                     }
-                    active.focus.focus(window);
+                    active.focus.focus(window, cx);
                     if active.tool.is_some() || event.modifiers.shift || active.space_pan {
                         this.begin_canvas_surface(event, window, cx);
                         return;
@@ -354,7 +354,7 @@ impl CastleApp {
                             && let Some(input) =
                                 this.canvas.active.as_ref().and_then(|a| a.value.as_ref())
                         {
-                            gpui::Focusable::focus_handle(input, cx).focus(window);
+                            gpui::Focusable::focus_handle(input, cx).focus(window, cx);
                         }
                     } else if event.click_count == 2 {
                         let center = active.canvas_world_point(Some(event.position));
@@ -367,7 +367,7 @@ impl CastleApp {
                     }
                 }),
             )
-            .on_scroll_wheel(cx.listener(|this, event: &gpui::ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, _, cx| {
                 if let Some(active) = &mut this.canvas.active {
                     let delta = f32::from(event.delta.pixel_delta(px(16.)).y) as f64;
                     active.zoom_canvas(

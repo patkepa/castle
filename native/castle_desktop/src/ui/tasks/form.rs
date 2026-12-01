@@ -214,7 +214,7 @@ impl CastleApp {
         {
             self.tasks.selected = Some(SelectedTask::new(id.to_owned(), cx));
         }
-        self.focus_shell(window);
+        self.focus_shell(window, cx);
         cx.notify();
         true
     }
@@ -285,7 +285,7 @@ impl CastleApp {
             )
         };
         let form = TaskForm::new(fields, editing, cx);
-        window.focus(&form.inputs[0].focus_handle(cx));
+        window.focus(&form.inputs[0].focus_handle(cx), cx);
         self.tasks.form = Some(form);
         cx.notify();
     }
@@ -372,7 +372,7 @@ impl CastleApp {
                         this.task_search_input
                             .update(cx, |input, cx| input.clear(cx));
                         this.tasks.selected = Some(SelectedTask::new(saved.task.id, cx));
-                        this.focus_shell(window);
+                        this.focus_shell(window, cx);
                     }
                     Err(error) => {
                         form.busy = false;
@@ -467,7 +467,7 @@ impl CastleApp {
                         row.child(button("cancel-task-form", "Cancel").on_click(cx.listener(
                             |this, _, window, cx| {
                                 this.close_task_overlays(cx);
-                                this.focus_shell(window);
+                                this.focus_shell(window, cx);
                             },
                         )))
                     }),
@@ -631,7 +631,7 @@ impl CastleApp {
                         button("close-task-inspector", "Close").on_click(cx.listener(
                             |this, _, window, cx| {
                                 this.close_task_overlays(cx);
-                                this.focus_shell(window);
+                                this.focus_shell(window, cx);
                             },
                         )),
                     )

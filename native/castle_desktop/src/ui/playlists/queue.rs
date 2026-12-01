@@ -100,7 +100,7 @@ impl CastleApp {
         };
         cx.stop_propagation();
         if let Some(next) = destination(current, queue.rows.len(), direction) {
-            queue.rows[next].1.focus(window);
+            queue.rows[next].1.focus(window, cx);
             queue.scroll.scroll_to_item(next);
             cx.notify();
         }

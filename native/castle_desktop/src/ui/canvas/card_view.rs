@@ -140,7 +140,7 @@ impl CastleApp {
                                     cx.stop_propagation();
                                     return;
                                 }
-                                active.focus.focus(window);
+                                active.focus.focus(window, cx);
                                 if matches!(
                                     active.gesture,
                                     Some(super::gestures::SurfaceGesture::Pan {
@@ -546,7 +546,7 @@ impl CastleApp {
                     .filter(|active| active.selected.contains(id))
                     .and_then(|active| active.value.as_ref())
                 {
-                    gpui::Focusable::focus_handle(input, cx).focus(window);
+                    gpui::Focusable::focus_handle(input, cx).focus(window, cx);
                 }
             }
         }

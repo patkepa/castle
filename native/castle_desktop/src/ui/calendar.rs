@@ -321,7 +321,7 @@ impl CastleApp {
                         calendar_button("calendar-event-note", "Open note", false).on_click(
                             cx.listener(move |this, _, window, cx| {
                                 this.navigate(Route::Note(note_id.clone()), cx);
-                                this.focus_shell(window);
+                                this.focus_shell(window, cx);
                             }),
                         ),
                     )
@@ -351,7 +351,7 @@ impl CastleApp {
         let cleared_selection = self.calendar.selected_event.take().is_some();
         if closed_form || cleared_selection {
             self.calendar.error = None;
-            self.focus_shell(window);
+            self.focus_shell(window, cx);
             cx.notify();
             return true;
         }
@@ -840,7 +840,7 @@ impl CastleApp {
                     this.edit_calendar_event(note_id.clone(), window, cx);
                 } else {
                     this.navigate(Route::Note(note_id.clone()), cx);
-                    this.focus_shell(window);
+                    this.focus_shell(window, cx);
                 }
             }))
             .child(

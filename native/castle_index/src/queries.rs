@@ -931,9 +931,11 @@ async fn semantic_vector_generation_async(
             vector.len() == expected_bytes,
             "Castle semantic index contains an invalid vector"
         );
-        let values = vector
-            .chunks_exact(std::mem::size_of::<f32>())
-            .map(|bytes| f32::from_ne_bytes(bytes.try_into().expect("four-byte chunk")))
+        let (chunks, _) = vector.as_chunks();
+        let values = chunks
+            .iter()
+            .copied()
+            .map(f32::from_ne_bytes)
             .collect::<Vec<_>>();
         let magnitude = values
             .iter()

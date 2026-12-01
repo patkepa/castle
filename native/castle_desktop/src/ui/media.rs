@@ -101,10 +101,8 @@ impl PlayableVideo {
             VideoKind::YouTube(video)
         } else if is_video_path(url.path()) {
             VideoKind::Direct
-        } else if let Some(embed) = embed_url(&url) {
-            VideoKind::Embed(embed)
         } else {
-            return None;
+            VideoKind::Embed(embed_url(&url)?)
         };
         Some(Self { url, kind })
     }

@@ -118,7 +118,7 @@ impl CastleApp {
             )
         });
         cx.observe(&input, |_, _, cx| cx.notify()).detach();
-        window.focus(&input.focus_handle(cx));
+        window.focus(&input.focus_handle(cx), cx);
         self.library_creation = Some(LibraryCreation {
             kind,
             directory,
@@ -189,7 +189,7 @@ impl CastleApp {
             .is_some_and(|form| !form.busy)
         {
             self.library_creation = None;
-            self.focus_shell(window);
+            self.focus_shell(window, cx);
             cx.notify();
         }
     }
@@ -250,14 +250,14 @@ impl CastleApp {
                     Ok(()) => {
                         this.library_creation = None;
                         if !this.library_chooser_visible {
-                            this.focus_shell(window);
+                            this.focus_shell(window, cx);
                         }
                     }
                     Err(error) => {
                         form.busy = false;
                         form.error = Some(format!("{error:#}"));
                         if !this.library_chooser_visible {
-                            window.focus(&form.input.focus_handle(cx));
+                            window.focus(&form.input.focus_handle(cx), cx);
                         }
                     }
                 }

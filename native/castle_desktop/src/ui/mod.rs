@@ -606,20 +606,20 @@ impl CastleApp {
             .as_ref()
             .and_then(|editor| editor.find_input.as_ref())
         {
-            window.focus(&find_input.focus_handle(cx));
+            window.focus(&find_input.focus_handle(cx), cx);
         } else if self.route == Route::RelationshipGraph {
-            window.focus(&self.people.search.focus_handle(cx));
+            window.focus(&self.people.search.focus_handle(cx), cx);
         } else if self.route == Route::Projects {
-            window.focus(&self.projects.search.focus_handle(cx));
+            window.focus(&self.projects.search.focus_handle(cx), cx);
         } else if self.route.is_tasks() {
-            window.focus(&self.task_search_input.focus_handle(cx));
+            window.focus(&self.task_search_input.focus_handle(cx), cx);
         } else {
-            window.focus(&self.search_input.focus_handle(cx));
+            window.focus(&self.search_input.focus_handle(cx), cx);
         }
     }
 
-    pub(crate) fn focus_shell(&self, window: &mut Window) {
-        window.focus(&self.shell_focus);
+    pub(crate) fn focus_shell(&self, window: &mut Window, cx: &mut gpui::App) {
+        window.focus(&self.shell_focus, cx);
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1551,7 +1551,7 @@ impl CastleApp {
                         .focus(|style| style.text_color(rgb(TEXT)))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.navigate(Route::Home, cx);
-                            this.focus_shell(window);
+                            this.focus_shell(window, cx);
                         }))
                         .child("Return to library"),
                 )
@@ -1738,7 +1738,7 @@ impl CastleApp {
         .border_t_1()
         .border_l_1()
         .border_color(rgb(LINE))
-        .track_scroll(self.library_scroll.clone())
+        .track_scroll(&self.library_scroll)
     }
 
     fn section_tile(
@@ -1771,7 +1771,7 @@ impl CastleApp {
         .text_color(rgb(TEXT))
         .hover(|style| style.bg(rgb(HOVER)))
         .on_click(cx.listener(move |this, _, window, cx| {
-            this.focus_shell(window);
+            this.focus_shell(window, cx);
             this.navigate(destination.clone(), cx);
         }))
         .child(self.library_icon(&section.icon, false))
@@ -1864,7 +1864,7 @@ impl CastleApp {
         .border_t_1()
         .border_l_1()
         .border_color(rgb(LINE))
-        .track_scroll(self.library_scroll.clone())
+        .track_scroll(&self.library_scroll)
     }
 
     fn folder_tile(
@@ -1958,7 +1958,7 @@ impl CastleApp {
             .cursor_pointer()
             .hover(|style| style.bg(rgb(HOVER)))
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.focus_shell(window);
+                this.focus_shell(window, cx);
                 this.navigate(destination.clone(), cx)
             }))
             .child(self.library_icon(icon_name, note))

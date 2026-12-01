@@ -424,7 +424,7 @@ impl CastleApp {
                                     this.choose_canvas_tool(tool, cx);
                                 }
                                 if let Some(active) = &this.canvas.active {
-                                    active.focus.focus(window);
+                                    active.focus.focus(window, cx);
                                 }
                             }))
                     }),

@@ -250,7 +250,7 @@ impl CastleApp {
                                     "Group name",
                                 )
                             });
-                            window.focus(&input.focus_handle(cx));
+                            window.focus(&input.focus_handle(cx), cx);
                             this.tasks.group_draft = Some(input);
                             cx.notify();
                         },
@@ -382,7 +382,7 @@ impl CastleApp {
                             )
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if this.select_task(&id, window, cx) {
-                                    this.task_list_focus.focus(window);
+                                    this.task_list_focus.focus(window, cx);
                                 }
                             }));
                         self.task_reorderable(row, task, cx).into_any_element()
@@ -428,7 +428,7 @@ impl CastleApp {
         let (scroll_index, id) = tasks[index];
         let id = id.to_owned();
         if self.select_task(&id, window, cx) {
-            self.task_list_focus.focus(window);
+            self.task_list_focus.focus(window, cx);
             self.tasks.list_scroll.scroll_to_item(scroll_index);
         }
     }

@@ -42,9 +42,9 @@ impl CastleApp {
             .as_ref()
             .and_then(ActiveAction::input_entity)
         {
-            window.focus(&input.focus_handle(cx));
+            window.focus(&input.focus_handle(cx), cx);
         } else if palette.active_action.is_none() {
-            window.focus(&palette.input.focus_handle(cx));
+            window.focus(&palette.input.focus_handle(cx), cx);
         }
         true
     }
@@ -88,7 +88,7 @@ impl CastleApp {
         })
         .detach();
         let return_focus = window.focused(cx);
-        window.focus(&input.focus_handle(cx));
+        window.focus(&input.focus_handle(cx), cx);
         self.search_palette = Some(SearchPalette {
             input,
             return_focus,
@@ -116,9 +116,9 @@ impl CastleApp {
         }
         if let Some(palette) = self.search_palette.take() {
             if let Some(return_focus) = palette.return_focus {
-                window.focus(&return_focus);
+                window.focus(&return_focus, cx);
             } else {
-                self.focus_shell(window);
+                self.focus_shell(window, cx);
             }
             cx.notify();
         }
@@ -273,7 +273,7 @@ impl CastleApp {
         self.close_search_palette(window, cx);
         self.navigate(route, cx);
         if self.route != previous {
-            self.focus_shell(window);
+            self.focus_shell(window, cx);
         }
     }
 

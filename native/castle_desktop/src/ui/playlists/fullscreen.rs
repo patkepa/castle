@@ -98,7 +98,7 @@ impl CastleApp {
         if can_play_inline(&entry.video.kind) {
             self.playlists.fullscreen.folder = Some(folder);
             self.playlists.fullscreen.sync_window(window);
-            self.focus_shell(window);
+            self.focus_shell(window, cx);
             cx.notify();
         }
     }
@@ -112,7 +112,7 @@ impl CastleApp {
             return false;
         }
         self.playlists.fullscreen.sync_window(window);
-        self.focus_shell(window);
+        self.focus_shell(window, cx);
         cx.notify();
         true
     }

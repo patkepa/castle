@@ -40,7 +40,7 @@ impl CastleApp {
                 )
             });
             cx.observe(&input, |_, _, cx| cx.notify()).detach();
-            input.focus_handle(cx).focus(window);
+            input.focus_handle(cx).focus(window, cx);
             if let Some(active) = &mut self.canvas.active {
                 active.card_dialog = Some(CardDialog {
                     kind,
@@ -130,7 +130,7 @@ impl CastleApp {
         if kind == CanvasNodeKind::Text {
             self.edit_canvas_text(window, cx);
         } else if let Some(active) = &self.canvas.active {
-            active.focus.focus(window);
+            active.focus.focus(window, cx);
         }
     }
 
@@ -140,7 +140,7 @@ impl CastleApp {
         {
             active.inline_text = true;
             let handle = input.focus_handle(cx);
-            handle.focus(window);
+            handle.focus(window, cx);
             active.blur = Some(cx.on_blur(&handle, window, |this, _, cx| {
                 if let Some(active) = &mut this.canvas.active {
                     active.inline_text = false;

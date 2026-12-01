@@ -1596,8 +1596,10 @@ fn send_status(
     events: &SyncSender<RuntimeEvent>,
     epoch: SessionEpoch,
     status: RuntimeServiceStatus,
-) -> std::result::Result<(), mpsc::SendError<RuntimeEvent>> {
-    events.send(RuntimeEvent::ServiceStatus { epoch, status })
+) -> std::result::Result<(), ()> {
+    events
+        .send(RuntimeEvent::ServiceStatus { epoch, status })
+        .map_err(|_| ())
 }
 
 fn send_reply<T>(reply: Reply<T>, result: Result<T>) {

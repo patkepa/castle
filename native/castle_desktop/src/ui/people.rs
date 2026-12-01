@@ -12,8 +12,8 @@ use castle_runtime::{
 };
 use gpui::{
     AnyElement, Context, Div, Entity, FocusHandle, FontWeight, MouseButton, MouseDownEvent,
-    MouseMoveEvent, PathBuilder, Pixels, Point, ScrollHandle, ScrollWheelEvent, SharedString,
-    Stateful, Window, canvas, div, img, point, prelude::*, px, rgb,
+    MouseMoveEvent, PathBuilder, Pixels, Point, ScrollEvent, ScrollHandle, SharedString, Stateful,
+    Window, canvas, div, img, point, prelude::*, px, rgb,
 };
 use url::Url;
 
@@ -463,7 +463,7 @@ impl CastleApp {
                         people_button("people-open-sources", "People notes", false).on_click(
                             cx.listener(|this, _, window, cx| {
                                 this.navigate(Route::from_path("/browse/people", |_| None), cx);
-                                this.focus_shell(window);
+                                this.focus_shell(window, cx);
                             }),
                         ),
                     ),
@@ -762,14 +762,14 @@ impl CastleApp {
                     .overflow_scroll()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, event: &MouseDownEvent, window, _| {
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
                             if matches!(
                                 this.people.drag.as_ref().map(|drag| &drag.target),
                                 Some(DragTarget::Node { .. })
                             ) {
                                 return;
                             }
-                            this.people.graph_focus.focus(window);
+                            this.people.graph_focus.focus(window, cx);
                             this.people.drag = Some(GraphDrag {
                                 start: event.position,
                                 target: DragTarget::Background(this.people.graph_scroll.offset()),
@@ -790,8 +790,8 @@ impl CastleApp {
                                 let next = *origin + distance;
                                 let maximum = this.people.graph_scroll.max_offset();
                                 this.people.graph_scroll.set_offset(point(
-                                    next.x.clamp(-maximum.width, px(0.)),
-                                    next.y.clamp(-maximum.height, px(0.)),
+                                    next.x.clamp(-maximum.x, px(0.)),
+                                    next.y.clamp(-maximum.y, px(0.)),
                                 ));
                             }
                             DragTarget::Node { id, x, y } => {
@@ -829,7 +829,7 @@ impl CastleApp {
                             this.people.drag = None;
                         }),
                     )
-                    .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+                    .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                         let amount = f32::from(event.delta.pixel_delta(px(24.)).y);
                         if amount.abs() > 0.5 {
                             let anchor = event.position - this.people.graph_scroll.bounds().origin;
@@ -1207,7 +1207,7 @@ impl CastleApp {
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
                                 this.navigate(Route::Note(id.clone()), cx);
-                                this.focus_shell(window);
+                                this.focus_shell(window, cx);
                             },
                         ))
                     }),
@@ -1288,7 +1288,7 @@ impl CastleApp {
                                     people_button("person-open-note", "Open note", false).on_click(
                                         cx.listener(move |this, _, window, cx| {
                                             this.navigate(Route::Note(id.clone()), cx);
-                                            this.focus_shell(window);
+                                            this.focus_shell(window, cx);
                                         }),
                                     ),
                                 )

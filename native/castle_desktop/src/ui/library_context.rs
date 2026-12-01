@@ -127,7 +127,7 @@ impl CastleApp {
             selection: 0,
             return_focus: window.focused(cx),
         });
-        window.focus(&self.library_context_focus);
+        window.focus(&self.library_context_focus, cx);
         cx.stop_propagation();
         cx.notify();
     }
@@ -135,9 +135,9 @@ impl CastleApp {
     pub(super) fn close_library_context(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(menu) = self.library_context.take() {
             if let Some(focus) = menu.return_focus {
-                window.focus(&focus);
+                window.focus(&focus, cx);
             } else {
-                self.focus_shell(window);
+                self.focus_shell(window, cx);
             }
             cx.notify();
         }

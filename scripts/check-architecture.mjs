@@ -223,7 +223,7 @@ for (const rule of nativeCrateRules) {
         `native/${rule.crate}: cannot depend on ${dependency}`,
       );
     }
-    if (dependency === "gpui" && !rule.allowGpui) {
+    if ((dependency === "gpui" || dependency.startsWith("gpui-")) && !rule.allowGpui) {
       violations.push(`native/${rule.crate}: only castle_desktop may depend on GPUI`);
     }
   }

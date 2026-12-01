@@ -14,9 +14,9 @@ pub(super) struct PackageArgs {
     /// macOS signing identity. Defaults to ad-hoc signing (`-`).
     #[arg(long, default_value = "-")]
     identity: String,
-    /// Compile Metal shaders at runtime so the build does not require the optional Xcode Metal component.
-    #[arg(long)]
-    runtime_shaders: bool,
+    /// Accepted for compatibility. GPUI Kit enables runtime Metal shaders on macOS.
+    #[arg(long = "runtime-shaders")]
+    _runtime_shaders: bool,
 }
 
 pub(super) fn package(xtask: &Xtask, args: PackageArgs) -> Result<()> {
@@ -25,7 +25,7 @@ pub(super) fn package(xtask: &Xtask, args: PackageArgs) -> Result<()> {
         bail!("native desktop packaging currently supports macOS only");
     }
     let target_dir = root.join("native/target");
-    let mut build = vec![
+    let build = vec![
         "build".into(),
         "--release".into(),
         "--locked".into(),
@@ -36,10 +36,7 @@ pub(super) fn package(xtask: &Xtask, args: PackageArgs) -> Result<()> {
         "--target-dir".into(),
         target_dir.as_os_str().to_owned(),
     ];
-    if args.runtime_shaders {
-        build.extend(["--features".into(), "gpui/runtime_shaders".into()]);
-    }
-    xtask.cargo(build)?;
+    xtask.gpui_cargo(build)?;
 
     let configuration = load_castle_configuration(root)?;
     validate_bundle_name(&configuration.application_name)?;

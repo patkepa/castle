@@ -231,7 +231,7 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) {
         let form = EventForm::new(fields, source, cx);
-        form.inputs[0].focus_handle(cx).focus(window);
+        form.inputs[0].focus_handle(cx).focus(window, cx);
         self.calendar.form = Some(form);
         self.calendar.error = None;
         cx.notify();
@@ -431,7 +431,7 @@ impl CastleApp {
                     calendar_button("calendar-form-open-note", "Open note", false).on_click(
                         cx.listener(move |this, _, window, cx| {
                             this.navigate(crate::route::Route::Note(note_id.clone()), cx);
-                            this.focus_shell(window);
+                            this.focus_shell(window, cx);
                         }),
                     ),
                 )

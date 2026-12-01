@@ -49,16 +49,16 @@ impl FootnoteNavigation {
         })))
     }
 
-    fn jump(&self, target: Target, window: &mut Window) {
+    fn jump(&self, target: Target, window: &mut Window, cx: &mut App) {
         let layout = self.0.borrow();
         let (Some(scroll), Some(location)) = (&layout.scroll, layout.targets.get(&target)) else {
             return;
         };
         let mut offset = scroll.offset();
         offset.y = (offset.y + scroll.bounds().center().y - location.bounds.center().y)
-            .clamp(-scroll.max_offset().height, px(0.));
+            .clamp(-scroll.max_offset().y, px(0.));
         scroll.set_offset(offset);
-        location.focus.focus(window);
+        location.focus.focus(window, cx);
         window.refresh();
     }
 }
@@ -115,7 +115,7 @@ impl RenderOnce for FootnoteAnchor {
                         if self.canvas {
                             cx.stop_propagation();
                         }
-                        navigation.jump(destination, window);
+                        navigation.jump(destination, window, cx);
                     })
             })
             .child(
@@ -226,7 +226,7 @@ pub(in crate::ui) fn render_section(
                                                 if canvas {
                                                     cx.stop_propagation();
                                                 }
-                                                navigation.jump(target, window);
+                                                navigation.jump(target, window, cx);
                                             }
                                         })
                                         .child(if occurrence == 1 {

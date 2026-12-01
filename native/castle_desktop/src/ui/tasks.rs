@@ -359,7 +359,7 @@ impl CastleApp {
                     .tab_index(0)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if this.select_task(&inspect_id, window, cx) {
-                            this.task_list_focus.focus(window);
+                            this.task_list_focus.focus(window, cx);
                         }
                     }))
                     .child(task.title.clone()),

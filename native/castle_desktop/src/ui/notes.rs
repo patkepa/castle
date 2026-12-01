@@ -7,7 +7,7 @@ use std::{
 
 use castle_runtime::{AppSnapshot, CatalogNote, NoteContent, UpdateViewPreference, github_slug};
 use gpui::{
-    AnyElement, App, Context, Corner, Div, FontWeight, ScrollAnchor, ScrollHandle, SharedString,
+    Anchor, AnyElement, App, Context, Div, FontWeight, ScrollAnchor, ScrollHandle, SharedString,
     Stateful, Window, anchored, canvas, deferred, div, fill, img, point, prelude::*, px, rgb,
 };
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
@@ -171,7 +171,7 @@ impl CastleApp {
                             move |mut bounds, (), window, _| {
                                 if let Some(progress) = reading_progress(
                                     (-scroll.offset().y).into(),
-                                    scroll.max_offset().height.into(),
+                                    scroll.max_offset().y.into(),
                                 ) {
                                     bounds.size.width *= progress;
                                     window.paint_quad(fill(bounds, rgb(ACCENT)));
@@ -816,7 +816,7 @@ impl CastleApp {
         let changed_route = self.route != route;
         if self.navigate_with_history(super::Navigation::push(route, heading), cx) && changed_route
         {
-            self.focus_shell(window);
+            self.focus_shell(window, cx);
         }
     }
 
@@ -1171,7 +1171,7 @@ impl RenderOnce for NoteLinkElement {
                     link.child(
                         div().absolute().top_0().left_0().child(deferred(
                             anchored()
-                                .anchor(Corner::BottomLeft)
+                                .anchor(Anchor::BottomLeft)
                                 .offset(point(px(0.), px(-6.)))
                                 .child(preview.card()),
                         )),
@@ -1185,13 +1185,13 @@ impl RenderOnce for NoteLinkElement {
                 link.child(
                     canvas(
                         move |bounds, window, cx| {
-                            window.defer(cx, move |window, _| {
+                            window.defer(cx, move |window, cx| {
                                 let mut offset = scroll.offset();
                                 offset.y = (offset.y + scroll.bounds().center().y
                                     - bounds.center().y)
-                                    .clamp(-scroll.max_offset().height, px(0.));
+                                    .clamp(-scroll.max_offset().y, px(0.));
                                 scroll.set_offset(offset);
-                                focus.focus(window);
+                                focus.focus(window, cx);
                                 window.refresh();
                             });
                         },

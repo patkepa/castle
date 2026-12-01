@@ -30,9 +30,9 @@ impl Default for GridView {
 }
 
 impl CastleApp {
-    pub(super) fn focus_sheet_grid(&self, window: &mut Window) {
+    pub(super) fn focus_sheet_grid(&self, window: &mut Window, cx: &mut gpui::App) {
         if let Some(focus) = &self.sheets.grid.focus {
-            focus.focus(window);
+            focus.focus(window, cx);
         }
     }
 
@@ -41,7 +41,7 @@ impl CastleApp {
             return;
         }
         if let Some(edit) = &self.sheets.edit {
-            edit.input.focus_handle(cx).focus(window);
+            edit.input.focus_handle(cx).focus(window, cx);
         }
     }
 
