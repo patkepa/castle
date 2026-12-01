@@ -305,10 +305,16 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let rows = list_rows(tasks, today);
+        let has_selected = self.tasks.selected.as_ref().is_some_and(|selection| {
+            rows.iter()
+                .any(|row| matches!(row, ListRow::Task(task) if task.id == selection.id))
+        });
         let list = div()
             .id("task-date-list")
             .key_context("CastleTaskList CastleTaskBrowser")
-            .track_focus(&self.task_list_focus)
+            .when(!has_selected, |list| {
+                list.track_focus(&self.task_list_focus)
+            })
             .tab_index(0)
             .track_scroll(&self.tasks.list_scroll)
             .overflow_y_scroll()
@@ -361,6 +367,7 @@ impl CastleApp {
                             .as_ref()
                             .is_some_and(|selection| selection.id == id);
                         let row = selectable(format!("task-list-{id}"), selected)
+                            .when(selected, |row| row.track_focus(&self.task_list_focus))
                             .rounded_none()
                             .border_b_1()
                             .border_color(rgb(LINE_SOFT))
@@ -385,7 +392,8 @@ impl CastleApp {
                                     this.task_list_focus.focus(window, cx);
                                 }
                             }));
-                        self.task_reorderable(row, task, cx).into_any_element()
+                        let row = self.task_reorderable(row, task, cx);
+                        self.task_context_menu(row, task, cx).into_any_element()
                     }
                 }
             }))

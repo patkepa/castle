@@ -1,4 +1,10 @@
 pub(super) mod image_decode;
+pub(super) mod markdown_image;
+pub(super) mod svg;
+#[cfg(target_os = "macos")]
+mod svg_animation;
+#[cfg(target_os = "macos")]
+pub(super) mod web_snapshot;
 
 use std::{collections::HashMap, path::Path, sync::LazyLock};
 

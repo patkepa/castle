@@ -1,4 +1,5 @@
 mod browser;
+mod context_menu;
 mod form;
 mod ordering;
 mod presentation;
@@ -217,11 +218,18 @@ impl CastleApp {
         tasks: &[&Task],
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
+        let has_selected = self
+            .tasks
+            .selected
+            .as_ref()
+            .is_some_and(|selection| tasks.iter().any(|task| task.id == selection.id));
         let mut board = self.task_order_keys(
             div()
                 .id("task-board")
                 .key_context("CastleTaskBrowser")
-                .track_focus(&self.task_list_focus)
+                .when(!has_selected, |board| {
+                    board.track_focus(&self.task_list_focus)
+                })
                 .tab_index(0)
                 .min_h_0()
                 .min_w_0()
@@ -341,8 +349,17 @@ impl CastleApp {
             );
         }
 
+        let card_id = SharedString::from(format!("task-card-{}", task.id));
         let card = div()
-            .id(SharedString::from(format!("task-card-{}", task.id)))
+            .id(card_id.clone())
+            .debug_selector(move || card_id.to_string())
+            .when(
+                self.tasks
+                    .selected
+                    .as_ref()
+                    .is_some_and(|selection| selection.id == task.id),
+                |card| card.track_focus(&self.task_list_focus),
+            )
             .mb_2()
             .p_4()
             .border_1()
@@ -364,7 +381,8 @@ impl CastleApp {
                     }))
                     .child(task.title.clone()),
             );
-        self.task_reorderable(card, task, cx)
+        let card = self
+            .task_reorderable(card, task, cx)
             .when(!task.description.is_empty(), |card| {
                 card.child(
                     div()
@@ -420,7 +438,8 @@ impl CastleApp {
                     })
                     .child(div().flex_1())
                     .child(self.task_delete_button(&task_id, busy, cx)),
-            )
+            );
+        self.task_context_menu(card, task, cx)
     }
 
     fn task_delete_button(

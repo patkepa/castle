@@ -161,6 +161,35 @@ fn desktop_info_plist(name: &str, bundle_id: &str, version: &str) -> String {
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>{version}</string>
   <key>CFBundleVersion</key><string>{version}</string>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key><string>{bundle_id}.links</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>CFBundleURLSchemes</key><array><string>castle</string></array>
+    </dict>
+  </array>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>JSON Canvas</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>CFBundleTypeExtensions</key><array><string>canvas</string></array>
+      <key>LSHandlerRank</key><string>Alternate</string>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>OpenDocument Spreadsheet</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>CFBundleTypeExtensions</key><array><string>ods</string></array>
+      <key>LSHandlerRank</key><string>Alternate</string>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Markdown</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>CFBundleTypeExtensions</key><array><string>md</string><string>mdx</string></array>
+      <key>LSHandlerRank</key><string>Alternate</string>
+    </dict>
+  </array>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict>
@@ -180,6 +209,10 @@ mod tests {
         assert!(plist.contains("Castle &amp; Notes"));
         assert!(plist.contains("castle-desktop"));
         assert!(plist.contains("1.2.3"));
+        assert!(
+            plist.contains("<key>CFBundleURLSchemes</key><array><string>castle</string></array>")
+        );
+        assert!(plist.contains("<key>CFBundleDocumentTypes</key>"));
         assert!(validate_bundle_name("Castle").is_ok());
         assert!(validate_bundle_name("../Castle").is_err());
     }

@@ -327,6 +327,19 @@ impl CastleApp {
         self.load_canvas(CanvasLoad::Open(path), cx);
     }
 
+    pub(super) fn open_canvas_file(
+        &mut self,
+        path: PathBuf,
+        managed: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.canvas.opening || !self.can_leave_canvas(cx) {
+            return;
+        }
+        let source = managed.map_or(CanvasLoad::Local(path), CanvasLoad::Open);
+        self.load_canvas(source, cx);
+    }
+
     fn load_canvas(&mut self, operation: CanvasLoad, cx: &mut Context<Self>) {
         if self.canvas.importing {
             return;

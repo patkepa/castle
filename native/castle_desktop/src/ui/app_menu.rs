@@ -1,0 +1,149 @@
+use gpui_kit::{App, Context, KeyBinding, Menu, MenuItem, OsAction, PromptLevel, Window, actions};
+
+use super::{
+    CastleApp,
+    actions::{
+        FocusSearch, NavigateBack, NavigateForward, SaveNote, ToggleAiChat, ToggleSearchPalette,
+        ToggleSidebar,
+    },
+    open_request::view_in_root,
+    text_input::{Copy, Cut, Paste, Redo, SelectAll, Undo},
+};
+use crate::route::{MARKDOWN_HELP_ID, Route};
+
+actions!(
+    castle_menu,
+    [
+        OpenFile,
+        SwitchLibrary,
+        CloseWindow,
+        Quit,
+        Minimize,
+        Zoom,
+        MarkdownHelp
+    ]
+);
+
+pub(crate) fn install(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("cmd-o", OpenFile, None),
+        KeyBinding::new("cmd-shift-o", SwitchLibrary, None),
+        KeyBinding::new("cmd-w", CloseWindow, None),
+        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-m", Minimize, None),
+    ]);
+    cx.on_action(|_: &CloseWindow, cx| cx.defer(|cx| close_active_window(cx, false)));
+    cx.on_action(|_: &Quit, cx| cx.defer(|cx| close_active_window(cx, true)));
+    cx.set_menus([
+        Menu::new("Castle").items([MenuItem::action("Quit Castle", Quit)]),
+        Menu::new("File").items([
+            MenuItem::action("Open File…", OpenFile),
+            MenuItem::action("Switch Library…", SwitchLibrary),
+            MenuItem::action("Save", SaveNote),
+            MenuItem::separator(),
+            MenuItem::action("Close Window", CloseWindow),
+        ]),
+        Menu::new("Edit").items([
+            MenuItem::os_action("Undo", Undo, OsAction::Undo),
+            MenuItem::os_action("Redo", Redo, OsAction::Redo),
+            MenuItem::separator(),
+            MenuItem::os_action("Cut", Cut, OsAction::Cut),
+            MenuItem::os_action("Copy", Copy, OsAction::Copy),
+            MenuItem::os_action("Paste", Paste, OsAction::Paste),
+            MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+            MenuItem::separator(),
+            MenuItem::action("Find", FocusSearch),
+        ]),
+        Menu::new("View").items([
+            MenuItem::action("Search Castle", ToggleSearchPalette),
+            MenuItem::action("Toggle Sidebar", ToggleSidebar),
+            MenuItem::action("Toggle Castle Chat", ToggleAiChat),
+        ]),
+        Menu::new("History").items([
+            MenuItem::action("Back", NavigateBack),
+            MenuItem::action("Forward", NavigateForward),
+        ]),
+        Menu::new("Window").items([
+            MenuItem::action("Minimize", Minimize),
+            MenuItem::action("Zoom", Zoom),
+        ]),
+        Menu::new("Help").items([MenuItem::action("Markdown Help", MarkdownHelp)]),
+    ]);
+}
+
+impl CastleApp {
+    pub(super) fn open_markdown_help(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.library_state.snapshot().is_some() && !self.library_chooser_visible {
+            self.follow_reader_route(Route::Note(MARKDOWN_HELP_ID.into()), None, window, cx);
+        }
+    }
+
+    pub(crate) fn prepare_window_close(
+        &mut self,
+        quit: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.close_prompt_open {
+            return false;
+        }
+        if self.may_close(cx) {
+            self.stop_playback(cx);
+            return true;
+        }
+        self.close_prompt_open = true;
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Discard unsaved changes?",
+            Some("Your changes have not been saved."),
+            &["Discard Changes", "Cancel"],
+            cx,
+        );
+        let app = cx.weak_entity();
+        window
+            .spawn(cx, async move |cx| {
+                let discard = answer.await.ok() == Some(0);
+                let view_alive = app
+                    .update(cx, |view, cx| {
+                        view.close_prompt_open = false;
+                        if discard {
+                            view.allow_close();
+                            view.stop_playback(cx);
+                        }
+                    })
+                    .is_ok();
+                if discard && view_alive {
+                    let _ = cx.update(|window, cx| close_window(window, cx, quit));
+                }
+            })
+            .detach();
+        false
+    }
+}
+
+fn close_active_window(cx: &mut App, quit: bool) {
+    let Some(window) = cx
+        .active_window()
+        .or_else(|| cx.windows().into_iter().next())
+    else {
+        if quit {
+            cx.quit();
+        }
+        return;
+    };
+    let _ = window.update(cx, |root, window, cx| {
+        if let Some(view) = view_in_root(root, cx)
+            && view.update(cx, |view, cx| view.prepare_window_close(quit, window, cx))
+        {
+            close_window(window, cx, quit);
+        }
+    });
+}
+
+fn close_window(window: &mut Window, cx: &mut App, quit: bool) {
+    if quit {
+        cx.quit();
+    } else {
+        window.remove_window();
+    }
+}

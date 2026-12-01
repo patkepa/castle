@@ -7,9 +7,10 @@ use crate::{
     theme::*,
     ui::{
         markdown::{self, Block},
+        media::markdown_image::local_markdown_image,
         notes::{
             footnotes::{self, FootnoteNavigation, FootnoteScroll},
-            inline_image_path, local_markdown_image,
+            inline_image_path,
         },
     },
 };
@@ -182,31 +183,33 @@ impl CastleApp {
                 .bg(rgb(NAV))
                 .font_family("SFMono-Regular")
                 .child(code.clone()),
-            Block::Table { headers, rows } => {
-                div().children(std::iter::once(headers).chain(rows).enumerate().map(
-                    |(row, cells)| {
-                        div()
-                            .id(("canvas-markdown-table-row", row))
-                            .flex()
-                            .border_b_1()
-                            .border_color(rgb(LINE))
-                            .children(cells.iter().enumerate().map(|(column, cell)| {
-                                div()
-                                    .id(("canvas-markdown-table-cell", column))
-                                    .min_w_0()
-                                    .flex_1()
-                                    .p(scale(4.))
-                                    .when(row == 0, |cell| cell.font_weight(FontWeight::SEMIBOLD))
-                                    .child(self.canvas_inline_row(
-                                        cell.clone(),
-                                        source_id,
-                                        footnotes,
-                                        cx,
-                                    ))
-                            }))
-                    },
-                ))
-            }
+            Block::Table {
+                alignments,
+                headers,
+                rows,
+            } => div().children(std::iter::once(headers).chain(rows).enumerate().map(
+                |(row, cells)| {
+                    div()
+                        .id(("canvas-markdown-table-row", row))
+                        .flex()
+                        .border_b_1()
+                        .border_color(rgb(LINE))
+                        .children(cells.iter().enumerate().map(|(column, cell)| {
+                            div()
+                                .id(("canvas-markdown-table-cell", column))
+                                .min_w_0()
+                                .flex_1()
+                                .p(scale(4.))
+                                .when(row == 0, |cell| cell.font_weight(FontWeight::SEMIBOLD))
+                                .child(alignments[column].layout_cell(self.canvas_inline_row(
+                                    cell.clone(),
+                                    source_id,
+                                    footnotes,
+                                    cx,
+                                )))
+                        }))
+                },
+            )),
             Block::Image { alt, source } => {
                 if let Some(image) =
                     self.render_markdown_web_image(source, alt, Some(scale(300.)), cx)
@@ -219,7 +222,7 @@ impl CastleApp {
                 if let Some(path) = asset {
                     div()
                         .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::pan_canvas_image))
-                        .child(local_markdown_image(path).max_h(scale(300.)))
+                        .child(local_markdown_image(path, Some(scale(300.)), None))
                 } else {
                     div().text_color(rgb(MUTED)).child(if alt.is_empty() {
                         source.clone()

@@ -1,26 +1,34 @@
 pub(super) mod footnotes;
 
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{path::PathBuf, time::Duration};
 
 use castle_runtime::{AppSnapshot, CatalogNote, NoteContent, UpdateViewPreference, github_slug};
 use gpui::{
-    Anchor, AnyElement, App, Context, Div, FontWeight, ScrollAnchor, ScrollHandle, SharedString,
-    Stateful, Window, anchored, canvas, deferred, div, fill, img, point, prelude::*, px, rgb,
+    Anchor, AnyElement, App, Context, Div, FocusHandle, FontWeight, ScrollAnchor, ScrollHandle,
+    SharedString, Stateful, Task, Window, anchored, canvas, deferred, div, fill, point, prelude::*,
+    px, rgb,
 };
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 
 use self::footnotes::FootnoteNavigation;
 use super::{
     CastleApp,
-    markdown::{self, Block, Inline, LinkPosition, ListItem},
+    markdown::{self, Block, Inline, LinkPosition, ListItem, TableAlignment},
     markdown_help,
-    media::{NoteAssetKind, image_decode::local_image_source, web_url},
+    media::{NoteAssetKind, markdown_image::local_markdown_image, web_url},
     playback::{NATIVE_PLAYBACK_AVAILABLE, PlaybackOwner},
 };
 use crate::{route::Route, theme::*};
+
+impl TableAlignment {
+    pub(super) fn layout_cell(self, content: gpui::Div) -> gpui::Div {
+        match self {
+            Self::Default | Self::Left => content,
+            Self::Center => div().flex().justify_center().text_center().child(content),
+            Self::Right => div().flex().justify_end().text_right().child(content),
+        }
+    }
+}
 
 struct MentionTarget<'a> {
     position: LinkPosition,
@@ -341,14 +349,25 @@ impl CastleApp {
                         .child(code),
                 )
                 .into_any_element(),
-            Block::Table { headers, rows } => {
+            Block::Table {
+                alignments,
+                headers,
+                rows,
+            } => {
                 let mut table = div()
                     .mt_6()
                     .border_t_1()
                     .border_l_1()
                     .border_color(rgb(LINE));
                 for (index, row) in std::iter::once(headers).chain(rows).enumerate() {
-                    table = table.child(self.table_row(row, index, source_id, anchors.inline, cx));
+                    table = table.child(self.table_row(
+                        row,
+                        &alignments,
+                        index,
+                        source_id,
+                        anchors.inline,
+                        cx,
+                    ));
                 }
                 table.into_any_element()
             }
@@ -399,7 +418,7 @@ impl CastleApp {
         match (asset, kind) {
             (Some(path), Some(NoteAssetKind::Image)) => div()
                 .mt_7()
-                .child(local_markdown_image(path))
+                .child(local_markdown_image(path, None, None))
                 .when(!alt.is_empty(), |image| {
                     image.child(div().mt_2().text_xs().text_color(rgb(MUTED)).child(caption))
                 })
@@ -572,6 +591,7 @@ impl CastleApp {
     fn table_row(
         &self,
         cells: Vec<Vec<Inline>>,
+        alignments: &[TableAlignment],
         index: usize,
         source_id: &str,
         inline: InlineNavigation<'_>,
@@ -590,7 +610,10 @@ impl CastleApp {
                     .border_color(rgb(LINE))
                     .bg(rgb(if index == 0 { PANEL } else { CANVAS }))
                     .when(index == 0, |cell| cell.font_weight(FontWeight::BOLD))
-                    .child(self.inline_row(cell, source_id, inline, cx)),
+                    .child(
+                        alignments[column]
+                            .layout_cell(self.inline_row(cell, source_id, inline, cx)),
+                    ),
             );
         }
         row
@@ -807,10 +830,7 @@ impl CastleApp {
                 .into_any_element()
         };
         if let Some(path) = local {
-            local_markdown_image(path)
-                .when_some(max_height, |image, height| image.max_h(height))
-                .with_fallback(fallback)
-                .into_any_element()
+            local_markdown_image(path, max_height, Some(Box::new(fallback))).into_any_element()
         } else {
             fallback()
         }
@@ -1020,15 +1040,7 @@ fn resolve_reader_link<'a>(
         return ReaderLink::Route(Route::Note(source_id.to_owned()), heading);
     }
     if path.starts_with('/') && !path.starts_with("//") {
-        let route = Route::from_path(target, |path| {
-            library
-                .note_by_route(path)
-                .or_else(|| {
-                    let decoded = percent_decode_str(path).decode_utf8().ok()?;
-                    library.note_by_route(&decoded)
-                })
-                .map(|note| note.id.clone())
-        });
+        let route = Route::from_library_path(target, library);
         return ReaderLink::Route(route, heading);
     }
     if let Some((scheme, _)) = path.split_once(':') {
@@ -1063,11 +1075,6 @@ fn reading_progress(offset: f32, scrollable_distance: f32) -> Option<f32> {
 
 fn asset_kind(path: &str) -> Option<NoteAssetKind> {
     NoteAssetKind::from_path(&percent_decode_str(path).decode_utf8().ok()?)
-}
-
-pub(super) fn local_markdown_image(path: PathBuf) -> Stateful<gpui::Img> {
-    let path: Arc<Path> = path.into();
-    img(local_image_source(path.clone())).id(path).max_w_full()
 }
 
 pub(super) fn inline_image_path(
@@ -1171,28 +1178,95 @@ struct NoteLinkElement {
     jump: Option<ScrollHandle>,
 }
 
+const PREVIEW_OPEN_DELAY: Duration = Duration::from_millis(500);
+const PREVIEW_CLOSE_DELAY: Duration = Duration::from_millis(160);
+
+struct NoteLinkState {
+    focus: FocusHandle,
+    target_hovered: bool,
+    card_hovered: bool,
+    hover_open: bool,
+    hover_timer: Option<Task<()>>,
+}
+
+impl NoteLinkState {
+    fn hover(&mut self, target: bool, hovered: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let was_hovered = self.target_hovered || self.card_hovered;
+        if target {
+            self.target_hovered = hovered;
+        } else {
+            self.card_hovered = hovered;
+        }
+        let is_hovered = self.target_hovered || self.card_hovered;
+        if self.card_hovered && !self.hover_open {
+            self.hover_timer = None;
+            self.hover_open = true;
+            cx.notify();
+            return;
+        }
+        if was_hovered == is_hovered {
+            return;
+        }
+        self.hover_timer = None;
+        if self.hover_open != is_hovered {
+            let delay = if is_hovered {
+                PREVIEW_OPEN_DELAY
+            } else {
+                PREVIEW_CLOSE_DELAY
+            };
+            let timer = cx.background_executor().timer(delay);
+            let state = cx.weak_entity();
+            self.hover_timer = Some(window.spawn(cx, async move |cx| {
+                timer.await;
+                let _ = state.update(cx, |state, cx| {
+                    state.hover_open = is_hovered;
+                    cx.notify();
+                });
+            }));
+        }
+    }
+}
+
 impl RenderOnce for NoteLinkElement {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state = window.use_keyed_state(self.id, cx, |_, cx| {
-            cx.focus_handle().tab_index(0).tab_stop(true)
+        let state = window.use_keyed_state(self.id, cx, |_, cx| NoteLinkState {
+            focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            target_hovered: false,
+            card_hovered: false,
+            hover_open: false,
+            hover_timer: None,
         });
-        let focus = state.read(cx);
-        let focused = focus.is_focused(window);
+        let focus = state.read(cx).focus.clone();
+        let preview_open = focus.is_focused(window) || state.read(cx).hover_open;
         self.link
-            .track_focus(focus)
+            .track_focus(&focus)
             .when_some(self.preview, |link, preview| {
-                if focused {
+                let target_state = state.downgrade();
+                link.on_hover(move |hovered, window, cx| {
+                    let _ = target_state
+                        .update(cx, |state, cx| state.hover(true, *hovered, window, cx));
+                })
+                .when(preview_open, |link| {
+                    let card_state = state.downgrade();
+                    let card = preview
+                        .card()
+                        .id("note-link-preview")
+                        .debug_selector(|| "note-link-preview".to_owned())
+                        .block_mouse_except_scroll()
+                        .on_hover(move |hovered, window, cx| {
+                            let _ = card_state
+                                .update(cx, |state, cx| state.hover(false, *hovered, window, cx));
+                        });
                     link.child(
                         div().absolute().top_0().left_0().child(deferred(
                             anchored()
                                 .anchor(Anchor::BottomLeft)
                                 .offset(point(px(0.), px(-6.)))
-                                .child(preview.card()),
+                                .snap_to_window()
+                                .child(card),
                         )),
                     )
-                } else {
-                    link.hoverable_tooltip(move |_, cx| cx.new(|_| preview.clone()).into())
-                }
+                })
             })
             .when_some(self.jump, |link, scroll| {
                 let focus = focus.clone();
@@ -1218,7 +1292,6 @@ impl RenderOnce for NoteLinkElement {
     }
 }
 
-#[derive(Clone)]
 struct NoteLinkPreview {
     title: SharedString,
     section_label: SharedString,
@@ -1273,15 +1346,73 @@ impl NoteLinkPreview {
     }
 }
 
-impl Render for NoteLinkPreview {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        self.card()
-    }
-}
-
 #[cfg(test)]
 mod asset_tests {
     use super::*;
+
+    #[gpui::test]
+    fn link_preview_opens_on_focus_and_follows_electron_hover_delays(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct TestReader;
+
+        impl Render for TestReader {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().p_20().child(NoteLinkElement {
+                    id: "test-link-state".into(),
+                    link: div()
+                        .id("test-link")
+                        .debug_selector(|| "test-link".to_owned())
+                        .w(px(100.))
+                        .child("Read the note"),
+                    preview: Some(NoteLinkPreview {
+                        title: "Destination".into(),
+                        section_label: "Notes".into(),
+                        reading_minutes: 1,
+                        excerpt: "Linked note excerpt.".into(),
+                    }),
+                    jump: None,
+                })
+            }
+        }
+
+        use gpui_kit::test::TestWindowExt;
+        let clock = cx.executor().clone();
+        let (_, cx) = cx.add_window_view(|_, _| TestReader);
+        cx.update(|window, cx| window.render_frame(cx));
+        let outside = point(px(4.), px(4.));
+        let target = cx.debug_bounds("test-link").unwrap().center();
+        let preview = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| window.render_frame(cx));
+            cx.debug_bounds("note-link-preview")
+        };
+        let delay_step = Duration::from_millis(1);
+
+        cx.simulate_mouse_move(target, None, Default::default());
+        clock.advance_clock(PREVIEW_OPEN_DELAY - delay_step);
+        cx.run_until_parked();
+        assert!(preview(cx).is_none());
+        clock.advance_clock(delay_step);
+        cx.run_until_parked();
+        let card = preview(cx).unwrap();
+        assert!(card.center().y < target.y);
+
+        cx.simulate_mouse_move(outside, None, Default::default());
+        clock.advance_clock(PREVIEW_CLOSE_DELAY - delay_step);
+        cx.run_until_parked();
+        assert!(preview(cx).is_some());
+        cx.simulate_mouse_move(card.center(), None, Default::default());
+        clock.advance_clock(PREVIEW_CLOSE_DELAY);
+        cx.run_until_parked();
+        assert!(preview(cx).is_some());
+
+        cx.simulate_mouse_move(outside, None, Default::default());
+        clock.advance_clock(PREVIEW_CLOSE_DELAY);
+        cx.run_until_parked();
+        assert!(preview(cx).is_none());
+        cx.update(|window, cx| window.focus_next(cx));
+        assert!(preview(cx).is_some());
+    }
 
     #[test]
     fn reader_links_match_compiled_backlink_anchors_across_markdown_blocks() {
@@ -1314,7 +1445,7 @@ mod asset_tests {
                             anchors(&item.blocks, result);
                         }
                     }
-                    Block::Table { headers, rows } => {
+                    Block::Table { headers, rows, .. } => {
                         for cell in std::iter::once(headers).chain(rows).flatten() {
                             collect(cell, result);
                         }

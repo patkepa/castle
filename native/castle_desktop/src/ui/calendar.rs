@@ -6,11 +6,16 @@ use std::{collections::HashSet, time::Duration};
 use castle_runtime::{AppSnapshot, CalendarEvent, CalendarEventKind};
 use chrono::{Datelike, Local, NaiveDate, Timelike};
 use gpui::{
-    AnyElement, Context, Div, FontWeight, MouseButton, ScrollHandle, SharedString, Stateful, div,
-    point, prelude::*, px, relative, rgb,
+    AnyElement, Context, Div, FontWeight, MouseButton, Pixels, ScrollHandle, SharedString,
+    Stateful, div, point, prelude::*, px, relative, rgb,
 };
+use gpui_kit::component::menu::ContextMenuExt;
 
-use super::{CastleApp, icons::icon};
+use super::{
+    CastleApp,
+    icons::icon,
+    library_context::{castle_link, popup_copy, popup_item},
+};
 use crate::{route::Route, theme::*};
 use model::{
     DAY_END, Item, ItemKind, View, minutes_label, month_days, place, scheduled_items, week_days,
@@ -595,10 +600,7 @@ impl CastleApp {
                             .left(relative(offset))
                             .w(relative(width))
                             .px(px(2.0))
-                            .child(
-                                self.calendar_note(placed.item, day.date, true, cx)
-                                    .h(px(height)),
-                            ),
+                            .child(self.calendar_note(placed.item, day.date, Some(px(height)), cx)),
                     );
                 }
                 if is_today && now_minute < DAY_END {
@@ -735,9 +737,11 @@ impl CastleApp {
                                                 )),
                                             ),
                                     )
-                                    .children(day.items.into_iter().map(|item| {
-                                        self.calendar_note(item, date, false, cx).w_full()
-                                    }))
+                                    .children(
+                                        day.items
+                                            .into_iter()
+                                            .map(|item| self.calendar_note(item, date, None, cx)),
+                                    )
                             })),
                     ),
             )
@@ -813,18 +817,20 @@ impl CastleApp {
         &self,
         item: Item<'_>,
         day: NaiveDate,
-        timed: bool,
+        height: Option<Pixels>,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> AnyElement {
         let note_id = item.note_id.to_owned();
         let is_event = item.kind == ItemKind::Event;
         let selected = is_event && self.calendar.selected_event.as_deref() == Some(item.note_id);
         let marker = if is_event { ACCENT } else { SCHEDULED_TASK };
-        div()
+        let entry = div()
             .id(SharedString::from(format!(
                 "calendar-entry-{day}-{note_id}"
             )))
             .tab_index(0)
+            .w_full()
+            .when_some(height, |entry, height| entry.h(height))
             .block_mouse_except_scroll()
             .cursor_pointer()
             .overflow_hidden()
@@ -835,12 +841,15 @@ impl CastleApp {
             .bg(rgb(if selected { PANEL } else { ACTIVE }))
             .hover(|style| style.bg(rgb(HOVER)))
             .focus(|style| style.bg(rgb(HOVER)))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if is_event {
-                    this.edit_calendar_event(note_id.clone(), window, cx);
-                } else {
-                    this.navigate(Route::Note(note_id.clone()), cx);
-                    this.focus_shell(window, cx);
+            .on_click(cx.listener({
+                let note_id = note_id.clone();
+                move |this, _, window, cx| {
+                    if is_event {
+                        this.edit_calendar_event(note_id.clone(), window, cx);
+                    } else {
+                        this.navigate(Route::Note(note_id.clone()), cx);
+                        this.focus_shell(window, cx);
+                    }
                 }
             }))
             .child(
@@ -850,7 +859,7 @@ impl CastleApp {
                     .truncate()
                     .child(item.title.to_owned()),
             )
-            .when(timed, |entry| {
+            .when(height.is_some(), |entry| {
                 entry.child(
                     div()
                         .text_xs()
@@ -858,7 +867,62 @@ impl CastleApp {
                         .truncate()
                         .child(item.time()),
                 )
+            });
+        if !is_event {
+            return entry.into_any_element();
+        }
+        let app = cx.weak_entity();
+        entry
+            .key_context("CastleCalendarEntry")
+            .context_menu(move |menu, _, cx| {
+                let Some(app) = app.upgrade() else {
+                    return menu;
+                };
+                let Some(event) = app.read(cx).library_state.snapshot().and_then(|library| {
+                    library
+                        .calendar_events
+                        .iter()
+                        .find(|event| event.note_id == note_id)
+                }) else {
+                    return menu;
+                };
+                let note = event.note_id.clone();
+                let mut details = format!("{}\n{} · {}", event.title, event.date, event.start_time);
+                if let Some(end) = &event.end_time {
+                    details.push('–');
+                    details.push_str(end);
+                }
+                if !event.description.is_empty() {
+                    details.push('\n');
+                    details.push_str(&event.description);
+                }
+                menu.item(popup_item(&app, cx, "Open", move |view, window, cx| {
+                    view.follow_reader_route(Route::Note(note.clone()), None, window, cx);
+                }))
+                .separator()
+                .item(popup_copy(
+                    &app,
+                    cx,
+                    "Copy Castle link",
+                    castle_link(&event.route),
+                    "Castle link copied",
+                ))
+                .item(popup_copy(
+                    &app,
+                    cx,
+                    "Copy event details",
+                    details,
+                    "Event details copied",
+                ))
+                .item(popup_copy(
+                    &app,
+                    cx,
+                    "Copy record ID",
+                    event.id.clone(),
+                    "Event ID copied",
+                ))
             })
+            .into_any_element()
     }
 }
 

@@ -945,7 +945,7 @@ mod tests {
     #[gpui::test]
     fn status_picker_cancels_confirms_and_saves_on_reopen(cx: &mut gpui::TestAppContext) {
         use castle_desktop::SessionLauncher;
-        use castle_runtime::{LibrarySession, LibrarySessionOptions, RuntimeEvent};
+        use castle_runtime::{LibrarySession, LibrarySessionOptions, RuntimeEvent, TaskViewMode};
         use gpui_kit::test::TestWindowExt;
         use std::{fs, path::Path, time::Duration};
 
@@ -994,19 +994,79 @@ mod tests {
                 app.library_state.activate(session.epoch());
                 app.library_state.apply(ready);
                 app.client = Some(session.client());
-                app.open_task_form(Some("task_explore_castle"), window, cx);
+                app.select_task("task_explore_castle", window, cx);
+                app.task_list_focus.focus(window, cx);
                 app
             });
             content = Some(app.clone());
             gpui_kit::base::Root::new(app, window, cx)
         });
         let app = content.unwrap();
+        cx.update(|window, cx| {
+            window.resize(gpui::size(px(1240.), px(1000.)));
+            window.render_frame(cx);
+        });
+        cx.simulate_keystrokes("shift-f10");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.simulate_keystrokes("down down down down enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some("task_explore_castle".to_owned())
+            );
+            assert!(app.read(cx).task_list_focus.is_focused(window));
+            app.update(cx, |app, cx| {
+                let mut preferences = app.library_state.preferences().clone();
+                preferences.task_view_mode = TaskViewMode::Kanban;
+                app.library_state
+                    .apply(RuntimeEvent::ViewPreferencesChanged {
+                        epoch: session.epoch(),
+                        preferences: Ok(preferences),
+                    });
+                cx.notify();
+            });
+            window.render_frame(cx);
+        });
+        let card = cx
+            .debug_bounds("task-card-task_explore_castle")
+            .unwrap()
+            .center();
+        cx.simulate_mouse_down(card, gpui::MouseButton::Right, Default::default());
+        cx.simulate_mouse_up(card, gpui::MouseButton::Right, Default::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.simulate_keystrokes("down down enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some("castle://app/note/tasks/explore_castle".to_owned())
+            );
+            app.update(cx, |app, cx| {
+                let mut preferences = app.library_state.preferences().clone();
+                preferences.task_view_mode = TaskViewMode::List;
+                app.library_state
+                    .apply(RuntimeEvent::ViewPreferencesChanged {
+                        epoch: session.epoch(),
+                        preferences: Ok(preferences),
+                    });
+                app.task_list_focus.focus(window, cx);
+                cx.notify();
+            });
+            window.render_frame(cx);
+        });
+        cx.simulate_keystrokes("shift-f10");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.simulate_keystrokes("down down down down down enter");
+        cx.run_until_parked();
         let picker = app.read_with(cx, |app, _| {
             app.tasks.form.as_ref().unwrap().status_picker.clone()
         });
         let trigger = cx.update(|_, cx| picker.focus_handle(cx));
         cx.update(|window, cx| {
-            window.resize(gpui::size(px(1240.), px(1000.)));
             window.render_frame(cx);
             let combo = window.find("task-status");
             assert_eq!(combo.role(), Some(gpui::Role::ComboBox));

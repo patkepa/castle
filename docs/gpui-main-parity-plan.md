@@ -66,8 +66,11 @@ Search, Sidebar, and the focus-region shortcuts. F6 and Shift+Left focus
 the current sidebar destination when visible, with Home as the fallback
 for hidden workspace tabs. Shift+Right restores the prior content focus
 when it is still mounted. These shortcuts leave text fields and open
-overlays alone. Packaged-app menu and sidebar interaction checks
-remain open.
+overlays alone. The native application menu routes library switching,
+file opening, editing, search, history, help, and window commands through
+the existing GPUI actions. Close and Quit use the same dirty-draft prompt
+as the window close button. Packaged-app menu and sidebar interaction
+checks remain open.
 
 The note reader and Canvas cards share Markdown parsing for nested lists
 and quotes, ordered list starting values, read-only checklists, paragraph
@@ -89,8 +92,14 @@ Footnotes in the note reader and Canvas cards are numbered by first use.
 Each marker jumps to the definition, and each return link focuses its
 specific reference. Fixtures cover repeated, nested, and undefined
 references, and a headless GPUI window verified both jumps.
-Full CommonMark and GFM coverage, live preview interactions and
-dismissal timing, and side-by-side reader verification remain open.
+The reader and Canvas now use the CommonMark/GFM parser for block and
+inline structure. The adapter retains Castle wiki links, UTF-16 backlink
+positions, footnote navigation, and soft line breaks. Electron and GPUI
+check the same fixtures for table alignment and uneven rows, character
+references, inline images, quote continuations, and literal HTML blocks.
+A GPUI window test verifies immediate keyboard-focus preview, the
+500 ms hover delay, and the 160 ms dismissal delay with hover retention
+over the preview card. Packaged side-by-side reader verification remains open.
 
 The note sidebar groups backlink mentions by source and links each
 context excerpt to its own occurrence. Opening a mention uses the
@@ -111,15 +120,19 @@ The cache counts every frame. When collecting frames would exceed the
 frame or decoded-byte limit, the reader uses the first frame. An isolated
 GPUI window test verified that the renderer advances to the next frame.
 HTTPS SVG uses the same image queue and renders vector shapes, text,
-and embedded SVG. It ignores filesystem and network references. Fixtures
-cover sizing, opacity, embedded vectors, and external image references.
-Local animated PNG and APNG files in notes and Canvas Markdown use the
-same frame decoder as HTTPS images. Still PNGs retain GPUI's standard
-image loader. Fixtures cover library attachment resolution, frame timing,
-and static fallback. SVG animation, embedded raster images in remote
-SVG, finite animation repeats, and packaged image comparisons remain
-open. Electron's Markdown URL filter drops data URLs before image
-rendering.
+embedded SVG, and embedded PNG, JPEG, GIF, and WebP image data. It ignores
+filesystem and network references. Fixtures cover sizing, opacity, data
+formats, and external image references. Local APNG, GIF, and WebP files use
+the same animation decoder as HTTPS images. Finite animations preserve the
+declared play count and hold their last frame. A GPUI window test verifies
+that a finite GIF repeats once and then stops. On macOS, Markdown notes and
+Canvas cards play CSS and SMIL animations in local and HTTPS SVGs. WebKit
+decodes the SVG as an image with scripts disabled, and GPUI draws its
+transparent frames in the same layer as other images. Castle limits playback
+to visible images and keeps the native still frame for reduced motion,
+unsupported platforms, or capture failures. A macOS smoke test measured
+motion in GPUI-rendered frames from a note and a Canvas card. Packaged
+image comparisons remain open.
 
 Library folder and note tiles and the note reader now offer context
 actions by right-click or Shift+F10. Folder actions include copying the
@@ -128,7 +141,9 @@ confirming removal through the existing Trash flow. The folder
 background has creation actions. Note actions include copying Castle
 and Obsidian links and the record ID, moving, and renaming. The reader
 also offers editing and follows the new note ID after a move or rename.
-Open in new tab and interactive menu verification remain open.
+The browser viewer offers Open in new tab. The Electron desktop window
+blocks those popups and its external opener accepts only HTTPS and mailto
+URLs. Interactive menu verification remains open.
 
 GPUI now keeps workspace and note-heading history within the active
 library. The navbar arrows, platform navigation shortcuts, and mouse
@@ -150,7 +165,13 @@ signature and bundle identity checks after extraction. Its executable
 links only to macOS system dynamic libraries. Direct startup from the
 extracted bundle aborted after a macOS application-services connection
 error in the workspace sandbox. Finder launch and interactive checks
-remain open.
+remain open. The bundle registers Castle links and Canvas, ODS, and
+Markdown document types. OS open requests wait for the active library,
+and Finder and the File menu reuse the existing document loaders and
+navigation guards. The app keeps one workspace window and reopens it from
+the Dock after it is closed. Headless checks cover queued note links and
+their heading fragments. LaunchServices delivery still needs packaged
+verification.
 
 GPUI Tasks opens an inspector from task cards. The create and edit form
 saves the title, description, workflow status, schedule, estimate,
@@ -172,7 +193,12 @@ saving. The project tabs can create projects through Castle's shared
 creation service, group selected projects into folders, rename and
 remove folders, and reorder tabs and folder members by dragging.
 Project folders and tab order use the same per-library settings as
-Electron. Interactive verification of these planning flows remains open.
+Electron. Task list rows and board cards now have a GPUI Kit context menu
+for opening the source note, copying links and record IDs, editing, setting
+status, and moving the task to Trash after confirmation. A GPUI window
+test opens the list menu with Shift+F10 and the board menu by right-click,
+checks copied references and focus recovery, and saves an edit opened
+from the list menu. Packaged verification of the planning flows remains open.
 
 GPUI Calendar includes day, week, month, and year views, scheduled tasks,
 recurring events, and event details. Its structured form creates and edits
@@ -181,6 +207,8 @@ Trash with undo. The native regression test covers duplicate filenames,
 revision conflicts, cross-year moves, and trash/restore. Side-by-side
 desktop and browser verification remain open, so the parity rows still need
 their acceptance checks.
+Event context menus open the source note and copy the Castle link,
+event details, or record ID.
 
 The Projects workspace is available from the sidebar, search, and the
 Create Project action. It includes status and text filters, keyboard
@@ -210,6 +238,8 @@ caches them locally. The graph layout uses live repulsion and springs,
 keeps dragged nodes pinned, and reheats after filter changes. It supports
 pause, resume, fit, and zoom. Side-by-side interaction testing remains
 open.
+Person rows and graph nodes now have context menus for opening source notes,
+copying references, and centering the graph on a selected node.
 
 GPUI Canvas lists, opens, and creates managed JSON Canvas files. It can
 edit, move, resize, connect, and delete cards, with undo, redo, and
@@ -316,6 +346,8 @@ Up, Down, Home, and End move focus through the visible queue and scroll
 the focused row into view. Enter or Space activates the focused row.
 Moving focus and reselecting the active video preserve the current
 playback session.
+Playlist tiles and queue rows also expose the source note's context
+actions by right-click or Shift+F10.
 The Fullscreen control and the F shortcut expand the active playlist
 player. F, Escape, or Exit fullscreen restores the queue or note panel
 using the same playback session. Tests cover ownership of the window's

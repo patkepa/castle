@@ -579,7 +579,57 @@ fn is_conflict(message: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_conflict, validate_source};
+    use super::*;
+
+    #[gpui::test]
+    fn window_close_menu_preserves_a_dirty_editor_until_discard_is_confirmed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use castle_desktop::SessionLauncher;
+        use gpui::VisualContext;
+        use gpui_kit::{base::Root, test::TestWindowExt};
+
+        let temp = tempfile::tempdir().unwrap();
+        cx.update(crate::theme::init_kit);
+        cx.update(crate::ui::bind_keys);
+        cx.update(crate::ui::app_menu::install);
+        let (_, window_cx) = cx.add_window_view(|window, cx| {
+            let app = cx.new(|cx| {
+                let mut app = CastleApp::new(
+                    SessionLauncher::new(temp.path(), temp.path().join("cache")),
+                    Ok(vec![]),
+                    Ok(None),
+                    cx,
+                );
+                let mut editor = NoteEditor::loading("draft".into());
+                editor.buffer = Some(cx.new(|cx| {
+                    let mut input = TextInput::new(cx, TextInputKind::Editor, "");
+                    input.set_text("Unsaved work".to_owned(), cx);
+                    input
+                }));
+                app.editor = Some(editor);
+                app.focus_shell(window, cx);
+                app
+            });
+            Root::new(app, window, cx)
+        });
+        window_cx.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+        });
+        let handle = window_cx.window_handle();
+
+        window_cx.simulate_keystrokes("cmd-w");
+        assert!(window_cx.has_pending_prompt());
+        window_cx.simulate_prompt_answer("Cancel");
+        window_cx.run_until_parked();
+        assert!(window_cx.cx.update(|cx| cx.windows().contains(&handle)));
+
+        window_cx.simulate_keystrokes("cmd-w");
+        window_cx.simulate_prompt_answer("Discard Changes");
+        window_cx.run_until_parked();
+        assert!(!window_cx.cx.update(|cx| cx.windows().contains(&handle)));
+    }
 
     #[test]
     fn validates_safe_markdown_sources() {

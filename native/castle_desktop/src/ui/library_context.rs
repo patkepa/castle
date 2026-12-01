@@ -2,9 +2,10 @@ use std::time::Duration;
 
 use castle_runtime::UpdateViewPreference;
 use gpui::{
-    ClipboardItem, Context, Div, FocusHandle, FontWeight, MouseButton, Pixels, Point, Stateful,
-    Window, anchored, div, point, prelude::*, px, rgb,
+    App, ClipboardItem, Context, Div, Entity, FocusHandle, FontWeight, MouseButton, Pixels, Point,
+    Stateful, Window, anchored, div, point, prelude::*, px, rgb,
 };
+use gpui_kit::component::menu::PopupMenuItem;
 
 use super::{
     CastleApp,
@@ -52,6 +53,28 @@ impl MenuItem {
 }
 
 impl CastleApp {
+    pub(super) fn playlist_note_context(
+        &self,
+        target: Stateful<Div>,
+        note_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let destination = Route::Note(note_id.to_owned());
+        self.library_context_target(target, destination.clone(), false, cx)
+            .on_action(
+                cx.listener(move |view, _: &OpenLibraryContext, window, cx| {
+                    let viewport = window.viewport_size();
+                    view.open_library_context(
+                        destination.clone(),
+                        false,
+                        point(viewport.width * 0.4, viewport.height * 0.29),
+                        window,
+                        cx,
+                    );
+                }),
+            )
+    }
+
     pub(super) fn library_context_target(
         &self,
         target: Stateful<Div>,
@@ -261,16 +284,7 @@ impl CastleApp {
             MenuCommand::Open(route) => self.follow_reader_route(route, None, window, cx),
             MenuCommand::Copy(value, message) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(value));
-                self.library_context_feedback = Some(message);
-                let timer = cx.background_executor().timer(Duration::from_secs(3));
-                self.library_context_timer = Some(cx.spawn(async move |this, cx| {
-                    timer.await;
-                    let _ = this.update(cx, |this, cx| {
-                        this.library_context_feedback = None;
-                        cx.notify();
-                    });
-                }));
-                cx.notify();
+                self.show_context_feedback(message, cx);
             }
             MenuCommand::Edit => self.start_editing(window, cx),
             MenuCommand::Place(kind, note) => self.begin_note_placement(kind, note, window, cx),
@@ -282,6 +296,19 @@ impl CastleApp {
             }
             MenuCommand::Remove(route) => self.confirm_folder_removal(&route, window, cx),
         }
+    }
+
+    pub(super) fn show_context_feedback(&mut self, message: &'static str, cx: &mut Context<Self>) {
+        self.library_context_feedback = Some(message);
+        let timer = cx.background_executor().timer(Duration::from_secs(3));
+        self.library_context_timer = Some(cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |this, cx| {
+                this.library_context_feedback = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     fn step_library_context(&mut self, offset: isize, cx: &mut Context<Self>) {
@@ -385,13 +412,43 @@ impl CastleApp {
     }
 }
 
-fn castle_link(route: &str) -> String {
+pub(super) fn castle_link(route: &str) -> String {
     format!("castle://app{route}")
 }
 
-fn obsidian_link(source: &str, title: &str) -> String {
+pub(super) fn obsidian_link(source: &str, title: &str) -> String {
     format!(
         "[[{}|{title}]]",
         source.strip_suffix(".md").unwrap_or(source)
     )
+}
+
+pub(super) fn popup_item(
+    app: &Entity<CastleApp>,
+    cx: &App,
+    label: &'static str,
+    action: impl Fn(&mut CastleApp, &mut Window, &mut Context<CastleApp>) + 'static,
+) -> PopupMenuItem {
+    let epoch = app.read(cx).library_state.active_epoch();
+    let app = app.downgrade();
+    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+        let _ = app.update(cx, |view, cx| {
+            if view.library_state.active_epoch() == epoch {
+                action(view, window, cx);
+            }
+        });
+    })
+}
+
+pub(super) fn popup_copy(
+    app: &Entity<CastleApp>,
+    cx: &App,
+    label: &'static str,
+    value: String,
+    message: &'static str,
+) -> PopupMenuItem {
+    popup_item(app, cx, label, move |view, _, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+        view.show_context_feedback(message, cx);
+    })
 }

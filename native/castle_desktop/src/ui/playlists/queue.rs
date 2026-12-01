@@ -177,7 +177,7 @@ impl CastleApp {
                         let video = entry.video.clone();
                         let poster =
                             self.render_playlist_poster(&entry.video, Some(px(72.)), 42., cx);
-                        playlist_control(
+                        let row = playlist_control(
                             SharedString::from(format!("playlist-entry-{id}")),
                             id == active.id,
                         )
@@ -195,7 +195,8 @@ impl CastleApp {
                         .children(self.playlists.state.videos.get(&id).map(progress_indicator))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.select_playlist_video(&folder, &id, &video, cx);
-                        }))
+                        }));
+                        self.playlist_note_context(row, &library.notes[entry.note].id, cx)
                     })),
             )
     }

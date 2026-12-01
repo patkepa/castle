@@ -16,9 +16,10 @@ use gpui::{
 use super::{
     CastleApp,
     actions::{
-        ApplySheetCell, ClearSheetCell, CopySheetCell, CutSheetCell, LibraryDown, LibraryLeft,
-        LibraryRight, LibraryUp, OpenSelected, PasteSheetCells, SheetRedo, SheetUndo,
+        ApplySheetCell, ClearSheetCell, LibraryDown, LibraryLeft, LibraryRight, LibraryUp,
+        OpenSelected,
     },
+    text_input::{Copy, Cut, Paste, Redo, Undo},
 };
 use crate::{route::Route, theme::*};
 use grid::{COLUMN_WIDTH, ROW_LABEL_WIDTH};
@@ -173,6 +174,12 @@ impl CastleApp {
         })
         .detach();
         cx.notify();
+    }
+
+    pub(super) fn open_local_sheet(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if !self.sheets.opening && self.can_leave_sheet(cx) {
+            self.open_sheet(OpenSheet::Local(path), cx);
+        }
     }
 
     fn pick_sheet(&mut self, cx: &mut Context<Self>) {
@@ -578,12 +585,12 @@ impl CastleApp {
                     .on_action(cx.listener(|this, _: &LibraryLeft, window, cx| this.move_sheet_cursor(0, -1, window, cx)))
                     .on_action(cx.listener(|this, _: &LibraryRight, window, cx| this.move_sheet_cursor(0, 1, window, cx)))
                     .on_action(cx.listener(|this, _: &OpenSelected, window, cx| this.focus_sheet_cell_editor(window, cx)))
-                    .on_action(cx.listener(|this, _: &CopySheetCell, _, cx| this.clipboard_sheet_cell(false, cx)))
-                    .on_action(cx.listener(|this, _: &CutSheetCell, _, cx| this.clipboard_sheet_cell(true, cx)))
-                    .on_action(cx.listener(|this, _: &PasteSheetCells, _, cx| this.paste_sheet_cells(cx)))
+                    .on_action(cx.listener(|this, _: &Copy, _, cx| this.clipboard_sheet_cell(false, cx)))
+                    .on_action(cx.listener(|this, _: &Cut, _, cx| this.clipboard_sheet_cell(true, cx)))
+                    .on_action(cx.listener(|this, _: &Paste, _, cx| this.paste_sheet_cells(cx)))
                     .on_action(cx.listener(|this, _: &ClearSheetCell, _, cx| this.clear_sheet_cell(cx)))
-                    .on_action(cx.listener(|this, _: &SheetUndo, _, cx| this.step_sheet_history(false, cx)))
-                    .on_action(cx.listener(|this, _: &SheetRedo, _, cx| this.step_sheet_history(true, cx)))
+                    .on_action(cx.listener(|this, _: &Undo, _, cx| this.step_sheet_history(false, cx)))
+                    .on_action(cx.listener(|this, _: &Redo, _, cx| this.step_sheet_history(true, cx)))
                     .flex_1()
                     .min_h_0()
                     .min_w_0()

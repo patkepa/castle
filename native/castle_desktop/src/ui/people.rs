@@ -1,3 +1,4 @@
+mod context_menu;
 mod editor;
 mod map;
 mod model;
@@ -684,12 +685,9 @@ impl CastleApp {
                         let radius = (simulation::node_radius(node.kind) * scale).clamp(3., 22.);
                         let active = Some(node.id.as_str()) == selected;
                         let highlight = !query.is_empty() && matches_query(node, query);
-                        div()
+                        let target = div()
                             .id(SharedString::from(format!("people-graph-node-{id}")))
                             .tab_index(0)
-                            .absolute()
-                            .left(px(x * scale - radius))
-                            .top(px(y * scale - radius))
                             .flex()
                             .items_center()
                             .gap_1()
@@ -731,7 +729,12 @@ impl CastleApp {
                                 cx.listener(move |this, _, _, cx| {
                                     this.select_relationship(&id, cx)
                                 }),
-                            )
+                            );
+                        div()
+                            .absolute()
+                            .left(px(x * scale - radius))
+                            .top(px(y * scale - radius))
+                            .child(self.relationship_item_menu(target, node, true, cx))
                     }),
             );
         div()
@@ -1042,9 +1045,9 @@ impl CastleApp {
         node: &RelationshipNode,
         path: &str,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> AnyElement {
         let id = node.id.clone();
-        people_button(
+        let target = people_button(
             SharedString::from(format!("people-row-{path}")),
             node.label.clone(),
             self.people.selected.as_deref() == Some(&id),
@@ -1059,7 +1062,8 @@ impl CastleApp {
                 .text_color(rgb(MUTED))
                 .child(node.alignment_label.clone()),
         )
-        .on_click(cx.listener(move |this, _, _, cx| this.select_relationship(&id, cx)))
+        .on_click(cx.listener(move |this, _, _, cx| this.select_relationship(&id, cx)));
+        self.relationship_item_menu(target, node, false, cx)
     }
 
     fn render_person_profile(

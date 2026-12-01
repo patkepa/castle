@@ -4,12 +4,17 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, Context, Div, ObjectFit, Pixels, RenderImage, StyledImage, canvas, div, img,
-    prelude::*, px, rgb,
+    AnyElement, Context, Div, ObjectFit, Pixels, StyledImage, canvas, div, img, prelude::*, px, rgb,
 };
 
 use super::{CastleApp, PlayableVideo, VideoKind, poster_fetch::PosterSource};
-use crate::{theme::*, ui::icons::icon};
+use crate::{
+    theme::*,
+    ui::{
+        icons::icon,
+        media::{image_decode::DecodedImage, markdown_image::remote_markdown_image},
+    },
+};
 
 const MAX_CONCURRENT: usize = 3;
 const MAX_PENDING: usize = 96;
@@ -30,7 +35,7 @@ impl PosterSource {
 pub(super) struct Posters {
     pending: VecDeque<PosterSource>,
     running: HashSet<PosterSource>,
-    cached: HashMap<PosterSource, Option<Arc<RenderImage>>>,
+    cached: HashMap<PosterSource, Option<Arc<DecodedImage>>>,
     order: VecDeque<PosterSource>,
     cached_bytes: usize,
 }
@@ -60,8 +65,8 @@ impl Posters {
     fn finish(
         &mut self,
         source: PosterSource,
-        image: Option<Arc<RenderImage>>,
-    ) -> Vec<Arc<RenderImage>> {
+        image: Option<Arc<DecodedImage>>,
+    ) -> Vec<Arc<DecodedImage>> {
         self.running.remove(&source);
         self.order.push_back(source.clone());
         self.cached_bytes += image.as_deref().map_or(0, decoded_image_bytes);
@@ -80,11 +85,14 @@ impl Posters {
     }
 }
 
-fn decoded_image_bytes(image: &RenderImage) -> usize {
-    (0..image.frame_count())
-        .filter_map(|index| image.as_bytes(index))
-        .map(<[u8]>::len)
-        .sum()
+fn decoded_image_bytes(image: &DecodedImage) -> usize {
+    image.retained_source_bytes()
+        + image
+            .render_images()
+            .iter()
+            .flat_map(|image| (0..image.frame_count()).filter_map(|index| image.as_bytes(index)))
+            .map(<[u8]>::len)
+            .sum::<usize>()
 }
 
 impl CastleApp {
@@ -109,7 +117,7 @@ impl CastleApp {
         let posters = &self.playlists.posters;
         if let Some(Some(image)) = posters.cached.get(&source) {
             return frame.child(
-                img(image.clone())
+                img(image.source())
                     .absolute()
                     .top_0()
                     .left_0()
@@ -133,14 +141,7 @@ impl CastleApp {
         let source = PosterSource::for_picture(source)?;
         let frame = div().relative().min_w_0().max_w_full();
         if let Some(Some(image)) = self.playlists.posters.cached.get(&source) {
-            return Some(
-                frame.child(
-                    img(image.clone())
-                        .id(("remote-markdown-image", image.id.0))
-                        .max_w_full()
-                        .when_some(max_height, |image, height| image.max_h(height)),
-                ),
-            );
+            return Some(frame.child(remote_markdown_image(image.clone(), max_height)));
         }
         Some(
             frame
@@ -199,7 +200,9 @@ impl CastleApp {
                         return;
                     }
                     for evicted in this.playlists.posters.finish(source, image) {
-                        cx.drop_image(evicted, None);
+                        for image in evicted.render_images() {
+                            cx.drop_image(image.clone(), None);
+                        }
                     }
                     this.load_playlist_posters(cx);
                     cx.notify();
@@ -216,7 +219,9 @@ impl CastleApp {
     pub(in crate::ui) fn drop_playlist_posters(&mut self, cx: &mut Context<Self>) {
         let queue = std::mem::take(&mut self.playlists.posters);
         for image in queue.cached.into_values().flatten() {
-            cx.drop_image(image, None);
+            for frame in image.render_images() {
+                cx.drop_image(frame.clone(), None);
+            }
         }
     }
 }
@@ -259,7 +264,8 @@ mod tests {
     fn evicts_old_images_when_the_decoded_byte_budget_is_full() {
         let mut posters = Posters::default();
         let frame = image::Frame::new(image::RgbaImage::new(2048, 2048));
-        let image = Arc::new(RenderImage::new(vec![frame.clone(), frame]));
+        let image =
+            DecodedImage::buffered(Arc::new(gpui::RenderImage::new(vec![frame.clone(), frame])));
         let image_bytes = 2 * image.as_bytes(0).unwrap().len();
         let capacity = MAX_CACHED_BYTES / image_bytes;
         for index in 0..=capacity {

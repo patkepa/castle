@@ -1,3 +1,4 @@
+use castle_runtime::AppSnapshot;
 use chrono::NaiveDate;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 
@@ -47,6 +48,18 @@ pub(crate) enum Route {
 }
 
 impl Route {
+    pub(crate) fn from_library_path(path: &str, library: &AppSnapshot) -> Self {
+        Self::from_path(path, |path| {
+            library
+                .note_by_route(path)
+                .or_else(|| {
+                    let decoded = percent_decode_str(path).decode_utf8().ok()?;
+                    library.note_by_route(&decoded)
+                })
+                .map(|note| note.id.clone())
+        })
+    }
+
     pub(crate) fn from_path(path: &str, note_id: impl FnOnce(&str) -> Option<String>) -> Self {
         let query = path
             .split('#')

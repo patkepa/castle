@@ -8,12 +8,14 @@ use super::{
         FocusNext, FocusPrevious, FocusRegionLeft, FocusRegionRight, FocusSidebar, NavigateBack,
         NavigateForward, ToggleAiChat, TogglePlaylistFullscreen, ToggleSidebar,
     },
+    app_menu::{MarkdownHelp, Minimize, OpenFile, SwitchLibrary, Zoom},
     route_history::HistoryDirection,
 };
 use crate::theme::{CANVAS, LINE, NAV, TEXT};
 
 impl Render for CastleApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.open_pending_request(window, cx);
         let heading = self.pending_heading.take();
         self.open_linked_calendar_event(window, cx);
         self.animate_people_graph(window);
@@ -41,6 +43,13 @@ impl Render for CastleApp {
         let shell = div()
             .key_context(self.playlist_key_context())
             .track_focus(&self.shell_focus)
+            .on_action(cx.listener(|this, _: &OpenFile, _, cx| this.pick_desktop_file(cx)))
+            .on_action(cx.listener(|this, _: &SwitchLibrary, _, cx| this.show_library_chooser(cx)))
+            .on_action(cx.listener(|this, _: &MarkdownHelp, window, cx| {
+                this.open_markdown_help(window, cx);
+            }))
+            .on_action(|_: &Minimize, window, _| window.minimize_window())
+            .on_action(|_: &Zoom, window, _| window.zoom_window())
             .on_mouse_move(
                 cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
                     this.move_sidebar_pointer(

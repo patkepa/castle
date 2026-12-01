@@ -9,17 +9,19 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+async-channel = "2.5.0"
 castle-runtime = { path = "../castle_runtime" }
 chrono.workspace = true
+gif = "0.14"
 gpui = { package = "gpui-pre", version = "=0.3.15" }
 gpui-kit = { version = "=0.12.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
 image.workspace = true
+markdown = "1.0.0"
 percent-encoding = "2.3.2"
 regex.workspace = true
-resvg = { version = "=0.45.1", default-features = false, features = ["text", "system-fonts"] }
+resvg = { version = "=0.49.0", default-features = false, features = ["text", "system-fonts", "raster-images"] }
 tempfile.workspace = true
 ureq = { version = "3.3.0", default-features = false, features = ["rustls"] }
-unicase = "=2.9.0"
 url = "2.5.8"
 unicode-segmentation.workspace = true
 

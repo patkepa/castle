@@ -2,7 +2,11 @@ use super::PlacementTool;
 use super::{CastleApp, OpenCanvas, canvas_button, canvas_file_name};
 use crate::{
     theme::*,
-    ui::{actions::*, icons::icon},
+    ui::{
+        actions::*,
+        icons::icon,
+        text_input::{Redo, SelectAll, Undo},
+    },
 };
 use castle_runtime::{AppSnapshot, CanvasNodeKind};
 use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
@@ -64,9 +68,7 @@ impl CastleApp {
                     cx.notify();
                 }
             }))
-            .on_action(
-                cx.listener(|this, _: &CanvasSelectAll, _, cx| this.select_all_canvas_nodes(cx)),
-            )
+            .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all_canvas_nodes(cx)))
             .on_action(
                 cx.listener(|this, _: &CanvasDuplicate, _, cx| this.duplicate_canvas_selection(cx)),
             )
@@ -75,12 +77,8 @@ impl CastleApp {
             )
             .on_action(cx.listener(|this, _: &CanvasFitAll, _, cx| this.fit_canvas(false, cx)))
             .on_action(cx.listener(|this, _: &CanvasFitSelection, _, cx| this.fit_canvas(true, cx)))
-            .on_action(
-                cx.listener(|this, _: &CanvasUndo, _, cx| this.canvas_history_step(false, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &CanvasRedo, _, cx| this.canvas_history_step(true, cx)),
-            )
+            .on_action(cx.listener(|this, _: &Undo, _, cx| this.canvas_history_step(false, cx)))
+            .on_action(cx.listener(|this, _: &Redo, _, cx| this.canvas_history_step(true, cx)))
             .flex()
             .flex_1()
             .min_w_0()

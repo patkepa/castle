@@ -633,8 +633,8 @@ more screens:
 - [x] Package a signed-identity macOS `.app` and optional zip through `xtask`.
 - [x] Add the first complete Tasks mutation loop: browse/filter/search, create,
   status and checklist changes, delete, and restore.
-- [ ] Deferred by explicit product decision: Electron/native Markdown reader
-  parity fixtures. Resume this separately before final Electron cutover.
+- [x] Restore shared Electron/native Markdown reader fixtures for CommonMark
+  and GFM behavior. Packaged reader comparison remains in the parity plan.
 
 This ordering turns the current visual prototype into a durable application
 base while keeping every subsequent feature migration isolated, testable, and

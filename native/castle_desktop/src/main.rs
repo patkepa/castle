@@ -3,14 +3,21 @@ mod route;
 mod theme;
 mod ui;
 
-use std::{env, path::PathBuf};
+use std::{
+    env,
+    path::{Path, PathBuf},
+};
 
-use castle_desktop::{SessionLauncher, parse_startup_options};
+use castle_desktop::{RunningLibrary, SessionLauncher, parse_startup_options};
+use castle_runtime::RecentLibrary;
 use gpui::{
-    App, AppContext, Bounds, PromptLevel, SharedString, TitlebarOptions, WindowBounds,
+    AnyWindowHandle, App, AppContext, Bounds, SharedString, TitlebarOptions, WindowBounds,
     WindowOptions, px, size,
 };
-use ui::CastleApp;
+use ui::{
+    CastleApp,
+    open_request::{OpenRequest, view_in_root},
+};
 
 fn main() {
     let repository_root = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -45,62 +52,98 @@ fn main() {
         .map_err(|error| SharedString::from(format!("{error:#}")));
 
     let application = gpui_kit::application().with_assets(ui::icons::IconAssets);
+    let (open_requests, pending_requests) = async_channel::bounded(32);
+    application.on_open_urls(move |urls| {
+        if let Some(request) = urls.iter().find_map(|url| OpenRequest::from_url(url)) {
+            let _ = open_requests.try_send(request);
+        }
+    });
+    {
+        let launcher = launcher.clone();
+        let configured_library = configured_library.clone();
+        application.on_reopen(move |cx| {
+            let window = ensure_desktop_window(&launcher, configured_library.as_deref(), cx);
+            let _ = window.update(cx, |_, window, _| window.activate_window());
+        });
+    }
     application.run(move |cx: &mut App| {
         #[cfg(target_os = "macos")]
         set_app_icon();
         theme::init_kit(cx);
         ui::bind_keys(cx);
-        let bounds = Bounds::centered(None, size(px(1240.0), px(800.0)), cx);
-        let (window, view) = gpui_kit::open_window(
-            WindowOptions {
-                titlebar: Some(TitlebarOptions {
-                    title: Some("The Castle".into()),
-                    ..Default::default()
-                }),
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            },
-            cx,
-            |_, cx| cx.new(|cx| CastleApp::new(launcher, recent_libraries, runtime, cx)),
-        )
-        .expect("failed to open Castle's GPUI window");
-        window
-            .update(cx, |_, window, cx| {
-                view.update(cx, |view, cx| view.focus_shell(window, cx));
-                let view = view.downgrade();
-                window.on_window_should_close(cx, move |window, cx| {
-                    let Some(active_view) = view.upgrade() else {
-                        return true;
-                    };
-                    if active_view.read(cx).may_close(cx) {
-                        active_view.update(cx, |view, cx| view.stop_playback(cx));
-                        return true;
-                    }
-                    let answer = window.prompt(
-                        PromptLevel::Warning,
-                        "Discard unsaved changes?",
-                        Some("Your changes have not been saved."),
-                        &["Discard Changes", "Cancel"],
-                        cx,
-                    );
-                    let view = view.clone();
-                    window
-                        .spawn(cx, async move |cx| {
-                            if answer.await.ok() == Some(0) {
-                                let _ = view.update(cx, |view, cx| {
-                                    view.allow_close();
-                                    view.stop_playback(cx);
-                                });
-                                let _ = cx.update(|window, _| window.remove_window());
-                            }
-                        })
-                        .detach();
-                    false
+        ui::app_menu::install(cx);
+        open_desktop_window(launcher.clone(), recent_libraries, runtime, cx);
+        cx.spawn(async move |cx| {
+            while let Ok(request) = pending_requests.recv().await {
+                cx.update(|cx| {
+                    let window =
+                        ensure_desktop_window(&launcher, configured_library.as_deref(), cx);
+                    let _ = window.update(cx, |root, window, cx| {
+                        if let Some(view) = view_in_root(root, cx) {
+                            view.update(cx, |view, cx| view.request_open(request, cx));
+                            window.activate_window();
+                        }
+                    });
                 });
-            })
-            .expect("failed to install Castle's close guard");
+            }
+        })
+        .detach();
         cx.activate(true);
     });
+}
+
+fn ensure_desktop_window(
+    launcher: &SessionLauncher,
+    configured_library: Option<&Path>,
+    cx: &mut App,
+) -> AnyWindowHandle {
+    if let Some(window) = cx.windows().into_iter().next() {
+        return window;
+    }
+    let recent = launcher.recent_libraries();
+    let runtime = launcher
+        .launch_at_startup(
+            None,
+            configured_library,
+            recent.as_deref().unwrap_or_default(),
+        )
+        .map_err(|error| SharedString::from(format!("{error:#}")));
+    open_desktop_window(launcher.clone(), recent, runtime, cx)
+}
+
+fn open_desktop_window(
+    launcher: SessionLauncher,
+    recent_libraries: anyhow::Result<Vec<RecentLibrary>>,
+    runtime: Result<Option<RunningLibrary>, SharedString>,
+    cx: &mut App,
+) -> AnyWindowHandle {
+    let bounds = Bounds::centered(None, size(px(1240.0), px(800.0)), cx);
+    let (window, view) = gpui_kit::open_window(
+        WindowOptions {
+            titlebar: Some(TitlebarOptions {
+                title: Some("The Castle".into()),
+                ..Default::default()
+            }),
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            ..Default::default()
+        },
+        cx,
+        |_, cx| cx.new(|cx| CastleApp::new(launcher, recent_libraries, runtime, cx)),
+    )
+    .expect("failed to open Castle's GPUI window");
+    window
+        .update(cx, |_, window, cx| {
+            view.update(cx, |view, cx| view.focus_shell(window, cx));
+            let view = view.downgrade();
+            window.on_window_should_close(cx, move |window, cx| {
+                let Some(active_view) = view.upgrade() else {
+                    return true;
+                };
+                active_view.update(cx, |view, cx| view.prepare_window_close(false, window, cx))
+            });
+        })
+        .expect("failed to install Castle's close guard");
+    window
 }
 
 #[cfg(target_os = "macos")]

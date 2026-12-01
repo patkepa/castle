@@ -1,5 +1,6 @@
 mod actions;
 mod ai_chat;
+pub(crate) mod app_menu;
 mod calendar;
 mod canvas;
 mod editor;
@@ -18,6 +19,7 @@ mod media;
 mod note_navigation;
 mod note_placement;
 mod notes;
+pub(crate) mod open_request;
 mod people;
 mod playback;
 mod playlists;
@@ -80,6 +82,7 @@ pub struct CastleApp {
     note_placement: Option<note_placement::NotePlacement>,
     note_scroll: ScrollHandle,
     pending_heading: Option<String>,
+    pending_open: Option<open_request::OpenRequest>,
     library_creation: Option<library_creation::LibraryCreation>,
     library_context: Option<library_context::LibraryContextMenu>,
     library_context_focus: FocusHandle,
@@ -96,6 +99,7 @@ pub struct CastleApp {
     search_index_update: Option<Task<()>>,
     editor: Option<editor::NoteEditor>,
     allow_close: bool,
+    close_prompt_open: bool,
     shell_focus: FocusHandle,
     focus_regions: focus_regions::FocusRegions,
     library_selection: usize,
@@ -176,6 +180,7 @@ impl CastleApp {
             note_placement: None,
             note_scroll: ScrollHandle::new(),
             pending_heading: None,
+            pending_open: None,
             library_creation: None,
             library_context: None,
             library_context_focus: cx.focus_handle(),
@@ -192,6 +197,7 @@ impl CastleApp {
             search_index_update: None,
             editor: None,
             allow_close: false,
+            close_prompt_open: false,
             shell_focus: cx.focus_handle(),
             focus_regions: focus_regions::FocusRegions::new(cx),
             library_selection: 0,
@@ -660,7 +666,7 @@ impl CastleApp {
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.toggle_sidebar(cx);
                 }))
-                .child(
+                .child(if self.sidebar_collapsed() {
                     div()
                         .size_7()
                         .flex_none()
@@ -668,20 +674,19 @@ impl CastleApp {
                         .items_center()
                         .justify_center()
                         .rounded_sm()
-                        .bg(rgb(ACCENT))
+                        .border_1()
+                        .border_color(rgb(LINE))
+                        .bg(rgb(NAV))
                         .text_sm()
                         .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(TEXT_SECONDARY))
+                        .child("TC")
+                } else {
+                    div()
+                        .text_base()
+                        .font_weight(FontWeight::BOLD)
                         .text_color(rgb(TEXT))
-                        .child("TC"),
-                )
-                .when(!self.sidebar_collapsed(), |brand| {
-                    brand.child(
-                        div()
-                            .text_base()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(TEXT))
-                            .child("The Castle"),
-                    )
+                        .child("The Castle")
                 }),
         );
 

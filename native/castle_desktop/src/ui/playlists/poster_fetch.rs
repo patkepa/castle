@@ -1,5 +1,3 @@
-mod svg;
-
 use std::{
     collections::HashMap,
     io::{Cursor, Read},
@@ -10,10 +8,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use gpui::RenderImage;
-use image::{
-    AnimationDecoder, Frame, ImageDecoder, ImageFormat, ImageReader,
-    codecs::{gif::GifDecoder, webp::WebPDecoder},
-};
+use image::{Frame, ImageFormat, ImageReader};
 use regex::Regex;
 use ureq::{
     Agent, Body,
@@ -27,8 +22,10 @@ use ureq::{
 use url::{Host, Url};
 
 use crate::ui::media::image_decode::{
-    convert_to_bgra, decode_animation, decode_png_animation, image_limits,
+    DecodedImage, convert_to_bgra, decode_gif, decode_png_animation, decode_webp_animation,
+    image_limits,
 };
+use crate::ui::media::svg;
 
 const MAX_HTML: usize = 512 * 1024;
 const MAX_IMAGE: u64 = 6 * 1024 * 1024;
@@ -58,7 +55,7 @@ impl PosterSource {
         Some(Self::Picture(url))
     }
 
-    pub(super) fn load(self) -> Result<Option<Arc<RenderImage>>> {
+    pub(super) fn load(self) -> Result<Option<Arc<DecodedImage>>> {
         let deadline = Instant::now() + POSTER_TIMEOUT;
         let (url, thumbnail) = match self {
             Self::Picture(url) => (url, None),
@@ -170,28 +167,22 @@ fn decode_entities(value: &str) -> String {
         .into_owned()
 }
 
-fn decode_image(bytes: Vec<u8>, thumbnail: Option<(u32, u32)>) -> Result<Arc<RenderImage>> {
+fn decode_image(bytes: Vec<u8>, thumbnail: Option<(u32, u32)>) -> Result<Arc<DecodedImage>> {
     let Ok(format) = image::guess_format(&bytes) else {
         return svg::decode(&bytes, thumbnail);
     };
     let input = || Cursor::new(bytes.as_slice());
     if thumbnail.is_none() {
         match format {
-            ImageFormat::Gif => {
-                let mut decoder = GifDecoder::new(input())?;
-                decoder.set_limits(image_limits())?;
-                return decode_animation(decoder.into_frames());
-            }
+            ImageFormat::Gif => return decode_gif(input()),
             ImageFormat::Png => {
                 if let Some(image) = decode_png_animation(input(), image_limits())? {
                     return Ok(image);
                 }
             }
             ImageFormat::WebP => {
-                let mut decoder = WebPDecoder::new(input())?;
-                if decoder.has_animation() {
-                    decoder.set_limits(image_limits())?;
-                    return decode_animation(decoder.into_frames());
+                if let Some(image) = decode_webp_animation(input())? {
+                    return Ok(image);
                 }
             }
             _ => {}
@@ -210,7 +201,9 @@ fn decode_image(bytes: Vec<u8>, thumbnail: Option<(u32, u32)>) -> Result<Arc<Ren
     };
     let mut pixels = decoded.into_rgba8();
     convert_to_bgra(&mut pixels);
-    Ok(Arc::new(RenderImage::new([Frame::new(pixels)])))
+    Ok(DecodedImage::buffered(Arc::new(RenderImage::new([
+        Frame::new(pixels),
+    ]))))
 }
 
 fn fetch_public(mut url: Url, accept: &str, deadline: Instant) -> Result<(Url, Response<Body>)> {
