@@ -8,7 +8,7 @@ use crate::{
         markdown::{self, Block},
         notes::{
             footnotes::{self, FootnoteNavigation, FootnoteScroll},
-            local_markdown_image,
+            inline_image_path, local_markdown_image,
         },
     },
 };
@@ -23,7 +23,6 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let scale = |size| px((size * zoom) as f32);
-        let font = |size: f64| px((size * zoom).clamp(7., 34.) as f32);
         let blocks = markdown::parse(text);
         let footnotes =
             matches!(blocks.last(), Some(Block::Footnotes(_))).then(FootnoteNavigation::default);
@@ -33,12 +32,14 @@ impl CastleApp {
             .min_w_0()
             .flex_1()
             .overflow_y_scroll()
-            .p(scale(12.))
+            .px(scale(16.))
+            .pt(scale(if source_id.is_empty() { 14. } else { 8. }))
+            .pb(scale(14.))
             .flex()
             .flex_col()
             .gap(scale(6.))
-            .text_size(font(12.))
-            .line_height(font(18.))
+            .text_size(scale(12.))
+            .line_height(scale(18.))
             .children(self.canvas_markdown_children(
                 blocks,
                 source_id,
@@ -73,6 +74,7 @@ impl CastleApp {
             .map(|(index, block)| {
                 div()
                     .id(("canvas-markdown-block", index))
+                    .debug_selector(move || format!("canvas-markdown-block-{index}"))
                     .flex_none()
                     .child(self.render_canvas_markdown_block(
                         block, source_id, library, zoom, footnotes, cx,
@@ -91,11 +93,10 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> Div {
         let scale = |size| px((size * zoom) as f32);
-        let font = |size: f64| px((size * zoom).clamp(7., 34.) as f32);
         match block {
             Block::Heading { level, parts, .. } => div()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_size(font(match level {
+                .text_size(scale(match level {
                     1 => 17.,
                     2 => 15.,
                     _ => 13.,
@@ -172,18 +173,9 @@ impl CastleApp {
                 {
                     return image;
                 }
-                let asset = library.asset_path(&source).or_else(|| {
-                    let path = source.strip_prefix("./").unwrap_or(&source);
-                    if source.starts_with('/') || source.contains("://") {
-                        return None;
-                    }
-                    if let Some(note) = library.note_by_id(source_id) {
-                        let relative = markdown::relative_source(&note.source_file, path);
-                        library.asset_path(&format!("/{relative}"))
-                    } else {
-                        library.asset_path(&format!("/{path}"))
-                    }
-                });
+                let asset = library
+                    .asset_path(&source)
+                    .or_else(|| inline_image_path(library, source_id, &source));
                 if let Some(path) = asset {
                     div()
                         .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::pan_canvas_image))

@@ -29,10 +29,10 @@ impl CastleApp {
         let viewport = active.viewport;
         let position = viewport.position(rect.x, rect.y);
         let selected = active.selected.contains(&node.id);
-        let color = canvas_color(
-            node.text("color"),
-            if selected { ACCENT_HOVER } else { LINE },
-        );
+        let accent = node
+            .text("color")
+            .map(|value| canvas_color(Some(value), MUTED));
+        let scale = |size: f64| px(display(size * viewport.zoom));
         let id = node.id.clone();
         let drag_id = id.clone();
         let resize_id = id.clone();
@@ -92,6 +92,7 @@ impl CastleApp {
         div()
             .id(SharedString::from(format!("canvas-item-{id}")))
             .tab_index(0)
+            .group("canvas-card")
             .absolute()
             .left(position.x)
             .top(position.y)
@@ -100,13 +101,21 @@ impl CastleApp {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .border_1()
-            .border_color(rgb(if connect_target { ACCENT_HOVER } else { color }))
-            .rounded_sm()
-            .when(!group, |card| {
-                card.bg(rgb(if selected { ACTIVE } else { PANEL }))
+            .border(scale(if selected || connect_target { 2. } else { 1. }))
+            .border_color(if selected || connect_target {
+                rgb(ACCENT_HOVER)
+            } else if let Some(color) = accent {
+                gpui::rgba(color << 8 | if group { 122 } else { 158 })
+            } else {
+                gpui::rgba(0xffffff2e)
             })
-            .when(group, |group| group.bg(rgb(NAV)))
+            .rounded(scale(1.))
+            .bg(if group {
+                accent.map_or(gpui::rgba(0xffffff06), |c| gpui::rgba(c << 8 | 31))
+            } else {
+                let base = rgb(0x1e1e1e);
+                accent.map_or(base, |c| base.blend(gpui::rgba(c << 8 | 31)))
+            })
             .when(active.tool.is_some(), |card| card.cursor_crosshair())
             .when(active.tool.is_none(), |card| {
                 card.cursor_pointer()
@@ -162,35 +171,71 @@ impl CastleApp {
                         }),
                     )
             })
-            .when(node.kind != CanvasNodeKind::Text, |card| {
-                card.child(
-                    div()
-                        .p_2()
-                        .flex_none()
-                        .text_size(px(display(15. * viewport.zoom).clamp(7., 22.)))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .line_clamp(1)
-                        .child(preview)
-                        .when_some(
-                            note_path.or_else(|| link.map(str::to_owned)),
-                            |header, detail| {
+            .when(
+                node.kind != CanvasNodeKind::Text && media.is_none() || group,
+                |card| {
+                    card.child(
+                        div()
+                            .px(scale(if group { 13. } else { 15. }))
+                            .py(scale(if group { 11. } else { 14. }))
+                            .flex()
+                            .items_center()
+                            .gap(scale(8.))
+                            .flex_none()
+                            .when(!group, |header| {
                                 header.child(
-                                    div()
-                                        .mt_1()
-                                        .text_size(px(display(10. * viewport.zoom).clamp(7., 19.)))
-                                        .text_color(rgb(MUTED))
-                                        .line_clamp(1)
-                                        .child(detail),
+                                    crate::ui::icons::icon(
+                                        if link.is_some() {
+                                            "globe-network"
+                                        } else {
+                                            "document"
+                                        },
+                                        16,
+                                        TEXT,
+                                    )
+                                    .size(scale(16.)),
                                 )
-                            },
-                        ),
-                )
-            })
+                            })
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(scale(if group { 11. } else { 13. }))
+                                            .line_height(scale(17.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(if group {
+                                                accent.unwrap_or(TEXT_SECONDARY)
+                                            } else {
+                                                TEXT
+                                            }))
+                                            .child(preview.clone()),
+                                    )
+                                    .when_some(
+                                        note_path.or_else(|| link.map(str::to_owned)),
+                                        |header, detail| {
+                                            header.child(
+                                                div()
+                                                    .truncate()
+                                                    .text_size(scale(9.))
+                                                    .line_height(scale(13.))
+                                                    .text_color(rgb(MUTED))
+                                                    .child(detail),
+                                            )
+                                        },
+                                    ),
+                            ),
+                    )
+                },
+            )
             .when(node.kind == CanvasNodeKind::Link, |card| {
                 card.child(
                     active
                         .web_previews
-                        .render(PreviewKey::for_card(node).as_ref()),
+                        .render(PreviewKey::for_card(node).as_ref(), viewport.zoom),
                 )
             })
             .when(active.inline_text && selected, |card| {
@@ -218,7 +263,9 @@ impl CastleApp {
                             .px_2()
                             .text_xs()
                             .text_color(rgb(MUTED))
-                            .child("File unavailable"),
+                            .text_size(scale(12.))
+                            .line_height(scale(18.))
+                            .child("File from this Obsidian vault."),
                     )
                 },
             )
@@ -259,14 +306,42 @@ impl CastleApp {
             .when(!group && media == Some(CanvasMediaKind::Pdf), |card| {
                 card.child(
                     div()
-                        .px_2()
-                        .text_xs()
-                        .text_color(rgb(MUTED))
-                        .child("PDF document"),
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .gap(scale(7.))
+                        .items_center()
+                        .justify_center()
+                        .bg(rgb(HOVER))
+                        .text_size(scale(10.))
+                        .child(
+                            crate::ui::icons::icon("document", 20, accent.unwrap_or(ACCENT_HOVER))
+                                .size(scale(26.)),
+                        )
+                        .child("PDF document")
+                        .child(div().text_color(rgb(MUTED)).child("Double-click to open")),
+                )
+            })
+            .when(!group && media.is_some(), |card| {
+                card.child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .px(scale(9.))
+                        .py(scale(7.))
+                        .bg(gpui::rgba(0x000000c0))
+                        .text_size(scale(10.))
+                        .truncate()
+                        .opacity(0.)
+                        .group_hover("canvas-card", |s| s.opacity(1.))
+                        .when(selected, |s| s.opacity(1.))
+                        .child(preview),
                 )
             })
             .when(
-                selected && !group && active.tool.is_none() && !active.inline_text,
+                !group && active.tool.is_none() && !active.inline_text,
                 |card| {
                     card.children(
                         [Side::Left, Side::Right, Side::Top, Side::Bottom].map(|side| {
@@ -274,21 +349,45 @@ impl CastleApp {
                                 id: node.id.clone(),
                                 side,
                             };
+                            let hit_size = px((22. * viewport.zoom as f32).clamp(8., 22.));
                             let dot = div()
                                 .id(SharedString::from(format!("port-{}", side.name())))
                                 .debug_selector(move || {
-                                    format!("canvas-selected-port-{}", side.name())
+                                    format!(
+                                        "canvas-{}-port-{}",
+                                        if selected { "selected" } else { "hover" },
+                                        side.name()
+                                    )
                                 })
                                 .absolute()
-                                .size(px(11.))
-                                .rounded_full()
-                                .bg(rgb(ACCENT))
+                                .size(hit_size)
+                                .opacity(0.)
+                                .hover(|port| port.opacity(1.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    div()
+                                        .size(px((8. * viewport.zoom as f32).clamp(4., 12.)))
+                                        .rounded_full()
+                                        .border_1()
+                                        .border_color(rgb(TEXT))
+                                        .bg(rgb(ACCENT_HOVER)),
+                                )
                                 .cursor_crosshair();
                             let dot = match side {
-                                Side::Left => dot.left_0().top(gpui::relative(0.50)),
-                                Side::Right => dot.right_0().top(gpui::relative(0.50)),
-                                Side::Top => dot.top_0().left(gpui::relative(0.50)),
-                                Side::Bottom => dot.bottom_0().left(gpui::relative(0.50)),
+                                Side::Left => {
+                                    dot.left_0().top(gpui::relative(0.50)).mt(-hit_size / 2.)
+                                }
+                                Side::Right => {
+                                    dot.right_0().top(gpui::relative(0.50)).mt(-hit_size / 2.)
+                                }
+                                Side::Top => {
+                                    dot.top_0().left(gpui::relative(0.50)).ml(-hit_size / 2.)
+                                }
+                                Side::Bottom => {
+                                    dot.bottom_0().left(gpui::relative(0.50)).ml(-hit_size / 2.)
+                                }
                             };
                             dot.on_mouse_down(
                                 MouseButton::Left,
@@ -317,7 +416,9 @@ impl CastleApp {
                                 _ => gpui::CursorStyle::ResizeUpRightDownLeft,
                             })
                             .absolute()
-                            .size(px(9.))
+                            .size(px((14. * viewport.zoom as f32).clamp(6., 14.)))
+                            .opacity(0.)
+                            .hover(|handle| handle.opacity(1.))
                             .bg(rgb(ACCENT));
                         let dot = match handle.x {
                             -1 => dot.left_0(),
@@ -457,7 +558,7 @@ impl CastleApp {
                         .on_click(cx.listener(move |_, _, _, cx| cx.open_url(url.as_str()))),
                 )
             })
-            .child(self.canvas_color_controls(node.text("color"), cx))
+            .child(self.canvas_color_controls(node.text("color"), 1., cx))
             .child(
                 canvas_button("duplicate-selection", "Duplicate card", false)
                     .on_click(cx.listener(|this, _, _, cx| this.duplicate_canvas_selection(cx))),
@@ -539,6 +640,10 @@ impl CastleApp {
             }
             CanvasNodeKind::Group => {
                 self.select_canvas_node(id, cx);
+                if let Some(active) = &mut self.canvas.active {
+                    active.details_open = true;
+                    cx.notify();
+                }
                 if let Some(input) = self
                     .canvas
                     .active

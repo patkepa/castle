@@ -240,6 +240,14 @@ connected cards, autosaved the result, and reopened it on relaunch. The
 Electron parser read all four cards, both connectors, and the original
 document and connector extension fields.
 
+The macOS Atlas comparison uses the same document, window size, and fit
+zoom in both renderers. The native file list, document header, floating
+placement tools, zoom controls, and translucent card and group colors
+follow the Electron layout. Selection opens a toolbar above the selected
+cards or connector. Card and connector properties remain available from
+that toolbar. A GPUI interaction test checks that selecting a card
+preserves the board bounds.
+
 On macOS, visible link cards use nonpersistent WebKit views. Up to six
 pages refresh once per second while the canvas retains pointer input.
 A macOS fixture verified that a page changing after load appears in a

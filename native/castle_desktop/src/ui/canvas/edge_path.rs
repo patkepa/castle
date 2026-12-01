@@ -1,7 +1,12 @@
 use super::{geometry::Rect, viewport::CanvasViewport};
 use castle_runtime::CanvasEdge;
 use gpui::{PathBuilder, Pixels, Point, point, px};
-pub(super) fn edge_arrow(path: &mut PathBuilder, from: Point<Pixels>, to: Point<Pixels>) {
+pub(super) fn edge_arrow(
+    path: &mut PathBuilder,
+    from: Point<Pixels>,
+    to: Point<Pixels>,
+    zoom: f32,
+) {
     let delta = to - from;
     let length = f32::from(delta.x).hypot(f32::from(delta.y));
     if length <= f32::EPSILON {
@@ -9,9 +14,12 @@ pub(super) fn edge_arrow(path: &mut PathBuilder, from: Point<Pixels>, to: Point<
     }
     let x = f32::from(delta.x) / length;
     let y = f32::from(delta.y) / length;
-    path.move_to(to + point(px(-x * 9. - y * 4.), px(-y * 9. + x * 4.)));
+    let back = to - point(px(x * 14. * zoom), px(y * 14. * zoom));
+    let normal = point(px(-y * 7. * zoom), px(x * 7. * zoom));
+    path.move_to(back + normal);
     path.line_to(to);
-    path.line_to(to + point(px(-x * 9. + y * 4.), px(-y * 9. - x * 4.)));
+    path.line_to(back - normal);
+    path.close();
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

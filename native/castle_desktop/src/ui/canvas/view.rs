@@ -10,9 +10,13 @@ impl CastleApp {
     pub(in crate::ui) fn render_canvas(
         &self,
         library: &AppSnapshot,
+        window: &gpui::Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let width = f32::from(window.viewport_size().width);
+        let compact = width <= 760.;
         div()
+            .relative()
             .key_context("CastleCanvas")
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 let Some(active) = &this.canvas.active else {
@@ -78,7 +82,8 @@ impl CastleApp {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .child(self.render_canvas_library(cx))
+            .when(compact, |page| page.flex_col())
+            .child(self.render_canvas_library(width, cx))
             .child(
                 div()
                     .flex()
@@ -97,9 +102,6 @@ impl CastleApp {
                                 .child(error.clone()),
                         )
                     })
-                    .when(self.canvas.creating, |canvas| {
-                        canvas.child(self.render_create_canvas(cx))
-                    })
                     .when(self.canvas.opening, |canvas| {
                         canvas.child(div().p_3().text_sm().child("Opening canvas…"))
                     })
@@ -111,101 +113,290 @@ impl CastleApp {
                         self.canvas.active.is_none()
                             && !self.canvas.opening
                             && !self.canvas.creating,
-                        |canvas| {
-                            canvas.child(
-                                div()
-                                    .flex_1()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_color(rgb(MUTED))
-                                    .child("Open a library canvas or create one."),
-                            )
-                        },
+                        |canvas| canvas.child(self.canvas_welcome(cx)),
                     ),
+            )
+            .when(self.canvas.creating, |page| {
+                page.child(self.canvas_dialog(self.render_create_canvas(cx), cx))
+            })
+            .when_some(
+                self.canvas
+                    .active
+                    .as_ref()
+                    .and_then(|a| a.card_dialog.as_ref()),
+                |page, dialog| {
+                    page.child(self.canvas_dialog(self.render_card_dialog(dialog, library, cx), cx))
+                },
             )
     }
 
-    fn render_canvas_library(&self, cx: &mut Context<Self>) -> Div {
+    fn canvas_welcome(&self, cx: &mut Context<Self>) -> Div {
+        let loading = self.canvas.loading;
+        let mark = div()
+            .size(px(64.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .border_1()
+            .border_color(rgb(ACCENT))
+            .bg(rgb(NAV))
+            .child(icon(
+                if loading { "refresh" } else { "grid-view" },
+                28,
+                ACCENT_HOVER,
+            ));
+        let actions = div()
+            .flex()
+            .gap_2()
+            .child(
+                canvas_button("welcome-create", "Create canvas", true)
+                    .on_click(cx.listener(|this, _, w, cx| this.begin_new_canvas(w, cx))),
+            )
+            .child(
+                canvas_button("welcome-open", "Open .canvas", false)
+                    .on_click(cx.listener(|this, _, _, cx| this.pick_local_canvas(cx))),
+            );
+        let heading = if loading {
+            "Reading your canvases…"
+        } else {
+            "Map ideas in open space"
+        };
+        let description = "Create text, note, link, and group cards, then connect them in the open JSON Canvas format used by Obsidian.";
+        div()
+            .relative()
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_col()
+            .gap_3()
+            .child(super::surface::canvas_grid(24., 0., 0.))
+            .child(mark)
+            .child(
+                div()
+                    .text_size(px(23.))
+                    .text_color(rgb(TEXT))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(heading),
+            )
+            .child(
+                div()
+                    .max_w(px(460.))
+                    .text_center()
+                    .text_color(rgb(MUTED))
+                    .text_size(px(11.))
+                    .child(description),
+            )
+            .when(!loading, |welcome| welcome.child(actions))
+    }
+
+    fn render_canvas_library(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let path = self
             .canvas
             .active
             .as_ref()
             .filter(|active| active.local_path.is_none())
             .map(|active| active.document.file.relative_path.as_str());
+        let now = chrono::Utc::now();
+        let compact = width <= 760.;
+        let create = canvas_button("new-canvas", icon("plus", 16, TEXT), true)
+            .h(px(38.))
+            .justify_center()
+            .gap_2()
+            .rounded_none()
+            .border_1()
+            .border_color(rgb(0x304e71))
+            .bg(rgb(0x101720))
+            .text_size(px(11.))
+            .text_color(rgb(TEXT))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child("New canvas")
+            .on_click(cx.listener(|this, _, window, cx| this.begin_new_canvas(window, cx)));
+        let mut open = Some(
+            canvas_button(
+                "open-local-canvas",
+                icon("folder-open", 16, TEXT_SECONDARY),
+                false,
+            )
+            .h(px(38.))
+            .justify_center()
+            .gap_2()
+            .bg(rgb(NAV))
+            .border_t_1()
+            .border_color(rgb(LINE))
+            .text_size(px(10.))
+            .child("Open local .canvas")
+            .on_click(cx.listener(|this, _, _, cx| this.pick_local_canvas(cx))),
+        );
         div()
-            .w(px(208.))
-            .min_h_0()
+            .w(px(if width <= 1000. { 176. } else { 232. }))
             .flex_none()
+            .min_h_0()
             .flex()
             .flex_col()
             .bg(rgb(NAV))
             .border_r_1()
             .border_color(rgb(LINE))
-            .p_3()
-            .gap_3()
+            .px(px(10.))
+            .pt(px(12.))
+            .pb(px(10.))
+            .when(compact, |panel| {
+                panel.flex_row().w_full().h(px(92.)).p(px(7.)).gap_2()
+            })
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Canvases"))
-                    .child(
-                        canvas_button("refresh-canvases", "Refresh", false).on_click(
-                            cx.listener(|this, _, _, cx| this.refresh_canvas_catalog(cx)),
+                    .flex_col()
+                    .when(compact, |col| col.w(px(125.)).gap_1())
+                    .child(create)
+                    .when_some(if compact { open.take() } else { None }, |col, button| {
+                        col.child(button)
+                    }),
+            )
+            .when(!compact, |panel| {
+                panel.child(
+                    div()
+                        .h(px(40.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px_2()
+                        .text_size(px(9.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(MUTED))
+                        .child("CANVASES")
+                        .child(
+                            icon_button(
+                                "refresh-canvases",
+                                "refresh",
+                                "Refresh canvases",
+                                false,
+                                30.,
+                            )
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.refresh_canvas_catalog(cx)),
+                            ),
                         ),
-                    ),
-            )
-            .child(
-                canvas_button("new-canvas", "New canvas", true)
-                    .on_click(cx.listener(|this, _, window, cx| this.begin_new_canvas(window, cx))),
-            )
-            .child(
-                canvas_button("open-local-canvas", "Open local .canvas", false)
-                    .on_click(cx.listener(|this, _, _, cx| this.pick_local_canvas(cx))),
-            )
+                )
+            })
             .child(
                 div()
                     .id("managed-canvases")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .when(self.canvas.loading, |list| {
-                        list.child(
-                            div()
-                                .py_2()
-                                .text_xs()
-                                .text_color(rgb(MUTED))
-                                .child("Reading your canvases…"),
-                        )
+                    .when(!compact, |list| list.overflow_y_scroll())
+                    .when(compact, |list| {
+                        list.flex().gap_1().min_w_0().overflow_x_scroll()
+                    })
+                    .when(self.canvas.files.is_empty(), |list| {
+                        list.child(div().p_2().text_size(px(10.)).text_color(rgb(MUTED)).child(
+                            if self.canvas.loading {
+                                "Reading your canvases…"
+                            } else {
+                                "Create the first .canvas file in this library."
+                            },
+                        ))
                     })
                     .children(self.canvas.files.iter().map(|file| {
                         let relative = file.relative_path.clone();
+                        let selected = Some(relative.as_str()) == path;
+                        let age = now - file.modified_at;
+                        let date = if age.num_minutes() < 1 {
+                            "Just now".into()
+                        } else if age.num_hours() < 1 {
+                            format!("{}m ago", age.num_minutes())
+                        } else if age.num_days() < 1 {
+                            format!("{}h ago", age.num_hours())
+                        } else {
+                            file.modified_at.format("%b %-d").to_string()
+                        };
+                        let location = relative.rsplit_once('/').map_or_else(
+                            || date.clone(),
+                            |(folder, _)| format!("{} · {date}", folder.replace('/', " / ")),
+                        );
                         let title = file
                             .name
-                            .rsplit_once('.')
-                            .map_or(file.name.as_str(), |(name, _)| name)
-                            .replace('_', " ");
-                        canvas_button(
-                            SharedString::from(format!("managed-canvas-{}", file.relative_path)),
-                            title,
-                            Some(file.relative_path.as_str()) == path,
-                        )
-                        .flex_col()
-                        .items_start()
-                        .my_1()
-                        .truncate()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(MUTED))
-                                .truncate()
-                                .child(file.relative_path.clone()),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_managed_canvas(relative.clone(), false, cx)
-                        }))
+                            .trim_end_matches(".canvas")
+                            .split('_')
+                            .map(|word| {
+                                let mut chars = word.chars();
+                                chars.next().map_or_else(String::new, |first| {
+                                    first.to_uppercase().collect::<String>() + chars.as_str()
+                                })
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        div()
+                            .id(SharedString::from(format!("managed-canvas-{relative}")))
+                            .tab_index(0)
+                            .cursor_pointer()
+                            .h(px(54.))
+                            .when(compact, |row| row.flex_none().w(px(150.)).h(px(75.)))
+                            .flex()
+                            .items_center()
+                            .gap(px(12.))
+                            .px(px(11.))
+                            .border_l_2()
+                            .border_color(rgb(if selected { ACCENT } else { NAV }))
+                            .when(selected, |row| row.bg(rgb(HOVER)))
+                            .hover(|row| row.bg(rgb(HOVER)))
+                            .focus(|row| row.bg(rgb(ACTIVE)))
+                            .child(icon("grid-view", 16, if selected { ACCENT } else { MUTED }))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(3.))
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(12.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(title),
+                                    )
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(9.))
+                                            .text_color(rgb(MUTED))
+                                            .child(location),
+                                    ),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_managed_canvas(relative.clone(), false, cx)
+                            }))
                     })),
+            )
+            .when_some(open, |panel, button| panel.child(button))
+    }
+
+    fn canvas_dialog(&self, form: Div, cx: &mut Context<Self>) -> Div {
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .occlude()
+            .bg(gpui::rgba(0x000000b8))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, w, cx| {
+                    cx.stop_propagation();
+                    this.cancel_canvas_action(w, cx);
+                }),
+            )
+            .child(
+                div()
+                    .w(px(410.))
+                    .max_w_full()
+                    .bg(rgb(CANVAS))
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(form),
             )
     }
 
@@ -215,10 +406,20 @@ impl CastleApp {
             .p_4()
             .gap_2()
             .flex()
-            .flex_wrap()
-            .items_center()
-            .border_b_1()
-            .border_color(rgb(LINE))
+            .flex_col()
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("New canvas"),
+            )
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(rgb(MUTED))
+                    .child("Saved as an Obsidian-compatible .canvas file."),
+            )
+            .child(div().mt_2().text_size(px(10.)).child("Name"))
             .child(self.canvas.name.clone())
             .child(div().text_xs().text_color(rgb(MUTED)).child(name))
             .child(
@@ -257,55 +458,68 @@ impl CastleApp {
             .min_w_0()
             .child(
                 div()
-                    .px_4()
-                    .py_2()
-                    .gap_2()
+                    .h(px(48.))
+                    .flex_none()
+                    .px(px(12.))
+                    .gap(px(2.))
                     .flex()
-                    .flex_wrap()
                     .items_center()
+                    .bg(rgb(NAV))
                     .border_b_1()
                     .border_color(rgb(LINE))
+                    .child(icon("grid-view", 16, TEXT))
                     .child(
                         div()
-                            .text_sm()
+                            .ml_2()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(active.document.file.name.clone()),
                     )
-                    .child(div().text_xs().text_color(rgb(MUTED)).child(status))
-                    .child(div().flex_1())
-                    .when(!active.undo.is_empty(), |bar| {
-                        bar.child(canvas_button("canvas-undo", "Undo", false).on_click(
-                            cx.listener(|this, _, _, cx| this.canvas_history_step(false, cx)),
-                        ))
-                    })
-                    .when(!active.redo.is_empty(), |bar| {
-                        bar.child(canvas_button("canvas-redo", "Redo", false).on_click(
-                            cx.listener(|this, _, _, cx| this.canvas_history_step(true, cx)),
-                        ))
-                    })
-                    .when(active.local_path.is_none(), |bar| {
+                    .when(status != "Saved", |bar| {
                         bar.child(
-                            canvas_button("canvas-import", "Import media…", false).on_click(
-                                cx.listener(|this, _, _, cx| this.pick_canvas_media(None, cx)),
-                            ),
-                        )
-                        .child(
-                            canvas_button("canvas-save", "Save", false).on_click(
-                                cx.listener(|this, _, _, cx| this.save_canvas_action(cx)),
-                            ),
+                            div()
+                                .text_size(px(10.))
+                                .text_color(rgb(MUTED))
+                                .child(status),
                         )
                     })
+                    .children(
+                        [
+                            ("undo", false, active.undo.is_empty()),
+                            ("redo", true, active.redo.is_empty()),
+                        ]
+                        .map(|(name, redo, disabled)| {
+                            icon_button(name, name, if redo { "Redo" } else { "Undo" }, false, 32.)
+                                .when(disabled, |b| b.opacity(0.3).cursor_default())
+                                .when(!disabled, |b| {
+                                    b.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.canvas_history_step(redo, cx)
+                                    }))
+                                })
+                        }),
+                    )
+                    .child(div().h(px(26.)).mx_1().border_l_1().border_color(rgb(LINE)))
                     .child(
-                        canvas_button(
-                            "canvas-export",
-                            if active.local_path.is_some() {
-                                "Export…"
-                            } else {
-                                "Export copy…"
-                            },
-                            false,
+                        icon_button(
+                            "canvas-menu",
+                            "more",
+                            "Canvas actions",
+                            active.document_menu,
+                            32.,
                         )
-                        .on_click(cx.listener(|this, _, _, cx| this.export_canvas(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(active) = &mut this.canvas.active {
+                                active.document_menu = true;
+                                cx.notify();
+                            }
+                        })),
+                    )
+                    .child(
+                        icon_button("canvas-fit-header", "maximize", "Zoom to fit", false, 32.)
+                            .on_click(cx.listener(|this, _, _, cx| this.fit_canvas(false, cx))),
                     )
                     .when(
                         active.dirty(cx) && !active.saving && !self.canvas.importing,
@@ -323,9 +537,6 @@ impl CastleApp {
                         },
                     ),
             )
-            .when_some(active.card_dialog.as_ref(), |canvas, dialog| {
-                canvas.child(self.render_card_dialog(dialog, library, cx))
-            })
             .when(self.canvas.confirm_reload, |canvas| {
                 canvas.child(
                     div()
@@ -346,116 +557,284 @@ impl CastleApp {
             })
             .child(
                 div()
+                    .relative()
                     .flex()
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .child(self.render_canvas_surface(library, active, cx))
-                            .when(active.tool.is_some(), |stage| {
-                                stage.child(
-                                    div()
-                                        .px_3()
-                                        .py_1()
-                                        .text_xs()
-                                        .text_color(rgb(MUTED))
-                                        .child("Click to place or drag to size. Esc to cancel."),
-                                )
-                            })
-                            .child(self.render_canvas_tools(active, cx)),
+                    .overflow_hidden()
+                    .child(self.render_canvas_surface(library, active, cx))
+                    .child(self.render_canvas_tools(active, cx))
+                    .when_some(active.tool, |stage, tool| {
+                        let target = match tool {
+                            PlacementTool::Media => "an image or PDF",
+                            PlacementTool::Card(CanvasNodeKind::Text) => "a text card",
+                            PlacementTool::Card(CanvasNodeKind::Link) => "a web link",
+                            PlacementTool::Card(CanvasNodeKind::Group) => "a group",
+                            PlacementTool::Card(CanvasNodeKind::File) => "a note card",
+                        };
+                        stage.child(
+                            div()
+                                .absolute()
+                                .left_2()
+                                .top_2()
+                                .px_3()
+                                .py_2()
+                                .bg(rgb(NAV))
+                                .border_1()
+                                .border_color(rgb(LINE))
+                                .text_size(px(11.))
+                                .child(format!(
+                                    "Click to place, or drag to size {target}   ·   Esc to cancel"
+                                )),
+                        )
+                    })
+                    .child(self.render_canvas_zoom(active, cx))
+                    .when(
+                        !active.inline_text
+                            && (!active.selected.is_empty() || active.selected_edge.is_some()),
+                        |stage| stage.child(self.render_selection_controls(active, cx)),
                     )
-                    .when(active.selected.len() > 1, |row| {
-                        row.child(self.render_selection_controls(active, cx))
+                    .when(active.details_open, |stage| {
+                        stage.child(
+                            div()
+                                .absolute()
+                                .top_2()
+                                .right_2()
+                                .bottom(px(76.))
+                                .flex()
+                                .occlude()
+                                .when_some(active.selected_node(), |pane, node| {
+                                    pane.child(
+                                        self.render_canvas_inspector(library, active, node, cx),
+                                    )
+                                })
+                                .when_some(active.selected_edge(), |pane, edge| {
+                                    pane.child(self.render_edge_inspector(active, edge, cx))
+                                }),
+                        )
                     })
-                    .when_some(active.selected_node(), |row, node| {
-                        row.child(self.render_canvas_inspector(library, active, node, cx))
-                    })
-                    .when_some(active.selected_edge(), |row, edge| {
-                        row.child(self.render_edge_inspector(active, edge, cx))
+                    .when(active.document_menu, |stage| {
+                        stage.child(self.canvas_document_menu(active, cx))
                     }),
             )
     }
-}
 
-impl CastleApp {
+    fn canvas_document_menu(&self, active: &OpenCanvas, cx: &mut Context<Self>) -> Div {
+        div()
+            .absolute()
+            .top_0()
+            .right_2()
+            .occlude()
+            .flex()
+            .flex_col()
+            .p_1()
+            .bg(rgb(NAV))
+            .border_1()
+            .border_color(rgb(LINE))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_canvas_menu(cx)))
+            .when(active.local_path.is_none(), |menu| {
+                menu.child(canvas_button("canvas-save", "Save canvas", false).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.close_canvas_menu(cx);
+                        this.save_canvas_action(cx);
+                    }),
+                ))
+                .child(
+                    canvas_button("canvas-import", "Import media…", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.close_canvas_menu(cx);
+                            this.pick_canvas_media(None, cx);
+                        },
+                    )),
+                )
+            })
+            .child(
+                canvas_button("canvas-export", "Export .canvas…", false).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.close_canvas_menu(cx);
+                        this.export_canvas(cx);
+                    },
+                )),
+            )
+            .child(
+                canvas_button("canvas-add-group", "Place group", false).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.close_canvas_menu(cx);
+                        this.choose_canvas_tool(
+                            Some(PlacementTool::Card(CanvasNodeKind::Group)),
+                            cx,
+                        );
+                        if let Some(active) = &this.canvas.active {
+                            active.focus.focus(window);
+                        }
+                    },
+                )),
+            )
+    }
+
+    fn close_canvas_menu(&mut self, cx: &mut Context<Self>) {
+        if let Some(active) = &mut self.canvas.active {
+            active.document_menu = false;
+            cx.notify();
+        }
+    }
+
     fn render_canvas_tools(&self, active: &OpenCanvas, cx: &mut Context<Self>) -> Div {
         let tools = [
-            ("Select", "V", None),
-            ("Text", "T", Some(PlacementTool::Card(CanvasNodeKind::Text))),
-            ("File", "F", Some(PlacementTool::Card(CanvasNodeKind::File))),
-            ("Media", "M", Some(PlacementTool::Media)),
-            ("Link", "L", Some(PlacementTool::Card(CanvasNodeKind::Link))),
+            ("select", "Select (V)", None),
             (
-                "Group",
-                "",
-                Some(PlacementTool::Card(CanvasNodeKind::Group)),
+                "document",
+                "Text card (T)",
+                Some(PlacementTool::Card(CanvasNodeKind::Text)),
+            ),
+            (
+                "clipboard",
+                "Note or file (F)",
+                Some(PlacementTool::Card(CanvasNodeKind::File)),
+            ),
+            ("media", "Image or PDF (M)", Some(PlacementTool::Media)),
+            (
+                "link",
+                "Web link (L)",
+                Some(PlacementTool::Card(CanvasNodeKind::Link)),
             ),
         ];
+        let count = if active.local_path.is_some() { 4. } else { 5. };
+        let room = f32::from(active.scroll.bounds().size.width);
+        let compact = room > 0. && room < count * 48. + 340.;
+        let size = if compact { 36. } else { 48. };
+        let width = count * size + 2.;
         div()
-            .p_2()
+            .absolute()
+            .when(compact, |bar| bar.left(px(6.)))
+            .when(!compact, |bar| {
+                bar.left(gpui::relative(0.5)).ml(px(-width / 2.))
+            })
+            .bottom(px(15.))
             .flex()
-            .flex_wrap()
-            .gap_1()
-            .items_center()
-            .border_t_1()
+            .bg(rgb(0x101010))
+            .border_1()
             .border_color(rgb(LINE))
+            .occlude()
             .children(
                 tools
                     .into_iter()
                     .filter(|(_, _, tool)| {
                         *tool != Some(PlacementTool::Media) || active.local_path.is_none()
                     })
-                    .map(|(label, key, tool)| {
-                        canvas_button(label, label, active.tool == tool)
-                            .when(!key.is_empty(), |button| {
-                                button
-                                    .child(div().ml_1().text_xs().text_color(rgb(MUTED)).child(key))
-                            })
+                    .map(|(name, label, tool)| {
+                        icon_button(name, name, label, active.tool == tool, size)
+                            .border_r_1()
+                            .border_color(rgb(if active.tool == tool { ACCENT } else { LINE }))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if tool == Some(PlacementTool::Media) {
-                                    this.toggle_canvas_media_placement(cx);
+                                    this.toggle_canvas_media_placement(cx)
                                 } else {
-                                    this.choose_canvas_tool(tool, cx);
+                                    this.choose_canvas_tool(tool, cx)
                                 }
                                 if let Some(active) = &this.canvas.active {
-                                    active.focus.focus(window);
+                                    active.focus.focus(window)
                                 }
                             }))
                     }),
             )
-            .child(div().flex_1())
+    }
+
+    fn render_canvas_zoom(&self, active: &OpenCanvas, cx: &mut Context<Self>) -> Div {
+        let room = f32::from(active.scroll.bounds().size.width);
+        div()
+            .absolute()
+            .right(px(14.))
+            .bottom(px(if room > 0. && room < 360. { 62. } else { 15. }))
+            .occlude()
+            .flex()
+            .bg(rgb(0x101010))
+            .border_1()
+            .border_color(rgb(LINE))
             .children(
                 [
-                    ("minus", Some(0.85)),
-                    ("canvas-zoom", None),
-                    ("plus", Some(1.15)),
+                    ("minus", "Zoom out", Some(0.85)),
+                    ("canvas-zoom", "Reset zoom to 100%", None),
+                    ("plus", "Zoom in", Some(1.15)),
                 ]
-                .map(|(id, factor)| {
-                    let label = if factor.is_some() {
-                        icon(id, 16, TEXT_SECONDARY).into_any_element()
+                .map(|(name, label, factor)| {
+                    let b = if factor.is_some() {
+                        icon_button(name, name, label, false, 34.)
                     } else {
-                        div()
+                        control(name, label, false, 34.)
+                            .w(px(52.))
+                            .text_size(px(9.))
                             .child(format!("{:.0}%", active.viewport.zoom * 100.))
-                            .into_any_element()
                     };
-                    canvas_button(id, label, false).on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(active) = &mut this.canvas.active {
-                            active
-                                .zoom_canvas(None, factor.map_or(1., |f| active.viewport.zoom * f));
-                            cx.notify();
-                        }
-                    }))
+                    b.border_r_1().border_color(rgb(LINE)).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            if let Some(active) = &mut this.canvas.active {
+                                active.zoom_canvas(
+                                    None,
+                                    factor.map_or(1., |f| active.viewport.zoom * f),
+                                );
+                                cx.notify();
+                            }
+                        },
+                    ))
                 }),
             )
             .child(
-                canvas_button("canvas-fit", "Fit", false)
+                icon_button("canvas-fit", "zoom-to-fit", "Zoom to fit", false, 34.)
                     .on_click(cx.listener(|this, _, _, cx| this.fit_canvas(false, cx))),
             )
     }
+}
+
+struct CanvasTooltip(&'static str);
+impl gpui::Render for CanvasTooltip {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .bg(rgb(NAV))
+            .border_1()
+            .border_color(rgb(LINE))
+            .text_color(rgb(TEXT))
+            .text_size(px(11.))
+            .child(self.0)
+    }
+}
+
+pub(super) fn control(
+    id: &'static str,
+    label: &'static str,
+    selected: bool,
+    size: f32,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .tab_index(0)
+        .cursor_pointer()
+        .size(px(size))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(selected, |b| {
+            b.bg(rgb(0x18232f)).border_t_2().border_color(rgb(ACCENT))
+        })
+        .hover(|b| b.bg(rgb(ACTIVE)))
+        .focus(|b| b.bg(rgb(ACTIVE)))
+        .tooltip(move |_, cx| cx.new(|_| CanvasTooltip(label)).into())
+}
+
+pub(super) fn icon_button(
+    id: &'static str,
+    name: &str,
+    label: &'static str,
+    selected: bool,
+    size: f32,
+) -> gpui::Stateful<Div> {
+    control(id, label, selected, size).child(icon(
+        name,
+        16,
+        if selected { ACCENT_HOVER } else { MUTED },
+    ))
 }

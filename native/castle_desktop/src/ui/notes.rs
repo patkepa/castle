@@ -640,6 +640,9 @@ impl CastleApp {
         let mut row = line();
         for (index, part) in parts.into_iter().enumerate() {
             row = match part {
+                Inline::Text(text) if inside_canvas => {
+                    row.child(div().min_w_0().max_w_full().whitespace_normal().child(text))
+                }
                 Inline::Text(text) => row.child(text),
                 Inline::Strong(parts) => row.child(
                     div()
@@ -1060,7 +1063,7 @@ pub(super) fn local_markdown_image(path: PathBuf) -> Stateful<gpui::Img> {
     img(local_image_source(path.clone())).id(path).max_w_full()
 }
 
-fn inline_image_path(library: &AppSnapshot, source_id: &str, source: &str) -> Option<PathBuf> {
+pub(super) fn inline_image_path(library: &AppSnapshot, source_id: &str, source: &str) -> Option<PathBuf> {
     let source_file = reader_note(library, source_id).map_or("", |note| note.source_file.as_str());
     let route = asset_route(source_file, source)?;
     if asset_kind(&route) != Some(NoteAssetKind::Image) {

@@ -73,8 +73,14 @@ fn position(
 fn canvas_pointer_and_keyboard_edits_share_selection_and_history(cx: &mut TestAppContext) {
     let (app, cx, _fixture) = canvas_window(cx);
     let pos = |x, y, cx: &gpui::VisualTestContext| position(&app, cx, x, y);
+    let board_bounds = cx.read(|cx| app.read(cx).canvas.active.as_ref().unwrap().scroll.bounds());
     let first = pos(100, 50, cx);
     cx.simulate_click(first, Modifiers::default());
+    cx.read(|cx| {
+        let active = app.read(cx).canvas.active.as_ref().unwrap();
+        assert_eq!(active.scroll.bounds(), board_bounds);
+        assert!(!active.details_open);
+    });
     let second = pos(400, 50, cx);
     cx.simulate_click(
         second,
@@ -194,6 +200,42 @@ fn canvas_marquee_group_resize_and_pointer_zoom(cx: &mut TestAppContext) {
     assert!(zoom(cx) > initial);
     let after = world(cx);
     assert!((before.0 - after.0).abs() < 1e-4 && (before.1 - after.1).abs() < 1e-4);
+}
+
+#[gpui::test]
+fn wheel_zoom_over_overflowing_text_preserves_its_position_in_the_card(cx: &mut TestAppContext) {
+    let (app, cx, _fixture) = canvas_window(cx);
+    app.update(cx, |this, cx| {
+        let active = this.canvas.active.as_mut().unwrap();
+        active.document.data.nodes.truncate(1);
+        active.document.data.edges.clear();
+        active.document.data.nodes[0].set_text("text", &"A paragraph of card text.\n\n".repeat(32));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let pointer = position(&app, cx, 90, 65);
+    let initial = cx.debug_bounds("canvas-markdown-block-0").unwrap().origin;
+    let zoom = |cx: &gpui::VisualTestContext| {
+        cx.read(|cx| app.read(cx).canvas.active.as_ref().unwrap().viewport.zoom)
+    };
+    let initial_zoom = zoom(cx);
+    let initial_inset = initial.y - position(&app, cx, 0, 0).y;
+    for delta in [-40., 40.] {
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: pointer,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(delta))),
+            ..Default::default()
+        });
+        if delta < 0. {
+            let card = position(&app, cx, 0, 0);
+            let block = cx.debug_bounds("canvas-markdown-block-0").unwrap().origin;
+            assert!(zoom(cx) < initial_zoom);
+            let expected_inset = initial_inset * (zoom(cx) / initial_zoom) as f32;
+            assert!((block.y - card.y - expected_inset).abs() <= px(1.));
+        }
+    }
+    let final_position = cx.debug_bounds("canvas-markdown-block-0").unwrap().origin;
+    assert!((final_position.y - initial.y).abs() <= px(1.));
 }
 
 #[gpui::test]

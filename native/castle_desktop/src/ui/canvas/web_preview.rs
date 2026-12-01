@@ -62,7 +62,7 @@ impl WebPreviews {
         self.pending.retain(|key| wanted.contains(key));
     }
 
-    pub(super) fn render(&self, key: Option<&PreviewKey>) -> Div {
+    pub(super) fn render(&self, key: Option<&PreviewKey>, zoom: f64) -> Div {
         let container = div()
             .relative()
             .min_h_0()
@@ -95,8 +95,9 @@ impl WebPreviews {
             .flex()
             .items_center()
             .justify_center()
-            .p_2()
-            .text_xs()
+            .p(gpui::px((8. * zoom) as f32))
+            .text_size(gpui::px((10. * zoom) as f32))
+            .line_height(gpui::px((14.5 * zoom) as f32))
             .text_color(rgb(MUTED))
             .child(state)
     }

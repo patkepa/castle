@@ -40,6 +40,7 @@ impl CastleApp {
             input
         });
         cx.observe(&input, |_, _, cx| cx.notify()).detach();
+        active.details_open = false;
         active.inline_text = false;
         active.selected.clear();
         active.selected_edge = Some(id.to_owned());
@@ -153,33 +154,36 @@ impl CastleApp {
     pub(super) fn canvas_color_controls(
         &self,
         selected: Option<&str>,
+        zoom: f32,
         cx: &mut Context<Self>,
     ) -> Div {
         div()
             .flex()
-            .flex_col()
-            .gap_1()
-            .child(div().text_xs().text_color(rgb(MUTED)).child("Color"))
-            .child(
-                div().flex().flex_wrap().gap_1().children(
-                    [
-                        (None, "Default"),
-                        (Some("1"), "Red"),
-                        (Some("2"), "Orange"),
-                        (Some("3"), "Yellow"),
-                        (Some("4"), "Green"),
-                        (Some("5"), "Blue"),
-                        (Some("6"), "Purple"),
-                    ]
-                    .map(|(color, label)| {
-                        canvas_button(label, label, selected == color)
-                            .border_l_2()
-                            .border_color(rgb(canvas_color(color, LINE)))
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.set_canvas_color(color, cx)),
-                            )
-                    }),
-                ),
+            .gap(px(4. * zoom))
+            .px(px(4. * zoom))
+            .items_center()
+            .border_r_1()
+            .border_color(rgb(LINE))
+            .children(
+                [
+                    (None, "Default"),
+                    (Some("1"), "Red"),
+                    (Some("2"), "Orange"),
+                    (Some("3"), "Yellow"),
+                    (Some("4"), "Green"),
+                    (Some("5"), "Blue"),
+                    (Some("6"), "Purple"),
+                ]
+                .map(|(color, label)| {
+                    super::view::control(label, label, false, 16. * zoom)
+                        .rounded_full()
+                        .border(px(zoom))
+                        .border_color(rgb(if color == selected { TEXT } else { MUTED }))
+                        .bg(rgb(canvas_color(color, NAV)))
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.set_canvas_color(color, cx)),
+                        )
+                }),
             )
     }
 
@@ -254,7 +258,7 @@ impl CastleApp {
                 &ends,
                 cx,
             ))
-            .child(self.canvas_color_controls(property("color"), cx))
+            .child(self.canvas_color_controls(property("color"), 1., cx))
             .child(
                 canvas_button("delete-canvas-edge", "Delete connector", false)
                     .on_click(cx.listener(|this, _, _, cx| this.delete_canvas_edge(cx))),
@@ -296,11 +300,11 @@ impl CastleApp {
 pub(super) fn canvas_color(value: Option<&str>, fallback: u32) -> u32 {
     match value {
         Some("1") => 0xe06c75,
-        Some("2") => 0xf0a576,
-        Some("3") => 0xf8d276,
-        Some("4") => 0x7ab889,
-        Some("5") => ACCENT,
-        Some("6") => 0xa999ec,
+        Some("2") => 0xd89448,
+        Some("3") => 0xd9bd54,
+        Some("4") => 0x66ad79,
+        Some("5") => 0x56a9c7,
+        Some("6") => 0x9578e5,
         Some(hex) => hex
             .strip_prefix('#')
             .and_then(|hex| u32::from_str_radix(hex, 16).ok())

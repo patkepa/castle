@@ -75,6 +75,8 @@ struct OpenCanvas {
     tool: Option<PlacementTool>,
     connection: connections::Connection,
     card_dialog: Option<cards::CardDialog>,
+    document_menu: bool,
+    details_open: bool,
     inline_text: bool,
     initial_fit: bool,
     space_pan: bool,
@@ -154,6 +156,8 @@ impl OpenCanvas {
             tool: None,
             connection: Default::default(),
             card_dialog: None,
+            document_menu: false,
+            details_open: false,
             inline_text: false,
             initial_fit: true,
             space_pan: false,
@@ -537,6 +541,7 @@ impl CastleApp {
             cx.notify();
         })
         .detach();
+        active.details_open = false;
         active.inline_text = false;
         active.selected = HashSet::from([id.to_owned()]);
         active.selected_edge = None;
@@ -700,6 +705,8 @@ impl OpenCanvas {
         self.connection = Default::default();
         self.tool = None;
         self.card_dialog = None;
+        self.document_menu = false;
+        self.details_open = false;
         self.inline_text = false;
         self.space_pan = false;
     }

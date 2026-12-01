@@ -47,7 +47,7 @@ impl CastleApp {
                 let selected = active.selected_edge.as_deref() == Some(edge.id.as_str());
                 (
                     *curve,
-                    canvas_color(property("color"), ACCENT),
+                    canvas_color(property("color"), 0x717171),
                     selected,
                     property("fromEnd") == Some("arrow"),
                     property("toEnd") != Some("none"),
@@ -63,8 +63,9 @@ impl CastleApp {
         let previews_changed = active.previews_changed();
         let weak = cx.entity().downgrade();
         let pointer_owner = weak.clone();
+        let zoom_owner = weak.clone();
         let edges = canvas(
-            move |_, window, _cx| {
+            move |bounds, window, _cx| {
                 #[cfg(all(target_os = "macos", not(test)))]
                 super::magnify::listen(weak.clone(), window, _cx);
                 if initial_fit || previews_changed {
@@ -96,25 +97,53 @@ impl CastleApp {
                         });
                     });
                 }
+                window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal)
             },
-            move |bounds, (), window, _| {
+            move |bounds, hitbox, window, _| {
+                // Wheel zoom owns this gesture, including over scrollable card content.
+                window.on_mouse_event(move |event: &gpui::ScrollWheelEvent, phase, window, cx| {
+                    if phase != gpui::DispatchPhase::Capture || !hitbox.should_handle_scroll(window)
+                    {
+                        return;
+                    }
+                    let _ = zoom_owner.update(cx, |this, cx| {
+                        if let Some(active) = &mut this.canvas.active {
+                            let delta = f64::from(f32::from(event.delta.pixel_delta(px(16.)).y));
+                            active.zoom_canvas(
+                                Some(event.position),
+                                active.viewport.zoom * (delta * 0.004).exp(),
+                            );
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    });
+                });
                 super::gestures::capture_pointer(pointer_owner, window);
                 for (curve, color, selected, from_arrow, to_arrow) in lines {
-                    let mut path = PathBuilder::stroke(px(if selected { 2.8 } else { 1.5 }));
+                    let mut path = PathBuilder::stroke(px(
+                        (if selected { 2.5 } else { 2. }) * viewport.zoom as f32
+                    ));
                     let start = bounds.origin + curve.from;
                     let end = bounds.origin + curve.to;
                     let ctrl_from = bounds.origin + curve.control_from;
                     let ctrl_to = bounds.origin + curve.control_to;
                     path.move_to(start);
                     path.cubic_bezier_to(end, ctrl_from, ctrl_to);
-                    if from_arrow {
-                        edge_arrow(&mut path, ctrl_from, start);
-                    }
-                    if to_arrow {
-                        edge_arrow(&mut path, ctrl_to, end);
-                    }
+                    let ink = rgb(if selected { ACCENT_HOVER } else { color });
                     if let Ok(path) = path.build() {
-                        window.paint_path(path, rgb(if selected { ACCENT_HOVER } else { color }));
+                        window.paint_path(path, ink);
+                    }
+                    if from_arrow || to_arrow {
+                        let mut arrows = PathBuilder::fill();
+                        if from_arrow {
+                            edge_arrow(&mut arrows, ctrl_from, start, viewport.zoom as f32);
+                        }
+                        if to_arrow {
+                            edge_arrow(&mut arrows, ctrl_to, end, viewport.zoom as f32);
+                        }
+                        if let Ok(path) = arrows.build() {
+                            window.paint_path(path, ink);
+                        }
                     }
                 }
             },
@@ -127,34 +156,11 @@ impl CastleApp {
             .relative()
             .flex_none()
             .size_full()
-            .child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, (), window, _| {
-                        let spacing = (24. * viewport.zoom) as f32;
-                        if spacing < 5. {
-                            return;
-                        }
-                        let mut x = ((-viewport.x * viewport.zoom) as f32).rem_euclid(spacing);
-                        let mut path = PathBuilder::stroke(px(1.));
-                        while x < f32::from(bounds.size.width) {
-                            let mut y = ((-viewport.y * viewport.zoom) as f32).rem_euclid(spacing);
-                            while y < f32::from(bounds.size.height) {
-                                let p = bounds.origin + point(px(x), px(y));
-                                path.move_to(p);
-                                path.line_to(p + point(px(1.), px(0.)));
-                                y += spacing;
-                            }
-                            x += spacing;
-                        }
-                        if let Ok(path) = path.build() {
-                            window.paint_path(path, rgb(LINE));
-                        }
-                    },
-                )
-                .absolute()
-                .size_full(),
-            )
+            .child(canvas_grid(
+                (24. * viewport.zoom) as f32,
+                (-viewport.x * viewport.zoom) as f32,
+                (-viewport.y * viewport.zoom) as f32,
+            ))
             .children(
                 data.nodes
                     .iter()
@@ -180,57 +186,83 @@ impl CastleApp {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_sm()
-                        .text_color(rgb(MUTED))
-                        .child(if active.local_path.is_none() {
-                            "Double-click to add a card, or drop an image or PDF."
-                        } else {
-                            "Double-click to add a card."
-                        }),
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .px(px(24.))
+                                .py(px(20.))
+                                .bg(rgba(0x171717d1))
+                                .border_1()
+                                .border_color(rgb(LINE))
+                                .text_color(rgb(MUTED))
+                                .flex_col()
+                                .gap_1()
+                                .child(crate::ui::icons::icon("new-object", 24, ACCENT_HOVER))
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(rgb(TEXT))
+                                        .child("Start with a card"),
+                                )
+                                .text_size(px(10.))
+                                .child(if active.local_path.is_none() {
+                                    "Double-click, choose a tool, or drop an image or PDF."
+                                } else {
+                                    "Double-click the canvas or choose a tool."
+                                }),
+                        ),
                 )
             })
             .child(edges)
-            .children(connections.into_iter().map(|(edge, curve)| {
+            .children(connections.into_iter().filter_map(|(edge, curve)| {
                 let id = edge.id.clone();
-                let center = curve.at(0.5);
+                let center = (curve.from + curve.to) / 2.;
                 let label = edge
                     .properties
                     .get("label")
                     .and_then(|value| value.as_str())
-                    .filter(|label| !label.is_empty());
-                let width = label.map_or(18., |label| {
-                    (label.chars().count() as f32 * 7. + 16.).clamp(22., 160.)
-                });
-                canvas_button(
-                    SharedString::from(format!("canvas-edge-{id}")),
-                    label.unwrap_or("•").to_owned(),
-                    active.selected_edge.as_deref() == Some(&id),
+                    .filter(|label| !label.is_empty())?;
+                let scale = viewport.zoom as f32;
+                let width = (label.chars().count() as f32 * 6. + 16.).clamp(22., 250.) * scale;
+                Some(
+                    canvas_button(
+                        SharedString::from(format!("canvas-edge-{id}")),
+                        label.to_owned(),
+                        active.selected_edge.as_deref() == Some(&id),
+                    )
+                    .absolute()
+                    .left(center.x - px(width / 2.))
+                    .top(center.y - px(10. * scale))
+                    .w(px(width))
+                    .h(px(20. * scale))
+                    .p_0()
+                    .justify_center()
+                    .text_size(px(10. * scale))
+                    .line_height(px(14. * scale))
+                    .truncate()
+                    .bg(rgb(0x101010))
+                    .border(px(scale))
+                    .border_color(rgb(LINE))
+                    .when(!placing, |button| {
+                        button.on_click(cx.listener(
+                            move |this, event: &gpui::ClickEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.select_canvas_edge(&id, cx);
+                                if event.click_count() == 2
+                                    && let Some(active) = &mut this.canvas.active
+                                    && let Some(input) = &active.value
+                                {
+                                    active.details_open = true;
+                                    cx.notify();
+                                    gpui::Focusable::focus_handle(input, cx).focus(window);
+                                }
+                            },
+                        ))
+                    })
+                    .when(placing, |button| button.cursor_crosshair()),
                 )
-                .absolute()
-                .left(center.x - px(width / 2.))
-                .top(center.y - px(10.))
-                .w(px(width))
-                .h(px(20.))
-                .p_0()
-                .flex()
-                .justify_center()
-                .text_xs()
-                .truncate()
-                .when(!placing, |button| {
-                    button.on_click(cx.listener(
-                        move |this, event: &gpui::ClickEvent, window, cx| {
-                            cx.stop_propagation();
-                            this.select_canvas_edge(&id, cx);
-                            if event.click_count() == 2
-                                && let Some(input) =
-                                    this.canvas.active.as_ref().and_then(|a| a.value.as_ref())
-                            {
-                                gpui::Focusable::focus_handle(input, cx).focus(window);
-                            }
-                        },
-                    ))
-                })
-                .when(placing, |button| button.cursor_crosshair())
             }))
             .children(
                 data.nodes
@@ -351,9 +383,11 @@ impl CastleApp {
                     if let Some((id, _)) = hit {
                         this.select_canvas_edge(id, cx);
                         if event.click_count == 2
-                            && let Some(input) =
-                                this.canvas.active.as_ref().and_then(|a| a.value.as_ref())
+                            && let Some(active) = &mut this.canvas.active
+                            && let Some(input) = &active.value
                         {
+                            active.details_open = true;
+                            cx.notify();
                             gpui::Focusable::focus_handle(input, cx).focus(window);
                         }
                     } else if event.click_count == 2 {
@@ -367,17 +401,6 @@ impl CastleApp {
                     }
                 }),
             )
-            .on_scroll_wheel(cx.listener(|this, event: &gpui::ScrollWheelEvent, _, cx| {
-                if let Some(active) = &mut this.canvas.active {
-                    let delta = f32::from(event.delta.pixel_delta(px(16.)).y) as f64;
-                    active.zoom_canvas(
-                        Some(event.position),
-                        active.viewport.zoom * (delta * 0.004).exp(),
-                    );
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
             .track_scroll(&active.scroll)
             .when(active.local_path.is_none(), |surface| {
                 surface
@@ -395,4 +418,32 @@ impl CastleApp {
             .child(stage)
             .into_any_element()
     }
+}
+
+pub(super) fn canvas_grid(spacing: f32, pan_x: f32, pan_y: f32) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            if spacing < 3. {
+                return;
+            }
+            let mut path = PathBuilder::stroke(px(1.8));
+            let mut x = pan_x.rem_euclid(spacing);
+            while x < f32::from(bounds.size.width) {
+                let mut y = pan_y.rem_euclid(spacing);
+                while y < f32::from(bounds.size.height) {
+                    let point = bounds.origin + point(px(x + spacing / 2.), px(y + spacing / 2.));
+                    path.move_to(point - gpui::point(px(0.9), px(0.)));
+                    path.line_to(point + gpui::point(px(0.9), px(0.)));
+                    y += spacing;
+                }
+                x += spacing;
+            }
+            if let Ok(path) = path.build() {
+                window.paint_path(path, rgb(0x222222));
+            }
+        },
+    )
+    .absolute()
+    .size_full()
 }

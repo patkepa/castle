@@ -1530,7 +1530,7 @@ impl CastleApp {
                 .into_any_element(),
             Route::Note(note_id) => self.render_note(library, note_id, heading, window, cx),
             Route::Tasks => self.render_tasks(cx),
-            Route::Canvas => self.render_canvas(library, cx).into_any_element(),
+            Route::Canvas => self.render_canvas(library, window, cx).into_any_element(),
             Route::Sheet(_) | Route::SheetLibrary(_) => self.render_sheets(cx),
             Route::Projects => self.render_projects(library, cx).into_any_element(),
             Route::RelationshipGraph => self.render_people(library, cx).into_any_element(),
