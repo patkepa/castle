@@ -1048,6 +1048,14 @@ impl CastleService {
     }
 
     pub fn update_person(&mut self, input: UpdatePersonInput) -> Result<PersonMutationResult> {
+        self.update_person_at_revision(input, None)
+    }
+
+    pub fn update_person_at_revision(
+        &mut self,
+        input: UpdatePersonInput,
+        expected_revision: Option<&str>,
+    ) -> Result<PersonMutationResult> {
         validate_note_id(&input.note_id)?;
         let current = self
             .compilation
@@ -1058,6 +1066,9 @@ impl CastleService {
             .cloned()
             .ok_or_else(|| anyhow!("Castle could not find that person."))?;
         let source = self.read_source(&current.id)?;
+        if let Some(expected_revision) = expected_revision {
+            assert_revision(&source.markdown, expected_revision)?;
+        }
         let markdown = update_person_markdown(&source.markdown, &input.fields)?;
         let result = self.save_source(SaveSourceInput {
             note_id: source.note_id,

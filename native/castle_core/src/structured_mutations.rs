@@ -1,8 +1,9 @@
 use std::sync::LazyLock;
 
-use anyhow::{Result, anyhow, bail};
-use castle_contracts::{PersonFields, TaskFields, TaskStatus};
-use regex::{Captures, Regex};
+use anyhow::{Context, Result, anyhow, bail};
+use castle_contracts::{PersonFields, PersonRelation, PersonStatus, TaskFields, TaskStatus};
+use regex::{Captures, NoExpand, Regex};
+use serde_yaml::Value as Yaml;
 
 static FRONTMATTER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)^(\u{FEFF}?---[\t ]*\r?\n)(.*?)(\r?\n---[\t ]*(?:\r?\n|$))")
@@ -304,6 +305,90 @@ pub(crate) fn task_slug(value: &str) -> String {
     }
 }
 
+pub fn read_person_fields(markdown: &str) -> Result<PersonFields> {
+    let source = split_source(markdown, "person")?;
+    let fields = parse_person_frontmatter(source.frontmatter)?;
+    let scalar = |key| {
+        fields
+            .get(key)
+            .and_then(Yaml::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let list = |key, fallback| {
+        let values = match fields.get(key) {
+            Some(Yaml::Sequence(values)) => values
+                .iter()
+                .filter_map(Yaml::as_str)
+                .map(str::to_owned)
+                .collect(),
+            Some(Yaml::String(value)) => vec![value.clone()],
+            _ => Vec::new(),
+        };
+        normalized(&values, fallback)
+    };
+    let location = primary_location(&fields)
+        .filter(|address| !address.is_empty())
+        .unwrap_or("unknown");
+    let status = if scalar("status") == "former" {
+        PersonStatus::Former
+    } else {
+        PersonStatus::Active
+    };
+    let relation = match scalar("relation").as_str() {
+        "positive" => PersonRelation::Positive,
+        "flirty" => PersonRelation::Flirty,
+        "mixed" => PersonRelation::Mixed,
+        "negative" => PersonRelation::Negative,
+        _ => PersonRelation::Neutral,
+    };
+    Ok(PersonFields {
+        name: scalar("name"),
+        nickname: scalar("nickname"),
+        birthday: scalar("birthday"),
+        birthplace: scalar("birthplace"),
+        nationality: scalar("nationality"),
+        status,
+        alignments: list("alignment", "unknown"),
+        relation,
+        known_from: list("known_from", "unknown"),
+        company: scalar("company"),
+        departments: list("department", ""),
+        location: location.to_owned(),
+        avatar: scalar("avatar"),
+        tags: list("tags", ""),
+        met: scalar("met"),
+        met_through: scalar("met_through"),
+        body: source
+            .body
+            .strip_prefix("\r\n")
+            .or_else(|| source.body.strip_prefix('\n'))
+            .unwrap_or(source.body)
+            .to_owned(),
+    })
+}
+
+fn parse_person_frontmatter(frontmatter: &str) -> Result<Yaml> {
+    serde_yaml::from_str(frontmatter).context("Could not read the person's YAML frontmatter.")
+}
+
+fn primary_location_index(locations: &[Yaml]) -> Option<usize> {
+    locations
+        .iter()
+        .position(|location| location["primary"].as_bool().unwrap_or(false))
+        .or_else(|| (!locations.is_empty()).then_some(0))
+}
+
+fn primary_location(fields: &Yaml) -> Option<&str> {
+    if let Some(locations) = fields["locations"].as_sequence() {
+        return locations
+            .get(primary_location_index(locations)?)?
+            .get("address")?
+            .as_str();
+    }
+    fields["location"].as_str()
+}
+
 pub(crate) fn update_person_markdown(markdown: &str, fields: &PersonFields) -> Result<String> {
     let source = split_source(markdown, "person")?;
     let name = fields.name.trim();
@@ -311,7 +396,8 @@ pub(crate) fn update_person_markdown(markdown: &str, fields: &PersonFields) -> R
         bail!("A person must have a name.");
     }
     let mut frontmatter = source.frontmatter.to_owned();
-    let previous_location = read_primary_location(&frontmatter);
+    let original = parse_person_frontmatter(&frontmatter)?;
+    let name_changed = original["name"].as_str() != Some(name);
     frontmatter = set_scalar(&frontmatter, "name", quoted(name));
     for (key, value) in [
         ("nickname", fields.nickname.as_str()),
@@ -361,19 +447,33 @@ pub(crate) fn update_person_markdown(markdown: &str, fields: &PersonFields) -> R
     } else {
         fields.location.trim()
     };
-    frontmatter = set_person_location(&frontmatter, location, previous_location != location)?;
-    let newline = if markdown.contains("\r\n") {
+    if primary_location(&original) != Some(location) {
+        frontmatter = set_person_location(&frontmatter, location, original)?;
+    }
+
+    let newline = if source.opening.ends_with("\r\n") {
         "\r\n"
     } else {
         "\n"
     };
-    let body = replace_first_heading(source.body, name)
-        .replace("\r\n", "\n")
-        .replace('\n', newline);
-    let body = format!("{}{}", body.trim_start_matches(['\r', '\n']), newline);
+    let normalize_newline = |value: &str| value.replace("\r\n", "\n").replace('\n', newline);
+    let frontmatter = normalize_newline(&frontmatter);
+    let mut body = normalize_newline(&fields.body);
+    if name_changed {
+        body = replace_first_heading(&body, name)
+            .trim_start_matches(['\r', '\n'])
+            .to_owned();
+        body = normalize_newline(&body);
+    }
+    let body_ending = if body.ends_with(newline) { "" } else { newline };
+    let closing_ending = if source.closing.ends_with('\n') {
+        ""
+    } else {
+        newline
+    };
     Ok(format!(
-        "{}{}{}{}{}",
-        source.opening, frontmatter, source.closing, newline, body
+        "{}{}{}{closing_ending}{newline}{body}{body_ending}",
+        source.opening, frontmatter, source.closing
     ))
 }
 
@@ -431,7 +531,9 @@ fn set_field(frontmatter: &str, key: &str, replacement: Option<Vec<String>>) -> 
         Regex::new(&format!(r"^{}\s*:", regex::escape(key))).expect("frontmatter key regex");
     if let Some(start) = lines.iter().position(|line| key_pattern.is_match(line)) {
         let mut end = start + 1;
-        while end < lines.len() && FRONTMATTER_NESTED_LINE.is_match(&lines[end]) {
+        while end < lines.len()
+            && (FRONTMATTER_NESTED_LINE.is_match(&lines[end]) || lines[end].starts_with("- "))
+        {
             end += 1;
         }
         lines.splice(start..end, replacement.unwrap_or_default());
@@ -461,131 +563,30 @@ fn read_scalar(frontmatter: &str, key: &str) -> String {
         .to_owned()
 }
 
-fn read_primary_location(frontmatter: &str) -> String {
-    let legacy = read_scalar(frontmatter, "location");
-    if !legacy.is_empty() {
-        return legacy;
-    }
-    let lines = frontmatter.lines().collect::<Vec<_>>();
-    let Some((start, end)) = field_range(&lines, "locations") else {
-        return String::new();
+fn set_person_location(frontmatter: &str, address: &str, mut fields: Yaml) -> Result<String> {
+    let Some(locations) = fields.get_mut("locations").and_then(Yaml::as_sequence_mut) else {
+        let updated = set_scalar(frontmatter, "location", quoted(address));
+        return Ok(set_field(&updated, "coordinates", None));
     };
-    let items = list_item_ranges(&lines, start + 1, end);
-    let selected = items
-        .iter()
-        .find(|(item_start, item_end)| {
-            lines[*item_start..*item_end]
-                .iter()
-                .any(|line| line.trim() == "primary: true")
-        })
-        .or_else(|| items.first());
-    selected
-        .and_then(|(item_start, item_end)| {
-            lines[*item_start..*item_end].iter().find_map(|line| {
-                let trimmed = line.trim_start();
-                trimmed
-                    .strip_prefix("address:")
-                    .map(|value| unquote(value.trim()).to_owned())
-            })
-        })
-        .unwrap_or_default()
-}
-
-fn set_person_location(frontmatter: &str, location: &str, changed: bool) -> Result<String> {
-    let mut lines = frontmatter.lines().map(str::to_owned).collect::<Vec<_>>();
-    let borrowed = lines.iter().map(String::as_str).collect::<Vec<_>>();
-    let Some((start, end)) = field_range(&borrowed, "locations") else {
-        let mut updated = set_scalar(frontmatter, "location", quoted(location));
-        if changed {
-            updated = set_field(&updated, "coordinates", None);
-        }
-        return Ok(updated);
-    };
-    let items = list_item_ranges(&borrowed, start + 1, end);
-    let selected = items
-        .iter()
-        .find(|(item_start, item_end)| {
-            borrowed[*item_start..*item_end]
-                .iter()
-                .any(|line| line.trim() == "primary: true")
-        })
-        .or_else(|| items.first())
-        .copied()
-        .ok_or_else(|| anyhow!("This person has an invalid locations list."))?;
-    let address_index = (selected.0..selected.1)
-        .find(|index| lines[*index].trim_start().starts_with("address:"))
-        .ok_or_else(|| anyhow!("The primary location is missing an address."))?;
-    let indentation = leading_spaces(&lines[address_index]);
-    lines[address_index] = format!(
-        "{}address: {}",
-        " ".repeat(indentation),
-        quoted(location).expect("quoted location")
-    );
-
-    if changed {
-        let coordinates_index = (selected.0..selected.1)
-            .find(|index| lines[*index].trim_start().starts_with("coordinates:"));
-        if let Some(coordinates_index) = coordinates_index {
-            let coordinate_indent = leading_spaces(&lines[coordinates_index]);
-            let mut coordinate_end = coordinates_index + 1;
-            while coordinate_end < lines.len()
-                && (lines[coordinate_end].trim().is_empty()
-                    || leading_spaces(&lines[coordinate_end]) > coordinate_indent)
-            {
-                coordinate_end += 1;
-            }
-            lines.drain(coordinates_index..coordinate_end);
-        }
-    }
-    Ok(lines.join("\n"))
-}
-
-fn field_range(lines: &[&str], key: &str) -> Option<(usize, usize)> {
-    let prefix = format!("{key}:");
-    let start = lines.iter().position(|line| line.starts_with(&prefix))?;
-    let end = (start + 1..lines.len())
-        .find(|index| {
-            let line = lines[*index];
-            !line.trim().is_empty() && leading_spaces(line) == 0 && line.contains(':')
-        })
-        .unwrap_or(lines.len());
-    Some((start, end))
-}
-
-fn list_item_ranges(lines: &[&str], start: usize, end: usize) -> Vec<(usize, usize)> {
-    let starts = (start..end)
-        .filter(|index| lines[*index].trim_start().starts_with("- "))
-        .collect::<Vec<_>>();
-    starts
-        .iter()
-        .enumerate()
-        .map(|(index, item_start)| (*item_start, starts.get(index + 1).copied().unwrap_or(end)))
-        .collect()
-}
-
-fn leading_spaces(value: &str) -> usize {
-    value
-        .chars()
-        .take_while(|character| *character == ' ')
-        .count()
-}
-
-fn unquote(value: &str) -> &str {
-    value
-        .strip_prefix('"')
-        .and_then(|value| value.strip_suffix('"'))
-        .or_else(|| {
-            value
-                .strip_prefix('\'')
-                .and_then(|value| value.strip_suffix('\''))
-        })
-        .unwrap_or(value)
+    let index =
+        primary_location_index(locations).context("This person has an empty locations list.")?;
+    let primary = locations[index]
+        .as_mapping_mut()
+        .context("The primary location is invalid.")?;
+    primary.insert(Yaml::String("address".into()), Yaml::String(address.into()));
+    primary.remove("coordinates");
+    let yaml = serde_yaml::to_string(locations)?;
+    let lines = std::iter::once("locations:".to_owned())
+        .chain(yaml.lines().map(|line| format!("  {line}")))
+        .collect();
+    Ok(set_field(frontmatter, "locations", Some(lines)))
 }
 
 fn replace_first_heading(body: &str, title: &str) -> String {
     let heading = Regex::new(r"(?m)^#\s+.+$").expect("heading regex");
     if heading.is_match(body) {
-        return heading.replace(body, format!("# {title}")).into_owned();
+        let heading_text = format!("# {title}");
+        return heading.replace(body, NoExpand(&heading_text)).into_owned();
     }
     let newline = if body.contains("\r\n") { "\r\n" } else { "\n" };
     format!("{newline}# {title}{newline}{}", body.trim_start())
@@ -700,6 +701,42 @@ mod tests {
     }
 
     #[test]
+    fn person_fields_round_trip_inline_locations_and_preserve_line_endings() {
+        let source = concat!(
+            "---\r\nname: One\r\nbirthday: 1996-05-10\r\n",
+            "alignment: [friend]\r\nknown_from:\r\n- community\r\n",
+            "locations: [{label: Home, address: Old, primary: true}, {label: Work, address: Office}]\r\n",
+            "profession: Researcher # retain this comment\r\n---\r\n\r\n# One\r\n\r\nOriginal notes.\r\n",
+        );
+        let mut fields = read_person_fields(source).unwrap();
+        assert_eq!(fields.birthday, "1996-05-10");
+        assert_eq!(fields.known_from, ["community"]);
+        assert_eq!(fields.location, "Old");
+        fields.name = "One $ Person".into();
+        fields.location = "New home".into();
+        fields.body = "# One\n\nNew notes.\n".into();
+        let updated = update_person_markdown(source, &fields).unwrap();
+        assert!(!updated.replace("\r\n", "").contains('\n'));
+        assert!(updated.contains("profession: Researcher # retain this comment"));
+        assert!(updated.contains("address: Office"));
+        assert_eq!(
+            read_person_fields(&updated).unwrap().body,
+            "# One $ Person\r\n\r\nNew notes.\r\n"
+        );
+    }
+
+    #[test]
+    fn person_notes_can_edit_a_heading_without_renaming_the_record() {
+        let source = "---\nname: One\nlocation: unknown\n---\n\n# One\n";
+        let mut fields = read_person_fields(source).unwrap();
+        fields.body = "# A different heading\n".into();
+        let updated = update_person_markdown(source, &fields).unwrap();
+        let fields = read_person_fields(&updated).unwrap();
+        assert_eq!(fields.name, "One");
+        assert_eq!(fields.body, "# A different heading\n");
+    }
+
+    #[test]
     fn person_edit_updates_only_the_primary_structured_location() {
         let source = "---\ntype: person\nschema_version: 1\nid: person_one\nname: \"One\"\nlocations:\n  - label: \"Home\"\n    address: \"Old\"\n    primary: true\n    coordinates:\n      latitude: 1\n      longitude: 2\n  - label: \"Work\"\n    address: \"Office\"\n---\n\n# One\n";
         let updated = update_person_markdown(
@@ -725,8 +762,8 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(updated.contains("address: \"New home\""));
-        assert!(updated.contains("address: \"Office\""));
+        assert!(updated.contains("address: New home"));
+        assert!(updated.contains("address: Office"));
         assert!(!updated.contains("latitude:"));
         assert!(!updated.contains("location: \"New home\""));
         assert!(updated.contains("# New name"));

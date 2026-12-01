@@ -1,0 +1,689 @@
+use std::path::PathBuf;
+
+use castle_runtime::{
+    PersonFields, PersonRelation, PersonStatus, UpdatePersonInput, read_person_fields,
+};
+use chrono::NaiveDate;
+use gpui::{
+    App, Context, Div, Entity, Focusable, FontWeight, ScrollHandle, Window, div, prelude::*, px,
+    rgb,
+};
+
+use super::{Browser, CastleApp, Mode, muted, people_button, profile_section};
+use crate::{
+    route::Route,
+    theme::*,
+    ui::text_input::{TextInput, TextInputKind},
+};
+
+const ALIGNMENTS: [(&str, &str); 10] = [
+    ("acquaintance", "Acquaintance"),
+    ("classmate", "Classmate"),
+    ("close_friend", "Close friend"),
+    ("coworker", "Coworker"),
+    ("crush", "Crush"),
+    ("family", "Family"),
+    ("former_friend", "Former friend"),
+    ("friend", "Friend"),
+    ("partner", "Partner"),
+    ("unknown", "Unknown"),
+];
+
+#[derive(Clone, Copy)]
+enum Field {
+    Name,
+    Nickname,
+    Birthday,
+    Birthplace,
+    Nationality,
+    KnownFrom,
+    Met,
+    MetThrough,
+    Location,
+    Company,
+    Departments,
+    Avatar,
+    Tags,
+    Body,
+}
+
+impl Field {
+    const ALL: [Field; 14] = [
+        Self::Name,
+        Self::Nickname,
+        Self::Birthday,
+        Self::Birthplace,
+        Self::Nationality,
+        Self::KnownFrom,
+        Self::Met,
+        Self::MetThrough,
+        Self::Location,
+        Self::Company,
+        Self::Departments,
+        Self::Avatar,
+        Self::Tags,
+        Self::Body,
+    ];
+    const META: [(&'static str, &'static str, &'static str); 14] = [
+        ("person-name", "Name", "Name"),
+        ("person-nickname", "Nickname", ""),
+        ("person-birthday", "Birthday", "YYYY-MM-DD"),
+        ("person-birthplace", "Birthplace", ""),
+        ("person-nationality", "Nationality", ""),
+        ("person-known-from", "Known from", "Family, work"),
+        ("person-met", "How we met", ""),
+        ("person-met-through", "Met through", ""),
+        ("person-location", "Primary location", "Unknown"),
+        ("person-company", "Company", ""),
+        ("person-departments", "Departments", "Engineering, Platform"),
+        ("person-avatar", "Avatar path", "/assets/avatars/name.jpg"),
+        ("person-tags", "Tags", ""),
+        ("person-body", "Markdown", ""),
+    ];
+}
+
+pub(in crate::ui) enum LeavePersonEditor {
+    Close,
+    Route(Route),
+    Library(PathBuf),
+    Select(String),
+}
+
+pub(super) struct PersonEditor {
+    note_id: String,
+    title: String,
+    request: u64,
+    draft: Option<Draft>,
+    loading: bool,
+    saving: bool,
+    error: Option<String>,
+    pending: Option<LeavePersonEditor>,
+    scroll: ScrollHandle,
+}
+
+struct Draft {
+    inputs: [Entity<TextInput>; Field::ALL.len()],
+    initial_text: [String; Field::ALL.len()],
+    initial: PersonFields,
+    status: PersonStatus,
+    relation: PersonRelation,
+    alignments: Vec<String>,
+    revision: String,
+}
+
+impl Draft {
+    fn new(fields: PersonFields, revision: String, cx: &mut Context<CastleApp>) -> Self {
+        let initial_text = [
+            fields.name.clone(),
+            fields.nickname.clone(),
+            fields.birthday.clone(),
+            fields.birthplace.clone(),
+            fields.nationality.clone(),
+            fields.known_from.join(", "),
+            fields.met.clone(),
+            fields.met_through.clone(),
+            fields.location.clone(),
+            fields.company.clone(),
+            fields.departments.join(", "),
+            fields.avatar.clone(),
+            fields.tags.join(", "),
+            fields.body.clone(),
+        ];
+        let inputs = Field::ALL.map(|field| {
+            let index = field as usize;
+            let (id, _, placeholder) = Field::META[index];
+            let input = cx.new(|cx| {
+                let kind = if matches!(field, Field::Body) {
+                    TextInputKind::Editor
+                } else {
+                    TextInputKind::FormField(id)
+                };
+                let mut input = TextInput::new(cx, kind, placeholder);
+                input.set_text(initial_text[index].clone(), cx);
+                input
+            });
+            cx.observe(&input, |_, _, cx| cx.notify()).detach();
+            input
+        });
+        Self {
+            inputs,
+            initial_text,
+            status: fields.status,
+            relation: fields.relation,
+            alignments: fields.alignments.clone(),
+            initial: fields,
+            revision,
+        }
+    }
+
+    fn dirty(&self, cx: &App) -> bool {
+        self.status != self.initial.status
+            || self.relation != self.initial.relation
+            || self.alignments != self.initial.alignments
+            || self
+                .inputs
+                .iter()
+                .zip(&self.initial_text)
+                .any(|(input, original)| input.read(cx).text() != original)
+    }
+
+    fn values(&self, cx: &App) -> PersonFields {
+        let value = |field: Field| self.inputs[field as usize].read(cx).text().to_owned();
+        let list = |field, original: &[String]| {
+            let text = value(field);
+            if text == self.initial_text[field as usize] {
+                original.to_vec()
+            } else {
+                text.split(',')
+                    .map(str::trim)
+                    .filter(|item| !item.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            }
+        };
+        PersonFields {
+            name: value(Field::Name),
+            nickname: value(Field::Nickname),
+            birthday: value(Field::Birthday),
+            birthplace: value(Field::Birthplace),
+            nationality: value(Field::Nationality),
+            status: self.status,
+            alignments: self.alignments.clone(),
+            relation: self.relation,
+            known_from: list(Field::KnownFrom, &self.initial.known_from),
+            company: value(Field::Company),
+            departments: list(Field::Departments, &self.initial.departments),
+            location: value(Field::Location),
+            avatar: value(Field::Avatar),
+            tags: list(Field::Tags, &self.initial.tags),
+            met: value(Field::Met),
+            met_through: value(Field::MetThrough),
+            body: value(Field::Body),
+        }
+    }
+
+    fn field(&self, field: Field) -> Div {
+        let index = field as usize;
+        div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .flex_1()
+            .gap_1()
+            .child(muted(Field::META[index].1))
+            .child(
+                div()
+                    .h(px(if matches!(field, Field::Body) {
+                        176.
+                    } else {
+                        28.
+                    }))
+                    .child(self.inputs[index].clone()),
+            )
+    }
+}
+
+impl CastleApp {
+    pub(in crate::ui) fn people_has_editor(&self) -> bool {
+        self.people.editor.is_some()
+    }
+
+    pub(in crate::ui) fn has_dirty_person_editor(&self, cx: &App) -> bool {
+        self.people
+            .editor
+            .as_ref()
+            .and_then(|editor| editor.draft.as_ref())
+            .is_some_and(|draft| draft.dirty(cx))
+    }
+
+    pub(in crate::ui) fn leave_person_editor(
+        &mut self,
+        action: LeavePersonEditor,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let dirty = self.has_dirty_person_editor(cx);
+        let Some(editor) = self.people.editor.as_mut() else {
+            return true;
+        };
+        if editor.saving {
+            return false;
+        }
+        if dirty {
+            editor.pending = Some(action);
+            cx.notify();
+            return false;
+        }
+        self.people.editor = None;
+        cx.notify();
+        true
+    }
+
+    pub(super) fn cancel_person_editor(&mut self, cx: &mut Context<Self>) {
+        if let Some(editor) = &mut self.people.editor
+            && editor.pending.take().is_some()
+        {
+            cx.notify();
+            return;
+        }
+        self.leave_person_editor(LeavePersonEditor::Close, cx);
+    }
+
+    fn confirm_discard_person(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pending = self.people.editor.take().and_then(|editor| editor.pending);
+        match pending {
+            Some(LeavePersonEditor::Route(route)) => self.navigate(route, cx),
+            Some(LeavePersonEditor::Library(path)) => self.begin_library_switch(path, cx),
+            Some(LeavePersonEditor::Select(id)) => self.select_relationship(&id, cx),
+            Some(LeavePersonEditor::Close) | None => {}
+        }
+        self.focus_shell(window);
+        cx.notify();
+    }
+
+    pub(super) fn open_person_editor(
+        &mut self,
+        note_id: String,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        self.people.mode = Mode::Split;
+        if self.people.browser == Browser::Graph {
+            self.people.browser = Browser::Tree;
+        }
+        self.people.editor_request += 1;
+        let request = self.people.editor_request;
+        self.people.editor = Some(PersonEditor {
+            note_id: note_id.clone(),
+            title,
+            request,
+            draft: None,
+            loading: true,
+            saving: false,
+            error: None,
+            pending: None,
+            scroll: ScrollHandle::new(),
+        });
+        let epoch = client.epoch();
+        let background = cx.background_executor().clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = background
+                .spawn(async move {
+                    let source = client.read_source(note_id)?;
+                    Ok::<_, anyhow::Error>((read_person_fields(&source.markdown)?, source.revision))
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.library_state.active_epoch() != Some(epoch) {
+                    return;
+                }
+                let Some(editor) = this
+                    .people
+                    .editor
+                    .as_mut()
+                    .filter(|editor| editor.request == request)
+                else {
+                    return;
+                };
+                editor.loading = false;
+                match result {
+                    Ok((fields, revision)) => {
+                        let draft = Draft::new(fields, revision, cx);
+                        draft.inputs[Field::Name as usize]
+                            .focus_handle(cx)
+                            .focus(window);
+                        editor.draft = Some(draft);
+                    }
+                    Err(error) => editor.error = Some(format!("{error:#}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn save_person_editor(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let Some(editor) = self
+            .people
+            .editor
+            .as_mut()
+            .filter(|editor| !editor.saving && editor.pending.is_none())
+        else {
+            return;
+        };
+        let Some(draft) = editor.draft.as_ref().filter(|draft| draft.dirty(cx)) else {
+            return;
+        };
+        let fields = draft.values(cx);
+        if let Some(error) = person_validation(&fields) {
+            editor.error = Some(error.to_owned());
+            cx.notify();
+            return;
+        }
+        let input = UpdatePersonInput {
+            note_id: editor.note_id.clone(),
+            fields,
+        };
+        let revision = draft.revision.clone();
+        let request = editor.request;
+        let epoch = client.epoch();
+        editor.saving = true;
+        editor.error = None;
+        let background = cx.background_executor().clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = background
+                .spawn(async move { client.update_person_at_revision(input, revision) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.library_state.active_epoch() != Some(epoch) {
+                    return;
+                }
+                let Some(editor) = this
+                    .people
+                    .editor
+                    .as_mut()
+                    .filter(|editor| editor.request == request)
+                else {
+                    return;
+                };
+                match result {
+                    Ok(_) => {
+                        this.people.editor = None;
+                        this.focus_shell(window);
+                    }
+                    Err(error) => {
+                        editor.saving = false;
+                        editor.error = Some(format!("{error:#}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn render_person_editor(
+        &self,
+        editor: &PersonEditor,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let dirty = editor.draft.as_ref().is_some_and(|draft| draft.dirty(cx));
+        let confirm = editor.pending.is_some();
+        let ready = editor.draft.is_some() && !editor.saving && !confirm;
+        div()
+            .id("edit-person-profile")
+            .key_context("CastlePersonEditor")
+            .min_w_0()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .bg(rgb(NAV))
+            .border_l_1()
+            .border_color(rgb(LINE))
+            .child(
+                div()
+                    .p_4()
+                    .border_b_1()
+                    .border_color(rgb(LINE))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("Edit {}", editor.title)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .when(!editor.saving && !confirm, |actions| {
+                                actions.child(
+                                    people_button("person-cancel-edit", "Cancel", false).on_click(
+                                        cx.listener(|this, _, window, cx| {
+                                            if this
+                                                .leave_person_editor(LeavePersonEditor::Close, cx)
+                                            {
+                                                this.focus_shell(window);
+                                            }
+                                        }),
+                                    ),
+                                )
+                            })
+                            .when(ready, |actions| {
+                                actions.child(if dirty {
+                                    people_button("person-save-profile", "Save changes", true)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.save_person_editor(window, cx)
+                                        }))
+                                        .into_any_element()
+                                } else {
+                                    muted("Save changes").px_2().py_1().into_any_element()
+                                })
+                            }),
+                    ),
+            )
+            .when_some(editor.error.as_ref(), |pane, error| {
+                pane.child(
+                    div()
+                        .px_4()
+                        .py_3()
+                        .text_sm()
+                        .text_color(rgb(DANGER))
+                        .child(error.clone()),
+                )
+            })
+            .when(confirm, |pane| {
+                pane.child(
+                    div()
+                        .p_4()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .border_b_1()
+                        .border_color(rgb(LINE))
+                        .child("Discard the unsaved changes to this person?")
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(
+                                    people_button("person-keep-editing", "Keep editing", false)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            if let Some(editor) = this.people.editor.as_mut() {
+                                                editor.pending = None;
+                                                if let Some(draft) = &editor.draft {
+                                                    draft.inputs[Field::Name as usize]
+                                                        .focus_handle(cx)
+                                                        .focus(window);
+                                                }
+                                                cx.notify();
+                                            }
+                                        })),
+                                )
+                                .child(
+                                    people_button(
+                                        "person-discard-changes",
+                                        "Discard changes",
+                                        true,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| {
+                                            this.confirm_discard_person(window, cx);
+                                        },
+                                    )),
+                                ),
+                        ),
+                )
+            })
+            .when(editor.loading, |pane| {
+                pane.child(muted("Opening the original Markdown…").p_4())
+            })
+            .when(editor.saving, |pane| {
+                pane.child(muted("Saving changes…").p_4())
+            })
+            .when(!editor.loading && editor.draft.is_none(), |pane| {
+                let id = editor.note_id.clone();
+                let title = editor.title.clone();
+                pane.child(div().p_4().child(
+                    people_button("person-retry-open", "Try again", false).on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            this.open_person_editor(id.clone(), title.clone(), window, cx)
+                        },
+                    )),
+                ))
+            })
+            .when_some(editor.draft.as_ref().filter(|_| ready), |pane, draft| {
+                pane.child(
+                    div()
+                        .id("person-editor-fields")
+                        .track_scroll(&editor.scroll)
+                        .overflow_y_scroll()
+                        .min_h_0()
+                        .flex_1()
+                        .p_4()
+                        .child(self.render_person_fields(draft, cx)),
+                )
+            })
+    }
+
+    fn render_person_fields(&self, draft: &Draft, cx: &mut Context<Self>) -> Div {
+        use Field::*;
+        let row = || div().flex().gap_3();
+        div()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .child(
+                profile_section("Identity")
+                    .child(row().child(draft.field(Name)).child(draft.field(Nickname)))
+                    .child(muted("Status"))
+                    .child(
+                        row().children(
+                            [
+                                (PersonStatus::Active, "Active"),
+                                (PersonStatus::Former, "Former"),
+                            ]
+                            .map(|(status, label)| {
+                                people_button(label, label, draft.status == status).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        if let Some(draft) = this
+                                            .people
+                                            .editor
+                                            .as_mut()
+                                            .and_then(|editor| editor.draft.as_mut())
+                                        {
+                                            draft.status = status;
+                                            cx.notify();
+                                        }
+                                    }),
+                                )
+                            }),
+                        ),
+                    )
+                    .child(
+                        row()
+                            .child(draft.field(Birthday))
+                            .child(draft.field(Birthplace)),
+                    )
+                    .child(draft.field(Nationality)),
+            )
+            .child(
+                profile_section("Relationship")
+                    .child(muted("Sentiment"))
+                    .child(
+                        row().flex_wrap().children(
+                            [
+                                (PersonRelation::Positive, "Positive"),
+                                (PersonRelation::Neutral, "Neutral"),
+                                (PersonRelation::Flirty, "Flirty"),
+                                (PersonRelation::Mixed, "Mixed"),
+                                (PersonRelation::Negative, "Negative"),
+                            ]
+                            .map(|(relation, label)| {
+                                people_button(label, label, draft.relation == relation).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        if let Some(draft) = this
+                                            .people
+                                            .editor
+                                            .as_mut()
+                                            .and_then(|editor| editor.draft.as_mut())
+                                        {
+                                            draft.relation = relation;
+                                            cx.notify();
+                                        }
+                                    }),
+                                )
+                            }),
+                        ),
+                    )
+                    .child(draft.field(KnownFrom))
+                    .child(muted("Alignment"))
+                    .child(row().flex_wrap().children(ALIGNMENTS.map(|(key, label)| {
+                        let checked = draft.alignments.iter().any(|alignment| alignment == key);
+                        people_button(key, label, checked).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                if let Some(draft) = this
+                                    .people
+                                    .editor
+                                    .as_mut()
+                                    .and_then(|editor| editor.draft.as_mut())
+                                {
+                                    if draft.alignments.iter().any(|alignment| alignment == key) {
+                                        draft.alignments.retain(|alignment| alignment != key);
+                                    } else {
+                                        draft.alignments.push(key.to_owned());
+                                    }
+                                    cx.notify();
+                                }
+                            },
+                        ))
+                    })))
+                    .child(row().child(draft.field(Met)).child(draft.field(MetThrough))),
+            )
+            .child(
+                profile_section("Context")
+                    .child(draft.field(Location))
+                    .child(
+                        row()
+                            .child(draft.field(Company))
+                            .child(draft.field(Departments)),
+                    )
+                    .child(draft.field(Avatar))
+                    .child(draft.field(Tags)),
+            )
+            .child(profile_section("Profile notes").child(draft.field(Body)))
+    }
+}
+
+fn person_validation(fields: &PersonFields) -> Option<&'static str> {
+    if fields.name.trim().is_empty() {
+        Some("Enter a name.")
+    } else if fields.alignments.is_empty() {
+        Some("Choose at least one alignment.")
+    } else if fields.known_from.is_empty() {
+        Some("Enter at least one Known from value.")
+    } else if !fields.birthday.is_empty()
+        && !NaiveDate::parse_from_str(&fields.birthday, "%Y-%m-%d")
+            .is_ok_and(|date| date.format("%Y-%m-%d").to_string() == fields.birthday)
+    {
+        Some("Enter a valid birthday in YYYY-MM-DD format.")
+    } else {
+        None
+    }
+}

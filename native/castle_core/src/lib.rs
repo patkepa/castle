@@ -52,3 +52,5 @@ pub use snapshot::{
     write_incremental_snapshot, write_snapshot, write_snapshot_with_projection,
 };
 pub use source_storage::{SourceConflict, source_revision};
+
+pub use structured_mutations::read_person_fields;

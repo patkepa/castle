@@ -49,6 +49,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", OpenSelected, Some("Castle")),
         KeyBinding::new("cmd-e", ToggleEdit, None),
         KeyBinding::new("cmd-s", SaveNote, None),
+        KeyBinding::new("ctrl-s", SaveNote, Some("CastlePersonEditor")),
         KeyBinding::new("escape", Cancel, None),
     ]);
 }

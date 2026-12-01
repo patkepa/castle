@@ -74,7 +74,7 @@ impl EventForm {
                 let kind = if id == "calendar-description" {
                     TextInputKind::Editor
                 } else {
-                    TextInputKind::CalendarField(id)
+                    TextInputKind::FormField(id)
                 };
                 let mut input = TextInput::new(cx, kind, placeholder);
                 input.set_text(values[index].clone(), cx);

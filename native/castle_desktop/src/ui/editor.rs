@@ -57,7 +57,7 @@ impl CastleApp {
     }
 
     pub(crate) fn may_close(&self, cx: &gpui::App) -> bool {
-        self.allow_close || !self.has_dirty_editor(cx)
+        self.allow_close || (!self.has_dirty_editor(cx) && !self.has_dirty_person_editor(cx))
     }
 
     pub(crate) fn allow_close(&mut self) {
@@ -445,6 +445,8 @@ impl CastleApp {
         }
         if matches!(self.route, Route::Calendar { .. }) {
             self.save_calendar_form(window, cx);
+        } else if self.route == Route::RelationshipGraph {
+            self.save_person_editor(window, cx);
         } else {
             self.save_editor(cx);
         }

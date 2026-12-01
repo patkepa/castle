@@ -25,8 +25,10 @@ pub use castle_contracts::{
     TaskFields, TaskMutationResult, TaskStatus,
 };
 use castle_contracts::{
-    CompilationDelta, CreateFolderInput, CreateFolderResult, CreateSourceInput,
-    PersonMutationResult, ServiceState, UpdatePersonInput,
+    CompilationDelta, CreateFolderInput, CreateFolderResult, CreateSourceInput, ServiceState,
+};
+pub use castle_contracts::{
+    PersonFields, PersonMutationResult, PersonRelation, PersonStatus, UpdatePersonInput,
 };
 use castle_core::{CastleCompilation, CastleService, ServiceOptions};
 use notify::{Event, EventKind, RecursiveMode, Watcher};
@@ -39,7 +41,7 @@ pub use castle_core::{BacklinkGroup, BacklinkOccurrence, Heading, NoteContent, g
 pub use castle_core::{
     CalendarEventEdit, CalendarEventFields, CastleCreation, CastleCreationResult,
 };
-pub use castle_core::{locale_compare, normalize_search_text};
+pub use castle_core::{locale_compare, normalize_search_text, read_person_fields};
 pub use castle_index::{SearchRequest, SearchResponse};
 pub use library_registry::{LibraryRegistry, RecentLibrary};
 pub use relationship_views::{
@@ -540,6 +542,7 @@ enum LibraryCommand {
     },
     UpdatePerson {
         input: UpdatePersonInput,
+        expected_revision: Option<String>,
         reply: Reply<PersonMutationResult>,
     },
     RefreshExternalChanges {
@@ -617,6 +620,18 @@ impl LibraryClient {
 
     pub fn restore_source(&self, input: RestoreSourceInput) -> Result<SaveSourceResult> {
         self.request(|reply| LibraryCommand::RestoreSource { input, reply })
+    }
+
+    pub fn update_person_at_revision(
+        &self,
+        input: UpdatePersonInput,
+        revision: String,
+    ) -> Result<PersonMutationResult> {
+        self.request(|reply| LibraryCommand::UpdatePerson {
+            input,
+            expected_revision: Some(revision),
+            reply,
+        })
     }
 
     pub fn read_source(&self, note_id: impl Into<String>) -> Result<SourceDocument> {
@@ -786,7 +801,11 @@ impl LibrarySession {
     }
 
     pub fn update_person(&self, input: UpdatePersonInput) -> Result<PersonMutationResult> {
-        self.request(|reply| LibraryCommand::UpdatePerson { input, reply })
+        self.request(|reply| LibraryCommand::UpdatePerson {
+            input,
+            expected_revision: None,
+            reply,
+        })
     }
 
     pub fn refresh_external_changes(&self) -> Result<bool> {
@@ -1161,8 +1180,12 @@ fn run_library_session(
                     result,
                 );
             }
-            LibraryCommand::UpdatePerson { input, reply } => {
-                let result = service.update_person(input);
+            LibraryCommand::UpdatePerson {
+                input,
+                expected_revision,
+                reply,
+            } => {
+                let result = service.update_person_at_revision(input, expected_revision.as_deref());
                 finish_mutation(
                     &mut service,
                     epoch,
@@ -1858,6 +1881,88 @@ mod tests {
                 RuntimeEvent::LibraryReady { .. } => panic!("received two ready snapshots"),
             }
         }
+        session.shutdown();
+    }
+
+    #[test]
+    fn person_editor_publishes_notes_and_rejects_an_external_revision_change() {
+        let temporary = tempfile::tempdir().unwrap();
+        let repository = repository_root();
+        let library = temporary.path().join("library");
+        copy_tree(&repository.join("examples/library"), &library);
+        let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
+            &library,
+            repository,
+            temporary.path().join("cache"),
+        ));
+        let snapshot = receive_ready(&events);
+        let id = snapshot
+            .note_by_source("people/jamie_chen.md")
+            .unwrap()
+            .id
+            .clone();
+        let client = session.client();
+        let source = client.read_source(id.clone()).unwrap();
+        let mut fields = read_person_fields(&source.markdown).unwrap();
+        fields.name = "Jamie Chen, PhD".into();
+        fields.body = "# Jamie Chen\n\nUpdated profile text.\n".into();
+        let saved = client
+            .update_person_at_revision(
+                UpdatePersonInput {
+                    note_id: id.clone(),
+                    fields: fields.clone(),
+                },
+                source.revision,
+            )
+            .unwrap();
+        assert_eq!(saved.note.title, fields.name);
+        loop {
+            if let RuntimeEvent::ContentChanged {
+                operation: ContentOperation::UpdatePerson,
+                snapshot,
+                ..
+            } = events.recv_timeout(Duration::from_secs(10)).unwrap()
+            {
+                assert!(
+                    snapshot
+                        .note_content(&id)
+                        .unwrap()
+                        .content
+                        .contains("Updated profile text.")
+                );
+                let view = &snapshot.relationship_views().unwrap().views["known_from"];
+                assert!(
+                    view.nodes
+                        .iter()
+                        .any(|node| node.note_id == id && node.label == fields.name)
+                );
+                break;
+            }
+        }
+
+        let saved_source = client.read_source(id.clone()).unwrap();
+        assert!(
+            saved_source
+                .markdown
+                .contains("profession: Service designer")
+        );
+        assert!(saved_source.markdown.contains("relation_to:"));
+        assert!(saved_source.markdown.contains("latitude:"));
+        let external = format!("{}\nAn external edit.\n", saved_source.markdown);
+        let path = library.join(&saved_source.source_file);
+        fs::write(&path, &external).unwrap();
+        assert!(
+            client
+                .update_person_at_revision(
+                    UpdatePersonInput {
+                        note_id: id,
+                        fields
+                    },
+                    saved_source.revision,
+                )
+                .is_err()
+        );
+        assert_eq!(fs::read_to_string(path).unwrap(), external);
         session.shutdown();
     }
 

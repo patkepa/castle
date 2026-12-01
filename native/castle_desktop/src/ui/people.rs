@@ -1,4 +1,6 @@
+mod editor;
 mod model;
+pub(super) use editor::LeavePersonEditor;
 
 use std::collections::{HashMap, HashSet};
 
@@ -54,6 +56,8 @@ pub(super) struct PeopleState {
     zoom: f32,
     pins: HashMap<String, (f32, f32)>,
     drag: Option<GraphDrag>,
+    editor: Option<editor::PersonEditor>,
+    editor_request: u64,
 }
 
 struct GraphDrag {
@@ -88,6 +92,8 @@ impl PeopleState {
             zoom: 0.62,
             pins: HashMap::new(),
             drag: None,
+            editor: None,
+            editor_request: 0,
         }
     }
 
@@ -105,6 +111,7 @@ impl PeopleState {
         self.graph_scroll = ScrollHandle::new();
         self.profile_scroll = ScrollHandle::new();
         self.zoom = 0.62;
+        self.editor = None;
     }
 
     fn set_grouping(&mut self, grouping: &'static str) {
@@ -125,6 +132,10 @@ impl CastleApp {
         if self.route != Route::RelationshipGraph {
             return false;
         }
+        if self.people.editor.is_some() {
+            self.cancel_person_editor(cx);
+            return true;
+        }
         self.people.mode = Mode::Split;
         self.people.search.update(cx, |input, cx| input.clear(cx));
         self.people.set_grouping("known_from");
@@ -133,6 +144,11 @@ impl CastleApp {
     }
 
     fn select_relationship(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.people.selected.as_deref() == Some(id)
+            || !self.leave_person_editor(LeavePersonEditor::Select(id.to_owned()), cx)
+        {
+            return;
+        }
         self.people.selected = Some(id.to_owned());
         self.people.profile_scroll = ScrollHandle::new();
         cx.notify();
@@ -308,10 +324,14 @@ impl CastleApp {
                             })
                             .child(main),
                     )
-                    .when(mode == Mode::Split || selected.is_some(), |workspace| {
-                        workspace
-                            .child(self.render_person_profile(library, view, &index, selected, cx))
-                    }),
+                    .when(
+                        mode == Mode::Split || selected.is_some() || self.people.editor.is_some(),
+                        |workspace| {
+                            workspace.child(
+                                self.render_person_profile(library, view, &index, selected, cx),
+                            )
+                        },
+                    ),
             )
     }
 
@@ -608,7 +628,9 @@ impl CastleApp {
                             }) = this.people.drag.take()
                             {
                                 let delta = event.position - start;
-                                if f32::from(delta.x).hypot(f32::from(delta.y)) < 3. {
+                                if this.people.editor.is_none()
+                                    && f32::from(delta.x).hypot(f32::from(delta.y)) < 3.
+                                {
                                     this.people.selected = None;
                                     cx.notify();
                                 }
@@ -819,6 +841,9 @@ impl CastleApp {
         selected: Option<&RelationshipNode>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if let Some(editor) = &self.people.editor {
+            return self.render_person_editor(editor, cx).into_any_element();
+        }
         let Some(node) = selected else {
             return div()
                 .flex_1()
@@ -1013,11 +1038,35 @@ impl CastleApp {
                     .when_some(note, |header, note| {
                         let id = note.id.clone();
                         let edit_id = id.clone();
+                        let profile_id = id.clone();
+                        let profile_name = node.label.clone();
                         header.child(
                             div()
                                 .flex()
                                 .flex_wrap()
                                 .gap_2()
+                                .when(
+                                    node.kind == Kind::Person && self.client.is_some(),
+                                    |actions| {
+                                        actions.child(
+                                            people_button(
+                                                "person-edit-profile",
+                                                "Edit profile",
+                                                true,
+                                            )
+                                            .on_click(
+                                                cx.listener(move |this, _, window, cx| {
+                                                    this.open_person_editor(
+                                                        profile_id.clone(),
+                                                        profile_name.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }),
+                                            ),
+                                        )
+                                    },
+                                )
                                 .child(
                                     people_button("person-open-note", "Open note", false).on_click(
                                         cx.listener(move |this, _, window, cx| {

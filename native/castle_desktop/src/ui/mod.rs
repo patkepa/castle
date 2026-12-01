@@ -285,6 +285,13 @@ impl CastleApp {
     }
 
     fn begin_library_switch(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.people_has_editor()
+            && !self.leave_person_editor(people::LeavePersonEditor::Library(path.clone()), cx)
+        {
+            self.library_chooser_visible = false;
+            cx.notify();
+            return;
+        }
         if self.has_dirty_editor(cx) {
             if let Some(editor) = self.editor.as_mut() {
                 editor.confirm_discard = true;
@@ -370,6 +377,11 @@ impl CastleApp {
                 self.calendar = calendar::CalendarState::live(date, event, cx);
                 cx.notify();
             }
+            return;
+        }
+        if self.people_has_editor()
+            && !self.leave_person_editor(people::LeavePersonEditor::Route(route.clone()), cx)
+        {
             return;
         }
         if self.has_dirty_editor(cx) {

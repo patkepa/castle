@@ -74,9 +74,11 @@ Inline video playback and side-by-side interaction testing remain open.
 People now uses the compiled relationship data for Graph, Split, and
 Hierarchy views, with search, group and edge filters, and person profiles.
 The graph supports zooming, panning, and manual node placement. Profiles
-open linked notes, locations, and events. Live force simulation, the
-dedicated map, structured person editing, and side-by-side interaction
-testing remain open.
+open linked notes, locations, and events. The structured profile editor
+saves identity, relationships, location, and Markdown body changes using
+revision checks, with confirmation before discarding a draft. Live force
+simulation, the dedicated map, and side-by-side interaction testing remain
+open.
 
 ## 3. Verify and cut over
 
