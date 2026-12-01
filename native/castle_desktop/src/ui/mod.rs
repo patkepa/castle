@@ -101,6 +101,7 @@ pub struct CastleApp {
     library_selection: usize,
     library_scroll: UniformListScrollHandle,
     task_search_input: Entity<TextInput>,
+    task_list_focus: FocusHandle,
     tasks: tasks::TasksState,
     calendar: calendar::CalendarState,
     canvas: canvas::CanvasState,
@@ -145,8 +146,11 @@ impl CastleApp {
         .detach();
         let task_search_input =
             cx.new(|cx| TextInput::new(cx, TextInputKind::TaskSearch, "Filter tasks…"));
-        cx.observe(&task_search_input, |_, _, cx| cx.notify())
-            .detach();
+        cx.observe(&task_search_input, |this, _, cx| {
+            this.reconcile_task_selection(cx);
+            cx.notify();
+        })
+        .detach();
 
         cx.on_app_quit(|this, cx| {
             this.stop_playback(cx);
@@ -193,6 +197,7 @@ impl CastleApp {
             library_selection: 0,
             library_scroll: UniformListScrollHandle::new(),
             task_search_input,
+            task_list_focus: cx.focus_handle(),
             tasks: tasks::TasksState::default(),
             calendar: calendar::CalendarState::default(),
             canvas: canvas::CanvasState::new(cx),
@@ -236,6 +241,7 @@ impl CastleApp {
             }
             if content_changed {
                 self.refresh_palette_search(cx);
+                self.reconcile_task_selection(cx);
             }
             cx.notify();
         }
@@ -578,6 +584,9 @@ impl CastleApp {
         self.stop_playback(cx);
         self.clear_playlist_poster_queue();
         self.route = route;
+        if self.route == Route::Tasks {
+            self.reset_task_selection(cx);
+        }
         if was_canvas || self.route == Route::Canvas {
             self.refresh_canvas_web_previews(cx);
         }

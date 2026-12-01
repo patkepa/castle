@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fs,
     io::{ErrorKind, Write},
     path::Path,
@@ -38,6 +38,14 @@ pub enum LibraryViewMode {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
+pub enum TaskViewMode {
+    #[default]
+    List,
+    Kanban,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum SidebarNoteView {
     #[default]
     Recent,
@@ -52,6 +60,10 @@ pub struct ViewPreferences {
     #[serde(default)]
     pub hidden_navigation_tabs: Vec<String>,
     pub library_view_mode: LibraryViewMode,
+    #[serde(default)]
+    pub task_view_mode: TaskViewMode,
+    #[serde(default)]
+    pub task_groups: BTreeMap<String, Vec<String>>,
     pub sidebar_note_view: SidebarNoteView,
     pub pinned_note_ids: Vec<String>,
     #[serde(default)]
@@ -73,6 +85,8 @@ impl Default for ViewPreferences {
             auto_hide_sidebar: false,
             hidden_navigation_tabs: Vec::new(),
             library_view_mode: LibraryViewMode::default(),
+            task_view_mode: TaskViewMode::default(),
+            task_groups: BTreeMap::new(),
             sidebar_note_view: SidebarNoteView::default(),
             pinned_note_ids: Vec::new(),
             pinned_folder_routes: Vec::new(),
@@ -90,6 +104,8 @@ pub enum UpdateViewPreference {
     ToggleReadingProgress,
     ToggleTableOfContents,
     LibraryMode(LibraryViewMode),
+    TaskMode(TaskViewMode),
+    AddTaskGroup { workspace: String, name: String },
     SidebarNotes(SidebarNoteView),
     ToggleNotePin(String),
     ToggleFolderPin(String),
@@ -102,6 +118,45 @@ pub(super) fn read(library: &Path) -> Result<ViewPreferences> {
 pub(super) fn update(library: &Path, update: UpdateViewPreference) -> Result<ViewPreferences> {
     let source = read_document(library)?;
     let current = parse(&source)?;
+    let next = match update {
+        UpdateViewPreference::AddTaskGroup { workspace, name } => {
+            let name = name.trim();
+            ensure!(
+                !name.is_empty() && !workspace.is_empty(),
+                "A task group needs a name and a workspace"
+            );
+            let mut names = current
+                .task_groups
+                .get(&workspace)
+                .cloned()
+                .unwrap_or_default();
+            let normalized = name.to_lowercase();
+            if names
+                .iter()
+                .any(|existing| existing.to_lowercase() == normalized)
+            {
+                return Ok(current);
+            }
+            names.push(name.to_owned());
+            replace_setting(
+                &source,
+                "[task_groups]",
+                &workspace,
+                &serde_json::to_string(&names)?,
+            )?
+        }
+        update => {
+            let (key, value) = top_level_update(current, update)?;
+            replace_setting(&source, "", key, &value)?
+        }
+    };
+    publish(library, &source, &next)
+}
+
+fn top_level_update(
+    current: ViewPreferences,
+    update: UpdateViewPreference,
+) -> Result<(&'static str, String)> {
     let (key, value) = match update {
         UpdateViewPreference::ToggleSidebar => (
             "sidebar_collapsed",
@@ -126,6 +181,7 @@ pub(super) fn update(library: &Path, update: UpdateViewPreference) -> Result<Vie
         UpdateViewPreference::LibraryMode(mode) => {
             ("library_view_mode", serde_json::to_string(&mode)?)
         }
+        UpdateViewPreference::TaskMode(mode) => ("task_view_mode", serde_json::to_string(&mode)?),
         UpdateViewPreference::SidebarNotes(view) => {
             ("sidebar_note_view", serde_json::to_string(&view)?)
         }
@@ -136,22 +192,34 @@ pub(super) fn update(library: &Path, update: UpdateViewPreference) -> Result<Vie
             "pinned_folder_routes",
             toggle_pin(current.pinned_folder_routes, route)?,
         ),
+        UpdateViewPreference::AddTaskGroup { .. } => {
+            unreachable!("task groups use a separate table")
+        }
     };
+    Ok((key, value))
+}
 
-    let updated = format!("{key} = {value}");
+fn replace_setting(source: &str, section: &str, key: &str, value: &str) -> Result<String> {
+    let encoded = if section.is_empty() {
+        Cow::Borrowed(key)
+    } else {
+        Cow::Owned(serde_json::to_string(key)?)
+    };
+    let updated = format!("{encoded} = {value}");
     let mut next = String::with_capacity(source.len() + updated.len());
     let mut found = false;
-    let mut in_top_level = true;
+    let mut current_section = "";
     for line in source.split_inclusive('\n') {
-        if in_top_level && line.trim_start().starts_with('[') {
-            in_top_level = false;
-            if !found {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            if current_section == section && !found {
                 next.push_str(&updated);
-                next.push('\n');
+                next.push_str(if line.ends_with("\r\n") { "\r\n" } else { "\n" });
                 found = true;
             }
+            current_section = trimmed;
         }
-        if in_top_level && assignment(line).is_some_and(|(name, _)| name == key) {
+        if current_section == section && assignment(line).is_some_and(|(name, _)| name == key) {
             found = true;
             next.push_str(&updated);
             if line.ends_with("\r\n") {
@@ -164,14 +232,21 @@ pub(super) fn update(library: &Path, update: UpdateViewPreference) -> Result<Vie
         }
     }
     if !found {
-        if !next.ends_with('\n') {
+        if !next.is_empty() && !next.ends_with('\n') {
+            next.push('\n');
+        }
+        if !section.is_empty() && current_section != section {
+            next.push_str(section);
             next.push('\n');
         }
         next.push_str(&updated);
         next.push('\n');
     }
+    Ok(next)
+}
 
-    let preferences = parse(&next)?;
+fn publish(library: &Path, source: &str, next: &str) -> Result<ViewPreferences> {
+    let preferences = parse(next)?;
     if next == source {
         return Ok(preferences);
     }
@@ -242,14 +317,29 @@ fn reject_symlink(path: &Path) -> Result<()> {
 
 fn parse(source: &str) -> Result<ViewPreferences> {
     // Electron writes JSON values in this file, including arrays of objects.
-    // Edit only known top-level keys and preserve its other settings verbatim.
+    // Read known settings and preserve the other sections verbatim.
     let mut fields = serde_json::Map::new();
-    for line in source
-        .lines()
-        .take_while(|line| !line.trim_start().starts_with('['))
-    {
+    let mut groups = serde_json::Map::new();
+    let mut section = "";
+    for line in source.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') {
+            section = line;
+            continue;
+        }
+        if section == "[task_groups]" {
+            let (workspace, value) = assignment(line).context("invalid Castle task groups")?;
+            let names = serde_json::from_str(value).context("invalid Castle task group names")?;
+            ensure!(
+                groups.insert(workspace.into_owned(), names).is_none(),
+                "duplicate Castle task group workspace"
+            );
+            continue;
+        }
+        if !section.is_empty() {
             continue;
         }
         let (key, value) = assignment(line).context("invalid Castle settings assignment")?;
@@ -260,6 +350,7 @@ fn parse(source: &str) -> Result<ViewPreferences> {
                 | "auto_hide_sidebar"
                 | "hidden_navigation_tabs"
                 | "library_view_mode"
+                | "task_view_mode"
                 | "sidebar_note_view"
                 | "pinned_note_ids"
                 | "pinned_folder_routes"
@@ -282,6 +373,7 @@ fn parse(source: &str) -> Result<ViewPreferences> {
             == Some(1),
         "unsupported Castle settings version"
     );
+    fields.insert("task_groups".into(), Value::Object(groups));
     let mut preferences: ViewPreferences =
         serde_json::from_value(Value::Object(fields)).context("invalid Castle view settings")?;
     for entries in [
@@ -313,6 +405,48 @@ fn assignment(line: &str) -> Option<(Cow<'_, str>, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_group_and_view_settings_round_trip_without_rewriting_other_tables() {
+        let library = tempfile::tempdir().unwrap();
+        let settings = library.path().join(".castle/settings.toml");
+        fs::create_dir(settings.parent().unwrap()).unwrap();
+        fs::write(&settings, format!("{DEFAULT_SETTINGS}\"personal\" = [\"Ideas\"]\n\"project/a\" = [\"Review\"]\n\n[other]\nkey = true\n")).unwrap();
+        assert_eq!(
+            read(library.path()).unwrap().task_groups["personal"],
+            ["Ideas"]
+        );
+        let preferences = update(
+            library.path(),
+            UpdateViewPreference::TaskMode(TaskViewMode::Kanban),
+        )
+        .unwrap();
+        assert_eq!(preferences.task_view_mode, TaskViewMode::Kanban);
+        let add = |name: &str| {
+            update(
+                library.path(),
+                UpdateViewPreference::AddTaskGroup {
+                    workspace: "personal".into(),
+                    name: name.into(),
+                },
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            add(" Planning ").task_groups["personal"],
+            ["Ideas", "Planning"]
+        );
+        let written = fs::read_to_string(&settings).unwrap();
+        assert_eq!(
+            add("planning").task_groups["personal"],
+            ["Ideas", "Planning"]
+        );
+        assert_eq!(fs::read_to_string(&settings).unwrap(), written);
+        assert!(written.contains("\"project/a\" = [\"Review\"]\n\n[other]\nkey = true\n"));
+        let without_groups = written.split("[task_groups]").next().unwrap();
+        fs::write(&settings, without_groups).unwrap();
+        assert_eq!(add("Inbox").task_groups["personal"], ["Inbox"]);
+    }
 
     #[test]
     fn reads_and_updates_electron_settings_without_rewriting_unrelated_values() {

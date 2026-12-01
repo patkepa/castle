@@ -31,6 +31,8 @@ actions!(
         LibraryRight,
         OpenSelected,
         OpenLibraryContext,
+        TaskListFirst,
+        TaskListLast,
         NavigateBack,
         NavigateForward,
         TogglePlaylistFullscreen,
@@ -117,6 +119,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-right", NavigateForward, Some(FOCUS_REGION_CONTEXT)),
         KeyBinding::new("home", PlaylistQueueFirst, Some("CastlePlaylistQueue")),
         KeyBinding::new("end", PlaylistQueueLast, Some("CastlePlaylistQueue")),
+        KeyBinding::new("home", TaskListFirst, Some("CastleTaskList")),
+        KeyBinding::new("end", TaskListLast, Some("CastleTaskList")),
         KeyBinding::new(
             "f",
             TogglePlaylistFullscreen,

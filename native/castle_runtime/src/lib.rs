@@ -65,7 +65,7 @@ pub use relationship_views::{
 };
 pub use search::KnowledgeInsights;
 pub use view_preferences::{
-    LibraryViewMode, SidebarNoteView, UpdateViewPreference, ViewPreferences,
+    LibraryViewMode, SidebarNoteView, TaskViewMode, UpdateViewPreference, ViewPreferences,
 };
 
 const COMMAND_CAPACITY: usize = 64;

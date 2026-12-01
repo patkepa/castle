@@ -2,13 +2,18 @@ use anyhow::{Context as _, Result, ensure};
 use castle_runtime::{
     AppSnapshot, CreateTaskInput, MutateTaskInput, Task, TaskCommand, TaskFields, TaskStatus,
 };
-use chrono::{NaiveDate, NaiveTime};
+use chrono::{Local, NaiveDate, NaiveTime};
 use gpui::{
     App, Context, Div, Entity, Focusable, FontWeight, SharedString, Stateful, Window, div,
     prelude::*, px, rgb,
 };
 
-use super::{CastleApp, TASK_STATUSES};
+use super::{
+    CastleApp, TASK_STATUSES,
+    presentation::{
+        DEADLINE_TAG as DEADLINE, GROUP_TAG as GROUP, PERSONAL, TaskGroup, tag_value, workspace_id,
+    },
+};
 use crate::{
     route::Route,
     theme::*,
@@ -18,8 +23,6 @@ use crate::{
     },
 };
 
-const GROUP: &str = "group:";
-const DEADLINE: &str = "deadline:";
 const FIELDS: [(&str, &str, &str); 8] = [
     ("task-title", "Title", "Task title"),
     ("task-description", "Description", ""),
@@ -139,7 +142,7 @@ pub(super) struct SelectedTask {
 }
 
 impl SelectedTask {
-    fn new(id: String, cx: &mut Context<CastleApp>) -> Self {
+    pub(super) fn new(id: String, cx: &mut Context<CastleApp>) -> Self {
         Self {
             id,
             checklist: cx.new(|cx| {
@@ -193,14 +196,27 @@ impl CastleApp {
         true
     }
 
-    pub(super) fn select_task(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn select_task(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if !self.can_leave_task_form(cx) {
-            return;
+            return false;
         }
         self.tasks.form = None;
-        self.tasks.selected = Some(SelectedTask::new(id.to_owned(), cx));
+        if self
+            .tasks
+            .selected
+            .as_ref()
+            .is_none_or(|selected| selected.id != id)
+        {
+            self.tasks.selected = Some(SelectedTask::new(id.to_owned(), cx));
+        }
         self.focus_shell(window);
         cx.notify();
+        true
     }
 
     pub(super) fn open_task_form(
@@ -230,21 +246,40 @@ impl CastleApp {
                 Some((task.id.clone(), revision.to_owned())),
             )
         } else {
+            let workspace = self
+                .library_state
+                .snapshot()
+                .map_or(PERSONAL, |library| self.task_workspace(library));
+            let project_id = if workspace == PERSONAL {
+                String::new()
+            } else {
+                workspace.to_owned()
+            };
+            let status = if self.tasks.group == TaskGroup::Completed {
+                TaskStatus::Done
+            } else {
+                TaskStatus::Todo
+            };
+            let target_date = if self.tasks.group == TaskGroup::Today {
+                Local::now().date_naive().to_string()
+            } else {
+                String::new()
+            };
+            let tags = match &self.tasks.group {
+                TaskGroup::Custom(name) => vec![format!("{GROUP}{name}")],
+                _ => Vec::new(),
+            };
             (
                 TaskFields {
                     title: String::new(),
                     description: String::new(),
-                    target_date: String::new(),
+                    target_date,
                     target_time: String::new(),
                     estimate_minutes: 0,
-                    project_id: String::new(),
+                    project_id,
                     people_ids: Vec::new(),
-                    tags: Vec::new(),
-                    status: self
-                        .tasks
-                        .filter
-                        .filter(|status| *status != TaskStatus::Done)
-                        .unwrap_or(TaskStatus::Todo),
+                    tags,
+                    status,
                 },
                 None,
             )
@@ -256,6 +291,15 @@ impl CastleApp {
     }
 
     pub(in crate::ui) fn submit_task_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .tasks
+            .group_draft
+            .as_ref()
+            .is_some_and(|input| input.focus_handle(cx).is_focused(window))
+        {
+            self.submit_task_group(cx);
+            return;
+        }
         let Some(form) = self.tasks.form.as_mut() else {
             self.add_task_checklist_item(cx);
             return;
@@ -310,6 +354,20 @@ impl CastleApp {
                 match result {
                     Ok(saved) => {
                         this.tasks.form = None;
+                        let workspace = workspace_id(&saved.task);
+                        let workspace = (workspace != PERSONAL).then(|| workspace.to_owned());
+                        if this.tasks.workspace != workspace
+                            || !this
+                                .tasks
+                                .group
+                                .matches(&saved.task, Local::now().date_naive())
+                        {
+                            this.tasks.group = TaskGroup::All;
+                        }
+                        this.tasks.workspace = workspace;
+                        this.tasks.filter = None;
+                        this.task_search_input
+                            .update(cx, |input, cx| input.clear(cx));
                         this.tasks.selected = Some(SelectedTask::new(saved.task.id, cx));
                         this.focus_shell(window);
                     }
@@ -573,7 +631,8 @@ impl CastleApp {
                                 this.focus_shell(window);
                             },
                         )),
-                    ),
+                    )
+                    .child(self.task_delete_button(&task.id, busy, cx)),
             )
             .child(
                 div()
@@ -767,13 +826,7 @@ fn fields_from_task(task: &Task) -> TaskFields {
 }
 
 fn reserved_value(tags: &[String], prefix: &str) -> String {
-    tags.iter()
-        .find_map(|tag| {
-            let key = tag.get(..prefix.len())?;
-            key.eq_ignore_ascii_case(prefix)
-                .then(|| tag[prefix.len()..].trim().to_owned())
-        })
-        .unwrap_or_default()
+    tag_value(tags, prefix).to_owned()
 }
 
 fn is_reserved(tag: &str) -> bool {

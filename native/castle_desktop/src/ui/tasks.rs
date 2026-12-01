@@ -1,15 +1,21 @@
+mod browser;
 mod form;
+mod presentation;
 
 use std::collections::HashSet;
 
 use castle_runtime::{
     DeleteTaskInput, DeleteTaskResult, MutateTaskInput, RestoreTaskInput, Task, TaskCommand,
-    TaskStatus,
+    TaskStatus, TaskViewMode, UpdateViewPreference,
 };
-use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px, rgb};
+use chrono::Local;
+use gpui::{
+    AnyElement, Context, Entity, FontWeight, ScrollHandle, SharedString, div, prelude::*, px, rgb,
+};
 
-use super::{CastleApp, icons::icon};
+use super::{CastleApp, icons::icon, library_creation::button, text_input::TextInput};
 use crate::theme::*;
+use presentation::TaskGroup;
 
 #[derive(Default)]
 pub(super) struct TasksState {
@@ -20,10 +26,16 @@ pub(super) struct TasksState {
     pending_delete: Option<String>,
     last_deleted: Option<DeleteTaskResult>,
     busy: HashSet<String>,
+    workspace: Option<String>,
+    group: TaskGroup,
+    group_draft: Option<Entity<TextInput>>,
+    hide_completed: bool,
+    list_scroll: ScrollHandle,
 }
 
 impl CastleApp {
     pub(super) fn render_tasks_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let workspaces = self.render_task_workspaces(cx);
         let mut filters = div().flex().items_center().gap_1();
         for (label, status) in [
             ("ALL", None),
@@ -34,38 +46,55 @@ impl CastleApp {
         ] {
             filters = filters.child(self.task_filter_button(label, status, cx));
         }
-        div()
-            .h(px(44.0))
-            .w_full()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap_3()
-            .px_3()
-            .border_b_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(NAV))
-            .child(filters)
-            .child(div().flex_1())
-            .child(self.task_search_input.clone())
-            .child(
-                div()
-                    .id("new-task")
-                    .h(px(28.0))
-                    .flex()
-                    .items_center()
-                    .px_3()
-                    .bg(rgb(ACCENT))
-                    .cursor_pointer()
-                    .text_size(px(9.0))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(TEXT))
-                    .hover(|style| style.bg(rgb(ACCENT_HOVER)))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_task_form(None, window, cx);
-                    }))
-                    .child("+ NEW TASK"),
-            )
+        let mode = self.library_state.preferences().task_view_mode;
+        div().flex().flex_col().flex_none().child(workspaces).child(
+            div()
+                .h(px(44.0))
+                .w_full()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_3()
+                .px_3()
+                .border_b_1()
+                .border_color(rgb(LINE))
+                .bg(rgb(NAV))
+                .child(filters)
+                .child(div().flex_1())
+                .child(self.task_search_input.clone())
+                .children(
+                    [
+                        (TaskViewMode::List, "List"),
+                        (TaskViewMode::Kanban, "Board"),
+                    ]
+                    .map(|(value, label)| {
+                        button(label, label)
+                            .when(mode == value, |button| button.bg(rgb(ACTIVE)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.update_preference(UpdateViewPreference::TaskMode(value), cx);
+                            }))
+                    }),
+                )
+                .child(
+                    div()
+                        .id("new-task")
+                        .h(px(28.0))
+                        .flex()
+                        .items_center()
+                        .tab_index(0)
+                        .px_3()
+                        .bg(rgb(ACCENT))
+                        .cursor_pointer()
+                        .text_size(px(9.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(TEXT))
+                        .hover(|style| style.bg(rgb(ACCENT_HOVER)))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_task_form(None, window, cx);
+                        }))
+                        .child("+ NEW TASK"),
+                ),
+        )
     }
 
     fn task_filter_button(
@@ -84,12 +113,14 @@ impl CastleApp {
             .border_b_2()
             .border_color(rgb(if selected { ACCENT } else { NAV }))
             .cursor_pointer()
+            .tab_index(0)
             .text_size(px(9.0))
             .font_weight(FontWeight::BOLD)
             .text_color(rgb(if selected { TEXT } else { MUTED }))
             .hover(|style| style.text_color(rgb(TEXT)).bg(rgb(HOVER)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.tasks.filter = status;
+                this.reconcile_task_selection(cx);
                 cx.notify();
             }))
             .child(label)
@@ -99,29 +130,13 @@ impl CastleApp {
         let Some(library) = self.library_state.snapshot() else {
             return div().p_8().child("Tasks are loading…").into_any_element();
         };
-        let query = self.task_search_input.read(cx).text().trim().to_lowercase();
-        let visible_statuses = self
-            .tasks
-            .filter
-            .map_or_else(|| TASK_STATUSES.to_vec(), |status| vec![status]);
-        let mut board = div()
-            .id("task-board")
-            .min_h_0()
-            .min_w_0()
-            .flex_1()
-            .flex()
-            .gap_3()
-            .overflow_x_scroll();
-        for status in visible_statuses {
-            let tasks = library
-                .tasks
-                .iter()
-                .filter(|task| task.status == status)
-                .filter(|task| query.is_empty() || task_search_text(task).contains(&query))
-                .cloned()
-                .collect::<Vec<_>>();
-            board = board.child(self.task_column(status, tasks, cx));
-        }
+        let today = Local::now().date_naive();
+        let visible = self.visible_tasks(library, today, cx);
+        let groups = self.render_task_groups(library, today, cx);
+        let browser = match self.library_state.preferences().task_view_mode {
+            TaskViewMode::List => self.render_task_list(visible, today, cx),
+            TaskViewMode::Kanban => self.render_task_board(&visible, cx),
+        };
 
         let panel = self
             .tasks
@@ -175,16 +190,44 @@ impl CastleApp {
                     .flex_1()
                     .flex()
                     .gap_3()
-                    .child(board)
+                    .child(groups)
+                    .child(browser)
                     .when_some(panel, |row, panel| row.child(panel)),
             )
             .into_any_element()
     }
 
+    fn render_task_board(
+        &self,
+        tasks: &[&Task],
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let mut board = div()
+            .id("task-board")
+            .min_h_0()
+            .min_w_0()
+            .flex_1()
+            .flex()
+            .gap_3()
+            .overflow_x_scroll();
+        for status in TASK_STATUSES
+            .into_iter()
+            .filter(|status| self.tasks.filter.is_none_or(|filter| filter == *status))
+        {
+            let column = tasks
+                .iter()
+                .copied()
+                .filter(|task| task.status == status)
+                .collect::<Vec<_>>();
+            board = board.child(self.task_column(status, &column, cx));
+        }
+        board
+    }
+
     fn task_column(
         &self,
         status: TaskStatus,
-        tasks: Vec<Task>,
+        tasks: &[&Task],
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let count = tasks.len();
@@ -228,7 +271,7 @@ impl CastleApp {
             .child(list)
     }
 
-    fn task_card(&self, task: Task, cx: &mut Context<Self>) -> impl IntoElement {
+    fn task_card(&self, task: &Task, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.tasks.busy.contains(&task.id) || self.task_form_edits(&task.id);
         let task_id = task.id.clone();
         let inspect_id = task.id.clone();
@@ -295,7 +338,7 @@ impl CastleApp {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.select_task(&inspect_id, window, cx);
                     }))
-                    .child(task.title),
+                    .child(task.title.clone()),
             )
             .when(!task.description.is_empty(), |card| {
                 card.child(
@@ -305,7 +348,7 @@ impl CastleApp {
                         .text_xs()
                         .line_height(px(18.0))
                         .text_color(rgb(MUTED))
-                        .child(task.description),
+                        .child(task.description.clone()),
                 )
             })
             .when(!task.target_date.is_empty(), |card| {
@@ -351,18 +394,29 @@ impl CastleApp {
                         ))
                     })
                     .child(div().flex_1())
-                    .child(self.task_action_button(
-                        format!("delete-task-{task_id}"),
-                        if self.tasks.pending_delete.as_deref() == Some(&task_id) {
-                            "CONFIRM DELETE"
-                        } else {
-                            "DELETE"
-                        },
-                        !busy,
-                        move |this, cx| this.request_delete_task(task_id.clone(), cx),
-                        cx,
-                    )),
+                    .child(self.task_delete_button(&task_id, busy, cx)),
             )
+    }
+
+    fn task_delete_button(
+        &self,
+        task_id: &str,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let label = if self.tasks.pending_delete.as_deref() == Some(task_id) {
+            "Confirm move to Trash"
+        } else {
+            "Move to Trash"
+        };
+        let task_id = task_id.to_owned();
+        self.task_action_button(
+            format!("delete-task-{task_id}"),
+            label,
+            !busy,
+            move |this, cx| this.request_delete_task(task_id.clone(), cx),
+            cx,
+        )
     }
 
     fn task_action_button(
@@ -465,8 +519,7 @@ impl CastleApp {
             self.delete_task(task_id, cx);
         } else {
             self.tasks.pending_delete = Some(task_id);
-            self.tasks.notice =
-                Some("Choose CONFIRM DELETE to move this task to Castle's trash.".into());
+            self.tasks.notice = Some("Choose Confirm move to Trash to remove this task.".into());
             cx.notify();
         }
     }
@@ -563,6 +616,10 @@ impl CastleApp {
     }
 
     pub(super) fn close_task_overlays(&mut self, cx: &mut Context<Self>) {
+        if self.tasks.group_draft.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.tasks.form.as_ref().is_some_and(|form| form.busy) {
             return;
         }
@@ -615,20 +672,6 @@ fn next_status(status: TaskStatus) -> Option<TaskStatus> {
         TaskStatus::Blocked => Some(TaskStatus::Done),
         TaskStatus::Done => None,
     }
-}
-
-fn task_search_text(task: &Task) -> String {
-    format!(
-        "{} {} {} {}",
-        task.title,
-        task.description,
-        task.tags.join(" "),
-        task.project
-            .as_ref()
-            .map(|project| project.title.as_str())
-            .unwrap_or("")
-    )
-    .to_lowercase()
 }
 
 #[cfg(test)]

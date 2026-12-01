@@ -104,8 +104,13 @@ project, people, and tags through the shared Markdown mutation service.
 Group and final-deadline tags retain Electron's format. The inspector
 can add, complete, and remove checklist items. Task edits check the
 revision from the displayed snapshot and preserve the draft if the
-source changes. Planner, list and group organization, ordering, and
-packaged interaction comparison remain open.
+source changes. The Tasks workspace now defaults to List, with Board as
+an alternate view. Personal and per-project tabs share group, status,
+and text filters. The list groups tasks by due date and supports
+keyboard selection. Custom groups and view mode use Electron's
+per-library settings, and new tasks inherit defaults from the selected
+group and workspace. Planner, project-tab organization, drag ordering,
+and packaged interaction comparison remain open.
 
 GPUI Calendar includes day, week, month, and year views, scheduled tasks,
 recurring events, and event details. Its structured form creates and edits
