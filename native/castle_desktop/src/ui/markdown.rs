@@ -12,6 +12,7 @@ pub(super) enum Block {
         level: usize,
         text: String,
         id: String,
+        parts: Vec<Inline>,
     },
     Paragraph(Vec<Inline>),
     List {
@@ -66,6 +67,7 @@ pub(super) enum Inline {
     Link {
         label: String,
         target: String,
+        position: Option<LinkPosition>,
     },
     InternalLink {
         label: String,
@@ -74,15 +76,44 @@ pub(super) enum Inline {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct LinkPosition {
+    line: usize,
+    column: usize,
+}
+
+impl LinkPosition {
+    pub(super) fn from_anchor(anchor: &str) -> Option<Self> {
+        let (line, column) = anchor.strip_prefix("link-occurrence-")?.split_once('-')?;
+        Some(Self {
+            line: line.parse().ok()?,
+            column: column.parse().ok()?,
+        })
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Line<'a> {
     number: usize,
+    original: &'a str,
     text: &'a str,
 }
 
 impl<'a> Line<'a> {
     fn with_text(self, text: &'a str) -> Self {
         Self { text, ..self }
+    }
+
+    fn link_position(self, offset: usize) -> Option<LinkPosition> {
+        let start = self
+            .text
+            .as_ptr()
+            .addr()
+            .checked_sub(self.original.as_ptr().addr())?;
+        Some(LinkPosition {
+            line: self.number,
+            column: self.original.get(..start + offset)?.encode_utf16().count() + 1,
+        })
     }
 }
 
@@ -92,6 +123,7 @@ pub(super) fn parse(markdown: &str) -> Vec<Block> {
         .enumerate()
         .map(|(index, text)| Line {
             number: index + 1,
+            original: text,
             text,
         })
         .collect::<Vec<_>>();
@@ -100,9 +132,7 @@ pub(super) fn parse(markdown: &str) -> Vec<Block> {
 
 fn parse_lines(lines: &[Line<'_>], depth: usize) -> Vec<Block> {
     if depth == 0 {
-        return vec![Block::Paragraph(paragraph_parts(
-            lines.iter().map(|line| line.text),
-        ))];
+        return vec![Block::Paragraph(paragraph_parts(lines.iter().copied()))];
     }
     let mut blocks = Vec::new();
     let mut index = 0;
@@ -151,18 +181,15 @@ fn parse_lines(lines: &[Line<'_>], depth: usize) -> Vec<Block> {
             }
         } else if let Some((level, title)) = heading(text) {
             index += 1;
-            heading_block(line.number, level, title.to_owned())
+            let title_line = line.with_text(title);
+            let parts = parse_inline_at(title, |offset| title_line.link_position(offset));
+            heading_block(line.number, level, title.to_owned(), parts)
         } else if table_start(lines, index) {
-            let headers = table_cells(text).into_iter().map(parse_inline).collect();
+            let headers = parse_table_row(line);
             index += 2;
             let mut rows = Vec::new();
             while let Some(next) = lines.get(index).filter(|line| line.text.contains('|')) {
-                rows.push(
-                    table_cells(next.text)
-                        .into_iter()
-                        .map(parse_inline)
-                        .collect(),
-                );
+                rows.push(parse_table_row(*next));
                 index += 1;
             }
             Block::Table { headers, rows }
@@ -185,7 +212,7 @@ fn parse_lines(lines: &[Line<'_>], depth: usize) -> Vec<Block> {
             }
             Block::Quote(parse_lines(&quoted, depth - 1))
         } else {
-            let mut paragraph = vec![text.trim()];
+            let mut paragraph = vec![line.with_text(text.trim())];
             index += 1;
             let mut level = None;
             while let Some(next) = lines.get(index) {
@@ -197,11 +224,17 @@ fn parse_lines(lines: &[Line<'_>], depth: usize) -> Vec<Block> {
                 if next.text.trim().is_empty() || starts_block(lines, index) {
                     break;
                 }
-                paragraph.push(next.text.trim());
+                paragraph.push(next.with_text(next.text.trim()));
                 index += 1;
             }
             if let Some(level) = level {
-                heading_block(line.number, level, paragraph.join(" "))
+                let title = paragraph
+                    .iter()
+                    .map(|line| line.text)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let parts = paragraph_parts(paragraph.into_iter());
+                heading_block(line.number, level, title, parts)
             } else {
                 Block::Paragraph(paragraph_parts(paragraph.into_iter()))
             }
@@ -211,16 +244,30 @@ fn parse_lines(lines: &[Line<'_>], depth: usize) -> Vec<Block> {
     blocks
 }
 
-fn paragraph_parts<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<Inline> {
-    parse_inline(&lines.collect::<Vec<_>>().join("\n"))
+fn paragraph_parts<'a>(lines: impl Iterator<Item = Line<'a>>) -> Vec<Inline> {
+    let mut text = String::new();
+    let mut starts = Vec::new();
+    for line in lines {
+        if !starts.is_empty() {
+            text.push('\n');
+        }
+        starts.push((text.len(), line));
+        text.push_str(line.text);
+    }
+    parse_inline_at(&text, |offset| {
+        let index = starts.partition_point(|(start, _)| *start <= offset);
+        let (start, line) = starts[index.checked_sub(1)?];
+        line.link_position(offset - start)
+    })
 }
 
-fn heading_block(line: usize, level: usize, text: String) -> Block {
+fn heading_block(line: usize, level: usize, text: String, parts: Vec<Inline>) -> Block {
     Block::Heading {
         line,
         level,
         id: github_slug(&text),
         text,
+        parts,
     }
 }
 
@@ -361,7 +408,19 @@ fn table_start(lines: &[Line<'_>], index: usize) -> bool {
             .is_some_and(|line| is_table_separator(line.text))
 }
 
-pub(super) fn parse_inline(text: &str) -> Vec<Inline> {
+fn parse_table_row(line: Line<'_>) -> Vec<Vec<Inline>> {
+    table_cells(line.text)
+        .into_iter()
+        .map(|cell| parse_inline_at(cell, |offset| line.with_text(cell).link_position(offset)))
+        .collect()
+}
+
+#[cfg(test)]
+fn parse_inline(text: &str) -> Vec<Inline> {
+    parse_inline_at(text, |_| None)
+}
+
+fn parse_inline_at(text: &str, position: impl Fn(usize) -> Option<LinkPosition>) -> Vec<Inline> {
     let mut result = Vec::new();
     let mut remaining = text;
     let mut autolinks = bare_autolinks(text).peekable();
@@ -454,7 +513,11 @@ pub(super) fn parse_inline(text: &str) -> Vec<Inline> {
                         .map(|(_, heading)| heading.to_owned()),
                 }
             } else {
-                Inline::Link { label, target }
+                Inline::Link {
+                    label,
+                    target,
+                    position: position(offset),
+                }
             });
             remaining = rest;
             continue;
@@ -513,6 +576,7 @@ fn link(label: &str, prefix: &str) -> Inline {
     Inline::Link {
         label: label.to_owned(),
         target: format!("{prefix}{label}"),
+        position: None,
     }
 }
 
@@ -840,7 +904,7 @@ mod tests {
              Try <https://example.net>, <someone+tag@example.net>, or person_1@example.org.",
         );
         let links = parts.iter().filter_map(|part| match part {
-            Inline::Link { label, target } => Some((label.as_str(), target.as_str())),
+            Inline::Link { label, target, .. } => Some((label.as_str(), target.as_str())),
             _ => None,
         });
         assert_eq!(
@@ -881,15 +945,18 @@ mod tests {
             [
                 Inline::Link {
                     label: "Atlas [draft]".into(),
-                    target: "Atlas_(working).md#rev".into()
+                    target: "Atlas_(working).md#rev".into(),
+                    position: None,
                 },
                 Inline::Link {
                     label: "space".into(),
-                    target: "with space.md".into()
+                    target: "with space.md".into(),
+                    position: None,
                 },
                 Inline::Link {
                     label: "escape".into(),
-                    target: "escaped).md".into()
+                    target: "escaped).md".into(),
+                    position: None,
                 },
                 Inline::Code("`https://example.net`".into()),
             ],

@@ -25,6 +25,7 @@ pub(super) static DOCUMENT: LazyLock<(CatalogNote, NoteContent)> = LazyLock::new
                 text,
                 id,
                 line,
+                ..
             } = block
             else {
                 return None;

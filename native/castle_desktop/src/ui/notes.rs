@@ -1,18 +1,28 @@
 use castle_runtime::{AppSnapshot, CatalogNote, NoteContent, UpdateViewPreference, github_slug};
 use gpui::{
-    AnyElement, App, Context, Corner, Div, FontWeight, ScrollAnchor, SharedString, Stateful,
-    Window, anchored, canvas, deferred, div, fill, img, point, prelude::*, px, rgb,
+    AnyElement, App, Context, Corner, Div, FontWeight, ScrollAnchor, ScrollHandle, SharedString,
+    Stateful, Window, anchored, canvas, deferred, div, fill, img, point, prelude::*, px, rgb,
 };
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 
 use super::{
     CastleApp,
-    markdown::{self, Block, Inline, ListItem},
+    markdown::{self, Block, Inline, LinkPosition, ListItem},
     markdown_help,
     media::{NoteAssetKind, web_url},
     playback::{NATIVE_PLAYBACK_AVAILABLE, PlaybackOwner},
 };
 use crate::{route::Route, theme::*};
+
+struct MentionTarget<'a> {
+    position: LinkPosition,
+    scroll: &'a ScrollHandle,
+}
+
+struct ReaderAnchors<'a> {
+    heading: Option<ScrollAnchor>,
+    mention: Option<&'a MentionTarget<'a>>,
+}
 
 impl CastleApp {
     pub(super) fn render_note(
@@ -70,7 +80,13 @@ impl CastleApp {
             .iter()
             .map(|heading| (heading.line, &heading.id))
             .collect::<std::collections::HashMap<_, _>>();
-        let mut requested_heading = heading;
+        let mention = heading
+            .and_then(LinkPosition::from_anchor)
+            .map(|position| MentionTarget {
+                position,
+                scroll: &self.note_scroll,
+            });
+        let mut requested_heading = heading.filter(|_| mention.is_none());
         for (index, mut block) in markdown::parse(&content.content).into_iter().enumerate() {
             let mut anchor = None;
             if let Block::Heading { line, id, .. } = &mut block {
@@ -85,11 +101,19 @@ impl CastleApp {
                     requested_heading = None;
                 }
             }
-            article = article.child(
-                div()
-                    .id(("markdown-block", index))
-                    .child(self.render_markdown_block(block, index, anchor, note_id, library, cx)),
-            );
+            article = article.child(div().id(("markdown-block", index)).child(
+                self.render_reader_block(
+                    block,
+                    index,
+                    ReaderAnchors {
+                        heading: anchor,
+                        mention: mention.as_ref(),
+                    },
+                    note_id,
+                    library,
+                    cx,
+                ),
+            ));
         }
 
         let reader = div()
@@ -192,17 +216,43 @@ impl CastleApp {
         &self,
         block: Block,
         index: usize,
-        anchor: Option<ScrollAnchor>,
+        heading: Option<ScrollAnchor>,
+        source_id: &str,
+        library: &AppSnapshot,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.render_reader_block(
+            block,
+            index,
+            ReaderAnchors {
+                heading,
+                mention: None,
+            },
+            source_id,
+            library,
+            cx,
+        )
+    }
+
+    fn render_reader_block(
+        &self,
+        block: Block,
+        index: usize,
+        anchors: ReaderAnchors<'_>,
         source_id: &str,
         library: &AppSnapshot,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match block {
             Block::Heading {
-                level, text, id, ..
+                level,
+                text,
+                id,
+                parts,
+                ..
             } => div()
                 .id(SharedString::from(format!("heading-{id}-{index}")))
-                .anchor_scroll(anchor)
+                .anchor_scroll(anchors.heading)
                 .mt(px(if level == 1 { 38.0 } else { 28.0 }))
                 .mb_3()
                 .text_size(px(match level {
@@ -218,10 +268,19 @@ impl CastleApp {
                 }))
                 .font_weight(FontWeight::BOLD)
                 .text_color(rgb(TEXT))
-                .child(text)
+                .child(
+                    if parts.iter().any(|part| {
+                        matches!(part, Inline::Link { .. } | Inline::InternalLink { .. })
+                    }) {
+                        self.inline_row(parts, source_id, anchors.mention, cx)
+                            .into_any_element()
+                    } else {
+                        text.into_any_element()
+                    },
+                )
                 .into_any_element(),
             Block::Paragraph(parts) => self
-                .inline_row(parts, source_id, cx)
+                .inline_row(parts, source_id, anchors.mention, cx)
                 .mt_5()
                 .text_base()
                 .line_height(px(28.0))
@@ -233,10 +292,16 @@ impl CastleApp {
                 .border_l_2()
                 .border_color(rgb(ACCENT))
                 .text_color(rgb(TEXT_SECONDARY))
-                .children(self.render_markdown_children(blocks, source_id, library, cx))
+                .children(self.render_markdown_children(
+                    blocks,
+                    source_id,
+                    library,
+                    anchors.mention,
+                    cx,
+                ))
                 .into_any_element(),
             Block::List { start, items } => {
-                self.render_markdown_list(items, start, source_id, library, cx)
+                self.render_markdown_list(items, start, source_id, library, anchors.mention, cx)
             }
             Block::Code { language, code } => div()
                 .mt_6()
@@ -272,7 +337,7 @@ impl CastleApp {
                     .border_l_1()
                     .border_color(rgb(LINE));
                 for (index, row) in std::iter::once(headers).chain(rows).enumerate() {
-                    table = table.child(self.table_row(row, index, source_id, cx));
+                    table = table.child(self.table_row(row, index, source_id, anchors.mention, cx));
                 }
                 table.into_any_element()
             }
@@ -420,6 +485,7 @@ impl CastleApp {
         start: Option<usize>,
         source_id: &str,
         library: &AppSnapshot,
+        mention: Option<&MentionTarget<'_>>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut list = div().mt_5().flex().flex_col().gap_2();
@@ -440,7 +506,7 @@ impl CastleApp {
                             .child(markdown::list_marker_label(start, item_index, item.checked)),
                     )
                     .child(div().min_w_0().flex_1().flex().flex_col().gap_1().children(
-                        self.render_markdown_children(item.blocks, source_id, library, cx),
+                        self.render_markdown_children(item.blocks, source_id, library, mention, cx),
                     )),
             );
         }
@@ -452,6 +518,7 @@ impl CastleApp {
         blocks: Vec<Block>,
         source_id: &str,
         library: &AppSnapshot,
+        mention: Option<&MentionTarget<'_>>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         blocks
@@ -459,10 +526,20 @@ impl CastleApp {
             .enumerate()
             .map(|(index, block)| {
                 let child = match block {
-                    Block::Paragraph(parts) => {
-                        self.inline_row(parts, source_id, cx).into_any_element()
-                    }
-                    other => self.render_markdown_block(other, index, None, source_id, library, cx),
+                    Block::Paragraph(parts) => self
+                        .inline_row(parts, source_id, mention, cx)
+                        .into_any_element(),
+                    other => self.render_reader_block(
+                        other,
+                        index,
+                        ReaderAnchors {
+                            heading: None,
+                            mention,
+                        },
+                        source_id,
+                        library,
+                        cx,
+                    ),
                 };
                 div()
                     .id(("markdown-child", index))
@@ -477,6 +554,7 @@ impl CastleApp {
         cells: Vec<Vec<Inline>>,
         index: usize,
         source_id: &str,
+        mention: Option<&MentionTarget<'_>>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let mut row = div().id(("reader-table-row", index)).flex();
@@ -492,14 +570,20 @@ impl CastleApp {
                     .border_color(rgb(LINE))
                     .bg(rgb(if index == 0 { PANEL } else { CANVAS }))
                     .when(index == 0, |cell| cell.font_weight(FontWeight::BOLD))
-                    .child(self.inline_row(cell, source_id, cx)),
+                    .child(self.inline_row(cell, source_id, mention, cx)),
             );
         }
         row
     }
 
-    fn inline_row(&self, parts: Vec<Inline>, source_id: &str, cx: &mut Context<Self>) -> gpui::Div {
-        self.render_inline_row(parts, source_id, false, cx)
+    fn inline_row(
+        &self,
+        parts: Vec<Inline>,
+        source_id: &str,
+        mention: Option<&MentionTarget<'_>>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        self.render_inline_row(parts, source_id, false, mention, cx)
     }
 
     pub(super) fn canvas_inline_row(
@@ -508,7 +592,7 @@ impl CastleApp {
         source_id: &str,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        self.render_inline_row(parts, source_id, true, cx)
+        self.render_inline_row(parts, source_id, true, None, cx)
     }
 
     fn render_inline_row(
@@ -516,6 +600,7 @@ impl CastleApp {
         parts: Vec<Inline>,
         source_id: &str,
         inside_canvas: bool,
+        mention: Option<&MentionTarget<'_>>,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let line = || {
@@ -575,9 +660,13 @@ impl CastleApp {
                             )
                         }))
                         .child(label);
-                    row.child(with_note_link_preview(id, link, preview))
+                    row.child(note_link_element(id, link, preview, None))
                 }
-                Inline::Link { label, target } => {
+                Inline::Link {
+                    label,
+                    target,
+                    position,
+                } => {
                     let preview = self.library_state.snapshot().and_then(|library| {
                         if target.starts_with('#') {
                             return None;
@@ -588,6 +677,9 @@ impl CastleApp {
                         }
                     });
                     let id = format!("reader-link-{index}-{target}");
+                    let jump = mention
+                        .filter(|mention| position == Some(mention.position))
+                        .map(|mention| mention.scroll.clone());
                     let source_id = source_id.to_owned();
                     let link = markdown_link(id.clone(), inside_canvas)
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -597,7 +689,7 @@ impl CastleApp {
                             this.follow_reader_link(&source_id, &target, window, cx)
                         }))
                         .child(label);
-                    row.child(with_note_link_preview(id, link, preview))
+                    row.child(note_link_element(id, link, preview, jump))
                 }
             };
         }
@@ -697,50 +789,75 @@ impl CastleApp {
             );
         }
 
-        aside = aside.child(div().mt_7().child(self.outline_label("BACKLINKS")));
         if content.backlinks.is_empty() {
-            aside = aside.child(
-                div()
-                    .mt_2()
-                    .text_xs()
-                    .text_color(rgb(MUTED))
-                    .child("No notes link here yet."),
-            );
+            return aside;
         }
+        let total_mentions = content
+            .backlinks
+            .iter()
+            .map(|group| group.occurrences.len())
+            .sum::<usize>();
+        let total_notes = content.backlinks.len();
+        aside = aside
+            .child(div().mt_7().child(self.outline_label("CONNECTIONS")))
+            .child(div().mt_1().text_xs().text_color(rgb(MUTED)).child(format!(
+                "{total_mentions} {} from {total_notes} {}",
+                if total_mentions == 1 {
+                    "mention"
+                } else {
+                    "mentions"
+                },
+                if total_notes == 1 { "note" } else { "notes" },
+            )));
         for backlink in &content.backlinks {
             if let Some(note) = library.note_by_id(&backlink.source_note_id) {
-                let source_id = note.id.clone();
-                let context = backlink
-                    .occurrences
-                    .first()
-                    .map(|item| item.context.clone())
-                    .unwrap_or_default();
-                aside = aside.child(
-                    div()
-                        .id(SharedString::from(format!("backlink-{}", note.id)))
-                        .mt_3()
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.navigate(Route::Note(source_id.clone()), cx)
-                        }))
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(ACCENT_HOVER))
-                                .child(note.title.clone()),
-                        )
-                        .when(!context.is_empty(), |item| {
-                            item.child(
-                                div()
-                                    .mt_1()
-                                    .line_clamp(2)
-                                    .text_size(px(10.0))
-                                    .text_color(rgb(MUTED))
-                                    .child(context),
-                            )
-                        }),
-                );
+                let route = Route::Note(note.id.clone());
+                let count = backlink.occurrences.len();
+                let mut group = div()
+                    .id(SharedString::from(format!("backlink-{}", note.id)))
+                    .mt_3()
+                    .child(
+                        markdown_link("source-note".into(), false)
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .on_click(cx.listener({
+                                let route = route.clone();
+                                move |this, _, window, cx| {
+                                    this.follow_reader_route(route.clone(), None, window, cx)
+                                }
+                            }))
+                            .child(note.title.clone()),
+                    )
+                    .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
+                        "{} · {count} {}",
+                        note.section_label,
+                        if count == 1 { "mention" } else { "mentions" },
+                    )));
+                for (index, occurrence) in backlink.occurrences.iter().enumerate() {
+                    let anchor = occurrence.anchor_id.clone();
+                    let route = route.clone();
+                    group = group.child(
+                        markdown_link(anchor.clone(), false)
+                            .mt_2()
+                            .pl_2()
+                            .text_xs()
+                            .line_clamp(3)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.follow_reader_route(
+                                    route.clone(),
+                                    Some(anchor.clone()),
+                                    window,
+                                    cx,
+                                );
+                            }))
+                            .child(if occurrence.context.is_empty() {
+                                format!("Mention {}", index + 1)
+                            } else {
+                                occurrence.context.clone()
+                            }),
+                    );
+                }
+                aside = aside.child(group);
             }
         }
         aside
@@ -885,24 +1002,20 @@ fn markdown_link(id: String, inside_canvas: bool) -> gpui::Stateful<gpui::Div> {
         })
 }
 
-fn with_note_link_preview(
+fn note_link_element(
     id: String,
     link: Stateful<Div>,
     note: Option<&CatalogNote>,
+    jump: Option<ScrollHandle>,
 ) -> AnyElement {
-    let Some(note) = note else {
-        return link.into_any_element();
-    };
-    let excerpt = note
-        .preview
-        .as_deref()
-        .filter(|text| !text.is_empty())
-        .unwrap_or(&note.excerpt)
-        .trim();
-    NotePreviewLink {
-        id: id.into(),
-        link,
-        preview: NoteLinkPreview {
+    let preview = note.map(|note| {
+        let excerpt = note
+            .preview
+            .as_deref()
+            .filter(|text| !text.is_empty())
+            .unwrap_or(&note.excerpt)
+            .trim();
+        NoteLinkPreview {
             title: note.title.clone().into(),
             section_label: note.section_label.clone().into(),
             reading_minutes: note.reading_minutes,
@@ -911,19 +1024,26 @@ fn with_note_link_preview(
             } else {
                 excerpt.to_owned().into()
             },
-        },
+        }
+    });
+    NoteLinkElement {
+        id: id.into(),
+        link,
+        preview,
+        jump,
     }
     .into_any_element()
 }
 
 #[derive(IntoElement)]
-struct NotePreviewLink {
+struct NoteLinkElement {
     id: SharedString,
     link: Stateful<Div>,
-    preview: NoteLinkPreview,
+    preview: Option<NoteLinkPreview>,
+    jump: Option<ScrollHandle>,
 }
 
-impl RenderOnce for NotePreviewLink {
+impl RenderOnce for NoteLinkElement {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = window.use_keyed_state(self.id, cx, |_, cx| {
             cx.focus_handle().tab_index(0).tab_stop(true)
@@ -932,18 +1052,40 @@ impl RenderOnce for NotePreviewLink {
         let focused = focus.is_focused(window);
         self.link
             .track_focus(focus)
-            .when(focused, |link| {
-                link.child(
-                    div().absolute().top_0().left_0().child(deferred(
-                        anchored()
-                            .anchor(Corner::BottomLeft)
-                            .offset(point(px(0.), px(-6.)))
-                            .child(self.preview.card()),
-                    )),
-                )
+            .when_some(self.preview, |link, preview| {
+                if focused {
+                    link.child(
+                        div().absolute().top_0().left_0().child(deferred(
+                            anchored()
+                                .anchor(Corner::BottomLeft)
+                                .offset(point(px(0.), px(-6.)))
+                                .child(preview.card()),
+                        )),
+                    )
+                } else {
+                    link.hoverable_tooltip(move |_, cx| cx.new(|_| preview.clone()).into())
+                }
             })
-            .when(!focused, |link| {
-                link.hoverable_tooltip(move |_, cx| cx.new(|_| self.preview.clone()).into())
+            .when_some(self.jump, |link, scroll| {
+                let focus = focus.clone();
+                link.child(
+                    canvas(
+                        move |bounds, window, cx| {
+                            window.defer(cx, move |window, _| {
+                                let mut offset = scroll.offset();
+                                offset.y = (offset.y + scroll.bounds().center().y
+                                    - bounds.center().y)
+                                    .clamp(-scroll.max_offset().height, px(0.));
+                                scroll.set_offset(offset);
+                                focus.focus(window);
+                                window.refresh();
+                            });
+                        },
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
             })
     }
 }
@@ -1012,6 +1154,86 @@ impl Render for NoteLinkPreview {
 #[cfg(test)]
 mod asset_tests {
     use super::*;
+
+    #[test]
+    fn reader_links_match_compiled_backlink_anchors_across_markdown_blocks() {
+        use castle_runtime::{LibrarySession, LibrarySessionOptions, RuntimeEvent};
+        use std::{fs, path::Path, time::Duration};
+
+        fn anchors(blocks: &[Block], result: &mut Vec<LinkPosition>) {
+            let collect = |parts: &[Inline], result: &mut Vec<LinkPosition>| {
+                for part in parts {
+                    if let Inline::Link {
+                        position: Some(position),
+                        ..
+                    } = part
+                    {
+                        result.push(*position);
+                    }
+                }
+            };
+            for block in blocks {
+                match block {
+                    Block::Paragraph(parts) | Block::Heading { parts, .. } => {
+                        collect(parts, result)
+                    }
+                    Block::Quote(blocks) => anchors(blocks, result),
+                    Block::List { items, .. } => {
+                        for item in items {
+                            anchors(&item.blocks, result);
+                        }
+                    }
+                    Block::Table { headers, rows } => {
+                        for cell in std::iter::once(headers).chain(rows).flatten() {
+                            collect(cell, result);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let temporary = tempfile::tempdir().unwrap();
+        let library = temporary.path().join("library");
+        fs::create_dir_all(library.join("notes")).unwrap();
+        fs::write(library.join("notes/target.md"), "# Target\n").unwrap();
+        fs::write(
+            library.join("notes/source.md"),
+            "---\ntitle: Source\n---\n\nZażółć 😀 [first](target.md) [second](target.md).\n\n\
+             > - [quoted](target.md)\n\n\
+             | Column |\n| --- |\n| [cell](target.md) |\n\n\
+             ## [heading](target.md)\n",
+        )
+        .unwrap();
+        let (_session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
+            &library,
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
+            temporary.path().join("cache"),
+        ));
+        let snapshot = loop {
+            if let RuntimeEvent::LibraryReady { snapshot, .. } =
+                events.recv_timeout(Duration::from_secs(30)).unwrap()
+            {
+                break snapshot;
+            }
+        };
+        let source = snapshot.note_content("notes/source").unwrap();
+        let target = snapshot.note_content("notes/target").unwrap();
+        let group = &target.backlinks[0];
+        assert_eq!(group.source_note_id, source.id);
+        assert_eq!(group.occurrences.len(), 5);
+        assert_eq!(group.occurrences[0].anchor_id, "link-occurrence-1-11");
+        let mut rendered = Vec::new();
+        anchors(&markdown::parse(&source.content), &mut rendered);
+        assert_eq!(
+            rendered,
+            group
+                .occurrences
+                .iter()
+                .map(|occurrence| LinkPosition::from_anchor(&occurrence.anchor_id).unwrap())
+                .collect::<Vec<_>>(),
+        );
+    }
 
     #[test]
     fn resolves_note_preview_destinations_and_preserves_other_links() {

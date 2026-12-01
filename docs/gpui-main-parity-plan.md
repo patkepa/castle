@@ -85,6 +85,15 @@ and URLs inside code. Full CommonMark and GFM coverage, live preview
 interactions and dismissal timing, and side-by-side reader verification
 remain open.
 
+The note sidebar groups backlink mentions by source and links each
+context excerpt to its own occurrence. Opening a mention uses the
+reader’s navigation history and scrolls to and focuses the source link.
+A fixture compares the rendered links’ UTF-16 anchors with the compiler
+output for repeated mentions, Unicode text, nested quotes and lists,
+tables, and headings. An isolated GPUI window test verified centering
+the target link and activating it with Enter after focus moved. The
+packaged sidebar-to-reader flow remains open.
+
 Library folder and note tiles and the note reader now offer context
 actions by right-click or Shift+F10. Folder actions include copying the
 Castle link, pinning, creating a note in the target folder, and
