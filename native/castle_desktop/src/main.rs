@@ -51,7 +51,9 @@ fn main() {
         })
         .map_err(|error| SharedString::from(format!("{error:#}")));
 
-    let application = gpui_kit::application().with_assets(ui::icons::IconAssets);
+    let platform = gpui_kit::platform::current_platform(false);
+    let canvas_fonts = platform.text_system();
+    let application = gpui::Application::with_platform(platform).with_assets(ui::icons::IconAssets);
     let (open_requests, pending_requests) = async_channel::bounded(32);
     application.on_open_urls(move |urls| {
         if let Some(request) = urls.iter().find_map(|url| OpenRequest::from_url(url)) {
@@ -69,6 +71,7 @@ fn main() {
     application.run(move |cx: &mut App| {
         #[cfg(target_os = "macos")]
         set_app_icon();
+        cx.set_global(ui::CanvasTextRaster::new(canvas_fonts));
         theme::init_kit(cx);
         ui::bind_keys(cx);
         ui::app_menu::install(cx);

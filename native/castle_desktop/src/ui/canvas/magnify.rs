@@ -58,19 +58,13 @@ pub(super) fn listen(view: WeakEntity<CastleApp>, window: &mut Window, cx: &mut 
                     return false;
                 }
                 if began || anchor.is_none() {
-                    anchor = Some(active.canvas_world_point(Some(point)));
+                    anchor = Some(point);
                 }
-                let before = active.viewport;
-                active.zoom_canvas(Some(point), active.viewport.zoom * (1. + delta));
-                if let Some((x, y)) = anchor {
-                    let current = active.canvas_world_point(Some(point));
-                    active.viewport.x += x - current.0;
-                    active.viewport.y += y - current.1;
-                }
+                let changed = active.zoom_canvas(anchor, active.viewport.zoom * (1. + delta));
                 if ended {
                     anchor = None;
                 }
-                if active.viewport != before {
+                if changed {
                     cx.notify();
                 }
                 true

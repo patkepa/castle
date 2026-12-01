@@ -1,3 +1,5 @@
+mod text_raster;
+pub(crate) use text_raster::CanvasTextRaster;
 mod text;
 pub(super) use text::CanvasText;
 mod card_scale;

@@ -3,6 +3,7 @@ mod ai_chat;
 pub(crate) mod app_menu;
 mod calendar;
 mod canvas;
+pub(crate) use canvas::CanvasTextRaster;
 mod editor;
 mod file_dialog;
 mod focus_regions;

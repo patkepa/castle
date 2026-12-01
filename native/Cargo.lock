@@ -1221,6 +1221,7 @@ dependencies = [
  "gif",
  "gpui-kit",
  "gpui-pre",
+ "gpui-pre-apple",
  "image",
  "markdown",
  "percent-encoding",

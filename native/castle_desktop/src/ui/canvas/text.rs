@@ -1,9 +1,10 @@
 //! Text is shaped in board coordinates. Projecting the existing glyphs preserves
 //! both their advances and the break chosen between two adjacent words.
+use super::text_raster::{CanvasTextRaster, RowImage};
 use gpui::{
-    App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId,
-    LineLayout, Pixels, SharedString, Size, Style, TextAlign, TextOverflow, TruncateFrom,
-    WhiteSpace, Window, WrappedLine, WrappedLineLayout, px,
+    App, AvailableSpace, BorrowAppContext, Bounds, Element, ElementId, GlobalElementId, Hsla,
+    InspectorElementId, LayoutId, LineLayout, Pixels, SharedString, Size, Style, TextAlign,
+    TextOverflow, TruncateFrom, WhiteSpace, Window, WrappedLine, WrappedLineLayout, px,
 };
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
@@ -57,6 +58,8 @@ pub(in crate::ui) struct TextMeasurements {
     probes: Rc<RefCell<Vec<Measurement>>>,
     line_height: Pixels,
     align: TextAlign,
+    ink: Option<Hsla>,
+    sprites: Vec<Option<Vec<Option<RowImage>>>>,
 }
 
 impl Element for CanvasText {
@@ -91,6 +94,11 @@ impl Element for CanvasText {
             probes: Rc::clone(&probes),
             line_height: line_height * zoom,
             align: style.text_align,
+            ink: (style.underline.is_none()
+                && style.strikethrough.is_none()
+                && style.background_color.is_none())
+            .then_some(style.color),
+            sprites: Vec::new(),
         };
         let id = window.request_measured_layout(
             Style::default(),
@@ -138,8 +146,8 @@ impl Element for CanvasText {
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         state: &mut TextMeasurements,
-        _: &mut Window,
-        _: &mut App,
+        window: &mut Window,
+        cx: &mut App,
     ) -> Vec<WrappedLine> {
         // Flex layout can probe several widths before assigning the final box.
         // Pick its measured lines before GPUI's screen-pixel snapping can
@@ -161,7 +169,19 @@ impl Element for CanvasText {
         };
         let mut lines = probes.swap_remove(index).lines;
         for line in &mut lines {
-            project(line, self.zoom);
+            let sprites = state
+                .ink
+                .filter(|_| cx.has_global::<CanvasTextRaster>())
+                .and_then(|color| {
+                    let density = 2. * window.scale_factor();
+                    cx.update_global::<CanvasTextRaster, _>(|cache, cx| {
+                        cache.rows(line, color, density, window, cx)
+                    })
+                });
+            if sprites.is_none() {
+                project(line, self.zoom);
+            }
+            state.sprites.push(sprites);
         }
         lines
     }
@@ -177,7 +197,32 @@ impl Element for CanvasText {
         cx: &mut App,
     ) {
         let mut origin = bounds.origin;
-        for line in lines {
+        for (line, sprites) in lines.iter().zip(&state.sprites) {
+            if let Some(rows) = sprites {
+                let baseline =
+                    (state.line_height + (line.ascent() - line.descent()) * self.zoom) / 2.;
+                let layout = &line.unwrapped_layout;
+                let ends = line
+                    .wrap_boundaries
+                    .iter()
+                    .map(|b| layout.runs[b.run_ix].glyphs[b.glyph_ix].position.x)
+                    .chain([layout.width]);
+                let mut start = px(0.);
+                for (row, end) in rows.iter().zip(ends) {
+                    if let Some(image) = row {
+                        let space = bounds.size.width - (end - start) * self.zoom;
+                        let offset = match state.align {
+                            TextAlign::Left => px(0.),
+                            TextAlign::Center => space / 2.,
+                            TextAlign::Right => space,
+                        };
+                        image.paint(origin + gpui::point(offset, baseline), self.zoom, window);
+                    }
+                    origin.y += state.line_height;
+                    start = end;
+                }
+                continue;
+            }
             let _ = line.paint_background(
                 origin,
                 state.line_height,
@@ -196,5 +241,51 @@ impl Element for CanvasText {
             );
             origin.y += line.size(state.line_height).height;
         }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[gpui::test]
+fn fractional_zooms_paint_the_same_core_text_row_images(cx: &mut gpui::TestAppContext) {
+    let fonts = Arc::new(gpui_apple::AppleTextSystem::new());
+    let mut native =
+        gpui::TestAppContext::build_with_text_system(cx.dispatcher.clone(), None, fonts.clone());
+    native.update(|cx| cx.set_global(CanvasTextRaster::new(fonts)));
+    let window = native.add_empty_window();
+    let mut first = None;
+    for zoom in [1.0_f32, 0.713, 0.717, 0.721, 1.021, 1.93] {
+        let (state, _) = window.draw(
+            gpui::point(px(7.5), px(19.25)),
+            gpui::size(
+                AvailableSpace::Definite(px(158.) * zoom),
+                AvailableSpace::MaxContent,
+            ),
+            |window, _| {
+                window.set_rem_size(px(14.) * zoom);
+                CanvasText::new(
+                    "Pinch slowly to inspect a wrapped line of café text 👀",
+                    f64::from(zoom),
+                )
+            },
+        );
+        let rows = state.sprites[0]
+            .as_ref()
+            .expect("native text should use row images");
+        assert!(rows.len() > 1);
+        let ids: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                let image = row.as_ref().unwrap().image();
+                assert!(
+                    image
+                        .as_bytes(0)
+                        .unwrap()
+                        .chunks_exact(4)
+                        .any(|pixel| pixel[3] > 0)
+                );
+                image.id
+            })
+            .collect();
+        assert_eq!(&ids, first.get_or_insert_with(|| ids.clone()));
     }
 }
