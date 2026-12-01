@@ -55,6 +55,7 @@ use text_input::{TextInput, TextInputKind};
 pub(crate) fn bind_keys(cx: &mut gpui::App) {
     actions::bind_keys(cx);
     text_input::bind_keys(cx);
+    ai_chat::bind_composer_keys(cx);
 }
 
 pub struct CastleApp {

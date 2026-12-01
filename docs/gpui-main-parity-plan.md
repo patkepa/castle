@@ -215,9 +215,12 @@ stalled child is stopped. The chat sidebar's Audit view records provider,
 outcome, timing, dispatch state, and source, citation, response, and tool
 counts in memory. It retains up to 100 finished requests, keeps active
 requests when clearing finished entries, and resets on library switch.
-Live Codex authentication and request verification, Knowledge Insights
-integration, mention and command pickers, and packaged-app comparisons
-remain open.
+The composer supports fuzzy `@` note mentions and the local
+`/attach-current`, `/search`, `/summarize`, and `/clear` commands.
+Picker navigation stays inside chat, and attaching a note leaves
+library-wide search under its separate toggle. Live Codex authentication
+and request verification, Knowledge Insights integration, and
+packaged-app comparisons remain open.
 
 ## 3. Verify and cut over
 

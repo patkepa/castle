@@ -170,6 +170,11 @@ impl TextInput {
         self.set_text(String::new(), cx);
     }
 
+    pub(crate) fn set_text_at_end(&mut self, content: impl Into<String>, cx: &mut Context<Self>) {
+        self.set_text(content, cx);
+        self.move_to(self.content.len(), cx);
+    }
+
     pub(crate) fn set_find_query(&mut self, query: impl Into<String>, cx: &mut Context<Self>) {
         self.find_query = query.into();
         self.refresh_find_matches();

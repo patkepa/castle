@@ -1,4 +1,7 @@
 mod audit;
+mod picker;
+
+pub(super) use picker::bind_composer_keys;
 
 use std::time::Duration;
 
@@ -31,6 +34,8 @@ pub(super) struct AiChat {
     external_provider: Option<CodexProvider>,
     waiting_for_consent: bool,
     scroll: ScrollHandle,
+    picker_index: usize,
+    picker_scroll: ScrollHandle,
 }
 
 struct Exchange {
@@ -43,7 +48,12 @@ struct Exchange {
 impl AiChat {
     pub(super) fn new(cx: &mut Context<CastleApp>) -> Self {
         let draft = cx.new(|cx| TextInput::new(cx, TextInputKind::Editor, "Ask your Castle…"));
-        cx.observe(&draft, |_, _, cx| cx.notify()).detach();
+        cx.observe(&draft, |this, _, cx| {
+            this.ai_chat.picker_index = 0;
+            this.ai_chat.picker_scroll.scroll_to_item(0);
+            cx.notify();
+        })
+        .detach();
         Self {
             open: false,
             draft,
@@ -56,6 +66,8 @@ impl AiChat {
             external_provider: CodexProvider::discover(),
             waiting_for_consent: false,
             scroll: ScrollHandle::new(),
+            picker_index: 0,
+            picker_scroll: ScrollHandle::new(),
         }
     }
 
@@ -74,15 +86,20 @@ impl AiChat {
     }
 
     pub(super) fn reset(&mut self, cx: &mut Context<CastleApp>) {
-        self.cancel();
+        self.clear_conversation();
         self.open = false;
         self.attached.clear();
-        self.messages.clear();
         self.search_library = false;
         self.show_audit = false;
         self.audit = ChatAudit::default();
         self.scroll = ScrollHandle::new();
+        self.picker_scroll = ScrollHandle::new();
         self.draft.update(cx, |draft, cx| draft.clear(cx));
+    }
+
+    fn clear_conversation(&mut self) {
+        self.cancel();
+        self.messages.clear();
     }
 }
 
@@ -119,22 +136,26 @@ impl CastleApp {
     }
 
     fn start_ai_chat(&mut self, _: &SubmitAiChat, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.ai_chat.open
-            || self.ai_chat.show_audit
-            || self.ai_chat.active.is_some()
-            || self.search_palette.is_some()
-        {
+        if !self.ai_chat.open || self.ai_chat.show_audit || self.search_palette.is_some() {
             return;
         }
-        let question = self.ai_chat.draft.read(cx).text().trim().to_owned();
+        let text = self.ai_chat.draft.read(cx).text().trim().to_owned();
+        if self.try_local_chat_command(&text, window, cx) || self.ai_chat.active.is_some() {
+            return;
+        }
         let (Some(client), Some(snapshot)) =
             (self.client.clone(), self.library_state.snapshot().cloned())
         else {
             return;
         };
-        if question.is_empty() {
+        if text.is_empty() && self.ai_chat.attached.is_empty() {
             return;
         }
+        let question = if text.is_empty() {
+            "Summarize the attached notes.".into()
+        } else {
+            text
+        };
         let current_note_id = match &self.route {
             Route::Note(id) if self.ai_chat.search_library && snapshot.note_by_id(id).is_some() => {
                 Some(id.clone())
@@ -413,8 +434,8 @@ impl CastleApp {
                                 selected.iter().position(|(existing, _)| existing == &id)
                             {
                                 selected.remove(index);
-                            } else if selected.len() < 10 {
-                                selected.push((id.clone(), title.clone()));
+                            } else {
+                                this.attach_chat_note(id.clone(), title.clone());
                             }
                             cx.notify();
                         },
@@ -423,12 +444,7 @@ impl CastleApp {
                 .when(!self.ai_chat.attached.is_empty(), |panel| {
                     panel.child(attachments)
                 })
-                .child(
-                    div()
-                        .h(px(76.))
-                        .flex_none()
-                        .child(self.ai_chat.draft.clone()),
-                )
+                .child(self.render_ai_composer(cx))
                 .child(self.render_ai_controls(available, cx))
         };
         div()
@@ -590,8 +606,7 @@ impl CastleApp {
             .when(!self.ai_chat.messages.is_empty(), |row| {
                 row.child(button("ai-clear", "Clear chat").on_click(cx.listener(
                     |this, _, _, cx| {
-                        this.ai_chat.cancel();
-                        this.ai_chat.messages.clear();
+                        this.ai_chat.clear_conversation();
                         cx.notify();
                     },
                 )))
