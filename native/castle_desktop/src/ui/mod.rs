@@ -36,7 +36,7 @@ use std::{
     sync::{Arc, Mutex, mpsc::Receiver},
 };
 
-use castle_desktop::SessionLauncher;
+use castle_desktop::{RunningLibrary, SessionLauncher};
 use castle_runtime::{
     AppSnapshot, CatalogNote, LibraryClient, LibraryFolder, LibrarySession, RecentLibrary,
     RuntimeEvent, SectionSummary,
@@ -110,11 +110,13 @@ impl CastleApp {
     pub fn new(
         launcher: SessionLauncher,
         recent_libraries: anyhow::Result<Vec<RecentLibrary>>,
-        runtime: Result<(LibrarySession, Receiver<RuntimeEvent>), SharedString>,
+        runtime: Result<Option<RunningLibrary>, SharedString>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let show_chooser = matches!(runtime, Ok(None));
         let (session, events, library_error) = match runtime {
-            Ok((session, events)) => (Some(session), Some(events), None),
+            Ok(Some((session, events))) => (Some(session), Some(events), None),
+            Ok(None) => (None, None, None),
             Err(reason) => (None, None, Some(reason.to_string())),
         };
         let active_epoch = session.as_ref().map(LibrarySession::epoch);
@@ -154,7 +156,7 @@ impl CastleApp {
             library_state: LibraryState::new(active_epoch, library_error),
             recent_libraries,
             library_notice,
-            library_chooser_visible: false,
+            library_chooser_visible: show_chooser,
             chooser_open: false,
             switching_library: false,
             route: Route::Home,

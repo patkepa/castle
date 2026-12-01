@@ -67,6 +67,20 @@ when it is still mounted. These shortcuts leave text fields and open
 overlays alone. Packaged-app menu and sidebar interaction checks
 remain open.
 
+The macOS bundle chooses its data directory independently of the
+launch directory. Its first launch opens the chooser, an explicit
+library can be opened from a parent checkout, and relaunch restores
+the last selected library when it is available. A missing selection
+returns to the chooser. Tests exercise startup against a disposable library outside
+the source checkout. The package command also supports GPUI's
+runtime Metal shaders for local builds without Xcode's optional
+Metal component. The archive built with that option passed strict
+signature and bundle identity checks after extraction. Its executable
+links only to macOS system dynamic libraries. Direct startup from the
+extracted bundle aborted after a macOS application-services connection
+error in the workspace sandbox. Finder launch and interactive checks
+remain open.
+
 GPUI Calendar includes day, week, month, and year views, scheduled tasks,
 recurring events, and event details. Its structured form creates and edits
 Markdown events, supports time-range selection, and moves events to Castle

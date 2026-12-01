@@ -19,11 +19,29 @@ fn main() {
         .as_ref()
         .ok()
         .and_then(|startup| startup.cache.clone())
-        .unwrap_or_else(|| repository_root.join("native/target/castle-desktop-cache"));
-    let launcher = SessionLauncher::new(&repository_root, cache_root);
+        .or_else(|| {
+            env::var_os("CASTLE_DESKTOP_DATA_ROOT")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+        });
+    let launcher = SessionLauncher::for_process(
+        &repository_root,
+        env::current_exe().ok().as_deref(),
+        env::home_dir().as_deref(),
+        cache_root,
+    );
     let recent_libraries = launcher.recent_libraries();
+    let configured_library = env::var_os("CASTLE_LIBRARY_ROOT")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
     let runtime = startup
-        .and_then(|startup| launcher.launch(startup.library.as_deref()))
+        .and_then(|startup| {
+            launcher.launch_at_startup(
+                startup.library.as_deref(),
+                configured_library.as_deref(),
+                recent_libraries.as_deref().unwrap_or_default(),
+            )
+        })
         .map_err(|error| SharedString::from(format!("{error:#}")));
 
     let application = Application::new().with_assets(ui::icons::IconAssets);

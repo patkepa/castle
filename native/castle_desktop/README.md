@@ -57,6 +57,12 @@ cargo xtask package-gpui --make
 Pass `--identity "Developer ID Application: …"` to sign with a distribution
 identity. The default `-` identity is appropriate for local smoke testing.
 
+On first launch the bundled app opens the library chooser. On later launches
+it reopens the most recently used library if it is available. The bundle stores
+its desktop state and caches under `~/Library/Application Support/Castle/castle_data`.
+Use `--cache` or the absolute `CASTLE_DESKTOP_DATA_ROOT` environment variable
+to select a different data directory.
+
 On macOS, GPUI compiles its own Metal shaders. If Xcode reports that the Metal
 toolchain is missing, install Apple's optional component once with:
 
@@ -64,7 +70,8 @@ toolchain is missing, install Apple's optional component once with:
 xcodebuild -downloadComponent MetalToolchain
 ```
 
-The current component download is roughly 688 MB. GPUI's first clean build also
+For local packaging without that component, pass `--runtime-shaders` to
+`cargo xtask package-gpui`. GPUI's first clean build also
 compiles a substantially larger dependency graph than Castle's existing core
 crates; incremental builds are much faster.
 

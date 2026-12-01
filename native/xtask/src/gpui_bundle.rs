@@ -14,6 +14,9 @@ pub(super) struct PackageArgs {
     /// macOS signing identity. Defaults to ad-hoc signing (`-`).
     #[arg(long, default_value = "-")]
     identity: String,
+    /// Compile Metal shaders at runtime so the build does not require the optional Xcode Metal component.
+    #[arg(long)]
+    runtime_shaders: bool,
 }
 
 pub(super) fn package(xtask: &Xtask, args: PackageArgs) -> Result<()> {
@@ -22,16 +25,21 @@ pub(super) fn package(xtask: &Xtask, args: PackageArgs) -> Result<()> {
         bail!("native desktop packaging currently supports macOS only");
     }
     let target_dir = root.join("native/target");
-    xtask.cargo(vec![
+    let mut build = vec![
         "build".into(),
         "--release".into(),
+        "--locked".into(),
         "--manifest-path".into(),
         "native/Cargo.toml".into(),
         "-p".into(),
         "castle-desktop".into(),
         "--target-dir".into(),
         target_dir.as_os_str().to_owned(),
-    ])?;
+    ];
+    if args.runtime_shaders {
+        build.extend(["--features".into(), "gpui/runtime_shaders".into()]);
+    }
+    xtask.cargo(build)?;
 
     let configuration = load_castle_configuration(root)?;
     validate_bundle_name(&configuration.application_name)?;
