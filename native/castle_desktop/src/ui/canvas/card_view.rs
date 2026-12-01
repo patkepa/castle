@@ -8,9 +8,7 @@ use super::{
     web_preview::PreviewKey,
 };
 use crate::{route::Route, theme::*};
-use castle_runtime::{
-    AppSnapshot, CanvasMediaKind, CanvasNode, CanvasNodeKind, resolve_canvas_media,
-};
+use castle_runtime::{AppSnapshot, CanvasMediaKind, CanvasNode, CanvasNodeKind};
 use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, MouseButton, MouseDownEvent, ObjectFit,
     SharedString, StyledImage, Window, div, img, prelude::*, px, rgb,
@@ -23,6 +21,7 @@ impl CastleApp {
         active: &OpenCanvas,
         node: &CanvasNode,
         connect_target: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let rect = active.rect_for(node);
@@ -44,7 +43,12 @@ impl CastleApp {
         let media = cover.and_then(|path| CanvasMediaKind::from_path(Path::new(path)));
         let image = cover
             .filter(|_| media == Some(CanvasMediaKind::Image))
-            .and_then(|path| resolve_canvas_media(library.library_root(), path).ok());
+            .map(|relative| {
+                window.with_id(
+                    SharedString::from(format!("canvas-image-{}", node.id)),
+                    |window| super::media::canvas_image(library, relative, window, cx),
+                )
+            });
         let note = file
             .filter(|_| media.is_none())
             .and_then(|path| library.note_by_source(path.trim_start_matches('/')));
@@ -246,8 +250,9 @@ impl CastleApp {
             .when_some(
                 markdown.filter(|_| !(active.inline_text && selected)),
                 |card, (text, source_id)| {
+                    let blocks = active.markdown.borrow_mut().blocks_for(text);
                     card.child(self.render_canvas_markdown(
-                        text,
+                        &blocks,
                         source_id,
                         library,
                         viewport.zoom,
@@ -270,7 +275,7 @@ impl CastleApp {
                 },
             )
             .when(
-                media == Some(CanvasMediaKind::Image) && image.is_none(),
+                matches!(image, Some(super::media::CanvasImage::Unavailable)),
                 |card| {
                     card.child(
                         div()
@@ -281,28 +286,34 @@ impl CastleApp {
                     )
                 },
             )
-            .when_some(image, |card, path| {
-                card.child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .relative()
-                        .when(!group, |media| {
-                            media.on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(Self::pan_canvas_image),
-                            )
-                        })
-                        .child(
-                            img(path)
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .size_full()
-                                .object_fit(ObjectFit::Contain),
-                        ),
-                )
-            })
+            .when_some(
+                image.and_then(|image| match image {
+                    super::media::CanvasImage::Ready(path) => Some(path),
+                    _ => None,
+                }),
+                |card, path| {
+                    card.child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .relative()
+                            .when(!group, |media| {
+                                media.on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(Self::pan_canvas_image),
+                                )
+                            })
+                            .child(
+                                img(path)
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .size_full()
+                                    .object_fit(ObjectFit::Contain),
+                            ),
+                    )
+                },
+            )
             .when(!group && media == Some(CanvasMediaKind::Pdf), |card| {
                 card.child(
                     div()

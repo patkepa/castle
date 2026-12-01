@@ -10,7 +10,7 @@ impl CastleApp {
     pub(in crate::ui) fn render_canvas(
         &self,
         library: &AppSnapshot,
-        window: &gpui::Window,
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let width = f32::from(window.viewport_size().width);
@@ -107,7 +107,9 @@ impl CastleApp {
                     })
                     .when_some(
                         self.canvas.active.as_ref().filter(|_| !self.canvas.opening),
-                        |canvas, active| canvas.child(self.render_open_canvas(library, active, cx)),
+                        |canvas, active| {
+                            canvas.child(self.render_open_canvas(library, active, window, cx))
+                        },
                     )
                     .when(
                         self.canvas.active.is_none()
@@ -439,6 +441,7 @@ impl CastleApp {
         &self,
         library: &AppSnapshot,
         active: &OpenCanvas,
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let status = if self.canvas.importing {
@@ -563,7 +566,7 @@ impl CastleApp {
                     .min_h_0()
                     .min_w_0()
                     .overflow_hidden()
-                    .child(self.render_canvas_surface(library, active, cx))
+                    .child(self.render_canvas_surface(library, active, window, cx))
                     .child(self.render_canvas_tools(active, cx))
                     .when_some(active.tool, |stage, tool| {
                         let target = match tool {
@@ -769,11 +772,12 @@ impl CastleApp {
                     };
                     b.border_r_1().border_color(rgb(LINE)).on_click(cx.listener(
                         move |this, _, _, cx| {
-                            if let Some(active) = &mut this.canvas.active {
-                                active.zoom_canvas(
+                            if let Some(active) = &mut this.canvas.active
+                                && active.zoom_canvas(
                                     None,
                                     factor.map_or(1., |f| active.viewport.zoom * f),
-                                );
+                                )
+                            {
                                 cx.notify();
                             }
                         },

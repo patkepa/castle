@@ -92,3 +92,23 @@ fn connector_uses_vertical_anchors_and_hit_testing_follows_the_curve() {
     assert!(curve.distance_to(curve.at(0.5)) < 0.1);
     assert!(curve.distance_to(point(px(300.), px(300.))) > 20.);
 }
+
+#[test]
+fn edge_culling_keeps_crossings_bends_labels_and_click_tolerance() {
+    let room = gpui::size(px(300.), px(200.));
+    let p = |x| point(px(x), px(100.));
+    let mut curve = EdgeCurve {
+        from: p(-100.),
+        control_from: p(-50.),
+        control_to: p(350.),
+        to: p(400.),
+    };
+    assert!(curve.visible_in(room, 1., false));
+    curve.to = p(-90.);
+    assert!(curve.visible_in(room, 1., false));
+    curve.control_to = p(-60.);
+    assert!(!curve.visible_in(room, 1., false));
+    assert!(curve.visible_in(room, 1., true));
+    curve.from = p(-7.);
+    assert!(curve.visible_in(room, 0.25, false));
+}

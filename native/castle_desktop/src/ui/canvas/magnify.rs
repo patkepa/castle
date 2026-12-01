@@ -60,6 +60,7 @@ pub(super) fn listen(view: WeakEntity<CastleApp>, window: &mut Window, cx: &mut 
                 if began || anchor.is_none() {
                     anchor = Some(active.canvas_world_point(Some(point)));
                 }
+                let before = active.viewport;
                 active.zoom_canvas(Some(point), active.viewport.zoom * (1. + delta));
                 if let Some((x, y)) = anchor {
                     let current = active.canvas_world_point(Some(point));
@@ -69,7 +70,9 @@ pub(super) fn listen(view: WeakEntity<CastleApp>, window: &mut Window, cx: &mut 
                 if ended {
                     anchor = None;
                 }
-                cx.notify();
+                if active.viewport != before {
+                    cx.notify();
+                }
                 true
             })
             .unwrap_or(false)

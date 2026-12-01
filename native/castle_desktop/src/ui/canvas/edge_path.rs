@@ -137,6 +137,25 @@ impl EdgeCurve {
         }
     }
 
+    pub(super) fn visible_in(self, room: gpui::Size<Pixels>, zoom: f32, labeled: bool) -> bool {
+        if room.width <= px(0.) || room.height <= px(0.) {
+            return true;
+        }
+        // A cubic lies inside the bounds of its control points. Include arrowheads,
+        // the click tolerance and the largest possible centered label.
+        let margin = px((16. * zoom).max(8.));
+        let horizontal = if labeled {
+            margin.max(px(125. * zoom))
+        } else {
+            margin
+        };
+        let points = [self.from, self.control_from, self.control_to, self.to];
+        !(points.iter().all(|p| p.x < -horizontal)
+            || points.iter().all(|p| p.x > room.width + horizontal)
+            || points.iter().all(|p| p.y < -margin)
+            || points.iter().all(|p| p.y > room.height + margin))
+    }
+
     pub(super) fn at(self, t: f32) -> Point<Pixels> {
         let u = 1. - t;
         self.from * u.powi(3)

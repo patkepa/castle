@@ -1,7 +1,7 @@
 use super::{OpenCanvas, geometry::display};
 use castle_runtime::CanvasNode;
 use gpui::{Pixels, Point, point, px};
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct CanvasViewport {
     pub(super) x: f64,
     pub(super) y: f64,

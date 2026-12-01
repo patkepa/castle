@@ -16,8 +16,10 @@ impl CastleApp {
         &self,
         library: &AppSnapshot,
         active: &OpenCanvas,
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        active.markdown.borrow_mut().begin_frame();
         let viewport = active.viewport;
 
         let placing = active.tool.is_some();
@@ -27,13 +29,21 @@ impl CastleApp {
             .iter()
             .map(|node| (node.id.as_str(), active.rect_for(node)))
             .collect::<HashMap<_, _>>();
+        let room = active.scroll.bounds().size;
         let connections = data
             .edges
             .iter()
             .filter_map(|edge| {
                 let from = nodes.get(edge.from_node.as_str())?;
                 let to = nodes.get(edge.to_node.as_str())?;
-                Some((edge, EdgeCurve::new(*from, *to, edge, viewport)))
+                let curve = EdgeCurve::new(*from, *to, edge, viewport);
+                let labeled = edge
+                    .properties
+                    .get("label")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| !s.is_empty());
+                (active.initial_fit || curve.visible_in(room, viewport.zoom as f32, labeled))
+                    .then_some((edge, curve))
             })
             .collect::<Vec<_>>();
         let hit_paths = connections
@@ -109,12 +119,13 @@ impl CastleApp {
                     let _ = zoom_owner.update(cx, |this, cx| {
                         if let Some(active) = &mut this.canvas.active {
                             let delta = f64::from(f32::from(event.delta.pixel_delta(px(16.)).y));
-                            active.zoom_canvas(
+                            if active.zoom_canvas(
                                 Some(event.position),
                                 active.viewport.zoom * (delta * 0.004).exp(),
-                            );
+                            ) {
+                                cx.notify();
+                            }
                             cx.stop_propagation();
-                            cx.notify();
                         }
                     });
                 });
@@ -174,6 +185,7 @@ impl CastleApp {
                             active,
                             node,
                             target == Some(node.id.as_str()),
+                            window,
                             cx,
                         )
                     }),
@@ -278,6 +290,7 @@ impl CastleApp {
                             active,
                             node,
                             target == Some(node.id.as_str()),
+                            window,
                             cx,
                         )
                     }),
@@ -428,16 +441,24 @@ pub(super) fn canvas_grid(spacing: f32, pan_x: f32, pan_y: f32) -> impl IntoElem
                 return;
             }
             let mut path = PathBuilder::stroke(px(1.8));
-            let mut x = pan_x.rem_euclid(spacing);
+            let stride = if spacing < 9. {
+                4.
+            } else if spacing < 18. {
+                2.
+            } else {
+                1.
+            };
+            let step = spacing * stride;
+            let mut x = (pan_x + spacing / 2.).rem_euclid(step);
             while x < f32::from(bounds.size.width) {
-                let mut y = pan_y.rem_euclid(spacing);
+                let mut y = (pan_y + spacing / 2.).rem_euclid(step);
                 while y < f32::from(bounds.size.height) {
-                    let point = bounds.origin + point(px(x + spacing / 2.), px(y + spacing / 2.));
+                    let point = bounds.origin + point(px(x), px(y));
                     path.move_to(point - gpui::point(px(0.9), px(0.)));
                     path.line_to(point + gpui::point(px(0.9), px(0.)));
-                    y += spacing;
+                    y += step;
                 }
-                x += spacing;
+                x += step;
             }
             if let Ok(path) = path.build() {
                 window.paint_path(path, rgb(0x222222));

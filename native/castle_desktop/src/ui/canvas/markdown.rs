@@ -1,5 +1,6 @@
 use castle_runtime::AppSnapshot;
 use gpui::{AnyElement, Context, Div, FontWeight, Stateful, div, prelude::*, px, rgb};
+use std::{collections::HashMap, rc::Rc};
 
 use super::CastleApp;
 use crate::{
@@ -13,17 +14,49 @@ use crate::{
     },
 };
 
+#[derive(Default)]
+pub(super) struct MarkdownCache {
+    entries: HashMap<String, CachedBlocks>,
+}
+
+struct CachedBlocks {
+    blocks: Rc<[Block]>,
+    visible: bool,
+}
+
+impl MarkdownCache {
+    pub(super) fn begin_frame(&mut self) {
+        self.entries
+            .retain(|_, entry| std::mem::take(&mut entry.visible));
+    }
+
+    pub(super) fn blocks_for(&mut self, text: &str) -> Rc<[Block]> {
+        if let Some(entry) = self.entries.get_mut(text) {
+            entry.visible = true;
+            return entry.blocks.clone();
+        }
+        let blocks: Rc<[Block]> = markdown::parse(text).into();
+        self.entries.insert(
+            text.to_owned(),
+            CachedBlocks {
+                blocks: blocks.clone(),
+                visible: true,
+            },
+        );
+        blocks
+    }
+}
+
 impl CastleApp {
     pub(super) fn render_canvas_markdown(
         &self,
-        text: &str,
+        blocks: &[Block],
         source_id: &str,
         library: &AppSnapshot,
         zoom: f64,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let scale = |size| px((size * zoom) as f32);
-        let blocks = markdown::parse(text);
         let footnotes =
             matches!(blocks.last(), Some(Block::Footnotes(_))).then(FootnoteNavigation::default);
         let content = div()
@@ -61,7 +94,7 @@ impl CastleApp {
 
     fn canvas_markdown_children(
         &self,
-        blocks: Vec<Block>,
+        blocks: &[Block],
         source_id: &str,
         library: &AppSnapshot,
         zoom: f64,
@@ -69,7 +102,7 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> Vec<Stateful<Div>> {
         blocks
-            .into_iter()
+            .iter()
             .enumerate()
             .map(|(index, block)| {
                 div()
@@ -85,7 +118,7 @@ impl CastleApp {
 
     fn render_canvas_markdown_block(
         &self,
-        block: Block,
+        block: &Block,
         source_id: &str,
         library: &AppSnapshot,
         zoom: f64,
@@ -103,10 +136,12 @@ impl CastleApp {
                 }))
                 .text_color(rgb(TEXT))
                 .child(
-                    self.canvas_inline_row(parts, source_id, footnotes, cx)
+                    self.canvas_inline_row(parts.clone(), source_id, footnotes, cx)
                         .text_color(rgb(TEXT)),
                 ),
-            Block::Paragraph(parts) => self.canvas_inline_row(parts, source_id, footnotes, cx),
+            Block::Paragraph(parts) => {
+                self.canvas_inline_row(parts.clone(), source_id, footnotes, cx)
+            }
             Block::Quote(blocks) => div()
                 .pl(scale(7.))
                 .border_l_2()
@@ -119,20 +154,20 @@ impl CastleApp {
                     .flex()
                     .flex_col()
                     .pl(scale(8.))
-                    .children(items.into_iter().enumerate().map(|(index, item)| {
+                    .children(items.iter().enumerate().map(|(index, item)| {
                         div()
                             .id(("canvas-markdown-list-item", index))
                             .flex()
                             .items_start()
                             .gap(scale(5.))
                             .child(div().flex_none().child(markdown::list_marker_label(
-                                start,
+                                *start,
                                 index,
                                 item.checked,
                             )))
                             .child(div().min_w_0().flex_1().flex().flex_col().children(
                                 self.canvas_markdown_children(
-                                    item.blocks,
+                                    &item.blocks,
                                     source_id,
                                     library,
                                     zoom,
@@ -146,7 +181,7 @@ impl CastleApp {
                 .p(scale(6.))
                 .bg(rgb(NAV))
                 .font_family("SFMono-Regular")
-                .child(code),
+                .child(code.clone()),
             Block::Table { headers, rows } => {
                 div().children(std::iter::once(headers).chain(rows).enumerate().map(
                     |(row, cells)| {
@@ -155,40 +190,47 @@ impl CastleApp {
                             .flex()
                             .border_b_1()
                             .border_color(rgb(LINE))
-                            .children(cells.into_iter().enumerate().map(|(column, cell)| {
+                            .children(cells.iter().enumerate().map(|(column, cell)| {
                                 div()
                                     .id(("canvas-markdown-table-cell", column))
                                     .min_w_0()
                                     .flex_1()
                                     .p(scale(4.))
                                     .when(row == 0, |cell| cell.font_weight(FontWeight::SEMIBOLD))
-                                    .child(self.canvas_inline_row(cell, source_id, footnotes, cx))
+                                    .child(self.canvas_inline_row(
+                                        cell.clone(),
+                                        source_id,
+                                        footnotes,
+                                        cx,
+                                    ))
                             }))
                     },
                 ))
             }
             Block::Image { alt, source } => {
                 if let Some(image) =
-                    self.render_markdown_web_image(&source, &alt, Some(scale(300.)), cx)
+                    self.render_markdown_web_image(source, alt, Some(scale(300.)), cx)
                 {
                     return image;
                 }
                 let asset = library
-                    .asset_path(&source)
-                    .or_else(|| inline_image_path(library, source_id, &source));
+                    .asset_path(source)
+                    .or_else(|| inline_image_path(library, source_id, source));
                 if let Some(path) = asset {
                     div()
                         .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::pan_canvas_image))
                         .child(local_markdown_image(path).max_h(scale(300.)))
                 } else {
-                    div()
-                        .text_color(rgb(MUTED))
-                        .child(if alt.is_empty() { source } else { alt })
+                    div().text_color(rgb(MUTED)).child(if alt.is_empty() {
+                        source.clone()
+                    } else {
+                        alt.clone()
+                    })
                 }
             }
             Block::Footnotes(notes) => {
-                footnotes::render_section(notes, footnotes, true, |blocks| {
-                    self.canvas_markdown_children(blocks, source_id, library, zoom, footnotes, cx)
+                footnotes::render_section(notes.clone(), footnotes, true, |blocks| {
+                    self.canvas_markdown_children(&blocks, source_id, library, zoom, footnotes, cx)
                         .into_iter()
                         .map(IntoElement::into_any_element)
                         .collect()

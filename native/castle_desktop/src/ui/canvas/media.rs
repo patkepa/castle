@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use castle_runtime::{CanvasNode, CanvasNodeKind, resolve_canvas_media};
-use gpui::{Context, PathPromptOptions, Window};
+use gpui::{App, Context, PathPromptOptions, SharedString, Window};
 
 use super::{
     CastleApp,
@@ -9,6 +9,45 @@ use super::{
 };
 
 use super::gestures::PlacementTool;
+
+#[derive(Clone)]
+pub(super) enum CanvasImage {
+    Loading,
+    Ready(PathBuf),
+    Unavailable,
+}
+
+pub(super) fn canvas_image(
+    library: &castle_runtime::AppSnapshot,
+    relative: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> CanvasImage {
+    let key = (
+        SharedString::from(relative.to_owned()),
+        library.sequence() as usize,
+    );
+    let state = window.use_keyed_state(key, cx, |_, cx| {
+        let root = library.library_root().to_owned();
+        let relative = relative.to_owned();
+        let pending = cx
+            .background_executor()
+            .spawn(async move { resolve_canvas_media(&root, &relative) });
+        cx.spawn(async move |state, cx| {
+            let image = match pending.await {
+                Ok(path) => CanvasImage::Ready(path),
+                Err(_) => CanvasImage::Unavailable,
+            };
+            let _ = state.update(cx, |result, cx| {
+                *result = image;
+                cx.notify();
+            });
+        })
+        .detach();
+        CanvasImage::Loading
+    });
+    state.read(cx).clone()
+}
 
 fn placement_bounds(start: (f64, f64), end: (f64, f64)) -> Rect {
     PlacementTool::Media.bounds(start, end)

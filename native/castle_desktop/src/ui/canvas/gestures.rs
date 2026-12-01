@@ -79,12 +79,17 @@ impl SurfaceGesture {
 }
 
 impl OpenCanvas {
-    pub(super) fn zoom_canvas(&mut self, pointer: Option<Point<Pixels>>, zoom: f64) {
+    pub(super) fn zoom_canvas(&mut self, pointer: Option<Point<Pixels>>, zoom: f64) -> bool {
+        let zoom = zoom.clamp(0.25, 2.);
+        if zoom == self.viewport.zoom {
+            return false;
+        }
         let anchor = self.canvas_world_point(pointer);
-        self.viewport.zoom = zoom.clamp(0.25, 2.);
+        self.viewport.zoom = zoom;
         let after = self.canvas_world_point(pointer);
         self.viewport.x += anchor.0 - after.0;
         self.viewport.y += anchor.1 - after.1;
+        true
     }
 }
 
@@ -348,13 +353,16 @@ impl CastleApp {
         }
         let dx = (f64::from(f32::from(offset.x)) / active.viewport.zoom).round() as i64;
         let dy = (f64::from(f32::from(offset.y)) / active.viewport.zoom).round() as i64;
-        drag.rect = match drag.resize {
+        let rect = match drag.resize {
             Some(handle) => drag.original.resized(handle, dx, dy, event.modifiers.shift),
             None if event.modifiers.shift && dx.abs() >= dy.abs() => drag.original.moved(dx, 0),
             None if event.modifiers.shift => drag.original.moved(0, dy),
             None => drag.original.moved(dx, dy),
         };
-        cx.notify();
+        if drag.rect != rect {
+            drag.rect = rect;
+            cx.notify();
+        }
     }
 
     pub(super) fn finish_canvas_drag(

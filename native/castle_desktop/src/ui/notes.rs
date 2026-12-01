@@ -635,6 +635,13 @@ impl CastleApp {
         inline: InlineNavigation<'_>,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        if inside_canvas && let [Inline::Text(text)] = parts.as_slice() {
+            return div()
+                .min_w_0()
+                .max_w_full()
+                .whitespace_normal()
+                .child(text.clone());
+        }
         let line = || div().min_w_0().flex().flex_wrap();
         let mut lines = Vec::new();
         let mut row = line();
