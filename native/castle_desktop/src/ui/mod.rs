@@ -229,7 +229,7 @@ impl CastleApp {
             playlists: playlists::PlaylistsState::default(),
             playback: playback::PlaybackState::default(),
             note_media_error: None,
-            people: people::PeopleState::new(cx),
+            people: people::PeopleState::new(on_phone, cx),
             stash: stash::StashState::new(cx),
         }
     }

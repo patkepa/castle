@@ -114,6 +114,8 @@ pub(crate) struct TextInput {
     find_query: String,
     find_matches: Vec<Range<usize>>,
     active_match: Option<usize>,
+    /// Stretches a fixed-width input across its container, as on iPhone.
+    fill_width: bool,
 }
 
 impl TextInput {
@@ -128,6 +130,7 @@ impl TextInput {
             placeholder: placeholder.into(),
             selected_range: 0..0,
             selection_reversed: false,
+            fill_width: false,
             marked_range: None,
             kind,
             line_starts: vec![0],
@@ -144,6 +147,11 @@ impl TextInput {
 
     pub(crate) fn text(&self) -> &str {
         &self.content
+    }
+
+    pub(crate) fn fill_width(mut self) -> Self {
+        self.fill_width = true;
+        self
     }
 
     pub(crate) fn set_text(&mut self, content: impl Into<String>, cx: &mut Context<Self>) {
@@ -847,21 +855,23 @@ impl gpui::Render for TextInput {
                     28.0
                 }))
                 .when(
-                    matches!(
-                        self.kind,
-                        TextInputKind::Palette
-                            | TextInputKind::SheetCell
-                            | TextInputKind::FormField(_)
-                    ),
+                    self.fill_width
+                        || matches!(
+                            self.kind,
+                            TextInputKind::Palette
+                                | TextInputKind::SheetCell
+                                | TextInputKind::FormField(_)
+                        ),
                     |element| element.w_full(),
                 )
                 .when(
-                    !matches!(
-                        self.kind,
-                        TextInputKind::Palette
-                            | TextInputKind::SheetCell
-                            | TextInputKind::FormField(_)
-                    ),
+                    !self.fill_width
+                        && !matches!(
+                            self.kind,
+                            TextInputKind::Palette
+                                | TextInputKind::SheetCell
+                                | TextInputKind::FormField(_)
+                        ),
                     |element| {
                         element.w(px(match self.kind {
                             TextInputKind::Find | TextInputKind::LibraryEntry => 260.0,

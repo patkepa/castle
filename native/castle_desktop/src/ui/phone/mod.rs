@@ -106,6 +106,7 @@ impl CastleApp {
                 PhoneTab::Chat => self
                     .render_chat_content("Agents Chat", cx)
                     .into_any_element(),
+                PhoneTab::People => self.render_phone_people(library, cx).into_any_element(),
             },
         };
         let tabs = self.render_phone_tab_bar(tab, cx);

@@ -84,7 +84,8 @@ device and accepts `--device NAME_OR_UDID` if several devices match. Use
 `--team TEAM_ID` when Xcode has multiple Apple Developer teams configured.
 The iPhone and iPad builds use separate bundle IDs.
 
-On iPhone, the bottom tabs open Todo, Calendar, Documents, and Agents Chat.
+On iPhone, the bottom tabs open Todo, Calendar, Documents, Agents Chat, and
+People.
 The chat tab uses on-device library retrieval and opens citations in Documents.
 
 ### Developing phone screens
@@ -93,8 +94,9 @@ Desktop and iPad use the sidebar shell. The iPhone shell in `src/ui/phone/`
 owns the bottom tabs, their route histories, and document navigation. Each
 route maps explicitly to a phone tab in `phone/navigation.rs`.
 
-Change the Todo screen in `src/ui/tasks/phone.rs` and the Calendar screen in
-`src/ui/calendar/phone.rs`. Each composes its own layout and calls the shared
+Change the Todo screen in `src/ui/tasks/phone.rs`, the Calendar screen in
+`src/ui/calendar/phone.rs`, and the People contact book and graph in
+`src/ui/people/phone.rs`. Each composes its own layout and calls the shared
 feature's state and edit commands. For example, a phone agenda can replace the
 day grid there while continuing to use the calendar event editor and save path.
 The phone chat destination and desktop chat overlay share the conversation

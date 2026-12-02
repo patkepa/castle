@@ -9,21 +9,28 @@ pub(in crate::ui) enum PhoneTab {
     Calendar,
     Documents,
     Chat,
+    People,
 }
 
 impl PhoneTab {
-    pub(super) const ALL: [Self; 4] = [Self::Todo, Self::Calendar, Self::Documents, Self::Chat];
+    pub(super) const ALL: [Self; 5] = [
+        Self::Todo,
+        Self::Calendar,
+        Self::Documents,
+        Self::Chat,
+        Self::People,
+    ];
 
     pub(in crate::ui) fn for_route(route: &Route) -> Self {
         match route {
             Route::Tasks => Self::Todo,
             Route::Calendar { .. } => Self::Calendar,
             Route::AgentsChat => Self::Chat,
+            Route::RelationshipGraph => Self::People,
             Route::Home
             | Route::Library { .. }
             | Route::Note(_)
             | Route::Canvas
-            | Route::RelationshipGraph
             | Route::KnowledgeInsights
             | Route::SheetLibrary(_)
             | Route::Sheet(_)
@@ -37,6 +44,7 @@ impl PhoneTab {
             Self::Calendar => "Calendar",
             Self::Documents => "Documents",
             Self::Chat => "Agents Chat",
+            Self::People => "People",
         }
     }
 
@@ -46,6 +54,7 @@ impl PhoneTab {
             Self::Calendar => "calendar",
             Self::Documents => "document",
             Self::Chat => "chat",
+            Self::People => "people",
         }
     }
 
@@ -61,6 +70,7 @@ pub(in crate::ui) struct PhoneNavigation {
     calendar: RouteHistory,
     documents: RouteHistory,
     chat: RouteHistory,
+    people: RouteHistory,
     pub(in crate::ui) folders: HashMap<Route, UniformListScrollHandle>,
 }
 
@@ -79,6 +89,7 @@ impl Default for PhoneNavigation {
                 directory: Vec::new(),
             }),
             chat: RouteHistory::new(Route::AgentsChat),
+            people: RouteHistory::new(Route::RelationshipGraph),
             folders: HashMap::new(),
         }
     }
@@ -91,6 +102,7 @@ impl PhoneNavigation {
             PhoneTab::Calendar => &self.calendar,
             PhoneTab::Documents => &self.documents,
             PhoneTab::Chat => &self.chat,
+            PhoneTab::People => &self.people,
         }
     }
 
@@ -100,6 +112,7 @@ impl PhoneNavigation {
             PhoneTab::Calendar => &mut self.calendar,
             PhoneTab::Documents => &mut self.documents,
             PhoneTab::Chat => &mut self.chat,
+            PhoneTab::People => &mut self.people,
         }
     }
 

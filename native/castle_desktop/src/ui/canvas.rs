@@ -16,6 +16,8 @@ mod gestures;
 mod interaction_tests;
 #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
 mod magnify;
+#[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
+pub(super) use magnify::listen as listen_magnify;
 mod markdown;
 mod media;
 #[cfg(test)]

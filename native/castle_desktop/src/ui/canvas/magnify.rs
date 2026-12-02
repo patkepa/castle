@@ -1,5 +1,7 @@
-//! Native pinch gestures on Apple's GPUI backends.
+//! Native pinch gestures on Apple's GPUI backends, for the Canvas and the
+//! People graph.
 use super::CastleApp;
+use crate::route::Route;
 use gpui::{App, WeakEntity, Window, point, px};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::ffi::c_void;
@@ -37,7 +39,7 @@ unsafe extern "C" fn magnify(
     unsafe { (&mut *context.cast::<Magnify>())(x, y, delta, began, ended) }
 }
 
-pub(super) fn listen(view: WeakEntity<CastleApp>, window: &mut Window, cx: &mut App) {
+pub(in crate::ui) fn listen(view: WeakEntity<CastleApp>, window: &mut Window, cx: &mut App) {
     window.use_keyed_state("canvas-magnify", cx, move |window, cx| {
         let handle = HasWindowHandle::window_handle(window).ok()?;
         let native_view = match handle.as_raw() {
@@ -51,27 +53,48 @@ pub(super) fn listen(view: WeakEntity<CastleApp>, window: &mut Window, cx: &mut 
         let mut anchor = None;
         let callback: Magnify = Box::new(move |x, y, delta, began, ended| {
             view.update(&mut app, |this, cx| {
-                let Some(active) = &mut this.canvas.active else {
-                    return false;
-                };
                 let point = point(px(x as f32), px(y as f32));
-                if this.route != crate::route::Route::Canvas
-                    || !active.scroll.bounds().contains(&point)
-                {
+                let handled = match this.route {
+                    Route::Canvas => {
+                        let Some(active) = &mut this.canvas.active else {
+                            return false;
+                        };
+                        if !active.scroll.bounds().contains(&point) {
+                            anchor = None;
+                            return false;
+                        }
+                        if began || anchor.is_none() {
+                            anchor = Some(point);
+                        }
+                        if active.zoom_canvas(anchor, active.viewport.zoom * (1. + delta)) {
+                            cx.notify();
+                        }
+                        true
+                    }
+                    Route::RelationshipGraph => {
+                        let Some(bounds) = this.people_graph_bounds() else {
+                            anchor = None;
+                            return false;
+                        };
+                        if !bounds.contains(&point) {
+                            anchor = None;
+                            return false;
+                        }
+                        if began || anchor.is_none() {
+                            anchor = Some(point);
+                        }
+                        if delta != 0. {
+                            let origin = anchor.unwrap_or(point) - bounds.origin;
+                            this.zoom_people_graph_at(1. + delta as f32, origin, cx);
+                        }
+                        true
+                    }
+                    _ => false,
+                };
+                if ended || !handled {
                     anchor = None;
-                    return false;
                 }
-                if began || anchor.is_none() {
-                    anchor = Some(point);
-                }
-                let changed = active.zoom_canvas(anchor, active.viewport.zoom * (1. + delta));
-                if ended {
-                    anchor = None;
-                }
-                if changed {
-                    cx.notify();
-                }
-                true
+                handled
             })
             .unwrap_or(false)
         });

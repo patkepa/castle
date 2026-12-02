@@ -2,6 +2,7 @@ mod context_menu;
 mod editor;
 mod map;
 mod model;
+mod phone;
 mod simulation;
 pub(super) use editor::LeavePersonEditor;
 
@@ -13,8 +14,8 @@ use castle_runtime::{
 };
 use gpui::{
     AnyElement, Context, Div, Entity, FocusHandle, FontWeight, MouseButton, MouseDownEvent,
-    MouseMoveEvent, PathBuilder, Pixels, Point, ScrollEvent, ScrollHandle, SharedString, Stateful,
-    Window, canvas, div, img, point, prelude::*, px, rgb,
+    MouseMoveEvent, PathBuilder, Pixels, Point, ScrollEvent, ScrollHandle, ScrollSource,
+    SharedString, Stateful, Window, canvas, div, img, point, prelude::*, px, rgb,
 };
 use url::Url;
 
@@ -70,6 +71,17 @@ pub(super) struct PeopleState {
     editor: Option<editor::PersonEditor>,
     editor_request: u64,
     map: map::MapState,
+    /// The iPhone screen showing; `None` on the desktop and iPad workspace.
+    phone_view: Option<phone::PhoneView>,
+    /// On iPhone, whether the selected person's profile covers the screen.
+    phone_profile: bool,
+    phone_list_scroll: ScrollHandle,
+    /// Keeps the graph framed while its layout settles, until the user pans,
+    /// pinches or zooms.
+    auto_fit: bool,
+    /// Space before the graph, so a graph smaller than its viewport can be
+    /// centered where a scroll offset cannot reach.
+    graph_pad: Point<Pixels>,
 }
 
 struct GraphDrag {
@@ -83,8 +95,11 @@ enum DragTarget {
 }
 
 impl PeopleState {
-    pub(super) fn new(cx: &mut Context<CastleApp>) -> Self {
-        let search = cx.new(|cx| TextInput::new(cx, TextInputKind::PeopleSearch, "Search people"));
+    pub(super) fn new(on_phone: bool, cx: &mut Context<CastleApp>) -> Self {
+        let search = cx.new(|cx| {
+            let input = TextInput::new(cx, TextInputKind::PeopleSearch, "Search people");
+            if on_phone { input.fill_width() } else { input }
+        });
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
         Self {
             search,
@@ -112,6 +127,11 @@ impl PeopleState {
             editor: None,
             editor_request: 0,
             map: map::MapState::default(),
+            phone_view: on_phone.then_some(phone::PhoneView::Contacts),
+            phone_profile: false,
+            phone_list_scroll: ScrollHandle::new(),
+            auto_fit: false,
+            graph_pad: Point::default(),
         }
     }
 
@@ -128,10 +148,17 @@ impl PeopleState {
         self.show_links = false;
         self.simulation_running = true;
         self.graph_scroll = ScrollHandle::new();
+        self.graph_pad = Point::default();
         self.profile_scroll = ScrollHandle::new();
         self.zoom = 0.62;
         self.editor = None;
         self.map.reset();
+        if self.phone_view.is_some() {
+            self.phone_view = Some(phone::PhoneView::Contacts);
+        }
+        self.phone_profile = false;
+        self.phone_list_scroll = ScrollHandle::new();
+        self.auto_fit = false;
     }
 
     fn set_grouping(&mut self, grouping: &'static str) {
@@ -156,7 +183,47 @@ impl PeopleState {
             .unwrap_or((node.x, node.y))
     }
 
+    /// Frames the laid-out graph in its viewport; returns whether it could.
+    fn fit_graph(&mut self) -> bool {
+        let Some(((left, top), (right, bottom))) = self.simulation.extent(&self.pins) else {
+            return false;
+        };
+        let size = self.graph_scroll.bounds().size;
+        let width = f32::from(size.width);
+        let height = f32::from(size.height);
+        if width < 1. || height < 1. {
+            return false;
+        }
+        // Labels sit to the right of their dots and keep their size at any
+        // zoom, so leave room for them beside the rightmost nodes.
+        const LABEL: f32 = 110.;
+        let scale = ((width - 40. - LABEL).max(40.) / (right - left).max(64.))
+            .min((height - 72.).max(40.) / (bottom - top).max(64.))
+            .clamp(0.15, 1.8);
+        self.zoom = scale;
+        self.set_graph_origin(point(
+            px((width - LABEL) / 2. - (left + right) * 0.5 * scale),
+            px(height / 2. - (top + bottom) * 0.5 * scale),
+        ));
+        true
+    }
+
+    /// Places the graph's top-left corner in the viewport, padding the graph
+    /// where scrolling alone cannot move it right or down.
+    fn set_graph_origin(&mut self, origin: Point<Pixels>) {
+        self.graph_pad = point(origin.x.max(px(0.)), origin.y.max(px(0.)));
+        self.graph_scroll
+            .set_offset(point(origin.x.min(px(0.)), origin.y.min(px(0.))));
+    }
+
+    fn graph_origin(&self) -> Point<Pixels> {
+        self.graph_scroll.offset() + self.graph_pad
+    }
+
     fn graph_visible(&self) -> bool {
+        if let Some(view) = self.phone_view {
+            return view == phone::PhoneView::Graph && !self.phone_profile;
+        }
         self.mode == Mode::Graph || (self.mode == Mode::Split && self.browser == Browser::Graph)
     }
 
@@ -247,6 +314,22 @@ impl CastleApp {
                 window.request_animation_frame();
             }
         }
+        if self.people.auto_fit {
+            let framed = self.people.fit_graph();
+            if !framed || self.people.simulation_running && self.people.simulation.active() {
+                window.request_animation_frame();
+            } else {
+                self.people.auto_fit = false;
+            }
+        }
+    }
+
+    /// The People graph's viewport, while it is on screen.
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
+    pub(in crate::ui) fn people_graph_bounds(&self) -> Option<gpui::Bounds<Pixels>> {
+        self.people
+            .graph_visible()
+            .then(|| self.people.graph_scroll.bounds())
     }
 
     fn toggle_people_simulation(&mut self, cx: &mut Context<Self>) {
@@ -258,21 +341,7 @@ impl CastleApp {
     }
 
     fn fit_people_graph(&mut self, cx: &mut Context<Self>) {
-        let Some(((left, top), (right, bottom))) = self.people.simulation.extent(&self.people.pins)
-        else {
-            return;
-        };
-        let size = self.people.graph_scroll.bounds().size;
-        let width = f32::from(size.width);
-        let height = f32::from(size.height);
-        let scale = ((width - 100.).max(40.) / (right - left).max(64.))
-            .min((height - 72.).max(40.) / (bottom - top).max(64.))
-            .clamp(0.15, 1.8);
-        self.people.zoom = scale;
-        self.people.graph_scroll.set_offset(point(
-            px((width / 2. - (left + right) * 0.5 * scale).min(0.)),
-            px((height / 2. - (top + bottom) * 0.5 * scale).min(0.)),
-        ));
+        self.people.fit_graph();
         cx.notify();
     }
 
@@ -281,14 +350,20 @@ impl CastleApp {
         self.zoom_people_graph_at(factor, point(size.width / 2., size.height / 2.), cx);
     }
 
-    fn zoom_people_graph_at(&mut self, factor: f32, anchor: Point<Pixels>, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn zoom_people_graph_at(
+        &mut self,
+        factor: f32,
+        anchor: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.people.auto_fit = false;
         let previous = self.people.zoom;
         self.people.zoom = (previous * factor).clamp(0.15, 1.8);
         let ratio = self.people.zoom / previous;
-        let old = self.people.graph_scroll.offset();
-        self.people.graph_scroll.set_offset(point(
-            px(0.).min(anchor.x + (old.x - anchor.x) * ratio),
-            px(0.).min(anchor.y + (old.y - anchor.y) * ratio),
+        let old = self.people.graph_origin();
+        self.people.set_graph_origin(point(
+            anchor.x + (old.x - anchor.x) * ratio,
+            anchor.y + (old.y - anchor.y) * ratio,
         ));
         cx.notify();
     }
@@ -405,7 +480,7 @@ impl CastleApp {
         let browser = self.people.browser;
         let main = match (mode, browser) {
             (Mode::Graph, _) | (Mode::Split, Browser::Graph) => {
-                self.render_people_graph(view, &index, &query, cx)
+                self.render_people_graph(view, &index, &query, false, cx)
             }
             (Mode::Split, Browser::List) => self.render_people_list(&people, cx),
             _ => self.render_people_hierarchy(&index, &people, !query.is_empty(), cx),
@@ -435,9 +510,9 @@ impl CastleApp {
                             {
                                 let scale = this.people.zoom;
                                 let viewport = this.people.graph_scroll.bounds().size;
-                                this.people.graph_scroll.set_offset(point(
-                                    px(0.).min(viewport.width / 2. - px(x * scale)),
-                                    px(0.).min(viewport.height / 2. - px(y * scale)),
+                                this.people.set_graph_origin(point(
+                                    viewport.width / 2. - px(x * scale),
+                                    viewport.height / 2. - px(y * scale),
                                 ));
                             }
                         }
@@ -616,6 +691,7 @@ impl CastleApp {
         view: &RelationshipView,
         index: &RelationshipIndex<'_>,
         query: &str,
+        compact: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let visible = view
@@ -648,8 +724,13 @@ impl CastleApp {
         }
         let width = px(view.width * scale);
         let height = px(view.height * scale);
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
+        let pinch_owner = cx.entity().downgrade();
         let edge_canvas = canvas(
-            |_, _, _| (),
+            move |_, _window, _cx| {
+                #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
+                super::canvas::listen_magnify(pinch_owner.clone(), _window, _cx);
+            },
             move |bounds, (), window, _| {
                 for ((active, color), group) in lines {
                     let mut path = PathBuilder::stroke(px(if active { 2. } else { 1. }));
@@ -671,6 +752,8 @@ impl CastleApp {
         let graph = div()
             .relative()
             .flex_none()
+            .ml(self.people.graph_pad.x)
+            .mt(self.people.graph_pad.y)
             .w(width)
             .h(height)
             .child(edge_canvas)
@@ -811,6 +894,8 @@ impl CastleApp {
                     .on_mouse_up(
                         MouseButton::Left,
                         cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
+                            // A released node keeps its pin; touch taps never
+                            // send the move that would otherwise end the drag.
                             if let Some(GraphDrag {
                                 start,
                                 target: DragTarget::Background(_),
@@ -833,6 +918,11 @@ impl CastleApp {
                         }),
                     )
                     .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                        if event.source == ScrollSource::Touch {
+                            // A finger pans the graph; pinching zooms it.
+                            this.people.auto_fit = false;
+                            return;
+                        }
                         let amount = f32::from(event.delta.pixel_delta(px(24.)).y);
                         if amount.abs() > 0.5 {
                             let anchor = event.position - this.people.graph_scroll.bounds().origin;
@@ -847,66 +937,69 @@ impl CastleApp {
                     .track_scroll(&self.people.graph_scroll)
                     .child(graph),
             )
+            .when(!compact, |page| {
+                page.child(self.render_people_graph_footer(visible.len(), cx))
+            })
+            .into_any_element()
+    }
+
+    fn render_people_graph_footer(&self, nodes: usize, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_4()
+            .py_2()
+            .border_t_1()
+            .border_color(rgb(LINE))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_4()
-                    .py_2()
-                    .border_t_1()
-                    .border_color(rgb(LINE))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child(format!("{} nodes", visible.len())),
-                    )
-                    .child(muted(if !self.people.simulation_running {
-                        "Layout paused"
-                    } else if self.people.simulation.active() {
-                        "Layout running"
-                    } else {
-                        "Layout settled"
-                    }))
-                    .child(div().flex_1())
-                    .children(
-                        [("Zoom out", 0.84), ("Zoom in", 1.2)].map(|(label, factor)| {
-                            people_button(label, label, false).on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.zoom_people_graph(factor, cx)
-                                }),
-                            )
-                        }),
-                    )
-                    .child(
-                        people_button("people-fit-graph", "Fit graph", false)
-                            .on_click(cx.listener(|this, _, _, cx| this.fit_people_graph(cx))),
-                    )
-                    .child(
-                        people_button("people-reset-layout", "Reset layout", false).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.people.reset_simulation();
-                                this.people.zoom = 0.62;
-                                this.people.graph_scroll = ScrollHandle::new();
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                    .child(
-                        people_button(
-                            "people-toggle-simulation",
-                            if self.people.simulation_running {
-                                "Pause simulation"
-                            } else {
-                                "Resume simulation"
-                            },
-                            self.people.simulation_running,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_people_simulation(cx))),
-                    ),
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .child(format!("{nodes} nodes")),
             )
-            .into_any_element()
+            .child(muted(if !self.people.simulation_running {
+                "Layout paused"
+            } else if self.people.simulation.active() {
+                "Layout running"
+            } else {
+                "Layout settled"
+            }))
+            .child(div().flex_1())
+            .children(
+                [("Zoom out", 0.84), ("Zoom in", 1.2)].map(|(label, factor)| {
+                    people_button(label, label, false).on_click(
+                        cx.listener(move |this, _, _, cx| this.zoom_people_graph(factor, cx)),
+                    )
+                }),
+            )
+            .child(
+                people_button("people-fit-graph", "Fit graph", false)
+                    .on_click(cx.listener(|this, _, _, cx| this.fit_people_graph(cx))),
+            )
+            .child(
+                people_button("people-reset-layout", "Reset layout", false).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.people.reset_simulation();
+                        this.people.zoom = 0.62;
+                        this.people.graph_scroll = ScrollHandle::new();
+                        this.people.graph_pad = Point::default();
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                people_button(
+                    "people-toggle-simulation",
+                    if self.people.simulation_running {
+                        "Pause simulation"
+                    } else {
+                        "Resume simulation"
+                    },
+                    self.people.simulation_running,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_people_simulation(cx))),
+            )
     }
 
     fn render_people_list(
@@ -1088,135 +1181,8 @@ impl CastleApp {
         let note = library
             .note_by_id(&node.note_id)
             .or_else(|| library.note_by_route(&node.href));
-        let mut contacts = index
-            .peers
-            .iter()
-            .filter_map(|id| index.nodes.get(id).copied())
-            .filter(|node| node.kind == Kind::Person)
-            .collect::<Vec<_>>();
-        contacts.sort_by(|left, right| castle_runtime::locale_compare(&left.label, &right.label));
-        let mut events = library
-            .calendar_events
-            .iter()
-            .filter(|event| {
-                event
-                    .people
-                    .iter()
-                    .any(|person| person.note_id == node.note_id)
-            })
-            .collect::<Vec<_>>();
-        events.sort_by(|left, right| right.date.cmp(&left.date));
-        let fields = [
-            ("Relationship", node.relation_label.as_str()),
-            ("Alignment", node.alignment_label.as_str()),
-            ("Known from", node.known_from_label.as_str()),
-            ("Department", node.department_label.as_str()),
-            ("Status", node.status.as_str()),
-        ];
         let header_avatar = library.asset_path(&node.avatar_url);
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .when_some(
-                note.filter(|note| {
-                    !note.excerpt.is_empty() && note.excerpt != "Open this note to read more."
-                }),
-                |body, note| {
-                    body.child(profile_section("Overview").child(muted(note.excerpt.clone())))
-                },
-            )
-            .child(
-                profile_section("Details")
-                    .children(
-                        fields
-                            .into_iter()
-                            .filter(|(_, value)| !value.is_empty())
-                            .map(|(key, value)| profile_field(key, value.to_owned())),
-                    )
-                    .child(profile_field("Connections", index.peers.len().to_string()))
-                    .child(profile_field("Note links", index.note_links.to_string()))
-                    .when_some(note, |details, note| {
-                        details.child(profile_field(
-                            "Updated",
-                            note.modified_at
-                                .get(..10)
-                                .unwrap_or(&note.modified_at)
-                                .to_owned(),
-                        ))
-                    }),
-            );
-        if !node.locations.is_empty() {
-            body = body.child(profile_section("Locations").children(
-                node.locations.iter().enumerate().map(|(index, location)| {
-                    self.person_location_link(
-                        index,
-                        format!("{} · {}", location.label, location.address),
-                        &location.maps_url,
-                        cx,
-                    )
-                }),
-            ));
-        } else if !node.location.is_empty() {
-            body = body.child(profile_section("Location").child(self.person_location_link(
-                0,
-                node.location.clone(),
-                &node.maps_url,
-                cx,
-            )));
-        }
-        let profile_note = profile_section("Notes");
-        let preview = match note.and_then(|note| {
-            library
-                .note_content(&note.id)
-                .map(|content| (&note.id, content))
-        }) {
-            Some((id, content)) if !content.content.trim().is_empty() => profile_note.children(
-                markdown::parse(&content.content)
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, block)| {
-                        div()
-                            .id(("person-markdown-block", index))
-                            .child(self.render_markdown_block(block, index, None, id, library, cx))
-                    }),
-            ),
-            Some(_) => profile_note.child(muted("This note is empty.")),
-            None if note.is_some() => {
-                profile_note.child(muted("This person’s note could not be loaded."))
-            }
-            None => profile_note.child(muted("No note is linked.")),
-        };
-        body = body
-            .child(preview)
-            .when(!contacts.is_empty(), |body| {
-                body.child(
-                    profile_section("Connected people").children(contacts.into_iter().map(
-                        |contact| self.person_row(contact, &format!("related-{}", contact.id), cx),
-                    )),
-                )
-            })
-            .when(!events.is_empty(), |body| {
-                body.child(profile_section("Related events").children(
-                    events.into_iter().take(4).map(|event| {
-                        let id = event.note_id.clone();
-                        people_button(
-                            SharedString::from(format!("person-event-{}", event.id)),
-                            event.title.clone(),
-                            false,
-                        )
-                        .justify_between()
-                        .gap_2()
-                        .child(muted(format!("{} · {}", event.date, event.start_time)))
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.navigate(Route::Note(id.clone()), cx);
-                                this.focus_shell(window, cx);
-                            },
-                        ))
-                    }),
-                ))
-            });
+        let body = self.person_profile_body(library, index, node, cx);
         div()
             .flex()
             .flex_col()
@@ -1320,6 +1286,145 @@ impl CastleApp {
                     .child(body),
             )
             .into_any_element()
+    }
+
+    fn person_profile_body(
+        &self,
+        library: &AppSnapshot,
+        index: &RelationshipIndex<'_>,
+        node: &RelationshipNode,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let note = library
+            .note_by_id(&node.note_id)
+            .or_else(|| library.note_by_route(&node.href));
+        let mut contacts = index
+            .peers
+            .iter()
+            .filter_map(|id| index.nodes.get(id).copied())
+            .filter(|node| node.kind == Kind::Person)
+            .collect::<Vec<_>>();
+        contacts.sort_by(|left, right| castle_runtime::locale_compare(&left.label, &right.label));
+        let mut events = library
+            .calendar_events
+            .iter()
+            .filter(|event| {
+                event
+                    .people
+                    .iter()
+                    .any(|person| person.note_id == node.note_id)
+            })
+            .collect::<Vec<_>>();
+        events.sort_by(|left, right| right.date.cmp(&left.date));
+        let fields = [
+            ("Relationship", node.relation_label.as_str()),
+            ("Alignment", node.alignment_label.as_str()),
+            ("Known from", node.known_from_label.as_str()),
+            ("Department", node.department_label.as_str()),
+            ("Status", node.status.as_str()),
+        ];
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .when_some(
+                note.filter(|note| {
+                    !note.excerpt.is_empty() && note.excerpt != "Open this note to read more."
+                }),
+                |body, note| {
+                    body.child(profile_section("Overview").child(muted(note.excerpt.clone())))
+                },
+            )
+            .child(
+                profile_section("Details")
+                    .children(
+                        fields
+                            .into_iter()
+                            .filter(|(_, value)| !value.is_empty())
+                            .map(|(key, value)| profile_field(key, value.to_owned())),
+                    )
+                    .child(profile_field("Connections", index.peers.len().to_string()))
+                    .child(profile_field("Note links", index.note_links.to_string()))
+                    .when_some(note, |details, note| {
+                        details.child(profile_field(
+                            "Updated",
+                            note.modified_at
+                                .get(..10)
+                                .unwrap_or(&note.modified_at)
+                                .to_owned(),
+                        ))
+                    }),
+            );
+        if !node.locations.is_empty() {
+            body = body.child(profile_section("Locations").children(
+                node.locations.iter().enumerate().map(|(index, location)| {
+                    self.person_location_link(
+                        index,
+                        format!("{} · {}", location.label, location.address),
+                        &location.maps_url,
+                        cx,
+                    )
+                }),
+            ));
+        } else if !node.location.is_empty() {
+            body = body.child(profile_section("Location").child(self.person_location_link(
+                0,
+                node.location.clone(),
+                &node.maps_url,
+                cx,
+            )));
+        }
+        let profile_note = profile_section("Notes");
+        let preview = match note.and_then(|note| {
+            library
+                .note_content(&note.id)
+                .map(|content| (&note.id, content))
+        }) {
+            Some((id, content)) if !content.content.trim().is_empty() => profile_note.children(
+                markdown::parse(&content.content)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, block)| {
+                        div()
+                            .id(("person-markdown-block", index))
+                            .child(self.render_markdown_block(block, index, None, id, library, cx))
+                    }),
+            ),
+            Some(_) => profile_note.child(muted("This note is empty.")),
+            None if note.is_some() => {
+                profile_note.child(muted("This person’s note could not be loaded."))
+            }
+            None => profile_note.child(muted("No note is linked.")),
+        };
+        body.child(preview)
+            .when(!contacts.is_empty(), |body| {
+                body.child(
+                    profile_section("Connected people").children(contacts.into_iter().map(
+                        |contact| self.person_row(contact, &format!("related-{}", contact.id), cx),
+                    )),
+                )
+            })
+            .when(!events.is_empty(), |body| {
+                body.child(profile_section("Related events").children(
+                    events.into_iter().take(4).map(|event| {
+                        let id = event.note_id.clone();
+                        people_button(
+                            SharedString::from(format!("person-event-{}", event.id)),
+                            event.title.clone(),
+                            false,
+                        )
+                        .justify_between()
+                        .gap_2()
+                        .child(muted(format!("{} · {}", event.date, event.start_time)))
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.navigate(Route::Note(id.clone()), cx);
+                                this.focus_shell(window, cx);
+                            },
+                        ))
+                    }),
+                ))
+            })
     }
 
     fn person_location_link(
