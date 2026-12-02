@@ -138,6 +138,15 @@ impl Render for CastleApp {
             .font_family(".SystemUIFont")
             .text_size(gpui::px(14.0))
             .text_color(rgb(TEXT));
+        #[cfg(target_os = "ios")]
+        let shell = {
+            let insets = window.insets().effective();
+            shell
+                .pt(insets.top)
+                .pr(insets.right)
+                .pb(insets.bottom)
+                .pl(insets.left)
+        };
         match fullscreen {
             Some(player) => shell.child(player),
             None => shell.child(self.render_sidebar(cx)).child(self.render_main(

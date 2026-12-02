@@ -97,7 +97,9 @@ impl SessionLauncher {
                 self.cache_root.clone(),
             )?
         };
-        Ok(LibrarySession::spawn(options.with_local_embeddings()))
+        #[cfg(not(target_os = "ios"))]
+        let options = options.with_local_embeddings();
+        Ok(LibrarySession::spawn(options))
     }
 
     pub fn cache_root(&self) -> &Path {
@@ -113,6 +115,15 @@ impl SessionLauncher {
     }
 }
 
+#[cfg(target_os = "ios")]
+fn is_bundle_executable(executable: &Path) -> bool {
+    executable
+        .parent()
+        .and_then(Path::extension)
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("app"))
+}
+
+#[cfg(not(target_os = "ios"))]
 fn is_bundle_executable(executable: &Path) -> bool {
     let Some(macos) = executable.parent().filter(|path| path.ends_with("MacOS")) else {
         return false;

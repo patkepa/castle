@@ -1,14 +1,13 @@
+#[cfg(target_os = "ios")]
+mod ipad;
 mod library_state;
 mod route;
 mod theme;
 mod ui;
 
-use std::{
-    env,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
-use castle_desktop::{RunningLibrary, SessionLauncher, parse_startup_options};
+use castle_desktop::{RunningLibrary, SessionLauncher};
 use castle_runtime::RecentLibrary;
 use gpui::{
     AnyWindowHandle, App, AppContext, Bounds, SharedString, TitlebarOptions, WindowBounds,
@@ -20,6 +19,73 @@ use ui::{
 };
 
 fn main() {
+    #[cfg(target_os = "ios")]
+    let (launcher, configured_library, recent_libraries, runtime) = ipad::startup();
+    #[cfg(not(target_os = "ios"))]
+    let (launcher, configured_library, recent_libraries, runtime) = desktop_startup();
+
+    #[cfg(target_os = "ios")]
+    let platform = gpui_ios::current_platform(false);
+    #[cfg(not(target_os = "ios"))]
+    let platform = gpui_kit::platform::current_platform(false);
+    let canvas_fonts = platform.text_system();
+    let application = gpui::Application::with_platform(platform).with_assets(ui::icons::IconAssets);
+    let (open_requests, pending_requests) = async_channel::bounded(32);
+    application.on_open_urls(move |urls| {
+        if let Some(request) = urls.iter().find_map(|url| OpenRequest::from_url(url)) {
+            let _ = open_requests.try_send(request);
+        }
+    });
+    {
+        let launcher = launcher.clone();
+        let configured_library = configured_library.clone();
+        application.on_reopen(move |cx| {
+            let window = ensure_desktop_window(&launcher, configured_library.as_deref(), cx);
+            let _ = window.update(cx, |_, window, _| window.activate_window());
+        });
+    }
+    application.run(move |cx: &mut App| {
+        #[cfg(target_os = "macos")]
+        set_app_icon();
+        #[cfg(target_os = "ios")]
+        gpui_ios::ios::set_status_bar_style(gpui_ios::StatusBarContentStyle::Light);
+        cx.set_global(ui::CanvasTextRaster::new(canvas_fonts));
+        theme::init_kit(cx);
+        ui::bind_keys(cx);
+        ui::app_menu::install(cx);
+        open_desktop_window(launcher.clone(), recent_libraries, runtime, cx);
+        cx.spawn(async move |cx| {
+            while let Ok(request) = pending_requests.recv().await {
+                cx.update(|cx| {
+                    let window =
+                        ensure_desktop_window(&launcher, configured_library.as_deref(), cx);
+                    let _ = window.update(cx, |root, window, cx| {
+                        if let Some(view) = view_in_root(root, cx) {
+                            view.update(cx, |view, cx| view.request_open(request, cx));
+                            window.activate_window();
+                        }
+                    });
+                });
+            }
+        })
+        .detach();
+        cx.activate(true);
+    });
+}
+
+type Startup = (
+    SessionLauncher,
+    Option<PathBuf>,
+    anyhow::Result<Vec<RecentLibrary>>,
+    Result<Option<RunningLibrary>, SharedString>,
+);
+
+#[cfg(not(target_os = "ios"))]
+fn desktop_startup() -> Startup {
+    use std::env;
+
+    use castle_desktop::parse_startup_options;
+
     let repository_root = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let startup = parse_startup_options(env::args().skip(1));
     let cache_root = startup
@@ -50,49 +116,7 @@ fn main() {
             )
         })
         .map_err(|error| SharedString::from(format!("{error:#}")));
-
-    let platform = gpui_kit::platform::current_platform(false);
-    let canvas_fonts = platform.text_system();
-    let application = gpui::Application::with_platform(platform).with_assets(ui::icons::IconAssets);
-    let (open_requests, pending_requests) = async_channel::bounded(32);
-    application.on_open_urls(move |urls| {
-        if let Some(request) = urls.iter().find_map(|url| OpenRequest::from_url(url)) {
-            let _ = open_requests.try_send(request);
-        }
-    });
-    {
-        let launcher = launcher.clone();
-        let configured_library = configured_library.clone();
-        application.on_reopen(move |cx| {
-            let window = ensure_desktop_window(&launcher, configured_library.as_deref(), cx);
-            let _ = window.update(cx, |_, window, _| window.activate_window());
-        });
-    }
-    application.run(move |cx: &mut App| {
-        #[cfg(target_os = "macos")]
-        set_app_icon();
-        cx.set_global(ui::CanvasTextRaster::new(canvas_fonts));
-        theme::init_kit(cx);
-        ui::bind_keys(cx);
-        ui::app_menu::install(cx);
-        open_desktop_window(launcher.clone(), recent_libraries, runtime, cx);
-        cx.spawn(async move |cx| {
-            while let Ok(request) = pending_requests.recv().await {
-                cx.update(|cx| {
-                    let window =
-                        ensure_desktop_window(&launcher, configured_library.as_deref(), cx);
-                    let _ = window.update(cx, |root, window, cx| {
-                        if let Some(view) = view_in_root(root, cx) {
-                            view.update(cx, |view, cx| view.request_open(request, cx));
-                            window.activate_window();
-                        }
-                    });
-                });
-            }
-        })
-        .detach();
-        cx.activate(true);
-    });
+    (launcher, configured_library, recent_libraries, runtime)
 }
 
 fn ensure_desktop_window(

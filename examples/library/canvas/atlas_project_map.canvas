@@ -43,18 +43,19 @@
     {
       "id": "node-third-places",
       "type": "file",
-      "x": -880,
+      "x": -980,
       "y": -160,
-      "width": 580,
-      "height": 420,
+      "width": 520,
+      "height": 480,
+      "color": "1",
       "file": "notes/research/third_places.md",
       "subpath": "#signals-for-fieldwork"
     },
     {
       "id": "node-project",
       "type": "file",
-      "x": -220,
-      "y": -210,
+      "x": -240,
+      "y": -130,
       "width": 300,
       "height": 240,
       "color": "4",
@@ -115,15 +116,6 @@
       "type": "text",
       "x": -220,
       "y": 400,
-      "width": 280,
-      "height": 180,
-      "text": ""
-    },
-    {
-      "id": "node-2",
-      "type": "text",
-      "x": 0,
-      "y": -940,
       "width": 280,
       "height": 180,
       "text": ""

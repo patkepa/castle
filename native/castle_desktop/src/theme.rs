@@ -13,6 +13,11 @@ pub(crate) const ACCENT: u32 = 0x4f91df;
 pub(crate) const ACCENT_HOVER: u32 = 0x68a4ef;
 pub(crate) const DANGER: u32 = 0xe06c75;
 
+#[cfg(target_os = "ios")]
+pub(crate) const CODE_FONT: &str = ".SystemUIFont";
+#[cfg(not(target_os = "ios"))]
+pub(crate) const CODE_FONT: &str = "SFMono-Regular";
+
 pub(crate) fn init_kit(cx: &mut gpui::App) {
     use gpui::rgb;
     use gpui_kit::component::{Theme, ThemeMode};

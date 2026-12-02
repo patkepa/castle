@@ -19,6 +19,7 @@ use crate::{AppSnapshot, CatalogNote, SessionEpoch};
 pub(super) struct LibrarySearch {
     epoch: SessionEpoch,
     knowledge_root: PathBuf,
+    #[cfg(not(target_os = "ios"))]
     local_embeddings: bool,
     retired: AtomicBool,
     generation: Mutex<Option<PublishedIndex>>,
@@ -108,11 +109,12 @@ impl LibrarySearch {
     pub(super) fn new(
         epoch: SessionEpoch,
         knowledge_root: PathBuf,
-        local_embeddings: bool,
+        #[cfg_attr(target_os = "ios", allow(unused_variables))] local_embeddings: bool,
     ) -> Self {
         Self {
             epoch,
             knowledge_root,
+            #[cfg(not(target_os = "ios"))]
             local_embeddings,
             retired: AtomicBool::new(false),
             generation: Mutex::new(None),
@@ -237,6 +239,7 @@ impl LibrarySearch {
         );
         let embeddings = match current.as_ref() {
             Some(published) => published.embeddings.clone(),
+            #[cfg(not(target_os = "ios"))]
             None if self.local_embeddings => {
                 EmbeddingRuntime::start_local(publisher.clone(), &self.knowledge_root).ok()
             }

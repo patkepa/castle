@@ -79,7 +79,7 @@ impl CastleApp {
         let zoom_owner = weak.clone();
         let edges = canvas(
             move |bounds, window, _cx| {
-                #[cfg(all(target_os = "macos", not(test)))]
+                #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
                 super::magnify::listen(weak.clone(), window, _cx);
                 if initial_fit || previews_changed {
                     window.on_next_frame(move |window, cx| {
@@ -121,6 +121,17 @@ impl CastleApp {
                     }
                     let _ = zoom_owner.update(cx, |this, cx| {
                         if let Some(active) = &mut this.canvas.active {
+                            #[cfg(target_os = "ios")]
+                            if event.source == gpui::ScrollSource::Touch {
+                                let delta = event.delta.pixel_delta(px(16.));
+                                active.viewport.x -=
+                                    f64::from(f32::from(delta.x)) / active.viewport.zoom;
+                                active.viewport.y -=
+                                    f64::from(f32::from(delta.y)) / active.viewport.zoom;
+                                cx.notify();
+                                cx.stop_propagation();
+                                return;
+                            }
                             let delta = f64::from(f32::from(event.delta.pixel_delta(px(16.)).y));
                             if active.zoom_canvas(
                                 Some(event.position),

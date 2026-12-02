@@ -1,5 +1,4 @@
 use std::{
-    path::Path,
     sync::{Arc, Mutex},
     thread,
 };
@@ -11,8 +10,7 @@ use serde::Serialize;
 use crate::{
     EmbeddingCache, EmbeddingEnricher, EmbeddingProvider, EmbeddingProviderMetadata,
     EmbeddingScheduler, EmbeddingSchedulerState, EmbeddingSchedulerStatus, EmbeddingSyncOptions,
-    IndexPublisher, LocalEmbeddingOptions, LocalEmbeddingProvider, QueryEmbedding,
-    local_embedding_metadata,
+    IndexPublisher, QueryEmbedding,
 };
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -59,7 +57,13 @@ pub struct EmbeddingRuntime {
 }
 
 impl EmbeddingRuntime {
-    pub fn start_local(publisher: IndexPublisher, knowledge_root: &Path) -> Result<Self> {
+    #[cfg(not(target_os = "ios"))]
+    pub fn start_local(
+        publisher: IndexPublisher,
+        knowledge_root: &std::path::Path,
+    ) -> Result<Self> {
+        use crate::{LocalEmbeddingOptions, LocalEmbeddingProvider, local_embedding_metadata};
+
         let options = LocalEmbeddingOptions::new(knowledge_root.join("models"));
         Self::start(
             publisher,

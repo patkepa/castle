@@ -2,6 +2,7 @@ mod chunking;
 mod embedding;
 mod embedding_runtime;
 mod embedding_scheduler;
+#[cfg(not(target_os = "ios"))]
 mod local_embedding;
 mod probe;
 mod publisher;
@@ -21,6 +22,7 @@ pub use embedding_scheduler::{
     EmbeddingEnricher, EmbeddingEnrichmentResult, EmbeddingEnrichmentState, EmbeddingScheduler,
     EmbeddingSchedulerState, EmbeddingSchedulerStatus,
 };
+#[cfg(not(target_os = "ios"))]
 pub use local_embedding::{
     LOCAL_EMBEDDING_DIMENSIONS, LOCAL_EMBEDDING_INPUT_VERSION, LOCAL_EMBEDDING_MAXIMUM_BATCH_SIZE,
     LOCAL_EMBEDDING_MODEL, LOCAL_EMBEDDING_MODEL_REVISION, LOCAL_EMBEDDING_PROVIDER,

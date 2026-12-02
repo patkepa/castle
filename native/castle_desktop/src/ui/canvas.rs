@@ -14,7 +14,7 @@ mod geometry;
 mod gestures;
 #[cfg(test)]
 mod interaction_tests;
-#[cfg(all(target_os = "macos", not(test)))]
+#[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
 mod magnify;
 mod markdown;
 mod media;

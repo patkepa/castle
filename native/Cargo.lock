@@ -1222,6 +1222,7 @@ dependencies = [
  "gpui-kit",
  "gpui-pre",
  "gpui-pre-apple",
+ "gpui-pre-ios",
  "image",
  "markdown",
  "percent-encoding",

@@ -293,7 +293,7 @@ impl CastleApp {
             Block::Code { code, .. } => div()
                 .p(scale(6.))
                 .bg(rgb(NAV))
-                .font_family("SFMono-Regular")
+                .font_family(CODE_FONT)
                 .child(super::CanvasText::new(code.clone(), zoom)),
             Block::Table {
                 alignments,

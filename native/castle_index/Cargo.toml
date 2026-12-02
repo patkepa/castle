@@ -11,13 +11,15 @@ publish.workspace = true
 anyhow.workspace = true
 castle-core = { path = "../castle_core" }
 chrono.workspace = true
-fastembed.workspace = true
-hf-hub.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
 turso.workspace = true
+
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+fastembed.workspace = true
+hf-hub.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

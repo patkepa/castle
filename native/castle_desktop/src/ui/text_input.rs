@@ -883,7 +883,7 @@ impl gpui::Render for TextInput {
                     .border_1()
                     .border_color(rgb(if focused { ACTIVE } else { LINE }))
                     .bg(rgb(PANEL))
-                    .font_family("SFMono-Regular")
+                    .font_family(crate::theme::CODE_FONT)
                     .text_sm()
                     .line_height(px(EDITOR_LINE_HEIGHT))
                     .text_color(rgb(TEXT))

@@ -1,4 +1,4 @@
-//! GPUI 0.2 delivers wheel events but does not expose AppKit magnification.
+//! Native pinch gestures on Apple's GPUI backends.
 use super::CastleApp;
 use gpui::{App, WeakEntity, Window, point, px};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -22,7 +22,7 @@ struct Monitor {
 
 impl Drop for Monitor {
     fn drop(&mut self) {
-        // AppKit removes the main-thread event handler before the closure is freed.
+        // Remove the main-thread gesture handler before freeing the closure.
         unsafe { castle_canvas_magnify_stop(self.native) };
     }
 }
@@ -40,8 +40,12 @@ unsafe extern "C" fn magnify(
 pub(super) fn listen(view: WeakEntity<CastleApp>, window: &mut Window, cx: &mut App) {
     window.use_keyed_state("canvas-magnify", cx, move |window, cx| {
         let handle = HasWindowHandle::window_handle(window).ok()?;
-        let RawWindowHandle::AppKit(raw) = handle.as_raw() else {
-            return None;
+        let native_view = match handle.as_raw() {
+            #[cfg(target_os = "macos")]
+            RawWindowHandle::AppKit(raw) => raw.ns_view.as_ptr(),
+            #[cfg(target_os = "ios")]
+            RawWindowHandle::UiKit(raw) => raw.ui_view.as_ptr(),
+            _ => return None,
         };
         let mut app = cx.to_async();
         let mut anchor = None;
@@ -74,7 +78,7 @@ pub(super) fn listen(view: WeakEntity<CastleApp>, window: &mut Window, cx: &mut 
         let mut callback = Box::new(callback);
         let native = unsafe {
             castle_canvas_magnify_start(
-                raw.ns_view.as_ptr(),
+                native_view,
                 (&mut *callback as *mut Magnify).cast(),
                 magnify,
             )

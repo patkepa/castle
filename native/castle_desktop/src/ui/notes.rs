@@ -343,7 +343,7 @@ impl CastleApp {
                 .child(
                     div()
                         .p_5()
-                        .font_family("SFMono-Regular")
+                        .font_family(CODE_FONT)
                         .text_sm()
                         .line_height(px(22.0))
                         .text_color(rgb(TEXT_SECONDARY))
@@ -721,7 +721,7 @@ impl CastleApp {
                         .mx_1()
                         .px_1()
                         .bg(rgb(PANEL))
-                        .font_family("SFMono-Regular")
+                        .font_family(CODE_FONT)
                         .text_sm()
                         .text_color(rgb(TEXT))
                         .child(if inside_canvas {

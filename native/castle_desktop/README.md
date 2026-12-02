@@ -67,6 +67,23 @@ to select a different data directory.
 GPUI Kit enables runtime Metal shaders for macOS builds. The package command
 continues to accept `--runtime-shaders` for existing build scripts.
 
+## iPad simulator
+
+Build the experimental iPad app on Apple silicon with Xcode, the Metal
+Toolchain component, an iPadOS 26+ simulator runtime, and Rust stable:
+
+```sh
+rustup target add --toolchain stable aarch64-apple-ios-sim
+bash native/castle_desktop/platform/ios/package-simulator.sh
+xcrun simctl install booted native/target/castle-ipad-simulator/Castle.app
+xcrun simctl launch booted app.castle.ipad
+```
+
+The app copies `examples/library` into its sandbox on first launch. Reinstalling
+over an existing installation preserves edits to that copy. The prototype uses
+the bundled library and lexical search. Files integration, local semantic
+embeddings, and physical-device signing are outside this prototype.
+
 ## Current boundary
 
 This is an architecture foundation, not a replacement desktop release. The

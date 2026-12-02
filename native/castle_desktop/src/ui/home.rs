@@ -197,6 +197,9 @@ impl CastleApp {
             .child(
                 div()
                     .relative()
+                    .when(cfg!(target_os = "ios"), |label| {
+                        label.w_full().whitespace_normal()
+                    })
                     .text_center()
                     .text_size(px(20.))
                     .line_height(px(20.))
