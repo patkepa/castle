@@ -3,7 +3,7 @@
 Castle is organized around one content engine and two application targets.
 
 ```text
-Markdown library folder or portable .castle project
+Portable .castle project
        |
        v
 castle-core (compile, validate, normalize, project)

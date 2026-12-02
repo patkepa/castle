@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use castle_contracts::{
     CreateTaskInput, DeleteTaskInput, MutateTaskInput, RestoreTaskInput, UpdatePersonInput,
 };
@@ -65,7 +65,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Create, import, export, or copy a portable project.
+    /// Create, export, or copy a portable project.
     Project {
         #[command(subcommand)]
         command: ProjectCommand,
@@ -85,8 +85,9 @@ enum Command {
 enum ProjectCommand {
     /// Create an empty project containing a notes directory.
     Create { destination: PathBuf },
+    /// Convert a Markdown folder into a portable project file.
     Import {
-        library: PathBuf,
+        source: PathBuf,
         destination: PathBuf,
     },
     Export {
@@ -182,20 +183,9 @@ fn main() -> Result<()> {
         Command::Project { command } => match command {
             ProjectCommand::Create { destination } => castle_project::Project::create(&destination),
             ProjectCommand::Import {
-                library,
+                source,
                 destination,
-            } => {
-                let root = library.canonicalize()?;
-                let repository = root
-                    .ancestors()
-                    .find(|p| p.join(".git").exists())
-                    .unwrap_or(&root);
-                castle_project::Project::import_with_dates(
-                    &root,
-                    &destination,
-                    &castle_core::load_stash_created_at(&root, repository),
-                )
-            }
+            } => castle_project::Project::import(&source, &destination),
             ProjectCommand::Export {
                 project,
                 destination,
@@ -230,15 +220,24 @@ fn configured_paths(
     repository: Option<PathBuf>,
 ) -> Result<(PathBuf, PathBuf)> {
     let configuration = load_castle_configuration(&std::env::current_dir()?)?;
-    Ok((
-        library.unwrap_or(configuration.library_path),
-        repository.unwrap_or(configuration.repository_path),
-    ))
+    let library_path = library.unwrap_or(configuration.library_path);
+    anyhow::ensure!(
+        castle_project::is_project(&library_path),
+        "--library must point to a .castle project file"
+    );
+    let repository_path =
+        repository.unwrap_or_else(|| library_path.parent().unwrap_or(Path::new(".")).to_owned());
+    Ok((library_path, repository_path))
 }
 
 fn configured_library(library: Option<PathBuf>) -> Result<PathBuf> {
     let configuration = load_castle_configuration(&std::env::current_dir()?)?;
-    Ok(library.unwrap_or(configuration.library_path))
+    let library = library.unwrap_or(configuration.library_path);
+    anyhow::ensure!(
+        castle_project::is_project(&library),
+        "--library must point to a .castle project file"
+    );
+    Ok(library)
 }
 
 fn run_migrations(paths: MigrationPaths) -> Result<()> {
@@ -288,6 +287,10 @@ fn run_migrations(paths: MigrationPaths) -> Result<()> {
         bail!("Castle migration plan contains errors; no files were changed.");
     }
     if paths.apply {
+        ensure!(
+            opened.identity() != opened.root(),
+            "Record migrations require an open .castle project."
+        );
         let outcome = apply_record_migrations(&options, &plan)?;
         opened.commit()?;
         let backup = Path::new(&outcome.backup_path);

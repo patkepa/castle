@@ -297,9 +297,11 @@ mod tests {
             "# Juniper budget\n\nThe juniper budget is nine tokens.\n",
         )
         .unwrap();
+        let project = library.with_extension("castle");
+        castle_project::Project::import(&library, &project).unwrap();
         let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
-            &library,
+            &project,
             repository,
             temporary.path().join("cache"),
         ));

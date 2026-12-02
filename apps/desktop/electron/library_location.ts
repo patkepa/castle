@@ -10,19 +10,6 @@ import {
 import { createHash } from "node:crypto";
 import path from "node:path";
 
-const supportedLibraryDirectories = [
-  "events",
-  "journal",
-  "notes",
-  "people",
-  "personal",
-  "projects",
-  "sheets",
-  "stash",
-  "tasks",
-  "wiki",
-] as const;
-
 const maximumRecentLibraryCount = 12;
 
 export interface DesktopSettings {
@@ -37,23 +24,6 @@ export const emptyDesktopSettings: DesktopSettings = Object.freeze({
   recentLibraryRoots: [],
 });
 
-function isDirectory(directory: string) {
-  try {
-    return statSync(directory).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
-function isCompatibleLibraryRoot(directory: string) {
-  return (
-    isDirectory(directory) &&
-    supportedLibraryDirectories.some((name) =>
-      isDirectory(path.join(directory, name)),
-    )
-  );
-}
-
 export function resolveSelectedLibraryRoot(selection: string) {
   const selectedPath = path.resolve(selection);
   if (
@@ -62,18 +32,11 @@ export function resolveSelectedLibraryRoot(selection: string) {
     statSync(selectedPath).isFile()
   )
     return realpathSync(selectedPath);
-  const candidates = [path.join(selectedPath, "library"), selectedPath];
-
-  for (const candidate of candidates) {
-    if (isCompatibleLibraryRoot(candidate)) return realpathSync(candidate);
-  }
   return null;
 }
 
 export function repositoryRootForLibrary(libraryRoot: string) {
-  return path.basename(libraryRoot).toLocaleLowerCase() === "library"
-    ? path.dirname(libraryRoot)
-    : libraryRoot;
+  return path.dirname(libraryRoot);
 }
 
 export function libraryCacheKey(libraryRoot: string) {
@@ -142,7 +105,7 @@ export function rememberDesktopLibrary(
 ): DesktopSettings {
   const resolvedRoot = resolveSelectedLibraryRoot(libraryRoot);
   if (!resolvedRoot) {
-    throw new Error("The selected folder does not contain a compatible Castle library.");
+    throw new Error("Choose a valid .castle project file.");
   }
 
   return {

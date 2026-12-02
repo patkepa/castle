@@ -80,15 +80,8 @@ impl SessionLauncher {
         let options = if self.packaged {
             let library = library
                 .and_then(resolve_library_selection)
-                .context("The selected folder does not contain a compatible Castle library.")?;
-            let repository = if library
-                .file_name()
-                .is_some_and(|name| name.eq_ignore_ascii_case("library"))
-            {
-                library.parent().unwrap_or(&library)
-            } else {
-                &library
-            };
+                .context("Choose a valid .castle project file.")?;
+            let repository = library.parent().unwrap_or(&library);
             LibrarySessionOptions::new(&library, repository, &self.cache_root)
         } else {
             configured_session_options(
@@ -127,21 +120,9 @@ fn is_bundle_executable(executable: &Path) -> bool {
 }
 
 fn resolve_library_selection(selection: &Path) -> Option<PathBuf> {
-    if selection.is_file()
-        && selection
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("castle"))
-    {
-        return selection.canonicalize().ok();
-    }
-    const SUPPORTED: [&str; 10] = [
-        "events", "journal", "notes", "people", "personal", "projects", "sheets", "stash", "tasks",
-        "wiki",
-    ];
-    [selection.join("library"), selection.to_owned()]
-        .into_iter()
-        .find(|path| SUPPORTED.iter().any(|section| path.join(section).is_dir()))
-        .and_then(|path| path.canonicalize().ok())
+    castle_project::is_project(selection)
+        .then(|| selection.canonicalize().ok())
+        .flatten()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

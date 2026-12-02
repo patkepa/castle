@@ -52,7 +52,7 @@ impl LibraryRegistry {
             .into_iter()
             .map(|path| RecentLibrary {
                 name: library_name(&path),
-                available: path.is_dir() || castle_project::is_project(&path),
+                available: castle_project::is_project(&path),
                 path,
             })
             .collect())
@@ -69,8 +69,11 @@ impl LibraryRegistry {
                 library_root.display()
             )
         })?;
-        if !canonical.is_dir() && !castle_project::is_project(&canonical) {
-            bail!("Castle library is not a directory: {}", canonical.display());
+        if !castle_project::is_project(&canonical) {
+            bail!(
+                "Castle project is not a .castle file: {}",
+                canonical.display()
+            );
         }
 
         let mut document = self.load_document()?;
@@ -138,7 +141,8 @@ impl LibraryRegistry {
 fn library_name(path: &Path) -> String {
     path.file_name()
         .filter(|name| !name.is_empty())
-        .map(|name| name.to_string_lossy().into_owned())
+        .and_then(|name| name.to_str())
+        .map(|name| name.strip_suffix(".castle").unwrap_or(name).to_owned())
         .unwrap_or_else(|| path.display().to_string())
 }
 
@@ -150,15 +154,15 @@ mod tests {
     fn remembers_canonical_libraries_in_most_recent_order() {
         let temporary = tempfile::tempdir().unwrap();
         let storage = temporary.path().join("state");
-        let first = temporary.path().join("first");
-        let second = temporary.path().join("second");
-        fs::create_dir_all(&first).unwrap();
-        fs::create_dir_all(&second).unwrap();
+        let first = temporary.path().join("first.castle");
+        let second = temporary.path().join("second.castle");
+        castle_project::Project::create(&first).unwrap();
+        castle_project::Project::create(&second).unwrap();
         let registry = LibraryRegistry::new(storage);
 
         registry.remember(&first).unwrap();
         registry.remember(&second).unwrap();
-        let recents = registry.remember(&first.join("..").join("first")).unwrap();
+        let recents = registry.remember(&first).unwrap();
 
         assert_eq!(recents.len(), 2);
         assert_eq!(recents[0].path, first.canonicalize().unwrap());
@@ -170,11 +174,11 @@ mod tests {
     #[test]
     fn retains_missing_libraries_as_unavailable_choices() {
         let temporary = tempfile::tempdir().unwrap();
-        let library = temporary.path().join("moving-library");
-        fs::create_dir(&library).unwrap();
+        let library = temporary.path().join("moving-library.castle");
+        castle_project::Project::create(&library).unwrap();
         let registry = LibraryRegistry::new(temporary.path().join("state"));
         registry.remember(&library).unwrap();
-        fs::remove_dir(&library).unwrap();
+        fs::remove_file(&library).unwrap();
 
         let recents = registry.recent_libraries().unwrap();
 

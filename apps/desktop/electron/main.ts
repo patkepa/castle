@@ -293,7 +293,7 @@ function describeLibrary(
   const resolvedRoot = resolveSelectedLibraryRoot(storedRoot);
   const libraryRoot = resolvedRoot ?? path.resolve(storedRoot);
   return {
-    name: path.basename(repositoryRootForLibrary(libraryRoot)) || "Library",
+    name: path.basename(libraryRoot, path.extname(libraryRoot)) || "Project",
     path: libraryRoot,
     available: Boolean(resolvedRoot),
     active: Boolean(
@@ -336,8 +336,7 @@ function rememberSelectedLibrary(
   if (!libraryRoot) {
     return {
       status: "invalid",
-      message:
-        "Choose a Castle repository containing library/, or a library folder with notes, tasks, wiki, or another supported section.",
+      message: "Choose a valid .castle project file.",
     };
   }
 
@@ -427,7 +426,7 @@ function registerDesktopIpc(
   serviceAccess: DesktopServiceAccess | null,
 ) {
   function workingRoot() {
-    if (!libraryRoot) throw new Error("Choose a Castle library first.");
+  if (!libraryRoot) throw new Error("Choose a Castle project first.");
     if (!projectFile) return libraryRoot;
     const root = requireContentService(serviceAccess).workspace;
     if (!root) throw new Error("The project is still opening.");
@@ -507,24 +506,12 @@ function registerDesktopIpc(
       MAIN_WINDOW_VITE_DEV_SERVER_URL,
     );
     const options: OpenDialogOptions = {
-      title: "Open a Castle library",
-      message:
-        "Choose a .castle project, a library folder, or its repository.",
-      buttonLabel: "Open library",
-      properties: ["openFile", "openDirectory"],
+      title: "Open a Castle project",
+      message: "Choose a .castle project file.",
+      buttonLabel: "Open project",
+      properties: ["openFile"],
       filters: [{name:"Castle projects", extensions:["castle"]}],
     };
-    if (process.platform !== "darwin") {
-      const choice = await dialog.showMessageBox({
-        message: "Open a Castle library",
-        buttons: ["Project file", "Library folder", "Cancel"],
-        cancelId: 2,
-      });
-      if (choice.response === 2)
-        return { status: "cancelled" } satisfies CastleLibrarySelectionResult;
-      options.properties =
-        choice.response === 0 ? ["openFile"] : ["openDirectory"];
-    }
     const owner = BrowserWindow.fromWebContents(event.sender);
     const result = owner && !owner.isDestroyed()
       ? await dialog.showOpenDialog(owner, options)

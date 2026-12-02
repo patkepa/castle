@@ -21,19 +21,18 @@ import {
   writeDesktopSettings,
 } from "../electron/library_location.ts";
 
-test("accepts either a Castle repository or its library directory", () => {
+test("accepts only a Castle project file", () => {
   const temporaryRoot = mkdtempSync(path.join(os.tmpdir(), "castle-library-"));
-  const libraryRoot = path.join(temporaryRoot, "library");
-
+  const project = path.join(temporaryRoot, "Atlas.castle");
   try {
-    mkdirSync(path.join(libraryRoot, "notes"), { recursive: true });
-    const canonicalLibraryRoot = realpathSync(libraryRoot);
-    assert.equal(resolveSelectedLibraryRoot(temporaryRoot), canonicalLibraryRoot);
-    assert.equal(resolveSelectedLibraryRoot(libraryRoot), canonicalLibraryRoot);
-    assert.equal(resolveSelectedLibraryRoot(path.join(temporaryRoot, "missing")), null);
+    writeFileSync(project, "valid project fixture");
+    const canonicalProject = realpathSync(project);
+    assert.equal(resolveSelectedLibraryRoot(canonicalProject), canonicalProject);
+    assert.equal(resolveSelectedLibraryRoot(temporaryRoot), null);
+    assert.equal(resolveSelectedLibraryRoot(path.join(temporaryRoot, "missing.castle")), null);
     assert.equal(
-      repositoryRootForLibrary(canonicalLibraryRoot),
-      path.dirname(canonicalLibraryRoot),
+      repositoryRootForLibrary(canonicalProject),
+      path.dirname(canonicalProject),
     );
   } finally {
     rmSync(temporaryRoot, { recursive: true, force: true });
@@ -58,21 +57,22 @@ test("persists versioned desktop settings atomically", () => {
   const settingsPath = path.join(temporaryRoot, "settings", "castle.json");
 
   try {
-    mkdirSync(path.join(libraryRoot, "wiki"), { recursive: true });
+    writeFileSync(libraryRoot + ".castle", "project settings fixture");
+    const projectPath = libraryRoot + ".castle";
     const settings = rememberDesktopLibrary(
       {
         schemaVersion: 2,
         activeLibraryRoot: null,
         recentLibraryRoots: [],
       },
-      libraryRoot,
+      projectPath,
     );
     writeDesktopSettings(settingsPath, settings);
 
     assert.deepEqual(readDesktopSettings(settingsPath), {
       schemaVersion: 2,
-      activeLibraryRoot: realpathSync(libraryRoot),
-      recentLibraryRoots: [realpathSync(libraryRoot)],
+      activeLibraryRoot: realpathSync(projectPath),
+      recentLibraryRoots: [realpathSync(projectPath)],
     });
     assert.doesNotThrow(() => JSON.parse(readFileSync(settingsPath, "utf8")));
   } finally {
@@ -95,8 +95,8 @@ test("migrates the original single-library setting and keeps unavailable recents
     );
     assert.deepEqual(readDesktopSettings(legacySettingsPath), {
       schemaVersion: 2,
-      activeLibraryRoot: realpathSync(libraryRoot),
-      recentLibraryRoots: [realpathSync(libraryRoot)],
+      activeLibraryRoot: null,
+      recentLibraryRoots: [libraryRoot],
     });
 
     writeFileSync(
@@ -110,7 +110,7 @@ test("migrates the original single-library setting and keeps unavailable recents
     assert.deepEqual(readDesktopSettings(recentSettingsPath), {
       schemaVersion: 2,
       activeLibraryRoot: null,
-      recentLibraryRoots: [missingRoot, realpathSync(libraryRoot)],
+      recentLibraryRoots: [missingRoot, libraryRoot],
     });
   } finally {
     rmSync(temporaryRoot, { recursive: true, force: true });
@@ -119,12 +119,14 @@ test("migrates the original single-library setting and keeps unavailable recents
 
 test("remembers multiple libraries in most-recent order and scopes their caches", () => {
   const temporaryRoot = mkdtempSync(path.join(os.tmpdir(), "castle-recents-"));
-  const firstLibrary = path.join(temporaryRoot, "first", "library");
-  const secondLibrary = path.join(temporaryRoot, "second", "library");
+  const firstLibrary = path.join(temporaryRoot, "first", "library.castle");
+  const secondLibrary = path.join(temporaryRoot, "second", "library.castle");
 
   try {
-    mkdirSync(path.join(firstLibrary, "wiki"), { recursive: true });
-    mkdirSync(path.join(secondLibrary, "tasks"), { recursive: true });
+    mkdirSync(path.dirname(firstLibrary), { recursive: true });
+    mkdirSync(path.dirname(secondLibrary), { recursive: true });
+    writeFileSync(firstLibrary, "first project");
+    writeFileSync(secondLibrary, "second project");
     const initialSettings = {
       schemaVersion: 2,
       activeLibraryRoot: null,

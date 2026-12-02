@@ -1429,7 +1429,7 @@ impl CastleApp {
     fn render_library_chooser(&self, message: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
         let has_open_library = self.library_state.snapshot().is_some();
         let message = message.map(str::to_owned).unwrap_or_else(|| {
-            "Your Markdown stays in its folder. Castle builds a private local view and remembers libraries you open on this device.".into()
+            "Castle keeps your Markdown and media together in one project file.".into()
         });
         let mut recent_list = div().mt(px(30.)).gap_1().flex().flex_col().child(
             div()
@@ -1515,7 +1515,7 @@ impl CastleApp {
             .child(
                 Button::new("browse-library")
                     .primary()
-                    .label("Open library…")
+                    .label("Open project…")
                     .on_click(cx.listener(|this, _, _, cx| this.choose_library(cx))),
             );
         actions = actions.child(
@@ -1563,15 +1563,36 @@ impl CastleApp {
             .h_full()
             .min_w_0()
             .flex_1()
-            .flex().flex_col().p_6().overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .p_6()
+            .overflow_y_scroll()
             .bg(rgb(CANVAS))
             .text_color(rgb(TEXT))
             .child(
                 div()
-                    .flex_none().w_full().max_w(px(560.)).my_auto().border_1().border_color(rgb(LINE)).bg(rgb(PANEL))
+                    .flex_none()
+                    .w_full()
+                    .max_w(px(560.))
+                    .my_auto()
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .bg(rgb(PANEL))
                     .mx_auto()
                     .px_10()
-                    .py_10().child(div().size(px(58.)).mb(px(26.)).flex().items_center().justify_center().border_1().border_color(rgb(0x263e59)).bg(rgb(0x151d27)).child(icon("folder-open",34,ACCENT_HOVER)))
+                    .py_10()
+                    .child(
+                        div()
+                            .size(px(58.))
+                            .mb(px(26.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .border_1()
+                            .border_color(rgb(0x263e59))
+                            .bg(rgb(0x151d27))
+                            .child(icon("folder-open", 34, ACCENT_HOVER)),
+                    )
                     .child(
                         div()
                             .text_size(px(9.0))
@@ -1585,7 +1606,7 @@ impl CastleApp {
                             .text_size(px(34.0))
                             .line_height(px(46.0))
                             .font_weight(FontWeight::BOLD)
-                            .child("Open a library"),
+                            .child("Open a project"),
                     )
                     .child(
                         div()
@@ -1598,7 +1619,14 @@ impl CastleApp {
                     .when(!self.recent_libraries.is_empty(), |chooser| {
                         chooser.child(recent_list)
                     })
-                    .child(actions).child(div().mt_3().text_size(px(9.)).text_color(rgb(MUTED)).child("Choose a .castle project, a library folder, or a repository containing library/.")),
+                    .child(actions)
+                    .child(
+                        div()
+                            .mt_3()
+                            .text_size(px(9.))
+                            .text_color(rgb(MUTED))
+                            .child("Open a .castle project file."),
+                    ),
             )
             .into_any_element()
     }

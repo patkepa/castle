@@ -1729,6 +1729,12 @@ mod tests {
         }
     }
 
+    fn import_fixture(folder: &Path) -> PathBuf {
+        let project = folder.with_extension("castle");
+        castle_project::Project::import(folder, &project).unwrap();
+        project
+    }
+
     fn receive_ready(events: &Receiver<RuntimeEvent>) -> Arc<AppSnapshot> {
         loop {
             match events.recv_timeout(Duration::from_secs(30)).unwrap() {
@@ -1810,11 +1816,13 @@ mod tests {
         let external = temporary.path().join("outside.mp4");
         fs::write(&external, b"outside").unwrap();
         let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
-            &root,
+            import_fixture(&root),
             repository_root(),
             temporary.path().join("cache"),
         ));
         let snapshot = receive_ready(&events);
+        let root = snapshot.library_root();
+        let media = root.join("assets/Interview clip.mp4");
         assert!(
             snapshot
                 .asset_path("/assets/Interview%20clip.mp4")
@@ -1840,11 +1848,11 @@ mod tests {
         let selected = temporary.path().join("Design brief.pdf");
         fs::write(&selected, b"%PDF-1.7").unwrap();
         let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
-            &library,
+            import_fixture(&library),
             repository,
             temporary.path().join("cache"),
         ));
-        receive_ready(&events);
+        let snapshot = receive_ready(&events);
         let client = session.client();
 
         let file = client.import_canvas_media(selected.clone()).unwrap();
@@ -1869,7 +1877,7 @@ mod tests {
 
         let reopened = client.open_canvas(path).unwrap();
         assert_eq!(reopened.data.nodes[0].text("file"), Some(file.as_str()));
-        let resolved = resolve_canvas_media(&library, &file).unwrap();
+        let resolved = resolve_canvas_media(snapshot.library_root(), &file).unwrap();
         assert_eq!(fs::read(resolved).unwrap(), b"%PDF-1.7");
     }
 
@@ -1880,11 +1888,12 @@ mod tests {
         let library = temporary.path().join("library");
         copy_tree(&repository.join("examples/library"), &library);
         let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
-            &library,
+            import_fixture(&library),
             repository,
             temporary.path().join("cache"),
         ));
-        receive_ready(&events);
+        let snapshot = receive_ready(&events);
+        let library = snapshot.library_root().to_owned();
         let client = session.client();
         assert!(
             client
@@ -1971,11 +1980,12 @@ mod tests {
         copy_tree(&repository.join("examples/library"), &library);
         fs::create_dir(library.join("unindexed")).unwrap();
         let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
-            &library,
+            import_fixture(&library),
             repository,
             temporary.path().join("cache"),
         ));
-        receive_ready(&events);
+        let snapshot = receive_ready(&events);
+        let library = snapshot.library_root().to_owned();
         let client = session.client();
         let created = client
             .create_titled_note("notes".into(), "Move me".into())
@@ -2036,7 +2046,7 @@ mod tests {
         let repository = repository_root();
         copy_tree(&repository.join("examples/library"), &library);
         let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
-            &library,
+            import_fixture(&library),
             repository,
             temporary.path().join("cache"),
         ));
@@ -2130,7 +2140,7 @@ mod tests {
         let library = temporary.path().join("library");
         copy_tree(&repository.join("examples/library"), &library);
         let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
-            &library,
+            import_fixture(&library),
             repository,
             temporary.path().join("cache"),
         ));
@@ -2196,12 +2206,13 @@ mod tests {
     fn opens_a_library_off_thread_and_indexes_its_snapshot() {
         let cache = tempfile::tempdir().unwrap();
         let repository = repository_root();
-        let options = configured_session_options(
-            &repository,
-            Some(&repository.join("examples/library")),
-            cache.path(),
-        )
-        .unwrap();
+        let project = cache.path().join("runtime-fixture.castle");
+        castle_project::Project::open(&repository.join("examples/Library.castle"))
+            .unwrap()
+            .publish_copy(&project)
+            .unwrap();
+        let options =
+            configured_session_options(&repository, Some(&project), cache.path()).unwrap();
         let (session, events) = LibrarySession::spawn(options);
 
         let opening = events.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -2222,7 +2233,7 @@ mod tests {
             epoch, snapshot, ..
         } = ready
         else {
-            panic!("expected a ready snapshot");
+            panic!("expected a ready snapshot, got {ready:?}");
         };
         assert_eq!(epoch, session.epoch());
         let relationship_views = &snapshot
@@ -2290,8 +2301,10 @@ mod tests {
         let cache = tempfile::tempdir().unwrap();
         let repository = repository_root();
         let configuration = castle_core::load_castle_configuration(&repository).unwrap();
+        let project_path = cache.path().join("directory-query.castle");
+        fs::copy(&configuration.library_path, &project_path).unwrap();
         let service = CastleService::open(ServiceOptions {
-            library_root: configuration.library_path,
+            library_root: project_path,
             repository_root: configuration.repository_path,
             cache_root: cache.path().to_owned(),
         })
@@ -2324,8 +2337,11 @@ mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let library = temporary.path().join("library");
         copy_tree(&repository_root().join("examples/library"), &library);
-        let options =
-            LibrarySessionOptions::new(&library, repository_root(), temporary.path().join("cache"));
+        let options = LibrarySessionOptions::new(
+            import_fixture(&library),
+            repository_root(),
+            temporary.path().join("cache"),
+        );
         let (session, events) = LibrarySession::spawn(options.clone());
         receive_ready(&events);
         let client = session.client();
@@ -2368,7 +2384,7 @@ mod tests {
         copy_tree(&repository_root().join("examples/library"), &library_root);
         let cache_root = temporary.path().join("cache");
         let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
-            &library_root,
+            import_fixture(&library_root),
             temporary.path(),
             cache_root,
         ));
@@ -2418,11 +2434,12 @@ mod tests {
         let library = temporary.path().join("library");
         copy_tree(&repository.join("examples/library"), &library);
         let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
-            &library,
+            import_fixture(&library),
             repository,
             temporary.path().join("cache"),
         ));
         let snapshot = receive_ready(&events);
+        let library = snapshot.library_root().to_owned();
         let id = snapshot
             .note_by_source("people/jamie_chen.md")
             .unwrap()
@@ -2500,7 +2517,7 @@ mod tests {
         copy_tree(&repository_root().join("examples/library"), &library_root);
         let cache_root = temporary.path().join("cache");
         let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
-            &library_root,
+            import_fixture(&library_root),
             temporary.path(),
             cache_root,
         ));
@@ -2554,7 +2571,7 @@ mod tests {
         fs::create_dir_all(library.join("notes")).unwrap();
         fs::write(library.join("notes/welcome.md"), "# Welcome\n").unwrap();
         let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
-            &library,
+            import_fixture(&library),
             temporary.path(),
             temporary.path().join("cache"),
         ));
@@ -2616,7 +2633,7 @@ mod tests {
             "---\ntype: task\nschema_version: 1\nid: task_project\ntitle: Project task\nstatus: done\nsort_order: 9000\nproject: \"[[projects/work/work|Work]]\"\n---\n\n# Project task\n",
         ).unwrap();
         let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
-            &library,
+            import_fixture(&library),
             temporary.path(),
             temporary.path().join("cache"),
         ));
@@ -2632,6 +2649,7 @@ mod tests {
                 _ => {}
             }
         };
+        let library = before.library_root().to_owned();
         let revision = |id| before.task_source_revision(id).unwrap().to_owned();
         let client = session.client();
         let relative = |id: &str, edge| TaskMoveTarget::Relative {
@@ -2711,11 +2729,12 @@ mod tests {
         let library = temporary.path().join("library");
         copy_tree(&repository_root().join("examples/library"), &library);
         let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
-            &library,
+            import_fixture(&library),
             temporary.path(),
             temporary.path().join("cache"),
         ));
         let before = receive_ready(&events);
+        let library = before.library_root().to_owned();
         let task = before.tasks.first().unwrap();
         let previous_revision = before
             .task_source_revision(&task.note_id)
@@ -2798,11 +2817,12 @@ mod tests {
         copy_tree(&repository_root().join("examples/library"), &library_root);
         let cache_root = temporary.path().join("cache");
         let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
-            &library_root,
+            import_fixture(&library_root),
             temporary.path(),
             cache_root,
         ));
         let before = receive_ready(&events);
+        let library_root = before.library_root().to_owned();
         let welcome = before
             .notes
             .iter()
@@ -2813,6 +2833,7 @@ mod tests {
         let mut edited = fs::read_to_string(&source_path).unwrap();
         edited.push_str("\n\nUpdated by the filesystem watcher test.\n");
         fs::write(source_path, edited).unwrap();
+        session.refresh_external_changes().unwrap();
 
         loop {
             match events.recv_timeout(Duration::from_secs(30)).unwrap() {

@@ -282,7 +282,7 @@ export function DesktopLibrarySettings({
 }) {
   return (
     <section aria-labelledby="view-settings-library">
-      <h2 id="view-settings-library">Library</h2>
+      <h2 id="view-settings-library">Project</h2>
       <div className="view-settings-library-current">
         <Icon icon="database" aria-hidden="true" />
         <span>
@@ -311,9 +311,9 @@ export function DesktopLibrarySettings({
         <Icon icon="folder-open" aria-hidden="true" />
         <span>
           <strong>
-            {working === "choose-folder" ? "Choosing…" : "Open another library…"}
+            {working === "choose-folder" ? "Choosing…" : "Open another project…"}
           </strong>
-          <small>Choose a project file or library folder</small>
+          <small>Choose a .castle project file</small>
         </span>
       </button>
       {error ? (

@@ -100,6 +100,37 @@ pub struct Project {
 }
 
 impl Project {
+    pub fn create(dest: &Path) -> Result<()> {
+        let parent = destination_parent(dest)?;
+        let staging = tempfile::tempdir_in(&parent)?;
+        let path = staging.path().join("project.castle");
+        File::create_new(&path)?;
+        let project = Self::connect(&path, true)?;
+        project.rt.block_on(async {
+            project
+                .db
+                .execute(
+                    "INSERT INTO entry(path,kind,modified_ns,size) VALUES('notes','directory',0,0)",
+                    (),
+                )
+                .await?;
+            project
+                .db
+                .execute("UPDATE project SET revision=1", ())
+                .await?;
+            Ok::<_, anyhow::Error>(())
+        })?;
+        project.checkpoint()?;
+        drop(project);
+        let mut output = tempfile::NamedTempFile::new_in(staging.path())?;
+        std::io::copy(&mut File::open(&path)?, &mut output)?;
+        output.as_file().sync_all()?;
+        output.persist_noclobber(dest)?;
+        #[cfg(unix)]
+        File::open(parent)?.sync_all()?;
+        Ok(())
+    }
+
     fn connect(path: &Path, initialize: bool) -> Result<Self> {
         let canonical = path.canonicalize()?;
         ensure!(canonical.is_file(), "Choose a regular project file");
@@ -174,12 +205,6 @@ impl Project {
         project.reclaim()?;
         project.checkpoint()?;
         Ok(project)
-    }
-
-    pub fn create(dest: &Path) -> Result<()> {
-        let root = tempfile::tempdir()?;
-        fs::create_dir(root.path().join("notes"))?;
-        Self::import(root.path(), dest)
     }
 
     pub fn import(root: &Path, dest: &Path) -> Result<()> {
@@ -666,14 +691,7 @@ impl Library {
         Self::open_mode(path, true, false)
     }
     fn open_mode(path: &Path, defer_media: bool, live: bool) -> Result<Self> {
-        if !is_project(path) {
-            ensure!(path.is_dir(), "Choose a library directory or .castle file");
-            return Ok(Self {
-                server: None,
-                root: path.to_owned(),
-                project: None,
-            });
-        }
+        ensure!(is_project(path), "Choose a valid .castle project file");
         let mut project = Project::open(path)?;
         if defer_media {
             project.marker = Some(project.nonce()?);
@@ -751,11 +769,11 @@ impl Library {
 
     pub fn save_copy(&mut self, dest: &Path) -> Result<()> {
         self.commit()?;
-        if let Some((project, _, _)) = &self.project {
-            project.publish_copy(dest)
-        } else {
-            Project::import(&self.root, dest)
-        }
+        self.project
+            .as_ref()
+            .context("No open Castle project")?
+            .0
+            .publish_copy(dest)
     }
     pub fn media_base(&self) -> Option<&str> {
         self.server.as_ref().map(|s| s.base.as_str())
