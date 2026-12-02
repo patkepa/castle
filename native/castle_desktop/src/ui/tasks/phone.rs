@@ -1,6 +1,7 @@
 use super::*;
-use crate::ui::phone::{PhoneTab, header};
+use crate::ui::phone::{PhoneTab, TopBar, icon_action, text_action};
 use castle_runtime::AppSnapshot;
+use gpui_kit::component::button::ButtonVariants;
 
 impl CastleApp {
     pub(in crate::ui) fn render_phone_todo(
@@ -13,7 +14,7 @@ impl CastleApp {
             .flex_1()
             .flex()
             .flex_col()
-            .child(header(PhoneTab::Todo).child(self.phone_task_actions(cx)))
+            .child(self.phone_task_top_bar(library, cx))
             .when(self.tasks.phone_filters_open, |page| {
                 page.child(self.phone_task_filters(cx))
             })
@@ -72,50 +73,46 @@ impl CastleApp {
             }))
             .into_any_element()
     }
-    fn phone_task_actions(&self, cx: &mut Context<Self>) -> gpui::Div {
-        use gpui_kit::component::button::{Button, ButtonVariants};
-        if self.tasks.form.is_some() {
-            return div()
-                .flex()
-                .gap_1()
-                .child(
-                    Button::new("phone-cancel-task")
-                        .ghost()
-                        .label("Cancel")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.close_task_overlays(cx);
-                            this.focus_shell(window, cx);
-                        })),
-                )
-                .child(
-                    Button::new("phone-save-task")
-                        .primary()
-                        .label("Save task")
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.submit_task_form(window, cx)),
-                        ),
-                );
+    fn phone_task_top_bar(&self, library: &AppSnapshot, cx: &mut Context<Self>) -> TopBar {
+        let tab = PhoneTab::Todo.label();
+        let close = cx.listener(|this, _, window, cx| {
+            this.close_task_overlays(cx);
+            this.focus_shell(window, cx);
+        });
+        if let Some(form) = &self.tasks.form {
+            let title = if form.is_editing() {
+                "Edit task"
+            } else {
+                "New task"
+            };
+            return TopBar::new(title).back(tab, close).action(
+                text_action("phone-save-task", "Save")
+                    .primary()
+                    .loading(form.busy)
+                    .on_click(cx.listener(|this, _, window, cx| this.submit_task_form(window, cx))),
+            );
         }
-        div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .child(
-                Button::new("phone-task-filter")
-                    .ghost()
-                    .label("Filters")
+        if self
+            .tasks
+            .selected
+            .as_ref()
+            .is_some_and(|selection| library.tasks.iter().any(|t| t.id == selection.id))
+        {
+            return TopBar::new("Task").back(tab, close);
+        }
+        TopBar::new(tab)
+            .action(
+                icon_action("phone-task-filter", "filter", "Filters")
+                    .toggled(self.tasks.phone_filters_open)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.tasks.phone_filters_open = !this.tasks.phone_filters_open;
                         cx.notify();
                     })),
             )
-            .child(
-                Button::new("phone-new-task")
-                    .primary()
-                    .label("+ Task")
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.open_task_form(None, window, cx)),
-                    ),
+            .add(
+                "phone-new-task",
+                "New task",
+                cx.listener(|this, _, window, cx| this.open_task_form(None, window, cx)),
             )
     }
 

@@ -288,13 +288,16 @@ impl CastleApp {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(event.title.clone()),
                     )
-                    .child(
-                        calendar_button("close-calendar-details", "Close", false).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.close_calendar_details(window, cx);
-                            }),
-                        ),
-                    ),
+                    // On iPhone the top bar's back button closes the details.
+                    .when(self.phone.is_none(), |row| {
+                        row.child(
+                            calendar_button("close-calendar-details", "Close", false).on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.close_calendar_details(window, cx);
+                                }),
+                            ),
+                        )
+                    }),
             )
             .child(div().text_sm().text_color(rgb(TEXT_SECONDARY)).child(date))
             .child(div().text_sm().text_color(rgb(TEXT_SECONDARY)).child(time))
@@ -447,17 +450,21 @@ impl CastleApp {
 
     fn calendar_create_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         calendar_button("calendar-create-event", "New event", true).on_click(cx.listener(
-            |this, _, window, cx| {
-                let date = this.calendar.anchor;
-                let now = Local::now();
-                let minute = if date == now.date_naive() {
-                    ((now.hour() * 60 + now.minute()).div_ceil(15) * 15).min(23 * 60 + 45)
-                } else {
-                    9 * 60
-                };
-                this.new_calendar_event(date, minute, None, window, cx);
-            },
+            |this, _, window, cx| this.new_calendar_event_at_anchor(window, cx),
         ))
+    }
+
+    /// Starts a new event on the shown day: at the next quarter hour today,
+    /// or at 9:00 on any other day.
+    fn new_calendar_event_at_anchor(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let date = self.calendar.anchor;
+        let now = Local::now();
+        let minute = if date == now.date_naive() {
+            ((now.hour() * 60 + now.minute()).div_ceil(15) * 15).min(23 * 60 + 45)
+        } else {
+            9 * 60
+        };
+        self.new_calendar_event(date, minute, None, window, cx);
     }
 
     fn render_time_grid(

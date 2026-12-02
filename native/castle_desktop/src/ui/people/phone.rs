@@ -2,7 +2,7 @@
 //! relationship graph sized for touch.
 
 use super::*;
-use crate::ui::phone::{PhoneTab, header};
+use crate::ui::phone::{PhoneTab, TopBar, text_action};
 use gpui_kit::component::button::{Button, ButtonVariants};
 
 const ROW_HEIGHT: f32 = 60.;
@@ -30,7 +30,7 @@ impl CastleApp {
             .and_then(|graph| graph.views.get(self.people.grouping))
         else {
             return page
-                .child(header(PhoneTab::People))
+                .child(TopBar::new(PhoneTab::People.label()))
                 .child(muted("The relationship graph could not be loaded.").p_4());
         };
         let index = RelationshipIndex::new(view, false, self.people.selected.as_deref());
@@ -45,8 +45,9 @@ impl CastleApp {
             return page.child(self.phone_person_profile(library, &index, node, cx));
         }
         let showing = self.people.phone_view.unwrap_or(PhoneView::Contacts);
-        let page =
-            page.child(header(PhoneTab::People).child(self.phone_people_switcher(showing, cx)));
+        let page = page.child(
+            TopBar::new(PhoneTab::People.label()).action(self.phone_people_switcher(showing, cx)),
+        );
         match showing {
             PhoneView::Contacts => page.child(self.phone_contacts(library, view, cx)),
             PhoneView::Graph => {
@@ -250,41 +251,23 @@ impl CastleApp {
         } else {
             "People"
         };
-        let bar = div()
-            .flex_none()
-            .min_h(px(48.))
-            .px_2()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
-                Button::new("phone-person-back")
-                    .ghost()
-                    .accessibility_label(format!("Back to {back}"))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(super::super::icons::icon("chevron-left", 20, ACCENT_HOVER))
-                            .child(back),
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.close_phone_profile(cx);
-                        this.focus_shell(window, cx);
-                    })),
+        let bar = TopBar::new("")
+            .back(
+                back,
+                cx.listener(|this, _, window, cx| {
+                    this.close_phone_profile(cx);
+                    this.focus_shell(window, cx);
+                }),
             )
-            .child(div().flex_1())
             .when_some(note.filter(|_| editable), |bar, note| {
                 let id = note.id.clone();
                 let name = node.label.clone();
-                bar.child(
-                    Button::new("phone-person-edit")
-                        .ghost()
-                        .label("Edit")
-                        .on_click(cx.listener(move |this, _, window, cx| {
+                bar.action(
+                    text_action("phone-person-edit", "Edit").on_click(cx.listener(
+                        move |this, _, window, cx| {
                             this.open_person_editor(id.clone(), name.clone(), window, cx);
-                        })),
+                        },
+                    )),
                 )
             });
         let subtitle = person_subtitle(node);

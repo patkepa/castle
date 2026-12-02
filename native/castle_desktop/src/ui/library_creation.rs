@@ -64,13 +64,18 @@ impl CastleApp {
         )
     }
 
+    /// Whether a note or folder can be created in the folder on screen.
+    pub(super) fn can_create_library_entry(&self) -> bool {
+        !self.library_chooser_visible
+            && self.library_creation.is_none()
+            && self.note_placement.is_none()
+            && self.client.is_some()
+            && self.library_creation_directory(&self.route).is_some()
+    }
+
     pub(super) fn library_creation_buttons(&self, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
-        if self.library_chooser_visible
-            || self.library_creation.is_some()
-            || self.note_placement.is_some()
-            || self.client.is_none()
-            || self.library_creation_directory(&self.route).is_none()
-        {
+        // The iPhone top bar offers "New note" instead.
+        if self.phone.is_some() || !self.can_create_library_entry() {
             return Vec::new();
         }
         [EntryKind::Note, EntryKind::Folder]
@@ -84,7 +89,7 @@ impl CastleApp {
             .collect()
     }
 
-    fn open_library_creation(
+    pub(super) fn open_library_creation(
         &mut self,
         kind: EntryKind,
         window: &mut Window,

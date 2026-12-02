@@ -66,6 +66,10 @@ pub(super) struct TaskForm {
 }
 
 impl TaskForm {
+    pub(super) fn is_editing(&self) -> bool {
+        self.editing.is_some()
+    }
+
     fn new(
         fields: TaskFields,
         editing: Option<(String, String)>,
@@ -426,14 +430,17 @@ impl CastleApp {
                         .child(input.clone())
                 })
         });
+        // Full screen, the phone top bar carries the title.
         task_panel("task-form-panel", layout)
-            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(
-                if form.editing.is_some() {
-                    "Edit task"
-                } else {
-                    "Create task"
-                },
-            ))
+            .when(layout == super::PanelLayout::Sidebar, |panel| {
+                panel.child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(
+                    if form.editing.is_some() {
+                        "Edit task"
+                    } else {
+                        "Create task"
+                    },
+                ))
+            })
             .when_some(form.error.as_ref(), |panel, error| {
                 panel.child(div().text_sm().text_color(rgb(DANGER)).child(error.clone()))
             })
@@ -603,14 +610,15 @@ impl CastleApp {
                             this.follow_reader_route(open.clone(), None, window, cx)
                         },
                     )))
-                    .child(
-                        button("close-task-inspector", "Close").on_click(cx.listener(
+                    // Full screen, the phone top bar's back button closes it.
+                    .when(layout == super::PanelLayout::Sidebar, |row| {
+                        row.child(button("close-task-inspector", "Close").on_click(cx.listener(
                             |this, _, window, cx| {
                                 this.close_task_overlays(cx);
                                 this.focus_shell(window, cx);
                             },
-                        )),
-                    )
+                        )))
+                    })
                     .child(self.task_delete_button(&task.id, busy, cx)),
             )
             .child(

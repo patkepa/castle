@@ -1,6 +1,8 @@
 mod documents;
 mod navigation;
+mod top_bar;
 pub(super) use navigation::{PhoneNavigation, PhoneTab};
+pub(in crate::ui) use top_bar::{TopBar, icon_action, text_action};
 
 use super::{
     CastleApp,
@@ -200,15 +202,4 @@ impl CastleApp {
                 ),
         )
     }
-}
-
-pub(in crate::ui) fn header(tab: PhoneTab) -> Div {
-    div()
-        .flex_none()
-        .min_h(px(48.))
-        .px_3()
-        .flex()
-        .items_center()
-        .gap_2()
-        .child(div().flex_1().text_lg().child(tab.label()))
 }
