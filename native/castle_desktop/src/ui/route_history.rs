@@ -35,17 +35,21 @@ pub(super) struct RouteHistory {
 
 impl Default for RouteHistory {
     fn default() -> Self {
+        Self::new(Route::Home)
+    }
+}
+
+impl RouteHistory {
+    pub(super) fn new(route: Route) -> Self {
         Self {
             entries: vec![Destination {
-                route: Route::Home,
+                route,
                 heading: None,
             }],
             index: 0,
         }
     }
-}
 
-impl RouteHistory {
     pub(super) fn destination<'a>(&'a self, navigation: &'a Navigation) -> Option<&'a Destination> {
         match navigation {
             Navigation::Push(destination) | Navigation::Replace(destination) => Some(destination),
@@ -80,6 +84,20 @@ impl RouteHistory {
 }
 
 impl CastleApp {
+    pub(super) fn history(&self) -> &RouteHistory {
+        match &self.phone {
+            Some(phone) => phone.history(phone.active),
+            None => &self.desktop_history,
+        }
+    }
+
+    pub(super) fn history_mut(&mut self) -> &mut RouteHistory {
+        match &mut self.phone {
+            Some(phone) => phone.active_history_mut(),
+            None => &mut self.desktop_history,
+        }
+    }
+
     pub(super) fn traverse_route_history(
         &mut self,
         direction: HistoryDirection,
@@ -91,11 +109,11 @@ impl CastleApp {
             || self.search_palette.is_some()
             || self.view_settings.open
             || self.library_context.is_some()
-            || self.ai_chat.open
+            || self.chat_visible()
         {
             return;
         }
-        if let Some(navigation) = self.route_history.step(direction)
+        if let Some(navigation) = self.history().step(direction)
             && self.navigate_with_history(navigation, cx)
         {
             self.focus_shell(window, cx);
@@ -122,7 +140,7 @@ impl CastleApp {
         direction: HistoryDirection,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let enabled = self.route_history.step(direction).is_some() && !self.library_chooser_visible;
+        let enabled = self.history().step(direction).is_some() && !self.library_chooser_visible;
         self.chrome_button(icon, label)
             .when(enabled, |button| {
                 button

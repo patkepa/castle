@@ -36,6 +36,8 @@ enum Task {
     Format(FormatArgs),
     /// Generate contracts, snapshots, and application assets.
     Generate(GenerateArgs),
+    /// Build and install Castle on an iPhone or iPad.
+    Ios(IosArgs),
     /// Run repository linters.
     Lint(LintArgs),
     /// Package the Electron desktop application.
@@ -66,6 +68,39 @@ enum BuildTarget {
     Viewer,
     Native,
     Gpui,
+}
+
+#[derive(Debug, Args)]
+struct IosArgs {
+    #[command(subcommand)]
+    device: IosDevice,
+}
+
+#[derive(Debug, Subcommand)]
+enum IosDevice {
+    /// Target an iPhone.
+    Mobile {
+        #[command(subcommand)]
+        command: IosCommand,
+    },
+    /// Target an iPad.
+    Tablet {
+        #[command(subcommand)]
+        command: IosCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum IosCommand {
+    /// Sign, install, and launch the development build.
+    Flash {
+        /// Select a device by name or UDID when multiple devices match.
+        #[arg(long)]
+        device: Option<String>,
+        /// Apple Developer team ID. Defaults to the only team configured in Xcode.
+        #[arg(long)]
+        team: Option<String>,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -244,6 +279,21 @@ impl Xtask {
             Task::Deploy => self.deploy(),
             Task::Format(args) => self.format(args.check),
             Task::Generate(args) => self.generate(args.command.unwrap_or(GenerateTask::All)),
+            Task::Ios(args) => {
+                let (family, command) = match args.device {
+                    IosDevice::Mobile { command } => ("mobile", command),
+                    IosDevice::Tablet { command } => ("tablet", command),
+                };
+                let IosCommand::Flash { device, team } = command;
+                let mut args = vec!["native/castle_desktop/platform/ios/flash.py", family];
+                if let Some(device) = device.as_deref() {
+                    args.extend(["--device", device]);
+                }
+                if let Some(team) = team.as_deref() {
+                    args.extend(["--team", team]);
+                }
+                self.command("python3", args)
+            }
             Task::Lint(args) => self.lint(args.target),
             Task::PackageDesktop => {
                 self.build(BuildTarget::Native)?;

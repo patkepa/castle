@@ -8,12 +8,10 @@ use gpui::{
 use super::{
     CastleApp,
     form::SelectedTask,
-    icon,
     presentation::{
         DateGroup, PERSONAL, TaskGroup, custom_groups, default_task, due_label, task_matches,
         workspace_id,
     },
-    status_color,
 };
 use crate::{
     theme::*,
@@ -67,7 +65,7 @@ impl CastleApp {
         library
             .tasks
             .iter()
-            .filter(|task| workspace_id(task) == workspace)
+            .filter(|task| self.phone.is_some() || workspace_id(task) == workspace)
             .collect()
     }
 
@@ -95,7 +93,9 @@ impl CastleApp {
             let today = Local::now().date_naive();
             default_task(&self.visible_tasks(library, today, cx))
         });
-        self.tasks.selected = id.map(|id| SelectedTask::new(id, cx));
+        self.tasks.selected = id
+            .filter(|_| self.phone.is_none())
+            .map(|id| SelectedTask::new(id, cx));
         self.tasks.list_scroll = gpui::ScrollHandle::new();
         cx.notify();
     }
@@ -302,6 +302,7 @@ impl CastleApp {
         &self,
         tasks: Vec<&Task>,
         today: NaiveDate,
+        status_control: impl Fn(&Self, &Task, &mut Context<Self>) -> gpui::AnyElement,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let rows = list_rows(tasks, today);
@@ -372,7 +373,7 @@ impl CastleApp {
                             .border_b_1()
                             .border_color(rgb(LINE_SOFT))
                             .min_h(px(39.))
-                            .child(icon("circle", 12, status_color(task.status)))
+                            .child(status_control(self, task, cx))
                             .child(
                                 div()
                                     .min_w_0()

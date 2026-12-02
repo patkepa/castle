@@ -22,6 +22,7 @@ mod note_placement;
 mod notes;
 pub(crate) mod open_request;
 mod people;
+mod phone;
 mod playback;
 mod playlists;
 mod preferences;
@@ -76,7 +77,8 @@ pub struct CastleApp {
     chooser_open: bool,
     switching_library: bool,
     route: Route,
-    route_history: RouteHistory,
+    desktop_history: RouteHistory,
+    phone: Option<phone::PhoneNavigation>,
     shortcut_collection: Option<String>,
     note_history: note_navigation::NoteHistory,
     note_history_open: bool,
@@ -126,6 +128,16 @@ impl CastleApp {
         runtime: Result<Option<RunningLibrary>, SharedString>,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::with_layout(launcher, recent_libraries, runtime, phone::is_phone(), cx)
+    }
+
+    fn with_layout(
+        launcher: SessionLauncher,
+        recent_libraries: anyhow::Result<Vec<RecentLibrary>>,
+        runtime: Result<Option<RunningLibrary>, SharedString>,
+        on_phone: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let show_chooser = matches!(runtime, Ok(None));
         let (session, events, library_error) = match runtime {
             Ok(Some((session, events))) => (Some(session), Some(events), None),
@@ -163,6 +175,8 @@ impl CastleApp {
         })
         .detach();
 
+        let phone = on_phone.then(phone::PhoneNavigation::default);
+        let route_history = RouteHistory::default();
         Self {
             launcher,
             session,
@@ -173,8 +187,13 @@ impl CastleApp {
             library_chooser_visible: show_chooser,
             chooser_open: false,
             switching_library: false,
-            route: Route::Home,
-            route_history: RouteHistory::default(),
+            route: if phone.is_some() {
+                Route::Tasks
+            } else {
+                Route::Home
+            },
+            desktop_history: route_history,
+            phone,
             shortcut_collection: None,
             note_history: note_navigation::NoteHistory::default(),
             note_history_open: false,
@@ -193,7 +212,7 @@ impl CastleApp {
             search_palette: None,
             search_diagnostics: search_palette::diagnostics::SearchDiagnostics::default(),
             view_settings: view_settings::ViewSettings::new(cx),
-            ai_chat: ai_chat::AiChat::new(cx),
+            ai_chat: ai_chat::AiChat::new(on_phone, cx),
             knowledge_insights: knowledge_insights::InsightsState::default(),
             search_index_update: None,
             editor: None,
@@ -206,7 +225,7 @@ impl CastleApp {
             task_search_input,
             task_list_focus: cx.focus_handle(),
             tasks: tasks::TasksState::default(),
-            calendar: calendar::CalendarState::default(),
+            calendar: calendar::CalendarState::for_layout(on_phone),
             canvas: canvas::CanvasState::new(cx),
             sheets: sheets::SheetsState::default(),
             playlists: playlists::PlaylistsState::default(),
@@ -515,9 +534,10 @@ impl CastleApp {
         self.library_chooser_visible = false;
         self.library_notice = None;
         self.library_state.begin_switch(&path.to_string_lossy());
-        self.route = Route::Home;
-        self.route_history = RouteHistory::default();
-        self.calendar = calendar::CalendarState::default();
+        self.desktop_history = RouteHistory::default();
+        self.phone = self.phone.as_ref().map(|_| Default::default());
+        self.route = self.history().current().route.clone();
+        self.calendar = calendar::CalendarState::for_layout(self.phone.is_some());
         self.canvas.reset(cx);
         self.sheets = sheets::SheetsState::default();
         self.stop_playback(cx);
@@ -592,15 +612,28 @@ impl CastleApp {
     }
 
     fn navigate_with_history(&mut self, navigation: Navigation, cx: &mut Context<Self>) -> bool {
+        match navigation {
+            Navigation::Push(destination) if self.phone.is_some() => {
+                self.open_phone_destination(destination, cx)
+            }
+            Navigation::Push(destination) if destination.route == Route::AgentsChat => {
+                self.open_chat_overlay(cx);
+                true
+            }
+            navigation => self.navigate_workspace(navigation, cx),
+        }
+    }
+
+    fn navigate_workspace(&mut self, navigation: Navigation, cx: &mut Context<Self>) -> bool {
         if matches!(self.route, Route::Calendar { .. }) && self.calendar.busy {
             return false;
         }
-        let Some(destination) = self.route_history.destination(&navigation).cloned() else {
+        let Some(destination) = self.history().destination(&navigation).cloned() else {
             return false;
         };
         let route = destination.route;
         let heading = destination.heading;
-        if self.route == route && self.route_history.current().heading == heading {
+        if self.route == route && self.history().current().heading == heading {
             if let Route::Calendar { date, event } = &route
                 && (date.is_some() || event.is_some())
             {
@@ -609,11 +642,13 @@ impl CastleApp {
             if self.editor.is_none() {
                 self.pending_heading = heading;
             }
-            self.route_history.commit(navigation);
+            self.history_mut().commit(navigation);
             cx.notify();
             return true;
         }
-        if !self.can_leave_canvas(cx) || !self.can_leave_sheet(cx) || !self.can_leave_task_form(cx)
+        if !self.can_leave_canvas(cx)
+            || !self.can_leave_sheet(cx)
+            || ((self.phone.is_none() || self.route.is_tasks()) && !self.can_leave_task_form(cx))
         {
             return false;
         }
@@ -639,7 +674,7 @@ impl CastleApp {
             cx.notify();
             return false;
         }
-        self.route_history.commit(navigation);
+        self.history_mut().commit(navigation);
         self.editor = None;
         self.library_context = None;
         if self.route == route {
@@ -649,6 +684,16 @@ impl CastleApp {
             self.pending_heading = heading;
             cx.notify();
             return true;
+        }
+        if let Some(phone) = self.phone.as_mut() {
+            if self.route.is_library() {
+                phone
+                    .folders
+                    .insert(self.route.clone(), std::mem::take(&mut self.library_scroll));
+            }
+            if route.is_library() {
+                self.library_scroll = phone.folders.remove(&route).unwrap_or_default();
+            }
         }
         self.note_media_error = None;
         if self.route == Route::Home {
@@ -1677,6 +1722,9 @@ impl CastleApp {
                 .render_library(library, section.as_deref(), directory, cx)
                 .into_any_element(),
             Route::Note(note_id) => self.render_note(library, note_id, heading, window, cx),
+            Route::AgentsChat => self
+                .render_chat_content("Agents Chat", cx)
+                .into_any_element(),
             Route::Tasks => self.render_tasks(cx),
             Route::Canvas => self.render_canvas(library, window, cx).into_any_element(),
             Route::Sheet(_) | Route::SheetLibrary(_) => self.render_sheets(cx),

@@ -68,7 +68,7 @@ impl CastleApp {
             && self.search_palette.is_none()
             && !self.library_chooser_visible
             && !self.view_settings.open
-            && !self.ai_chat.open
+            && !self.chat_visible()
         {
             "Castle CastlePlaylistView"
         } else {

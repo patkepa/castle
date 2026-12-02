@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[4]
+TARGET_DIR = ROOT / "native/target"
+RUST_TARGET = "aarch64-apple-ios"
+MINIMUM_OS = "26.0"
+FAMILIES = {
+    "mobile": ("iPhone", 1, "app.castle.iphone"),
+    "tablet": ("iPad", 2, "app.castle.ipad"),
+}
+
+
+def run(*args, **kwargs):
+    return subprocess.run(args, cwd=ROOT, check=True, **kwargs)
+
+
+def select_device(device_type, selector):
+    listing = run(
+        "xcrun", "devicectl", "list", "devices", "--quiet", "--json-output", "-",
+        stdout=subprocess.PIPE,
+    )
+    matches = [
+        device for device in json.loads(listing.stdout)["result"]["devices"]
+        if device["hardwareProperties"].get("reality") == "physical"
+        and device["hardwareProperties"].get("deviceType") == device_type
+        and (device["connectionProperties"].get("pairingState") == "paired"
+             or device["connectionProperties"].get("transportType") == "wired")
+    ]
+    if selector:
+        matches = [
+            device for device in matches
+            if selector.casefold() in {
+                device["identifier"].casefold(),
+                device["hardwareProperties"]["udid"].casefold(),
+                device["deviceProperties"]["name"].casefold(),
+            }
+        ]
+    else:
+        wired = [
+            device for device in matches
+            if device["connectionProperties"].get("transportType") == "wired"
+        ]
+        matches = wired or matches
+
+    if not matches:
+        suffix = f" matching {selector!r}" if selector else ""
+        raise ValueError(f"No physical {device_type}{suffix} found. Connect and unlock it.")
+    if len(matches) > 1:
+        choices = ", ".join(
+            f'{device["deviceProperties"]["name"]} ({device["hardwareProperties"]["udid"]})'
+            for device in matches
+        )
+        raise ValueError(f"Multiple {device_type} devices match. Use --device with one of {choices}")
+    return matches[0]
+
+
+def signing_team(explicit_team):
+    if explicit_team:
+        teams = {explicit_team}
+    else:
+        preferences = run(
+            "defaults", "export", "com.apple.dt.Xcode", "-",
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        accounts = plistlib.loads(preferences.stdout).get("IDEProvisioningTeamByIdentifier", {})
+        teams = {team["teamID"] for entries in accounts.values() for team in entries}
+    if len(teams) != 1:
+        raise ValueError("Select your Apple Developer team with --team or sign in to Xcode.")
+    team = teams.pop()
+    if not re.fullmatch(r"[A-Z0-9]{10}", team):
+        raise ValueError("The signing team must be a 10-character Apple Developer team ID.")
+    return team
+
+
+def prepare_project(directory, device_family, bundle_id, team):
+    with Path(__file__).with_name("Info.plist").open("rb") as source:
+        info = plistlib.load(source)
+    info.pop("UIDeviceFamily")
+    info["CFBundleIdentifier"] = bundle_id
+    info["CFBundleURLTypes"][0]["CFBundleURLName"] = bundle_id
+    if device_family == 1:
+        info["UISupportedInterfaceOrientations"].remove("UIInterfaceOrientationPortraitUpsideDown")
+    with (directory / "Info.plist").open("wb") as target:
+        plistlib.dump(info, target)
+
+    (directory / "App").mkdir()
+    (directory / "App/main.m").write_text("int main(void) { return 0; }\n")
+    shutil.copyfile(ROOT / "examples/Library.castle", directory / "Library.castle")
+    shutil.copyfile(TARGET_DIR / RUST_TARGET / "debug/castle-desktop", directory / "castle-desktop")
+
+    # Xcode provisions and signs the app after this phase installs the Rust binary.
+    project = {
+        "name": "CastleDevice",
+        "options": {"deploymentTarget": {"iOS": MINIMUM_OS}},
+        "targets": {
+            "Castle": {
+                "type": "application",
+                "platform": "iOS",
+                "sources": ["App"],
+                "settings": {"base": {
+                    "PRODUCT_BUNDLE_IDENTIFIER": bundle_id,
+                    "INFOPLIST_FILE": "Info.plist",
+                    "EXECUTABLE_NAME": "castle-desktop",
+                    "TARGETED_DEVICE_FAMILY": str(device_family),
+                    "ENABLE_DEBUG_DYLIB": "NO",
+                    "ENABLE_USER_SCRIPT_SANDBOXING": "NO",
+                    "DEVELOPMENT_TEAM": team,
+                    "CODE_SIGN_STYLE": "Automatic",
+                }},
+                "postBuildScripts": [{
+                    "name": "Package Castle GPUI",
+                    "basedOnDependencyAnalysis": False,
+                    "script": (
+                        'set -eu\n'
+                        'cp "$SRCROOT/castle-desktop" "$TARGET_BUILD_DIR/$EXECUTABLE_PATH"\n'
+                        'cp "$SRCROOT/Library.castle" '
+                        '"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/"\n'
+                    ),
+                }],
+            },
+        },
+    }
+    spec = directory / "project.json"
+    spec.write_text(json.dumps(project))
+    run("xcodegen", "generate", "--spec", spec)
+
+
+def flash(args):
+    if sys.platform != "darwin" or shutil.which("xcodegen") is None:
+        raise ValueError("Flashing requires macOS with Xcode and XcodeGen (brew install xcodegen).")
+    device_type, device_family, bundle_id = FAMILIES[args.family]
+    device = select_device(device_type, args.device)
+    team = signing_team(args.team)
+    udid = device["hardwareProperties"]["udid"]
+    name = device["deviceProperties"]["name"]
+    print(f"Building Castle for {name} ({device_type})", flush=True)
+    if device["connectionProperties"].get("pairingState") != "paired":
+        run("xcrun", "devicectl", "manage", "pair", "--device", udid, "--timeout", "40")
+
+    run(
+        "cargo", "+stable", "build", "--locked", "--manifest-path", "native/Cargo.toml",
+        "--target-dir", TARGET_DIR, "--target", RUST_TARGET, "--package", "castle-desktop",
+        "--bin", "castle-desktop",
+        env=dict(os.environ, IPHONEOS_DEPLOYMENT_TARGET=MINIMUM_OS,
+                 CARGO_PROFILE_DEV_DEBUG="0", CARGO_PROFILE_DEV_INCREMENTAL="false"),
+    )
+    with tempfile.TemporaryDirectory(prefix="castle-ios-") as workspace:
+        directory = Path(workspace)
+        prepare_project(directory, device_family, bundle_id, team)
+        run(
+            "xcodebuild", "-project", directory / "CastleDevice.xcodeproj",
+            "-scheme", "Castle", "-configuration", "Debug", "-destination", f"id={udid}",
+            "-derivedDataPath", directory / "build", "-allowProvisioningUpdates",
+            "-allowProvisioningDeviceRegistration", "-quiet", "build",
+        )
+        app = directory / "build/Build/Products/Debug-iphoneos/Castle.app"
+        run("codesign", "--verify", "--strict", app)
+        run("xcrun", "devicectl", "device", "install", "app", "--device", udid, app)
+        run("xcrun", "devicectl", "device", "process", "launch", "--device", udid, bundle_id)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Install Castle on a physical iPhone or iPad.")
+    parser.add_argument("family", choices=FAMILIES)
+    parser.add_argument("--device", help="device name or UDID")
+    parser.add_argument("--team", help="Apple Developer team ID")
+    try:
+        flash(parser.parse_args())
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        sys.exit(f"Castle iOS install failed: {error}")

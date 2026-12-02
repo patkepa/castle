@@ -87,6 +87,7 @@ impl CastleApp {
             .flex_1()
             .px_10()
             .py_12()
+            .when(self.phone.is_some(), |article| article.px_4().py_5())
             .child(self.note_header(note))
             .children(self.render_note_playback(note_id, None, cx))
             .when_some(self.note_media_error.as_ref(), |article, error| {
@@ -160,7 +161,10 @@ impl CastleApp {
                     .flex()
                     .items_start()
                     .child(article)
-                    .child(self.note_outline(library, note_id, content, cx)),
+                    .when(
+                        !cfg!(target_os = "ios") || window.viewport_size().width >= px(1000.),
+                        |layout| layout.child(self.note_outline(library, note_id, content, cx)),
+                    ),
             );
         let scroll = self.note_scroll.clone();
         div()
@@ -232,6 +236,9 @@ impl CastleApp {
                     .mt_3()
                     .text_size(px(48.0))
                     .line_height(px(52.0))
+                    .when(self.phone.is_some(), |title| {
+                        title.text_size(px(30.)).line_height(px(35.))
+                    })
                     .font_weight(FontWeight::BOLD)
                     .text_color(rgb(TEXT))
                     .child(note.title.clone()),
@@ -704,6 +711,9 @@ impl CastleApp {
                         .whitespace_normal()
                         .child(CanvasText::new(text, zoom)),
                 ),
+                Inline::Text(text) if self.phone.is_some() => {
+                    row.child(div().min_w_0().max_w_full().whitespace_normal().child(text))
+                }
                 Inline::Text(text) => row.child(text),
                 Inline::Strong(parts) => row.child(
                     div()
@@ -1570,6 +1580,10 @@ mod asset_tests {
                 break snapshot;
             }
         };
+        let image = snapshot.library_root().join("notes/Trips/City map.png");
+        let animation = snapshot
+            .library_root()
+            .join("notes/Trips/Animated map.apng");
         let source = snapshot.note_by_source("notes/Trips/brief.md").unwrap();
         let destination = snapshot.note_by_source("notes/Read me.md").unwrap();
         let route = Route::Note(destination.id.clone());

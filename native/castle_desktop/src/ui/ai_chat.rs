@@ -23,7 +23,8 @@ use super::{
 use crate::{route::Route, theme::*};
 
 pub(super) struct AiChat {
-    pub(super) open: bool,
+    overlay_open: bool,
+    default_library_search: bool,
     draft: Entity<TextInput>,
     attached: Vec<(String, String)>,
     search_library: bool,
@@ -46,7 +47,7 @@ struct Exchange {
 }
 
 impl AiChat {
-    pub(super) fn new(cx: &mut Context<CastleApp>) -> Self {
+    pub(super) fn new(on_phone: bool, cx: &mut Context<CastleApp>) -> Self {
         let draft = cx.new(|cx| TextInput::new(cx, TextInputKind::Editor, "Ask your Castle…"));
         cx.observe(&draft, |this, _, cx| {
             this.ai_chat.picker_index = 0;
@@ -55,15 +56,16 @@ impl AiChat {
         })
         .detach();
         Self {
-            open: false,
+            overlay_open: false,
+            default_library_search: on_phone,
             draft,
             attached: Vec::new(),
-            search_library: false,
+            search_library: on_phone,
             messages: Vec::new(),
             active: None,
             audit: ChatAudit::default(),
             show_audit: false,
-            external_provider: CodexProvider::discover(),
+            external_provider: (!on_phone).then(CodexProvider::discover).flatten(),
             waiting_for_consent: false,
             scroll: ScrollHandle::new(),
             picker_index: 0,
@@ -87,9 +89,9 @@ impl AiChat {
 
     pub(super) fn reset(&mut self, cx: &mut Context<CastleApp>) {
         self.clear_conversation();
-        self.open = false;
+        self.overlay_open = false;
         self.attached.clear();
-        self.search_library = false;
+        self.search_library = self.default_library_search;
         self.show_audit = false;
         self.audit = ChatAudit::default();
         self.scroll = ScrollHandle::new();
@@ -112,6 +114,27 @@ impl Drop for AiChat {
 }
 
 impl CastleApp {
+    pub(super) fn open_chat_overlay(&mut self, cx: &mut Context<Self>) {
+        self.ai_chat.overlay_open = true;
+        cx.notify();
+    }
+
+    pub(super) fn chat_visible(&self) -> bool {
+        self.phone.as_ref().map_or(self.ai_chat.overlay_open, |p| {
+            p.active == super::phone::PhoneTab::Chat
+        })
+    }
+
+    fn chat_context_route(&self) -> &Route {
+        if let Some(phone) = &self.phone
+            && phone.active == super::phone::PhoneTab::Chat
+        {
+            &phone.history(phone.chat_origin).current().route
+        } else {
+            &self.route
+        }
+    }
+
     pub(super) fn toggle_ai_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.close_ai_chat(window, cx) {
             return;
@@ -120,23 +143,31 @@ impl CastleApp {
             return;
         }
         self.close_view_settings(window, cx);
-        self.ai_chat.open = true;
+        if self.phone.is_some() {
+            self.select_phone_tab(super::phone::PhoneTab::Chat, cx);
+        } else {
+            self.open_chat_overlay(cx);
+        }
         window.focus(&self.ai_chat.draft.focus_handle(cx), cx);
         cx.notify();
     }
 
     pub(super) fn close_ai_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.ai_chat.open {
+        if !self.chat_visible() {
             return false;
         }
-        self.ai_chat.open = false;
+        if let Some(phone) = &self.phone {
+            self.select_phone_tab(phone.chat_origin, cx);
+        } else {
+            self.ai_chat.overlay_open = false;
+        }
         self.focus_shell(window, cx);
         cx.notify();
         true
     }
 
     fn start_ai_chat(&mut self, _: &SubmitAiChat, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.ai_chat.open || self.ai_chat.show_audit || self.search_palette.is_some() {
+        if !self.chat_visible() || self.ai_chat.show_audit || self.search_palette.is_some() {
             return;
         }
         let text = self.ai_chat.draft.read(cx).text().trim().to_owned();
@@ -156,7 +187,7 @@ impl CastleApp {
         } else {
             text
         };
-        let current_note_id = match &self.route {
+        let current_note_id = match self.chat_context_route() {
             Route::Note(id) if self.ai_chat.search_library && snapshot.note_by_id(id).is_some() => {
                 Some(id.clone())
             }
@@ -166,7 +197,10 @@ impl CastleApp {
             question: question.clone(),
             current_note_id,
             attached_note_ids: self.ai_chat.attached.drain(..).map(|(id, _)| id).collect(),
-            search_library: std::mem::take(&mut self.ai_chat.search_library),
+            search_library: std::mem::replace(
+                &mut self.ai_chat.search_library,
+                self.ai_chat.default_library_search,
+            ),
         };
         self.ai_chat.draft.update(cx, |draft, cx| draft.clear(cx));
         self.ai_chat.messages.push(Exchange {
@@ -327,7 +361,35 @@ impl CastleApp {
     }
 
     pub(super) fn render_ai_chat(&self, cx: &mut Context<Self>) -> Div {
-        let current_note = match &self.route {
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .justify_end()
+            .pt(px(48.))
+            .child(
+                div()
+                    .id("ai-chat-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_ai_chat(window, cx);
+                    })),
+            )
+            .child(
+                self.render_chat_content("Castle chat", cx)
+                    .w(px(440.))
+                    .max_w(gpui::relative(0.94)),
+            )
+    }
+
+    pub(super) fn render_chat_content(
+        &self,
+        title: &'static str,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let current_note = match self.chat_context_route() {
             Route::Note(id) => self
                 .library_state
                 .snapshot()
@@ -339,7 +401,7 @@ impl CastleApp {
             .flex()
             .items_center()
             .justify_between()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Castle chat"))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
             .child(
                 div()
                     .flex()
@@ -393,8 +455,7 @@ impl CastleApp {
             .key_context("CastleAiChat")
             .occlude()
             .h_full()
-            .w(px(440.))
-            .max_w(gpui::relative(0.94))
+            .w_full()
             .min_h_0()
             .bg(rgb(NAV))
             .border_l_1()
@@ -413,7 +474,7 @@ impl CastleApp {
             } else {
                 "Local retrieval · Sources stay on this device"
             }));
-        let panel = if self.ai_chat.show_audit {
+        if self.ai_chat.show_audit {
             panel.child(self.render_ai_audit(cx))
         } else {
             panel
@@ -446,24 +507,7 @@ impl CastleApp {
                 })
                 .child(self.render_ai_composer(cx))
                 .child(self.render_ai_controls(available, cx))
-        };
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .justify_end()
-            .pt(px(48.))
-            .child(
-                div()
-                    .id("ai-chat-backdrop")
-                    .absolute()
-                    .inset_0()
-                    .occlude()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.close_ai_chat(window, cx);
-                    })),
-            )
-            .child(panel)
+        }
     }
 
     fn render_ai_messages(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -491,11 +535,13 @@ impl CastleApp {
             .flex_col()
             .gap_3()
             .when(self.ai_chat.messages.is_empty(), |messages| {
-                messages.child(
-                    div().text_sm().text_color(rgb(MUTED)).child(
-                        "Attach a note or turn on library search to answer from your notes.",
-                    ),
-                )
+                messages.child(div().text_sm().text_color(rgb(MUTED)).child(
+                    if self.ai_chat.search_library {
+                        "Ask a question about your library."
+                    } else {
+                        "Attach a note or turn on library search to answer from your notes."
+                    },
+                ))
             })
             .children(
                 self.ai_chat
@@ -526,13 +572,7 @@ impl CastleApp {
                                         citation.end_line,
                                     ))
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.close_ai_chat(window, cx);
-                                        this.follow_reader_route(
-                                            Route::Note(note_id.clone()),
-                                            None,
-                                            window,
-                                            cx,
-                                        );
+                                        this.open_chat_citation(note_id.clone(), window, cx);
                                     }))
                             },
                         );
@@ -569,6 +609,11 @@ impl CastleApp {
             .when_some(status, |messages, status| {
                 messages.child(div().text_xs().text_color(rgb(MUTED)).child(status))
             })
+    }
+
+    fn open_chat_citation(&mut self, note_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_ai_chat(window, cx);
+        self.follow_reader_route(Route::Note(note_id), None, window, cx);
     }
 
     fn render_ai_controls(&self, available: bool, cx: &mut Context<Self>) -> Div {
@@ -689,6 +734,52 @@ fn confirm_external_chat(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn phone_chat_preserves_draft_and_opens_citations_in_document_history(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ui::{phone::PhoneTab, route_history::HistoryDirection};
+        use castle_desktop::SessionLauncher;
+
+        let temp = tempfile::tempdir().unwrap();
+        cx.update(crate::theme::init_kit);
+        let (app, cx) = cx.add_window_view(|_, cx| {
+            CastleApp::with_layout(
+                SessionLauncher::new(temp.path(), temp.path().join("cache")),
+                Ok(vec![]),
+                Ok(None),
+                true,
+                cx,
+            )
+        });
+        cx.update(|window, cx| {
+            app.update(cx, |this, cx| {
+                assert_eq!(this.route, Route::Tasks);
+                let original = Route::Note("notes/original".into());
+                this.navigate(original.clone(), cx);
+                this.navigate(Route::AgentsChat, cx);
+                assert!(this.chat_visible());
+                assert!(!this.ai_chat.overlay_open);
+                assert_eq!(this.chat_context_route(), &original);
+                this.ai_chat
+                    .draft
+                    .update(cx, |input, cx| input.set_text("unfinished", cx));
+                this.select_phone_tab(PhoneTab::Todo, cx);
+                this.navigate(Route::AgentsChat, cx);
+                assert_eq!(this.ai_chat.draft.read(cx).text(), "unfinished");
+                this.open_chat_citation("notes/cited".into(), window, cx);
+                assert!(!this.chat_visible());
+                assert_eq!(this.route, Route::Note("notes/cited".into()));
+                let back = this.history().step(HistoryDirection::Back).unwrap();
+                assert!(this.navigate_with_history(back, cx));
+                assert_eq!(this.route, original);
+                this.select_phone_tab(PhoneTab::Chat, cx);
+                assert_eq!(this.route, Route::AgentsChat);
+                assert_eq!(this.ai_chat.draft.read(cx).text(), "unfinished");
+            })
+        });
+    }
 
     #[test]
     fn confirmation_shows_the_requested_scope_without_note_contents() {

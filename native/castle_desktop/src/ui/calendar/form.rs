@@ -4,7 +4,9 @@ use castle_runtime::{
     SourceDocument,
 };
 use chrono::NaiveDate;
-use gpui::{Context, Div, Entity, Focusable, SharedString, Window, div, prelude::*, px, rgb};
+use gpui::{
+    Context, Div, Entity, Focusable, SharedString, Stateful, Window, div, prelude::*, px, rgb,
+};
 
 use super::{CastleApp, calendar_button};
 use crate::{
@@ -369,7 +371,7 @@ impl CastleApp {
         library: &AppSnapshot,
         form: &EventForm,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> Stateful<Div> {
         let editing = form.source.is_some();
         let weekly = form.fields.recurrence.is_some();
         let busy = self.calendar.busy;

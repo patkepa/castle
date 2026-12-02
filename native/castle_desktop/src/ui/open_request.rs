@@ -325,10 +325,7 @@ mod tests {
             let library = view.library_state.snapshot().unwrap();
             let note = library.note_by_source("notes/guide.md").unwrap();
             assert_eq!(view.route, Route::Note(note.id.clone()));
-            assert_eq!(
-                view.route_history.current().heading.as_deref(),
-                Some("details")
-            );
+            assert_eq!(view.history().current().heading.as_deref(), Some("details"));
             window.render_frame(cx);
         });
         cx.simulate_keystrokes("cmd-shift-o");

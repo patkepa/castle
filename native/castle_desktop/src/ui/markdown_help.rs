@@ -129,6 +129,7 @@ mod tests {
                 break snapshot;
             }
         };
+        let library = before.library_root();
         assert!(before.note_by_id(NOTE_ID).is_none());
         assert_eq!(
             super::super::notes::reader_note(&before, NOTE_ID)

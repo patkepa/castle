@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 async-channel = "2.5.0"
+castle-project = { path = "../castle_project" }
 castle-runtime = { path = "../castle_runtime" }
 chrono.workspace = true
 gif = "0.14"

@@ -2,6 +2,7 @@ mod browser;
 mod context_menu;
 mod form;
 mod ordering;
+mod phone;
 mod presentation;
 mod workspaces;
 
@@ -23,6 +24,7 @@ use presentation::TaskGroup;
 #[derive(Default)]
 pub(super) struct TasksState {
     filter: Option<TaskStatus>,
+    phone_filters_open: bool,
     form: Option<form::TaskForm>,
     selected: Option<form::SelectedTask>,
     notice: Option<String>,
@@ -35,6 +37,12 @@ pub(super) struct TasksState {
     hide_completed: bool,
     list_scroll: ScrollHandle,
     project_tabs: workspaces::ProjectTabsState,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PanelLayout {
+    Sidebar,
+    FullScreen,
 }
 
 enum TaskEdit {
@@ -150,7 +158,12 @@ impl CastleApp {
         let visible = self.visible_tasks(library, today, cx);
         let groups = self.render_task_groups(library, today, cx);
         let browser = match self.library_state.preferences().task_view_mode {
-            TaskViewMode::List => self.render_task_list(visible, today, cx),
+            TaskViewMode::List => self.render_task_list(
+                visible,
+                today,
+                |_, task, _| icon("circle", 12, status_color(task.status)).into_any_element(),
+                cx,
+            ),
             TaskViewMode::Kanban => self.render_task_board(&visible, cx),
         };
 
@@ -158,11 +171,11 @@ impl CastleApp {
             .tasks
             .form
             .as_ref()
-            .map(|form| self.render_task_form(form, library, cx))
+            .map(|form| self.render_task_form(form, library, PanelLayout::Sidebar, cx))
             .or_else(|| {
                 let selection = self.tasks.selected.as_ref()?;
                 let task = library.tasks.iter().find(|task| task.id == selection.id)?;
-                Some(self.render_task_inspector(task, selection, cx))
+                Some(self.render_task_inspector(task, selection, PanelLayout::Sidebar, cx))
             });
         div()
             .id("tasks-page")

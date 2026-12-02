@@ -67,22 +67,59 @@ to select a different data directory.
 GPUI Kit enables runtime Metal shaders for macOS builds. The package command
 continues to accept `--runtime-shaders` for existing build scripts.
 
-## iPad simulator
+## iPhone and iPad devices
 
-Build the experimental iPad app on Apple silicon with Xcode, the Metal
-Toolchain component, an iPadOS 26+ simulator runtime, and Rust stable:
+On a Mac with Xcode, its Metal Toolchain component, XcodeGen, and an Apple
+Developer team configured in Xcode, connect and unlock a device with Developer
+Mode enabled. From the repository root, run:
+
+```sh
+rustup target add --toolchain stable aarch64-apple-ios
+cargo xtask ios mobile flash  # iPhone
+cargo xtask ios tablet flash  # iPad
+```
+
+The command builds, signs, installs, and launches Castle. It prefers a USB
+device and accepts `--device NAME_OR_UDID` if several devices match. Use
+`--team TEAM_ID` when Xcode has multiple Apple Developer teams configured.
+The iPhone and iPad builds use separate bundle IDs.
+
+On iPhone, the bottom tabs open Todo, Calendar, Documents, and Agents Chat.
+The chat tab uses on-device library retrieval and opens citations in Documents.
+
+### Developing phone screens
+
+Desktop and iPad use the sidebar shell. The iPhone shell in `src/ui/phone/`
+owns the bottom tabs, their route histories, and document navigation. Each
+route maps explicitly to a phone tab in `phone/navigation.rs`.
+
+Change the Todo screen in `src/ui/tasks/phone.rs` and the Calendar screen in
+`src/ui/calendar/phone.rs`. Each composes its own layout and calls the shared
+feature's state and edit commands. For example, a phone agenda can replace the
+day grid there while continuing to use the calendar event editor and save path.
+The phone chat destination and desktop chat overlay share the conversation
+and composer.
+
+## iPhone and iPad simulators
+
+Build the GPUI app on Apple silicon with Xcode, the Metal
+Toolchain component, an iOS 26+ simulator runtime, and Rust stable:
 
 ```sh
 rustup target add --toolchain stable aarch64-apple-ios-sim
-bash native/castle_desktop/platform/ios/package-simulator.sh
-xcrun simctl install booted native/target/castle-ipad-simulator/Castle.app
-xcrun simctl launch booted app.castle.ipad
+bash native/castle_desktop/platform/ios/package-simulator.sh mobile
+xcrun simctl install "$IPHONE_SIMULATOR_UDID" native/target/castle-iphone-simulator/Castle.app
+xcrun simctl launch "$IPHONE_SIMULATOR_UDID" app.castle.iphone
 ```
 
-The app copies `examples/library` into its sandbox on first launch. Reinstalling
+Use the UDID of a booted iPhone from `xcrun simctl list devices booted`.
+For iPad, pass `tablet` to the packager, install `castle-ipad-simulator/Castle.app`
+on a booted iPad, and launch `app.castle.ipad`.
+
+The app copies `examples/Library.castle` into its sandbox on first launch. Reinstalling
 over an existing installation preserves edits to that copy. The prototype uses
 the bundled library and lexical search. Files integration, local semantic
-embeddings, and physical-device signing are outside this prototype.
+embeddings are outside this prototype.
 
 ## Current boundary
 

@@ -25,7 +25,7 @@ pub(crate) fn folder_path(section: &str, directory: &[String]) -> String {
     format!("/browse/{path}")
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Route {
     Home,
     Library {
@@ -34,6 +34,7 @@ pub(crate) enum Route {
     },
     Note(String),
     Tasks,
+    AgentsChat,
     Calendar {
         date: Option<NaiveDate>,
         event: Option<String>,
@@ -90,6 +91,7 @@ impl Route {
                     })
                     .map_or(Self::NotFound, Self::Note)
             }
+            (Some("agents-chat"), None) => Self::AgentsChat,
             (Some("tasks"), None) => Self::Tasks,
             (Some("calendar"), None) => Self::Calendar {
                 date: query
@@ -129,6 +131,7 @@ impl Route {
             } if section == "stash" => "stash",
             Self::Library { .. } | Self::Note(_) => "library",
             Self::Tasks => "tasks",
+            Self::AgentsChat => "agents-chat",
             Self::Calendar { .. } => "calendar",
             Self::Canvas => "canvas",
             Self::Projects => "projects",
@@ -145,6 +148,7 @@ impl Route {
             Self::Library { .. } => "Library",
             Self::Note(_) => "Note",
             Self::Tasks => "Tasks",
+            Self::AgentsChat => "Agents Chat",
             Self::Calendar { .. } => "Calendar",
             Self::Canvas => "Canvas",
             Self::Projects => "Projects",

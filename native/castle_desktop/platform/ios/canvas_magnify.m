@@ -30,6 +30,9 @@ typedef bool (*CanvasMagnify)(void *, double, double, double, bool, bool);
 @end
 
 void *castle_canvas_magnify_start(UIView *view, void *context, CanvasMagnify magnify) {
+    UIWindow *window = view.window;
+    if (!window) return NULL;
+
     CastleCanvasMagnify *monitor = [CastleCanvasMagnify new];
     monitor.surface = view;
     monitor.context = context;
@@ -37,12 +40,18 @@ void *castle_canvas_magnify_start(UIView *view, void *context, CanvasMagnify mag
     monitor.pinch = [[UIPinchGestureRecognizer alloc] initWithTarget:monitor
         action:@selector(handlePinch:)];
     monitor.pinch.delegate = monitor;
-    [view addGestureRecognizer:monitor.pinch];
+    // GPUI's Metal view uses gestureRecognizerShouldBegin: for its edge swipe.
+    // Attach to the window so that view hook does not reject the pinch.
+    [window addGestureRecognizer:monitor.pinch];
     return (__bridge_retained void *)monitor;
 }
 
 void castle_canvas_magnify_stop(void *pointer) {
     if (!pointer) return;
     CastleCanvasMagnify *monitor = (__bridge_transfer CastleCanvasMagnify *)pointer;
-    [monitor.surface removeGestureRecognizer:monitor.pinch];
+    [monitor.pinch.view removeGestureRecognizer:monitor.pinch];
+}
+
+bool castle_is_phone(void) {
+    return UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone;
 }

@@ -291,6 +291,7 @@ impl CastleApp {
                     .mx_auto()
                     .px_8()
                     .pt_6()
+                    .when(self.phone.is_some(), |bar| bar.w_full().px_3().pt_2())
                     .pb_4()
                     .child(
                         div()
@@ -385,6 +386,7 @@ impl CastleApp {
                     .mx_auto()
                     .px_8()
                     .pb_6()
+                    .when(self.phone.is_some(), |editor| editor.px_2().pb_2())
                     .w_full()
                     .min_h_0()
                     .flex_1()
@@ -522,7 +524,7 @@ impl CastleApp {
             self.close_search_palette(window, cx);
         } else if self.view_settings.open {
             self.close_view_settings(window, cx);
-        } else if self.ai_chat.open {
+        } else if self.chat_visible() {
             if !self.dismiss_ai_picker(window, cx) {
                 self.close_ai_chat(window, cx);
             }

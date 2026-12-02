@@ -1,5 +1,6 @@
 mod form;
 mod model;
+mod phone;
 
 use std::{collections::HashSet, time::Duration};
 
@@ -56,7 +57,7 @@ pub(super) struct CalendarState {
 }
 
 impl CalendarState {
-    fn new(date: Option<NaiveDate>) -> Self {
+    fn new(date: Option<NaiveDate>, view: View) -> Self {
         let now = Local::now();
         let anchor = date.unwrap_or_else(|| now.date_naive());
         let time_scroll = ScrollHandle::new();
@@ -68,7 +69,7 @@ impl CalendarState {
         time_scroll.set_offset(point(px(0.), px(-(first_hour as f32) * HOUR_HEIGHT)));
         Self {
             anchor,
-            view: View::Week,
+            view,
             time_scroll,
             selected_event: None,
             open_linked_event: false,
@@ -86,11 +87,25 @@ impl CalendarState {
         event: Option<String>,
         cx: &mut Context<CastleApp>,
     ) -> Self {
-        let mut state = Self::new(date);
+        Self::open(date, event, View::Week, cx)
+    }
+
+    fn open(
+        date: Option<NaiveDate>,
+        event: Option<String>,
+        view: View,
+        cx: &mut Context<CastleApp>,
+    ) -> Self {
+        let mut state = Self::new(date, view);
         state.open_linked_event = event.is_some();
         state.selected_event = event;
+        state.start_clock(cx);
+        state
+    }
+
+    pub(super) fn start_clock(&mut self, cx: &mut Context<CastleApp>) {
         let background = cx.background_executor().clone();
-        state.clock = Some(cx.spawn(async move |this, cx| {
+        self.clock = Some(cx.spawn(async move |this, cx| {
             loop {
                 background
                     .timer(Duration::from_secs(u64::from(60 - Local::now().second())))
@@ -100,7 +115,6 @@ impl CalendarState {
                 }
             }
         }));
-        state
     }
 
     pub(super) fn stop_clock(&mut self) {
@@ -108,9 +122,9 @@ impl CalendarState {
     }
 }
 
-impl Default for CalendarState {
-    fn default() -> Self {
-        Self::new(None)
+impl CalendarState {
+    pub(super) fn for_layout(on_phone: bool) -> Self {
+        Self::new(None, if on_phone { View::Day } else { View::Week })
     }
 }
 
@@ -192,12 +206,7 @@ impl CastleApp {
             View::Month => self.render_month(days, today, cx),
             View::Year => self.render_calendar_year(today, cx),
         };
-        let selected = self.calendar.selected_event.as_ref().and_then(|id| {
-            library
-                .calendar_events
-                .iter()
-                .find(|event| &event.note_id == id || &event.id == id)
-        });
+        let selected = self.selected_calendar_event(library);
         div()
             .flex()
             .flex_col()
@@ -223,11 +232,16 @@ impl CastleApp {
             .child(self.render_calendar_feedback(cx))
     }
 
-    fn render_event_details(
-        &self,
-        event: &CalendarEvent,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn selected_calendar_event<'a>(&self, library: &'a AppSnapshot) -> Option<&'a CalendarEvent> {
+        self.calendar.selected_event.as_ref().and_then(|id| {
+            library
+                .calendar_events
+                .iter()
+                .find(|event| &event.note_id == id || &event.id == id)
+        })
+    }
+
+    fn render_event_details(&self, event: &CalendarEvent, cx: &mut Context<Self>) -> Stateful<Div> {
         let note_id = event.note_id.clone();
         let edit_id = note_id.clone();
         let form_id = note_id.clone();
@@ -365,55 +379,8 @@ impl CastleApp {
 
     fn render_calendar_toolbar(&self, detail: String, cx: &mut Context<Self>) -> Div {
         let view = self.calendar.view;
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .px_5()
-            .py_3()
-            .border_b_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(NAV))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        calendar_button(
-                            "calendar-previous",
-                            icon("chevron-left", 16, TEXT_SECONDARY),
-                            false,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.calendar.anchor =
-                                this.calendar.view.shift(this.calendar.anchor, false);
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        calendar_button("calendar-today", "Today", false).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.calendar.anchor = Local::now().date_naive();
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .child(
-                        calendar_button(
-                            "calendar-next",
-                            icon("chevron-right", 16, TEXT_SECONDARY),
-                            false,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.calendar.anchor =
-                                this.calendar.view.shift(this.calendar.anchor, true);
-                            cx.notify();
-                        })),
-                    ),
-            )
+        calendar_toolbar()
+            .child(self.calendar_date_controls(cx))
             .child(
                 div()
                     .flex()
@@ -441,20 +408,59 @@ impl CastleApp {
                             }))
                     })),
             )
+            .child(self.calendar_create_button(cx))
+    }
+
+    fn calendar_date_controls(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
             .child(
-                calendar_button("calendar-create-event", "New event", true).on_click(cx.listener(
-                    |this, _, window, cx| {
-                        let date = this.calendar.anchor;
-                        let now = Local::now();
-                        let minute = if date == now.date_naive() {
-                            ((now.hour() * 60 + now.minute()).div_ceil(15) * 15).min(23 * 60 + 45)
-                        } else {
-                            9 * 60
-                        };
-                        this.new_calendar_event(date, minute, None, window, cx);
+                calendar_button(
+                    "calendar-previous",
+                    icon("chevron-left", 16, TEXT_SECONDARY),
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.calendar.anchor = this.calendar.view.shift(this.calendar.anchor, false);
+                    cx.notify();
+                })),
+            )
+            .child(
+                calendar_button("calendar-today", "Today", false).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.calendar.anchor = Local::now().date_naive();
+                        cx.notify();
                     },
                 )),
             )
+            .child(
+                calendar_button(
+                    "calendar-next",
+                    icon("chevron-right", 16, TEXT_SECONDARY),
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.calendar.anchor = this.calendar.view.shift(this.calendar.anchor, true);
+                    cx.notify();
+                })),
+            )
+    }
+
+    fn calendar_create_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        calendar_button("calendar-create-event", "New event", true).on_click(cx.listener(
+            |this, _, window, cx| {
+                let date = this.calendar.anchor;
+                let now = Local::now();
+                let minute = if date == now.date_naive() {
+                    ((now.hour() * 60 + now.minute()).div_ceil(15) * 15).min(23 * 60 + 45)
+                } else {
+                    9 * 60
+                };
+                this.new_calendar_event(date, minute, None, window, cx);
+            },
+        ))
     }
 
     fn render_time_grid(
@@ -924,6 +930,20 @@ impl CastleApp {
             })
             .into_any_element()
     }
+}
+
+fn calendar_toolbar() -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .px_5()
+        .py_3()
+        .border_b_1()
+        .border_color(rgb(LINE))
+        .bg(rgb(NAV))
 }
 
 fn calendar_button(

@@ -434,6 +434,7 @@ impl CastleApp {
         &self,
         form: &TaskForm,
         library: &AppSnapshot,
+        layout: super::PanelLayout,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let metrics = form.inputs.iter().enumerate().map(|(index, input)| {
@@ -458,7 +459,7 @@ impl CastleApp {
                         .child(input.clone())
                 })
         });
-        task_panel("task-form-panel")
+        task_panel("task-form-panel", layout)
             .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(
                 if form.editing.is_some() {
                     "Edit task"
@@ -487,29 +488,33 @@ impl CastleApp {
                 ),
             )
             .child(self.render_task_relations(form, library, cx))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        button(
-                            "submit-task-form",
-                            if form.busy { "Saving…" } else { "Save task" },
+            .when(layout == super::PanelLayout::Sidebar, |panel| {
+                panel.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            button(
+                                "submit-task-form",
+                                if form.busy { "Saving…" } else { "Save task" },
+                            )
+                            .on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.submit_task_form(window, cx)
+                                }),
+                            ),
                         )
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.submit_task_form(window, cx)),
-                        ),
-                    )
-                    .when(!form.busy, |row| {
-                        row.child(button("cancel-task-form", "Cancel").on_click(cx.listener(
-                            |this, _, window, cx| {
-                                this.close_task_overlays(cx);
-                                this.focus_shell(window, cx);
-                            },
-                        )))
-                    }),
-            )
+                        .when(!form.busy, |row| {
+                            row.child(button("cancel-task-form", "Cancel").on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.close_task_overlays(cx);
+                                    this.focus_shell(window, cx);
+                                },
+                            )))
+                        }),
+                )
+            })
     }
 
     fn editable_task_form(&mut self) -> Option<&mut TaskForm> {
@@ -639,12 +644,13 @@ impl CastleApp {
         &self,
         task: &Task,
         selection: &SelectedTask,
+        layout: super::PanelLayout,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let open = Route::Note(task.note_id.clone());
         let edit = task.id.clone();
         let busy = self.tasks.busy.contains(&task.id);
-        task_panel("task-inspector")
+        task_panel("task-inspector", layout)
             .child(
                 div()
                     .text_lg()
@@ -777,13 +783,16 @@ impl CastleApp {
     }
 }
 
-fn task_panel(id: &'static str) -> Stateful<Div> {
+fn task_panel(id: &'static str, layout: super::PanelLayout) -> Stateful<Div> {
     div()
         .id(id)
         .w(px(380.))
         .max_w(gpui::relative(0.65))
         .min_h_0()
         .flex_none()
+        .when(layout == super::PanelLayout::FullScreen, |panel| {
+            panel.w_full().max_w_full().flex_1()
+        })
         .overflow_y_scroll()
         .flex()
         .flex_col()

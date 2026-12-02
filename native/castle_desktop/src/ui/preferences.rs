@@ -13,7 +13,7 @@ use crate::{
 
 impl CastleApp {
     pub(super) fn view_mode(&self) -> ViewMode {
-        if self.route.is_stash() {
+        if self.phone.is_some() || self.route.is_stash() {
             ViewMode::List
         } else {
             self.library_state.preferences().library_view_mode

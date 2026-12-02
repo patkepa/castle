@@ -329,7 +329,7 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.ai_chat.open || self.ai_chat.show_audit {
+        if !self.chat_visible() || self.ai_chat.show_audit {
             return false;
         }
         let draft = self.ai_chat.draft.read(cx).text();

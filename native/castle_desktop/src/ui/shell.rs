@@ -26,7 +26,7 @@ impl Render for CastleApp {
         self.sync_view_settings(window);
         if self.search_palette.is_some()
             || self.view_settings.open
-            || self.ai_chat.open
+            || self.chat_visible()
             || self.editor.is_some()
         {
             self.library_context = None;
@@ -34,7 +34,7 @@ impl Render for CastleApp {
         if self.search_palette.is_some()
             || self.library_chooser_visible
             || self.view_settings.open
-            || self.ai_chat.open
+            || self.chat_visible()
             || self.library_context.is_some()
         {
             self.hide_provider_player();
@@ -149,6 +149,9 @@ impl Render for CastleApp {
         };
         match fullscreen {
             Some(player) => shell.child(player),
+            None if let Some(phone) = &self.phone => {
+                shell.child(self.render_phone(phone, heading.as_deref(), window, cx))
+            }
             None => shell.child(self.render_sidebar(cx)).child(self.render_main(
                 heading.as_deref(),
                 window,
@@ -180,7 +183,7 @@ impl Render for CastleApp {
             shell.child(deferred(self.render_library_context(menu, cx)))
         })
         .when(
-            self.ai_chat.open && !self.library_chooser_visible,
+            self.phone.is_none() && self.chat_visible() && !self.library_chooser_visible,
             |shell| shell.child(deferred(self.render_ai_chat(cx))),
         )
     }

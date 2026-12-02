@@ -376,6 +376,9 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle, cx);
+        if super::phone::is_phone() {
+            window.request_virtual_keyboard();
+        }
         self.is_selecting = true;
         let index = self.index_for_position(line, event.position);
         if event.modifiers.shift {
@@ -604,6 +607,22 @@ fn build_line_starts(content: &str) -> Vec<usize> {
 }
 
 impl EntityInputHandler for TextInput {
+    fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        Some(self.content.encode_utf16().count())
+    }
+
+    fn set_selected_text_range(
+        &mut self,
+        range: Range<usize>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected_range = self.range_from_utf16(&range);
+        self.selection_reversed = false;
+        self.scroll_to_cursor();
+        cx.notify();
+    }
+
     fn text_for_range(
         &mut self,
         range: Range<usize>,

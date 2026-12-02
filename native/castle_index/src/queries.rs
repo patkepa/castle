@@ -278,7 +278,28 @@ impl TursoKnowledgeIndex {
         &self.resolved.database_path
     }
 
-    fn run<T>(&self, operation: impl AsyncFnOnce(&Connection) -> Result<T>) -> Result<T> {
+    fn run<T: Send>(
+        &self,
+        operation: impl AsyncFnOnce(&Connection) -> Result<T> + Send,
+    ) -> Result<T> {
+        // iOS dispatch queues have small stacks. Turso parses nested search SQL
+        // synchronously on the thread driving this current-thread runtime.
+        #[cfg(target_os = "ios")]
+        {
+            std::thread::scope(|scope| {
+                std::thread::Builder::new()
+                    .name("castle-index-query".into())
+                    .stack_size(8 * 1024 * 1024)
+                    .spawn_scoped(scope, || self.run_query(operation))?
+                    .join()
+                    .map_err(|_| anyhow!("Castle knowledge-query worker stopped"))?
+            })
+        }
+        #[cfg(not(target_os = "ios"))]
+        self.run_query(operation)
+    }
+
+    fn run_query<T>(&self, operation: impl AsyncFnOnce(&Connection) -> Result<T>) -> Result<T> {
         let query_database = self
             .query_database
             .lock()
