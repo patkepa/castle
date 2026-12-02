@@ -65,6 +65,11 @@ impl RouteHistory {
         (index < self.entries.len()).then_some(Navigation::Traverse(index))
     }
 
+    /// How many entries lie behind the current one.
+    pub(super) fn index(&self) -> usize {
+        self.index
+    }
+
     pub(super) fn current(&self) -> &Destination {
         &self.entries[self.index]
     }

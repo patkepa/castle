@@ -1,9 +1,18 @@
 use super::*;
-use crate::ui::phone::{PhoneTab, TopBar, icon_action, text_action};
+use crate::ui::phone::{PhoneTab, TopBar, icon_action, scroll_clearance, text_action};
 use castle_runtime::AppSnapshot;
 use gpui_kit::component::button::ButtonVariants;
 
 impl CastleApp {
+    /// Screens above the task list: a task's details, then its edit form.
+    pub(in crate::ui) fn phone_task_depth(&self) -> usize {
+        usize::from(self.tasks.selected.is_some()) + usize::from(self.tasks.form.is_some())
+    }
+
+    pub(in crate::ui) fn phone_tasks_to_top(&self) {
+        self.tasks.list_scroll.set_offset(gpui::Point::default());
+    }
+
     pub(in crate::ui) fn render_phone_todo(
         &self,
         library: &AppSnapshot,
@@ -44,7 +53,10 @@ impl CastleApp {
             .when_some(self.tasks.notice.clone(), |page, text| {
                 page.child(div().p_2().child(text))
             })
-            .child(self.render_task_list(visible, today, Self::phone_task_completion, cx))
+            .child(
+                self.render_task_list(visible, today, Self::phone_task_completion, cx)
+                    .pb(scroll_clearance(true)),
+            )
             .into_any_element()
     }
 

@@ -154,6 +154,7 @@ impl CastleApp {
             .overflow_y_scroll()
             .track_scroll(&self.note_scroll)
             .bg(rgb(CANVAS))
+            .pb(super::phone::scroll_clearance(self.phone.is_some()))
             .child(
                 div()
                     .max_w(px(1120.0))

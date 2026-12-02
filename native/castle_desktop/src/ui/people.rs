@@ -8,6 +8,7 @@ mod model;
 mod phone;
 mod presentation;
 mod simulation;
+mod touch;
 pub(super) use editor::LeavePersonEditor;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -91,6 +92,7 @@ pub(super) struct PeopleState {
     hovered: Option<String>,
     avatars: HashMap<String, PathBuf>,
     graph_origin: Point<Pixels>,
+    touch: touch::GraphTouch,
 }
 
 struct GraphDrag {
@@ -143,6 +145,7 @@ impl PeopleState {
             hovered: None,
             avatars: HashMap::new(),
             graph_origin: Point::default(),
+            touch: touch::GraphTouch::default(),
         }
     }
 
@@ -286,6 +289,9 @@ impl CastleApp {
         {
             return;
         }
+        if self.people.touch.step_fling(&mut self.people.graph_origin) {
+            window.request_animation_frame();
+        }
         let Some(library) = self.library_state.snapshot() else {
             return;
         };
@@ -379,6 +385,7 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) {
         self.people.auto_fit = false;
+        self.people.touch.stop_fling();
         let previous = self.people.zoom;
         self.people.zoom = (previous * factor).clamp(0.15, 1.8);
         let ratio = self.people.zoom / previous;
@@ -801,6 +808,16 @@ impl CastleApp {
         }
         let width = px(view.width * scale);
         let height = px(view.height * scale);
+        let touch_targets = view
+            .nodes
+            .iter()
+            .filter(|node| visible.contains(node.id.as_str()))
+            .map(|node| {
+                let (x, y) = self.people.graph_position(node);
+                let radius = simulation::node_radius(node.kind) * scale;
+                (point(px(x * scale), px(y * scale)), px(radius.max(8.)))
+            })
+            .collect();
         #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
         let pinch_owner = cx.entity().downgrade();
         let edge_canvas = canvas(
@@ -952,6 +969,7 @@ impl CastleApp {
                     .overflow_hidden()
                     .bg(rgb(presentation::BACKGROUND))
                     .child(presentation::grid())
+                    .child(self.graph_touch_layer(touch_targets, cx))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, event: &MouseDownEvent, window, cx| {

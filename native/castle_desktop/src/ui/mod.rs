@@ -1924,6 +1924,7 @@ impl CastleApp {
         .border_l_1()
         .border_color(rgb(LINE))
         .track_scroll(&self.library_scroll)
+        .pb(phone::scroll_clearance(self.phone.is_some()))
     }
 
     fn section_tile(
@@ -2050,6 +2051,7 @@ impl CastleApp {
         .border_l_1()
         .border_color(rgb(LINE))
         .track_scroll(&self.library_scroll)
+        .pb(phone::scroll_clearance(self.phone.is_some()))
     }
 
     fn folder_tile(

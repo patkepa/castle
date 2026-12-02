@@ -140,12 +140,21 @@ impl Render for CastleApp {
             .text_color(rgb(TEXT));
         #[cfg(target_os = "ios")]
         let shell = {
-            let insets = window.insets().effective();
+            let insets = window.insets();
+            let effective = insets.effective();
+            // The phone's tab bar floats in the home indicator's area, and
+            // content scrolls beneath it to the bottom of the screen.
+            let bottom = if self.phone_shows_tabs() && insets.ime.bottom <= insets.safe_area.bottom
+            {
+                gpui::px(0.)
+            } else {
+                effective.bottom
+            };
             shell
-                .pt(insets.top)
-                .pr(insets.right)
-                .pb(insets.bottom)
-                .pl(insets.left)
+                .pt(effective.top)
+                .pr(effective.right)
+                .pb(bottom)
+                .pl(effective.left)
         };
         match fullscreen {
             Some(player) => shell.child(player),

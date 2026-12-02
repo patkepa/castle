@@ -2,7 +2,7 @@
 //! relationship graph sized for touch.
 
 use super::*;
-use crate::ui::phone::{PhoneTab, TopBar, text_action};
+use crate::ui::phone::{PhoneTab, TAB_BAR_CLEARANCE, TopBar, scroll_clearance, text_action};
 use gpui_kit::component::button::{Button, ButtonVariants};
 
 const ROW_HEIGHT: f32 = 60.;
@@ -16,6 +16,30 @@ pub(in crate::ui) enum PhoneView {
 }
 
 impl CastleApp {
+    /// Screens above the contact book or graph: a profile, then its editor.
+    pub(in crate::ui) fn phone_people_depth(&self) -> usize {
+        let profile = self.people.phone_profile && self.people.selected.is_some();
+        usize::from(profile) + usize::from(self.people.editor.is_some())
+    }
+
+    /// The list, profile and graph run beneath the tab bar; the editor's
+    /// form stops above it.
+    pub(in crate::ui) fn phone_people_scrolls_under(&self) -> bool {
+        self.people.editor.is_none()
+    }
+
+    pub(in crate::ui) fn phone_people_back(&mut self, cx: &mut Context<Self>) {
+        if self.people.editor.is_some() {
+            self.cancel_person_editor(cx);
+        } else {
+            self.close_phone_profile(cx);
+        }
+    }
+
+    pub(in crate::ui) fn phone_people_to_top(&self) {
+        self.people.phone_list_scroll.set_offset(Point::default());
+    }
+
     pub(in crate::ui) fn render_phone_people(
         &self,
         library: &AppSnapshot,
@@ -159,6 +183,7 @@ impl CastleApp {
                     .flex_1()
                     .overflow_y_scroll()
                     .track_scroll(&self.people.phone_list_scroll)
+                    .pb(scroll_clearance(true))
                     .when(people.is_empty(), |list| {
                         list.child(div().p_4().child(muted(if query.is_empty() {
                             "No people yet. Add a person note to start your contact book."
@@ -354,7 +379,7 @@ impl CastleApp {
                 .overflow_y_scroll()
                 .track_scroll(&self.people.profile_scroll)
                 .px_4()
-                .pb_6()
+                .pb(scroll_clearance(true))
                 .child(hero)
                 .child(self.person_profile_body(library, index, node, cx)),
         )
@@ -373,9 +398,18 @@ impl CastleApp {
             .absolute()
             .top_2()
             .right_3()
+            .occlude()
             .flex()
             .flex_col()
             .gap_2()
+            .child(
+                floating_button("phone-graph-zoom-in", "zoom-in", "Zoom in", false)
+                    .on_click(cx.listener(|this, _, _, cx| this.zoom_people_graph(1.5, cx))),
+            )
+            .child(
+                floating_button("phone-graph-zoom-out", "zoom-out", "Zoom out", false)
+                    .on_click(cx.listener(|this, _, _, cx| this.zoom_people_graph(1. / 1.5, cx))),
+            )
             .child(
                 floating_button("phone-graph-fit", "zoom-to-fit", "Fit graph", false).on_click(
                     cx.listener(|this, _, _, cx| {
@@ -410,8 +444,10 @@ impl CastleApp {
             };
             div()
                 .absolute()
-                .bottom_3()
+                // Above the tab bar floating over the graph.
+                .bottom(px(TAB_BAR_CLEARANCE))
                 .left_3()
+                .occlude()
                 .right_3()
                 .p_3()
                 .flex()

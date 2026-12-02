@@ -1,0 +1,142 @@
+//! Each phone tab is a stack of screens above its root, such as a task's
+//! details above the task list. This module goes back through that stack, by
+//! button or by swiping from the leading edge, and returns to its root.
+
+use super::{
+    PhoneTab,
+    navigation::{Arrival, POP_FROM},
+};
+use crate::{
+    route::Route,
+    ui::{
+        CastleApp,
+        route_history::{HistoryDirection, Navigation},
+    },
+};
+use gpui::{BackGestureEvent, BackGesturePhase, Context, Window};
+
+impl CastleApp {
+    /// How many screens `tab` has pushed above its root.
+    pub(super) fn phone_depth(&self, tab: PhoneTab) -> usize {
+        match tab {
+            PhoneTab::Todo => self.phone_task_depth(),
+            PhoneTab::Calendar => self.phone_calendar_depth(),
+            PhoneTab::Documents => self
+                .phone
+                .as_ref()
+                .map_or(0, |phone| phone.history(PhoneTab::Documents).index()),
+            PhoneTab::Chat => 0,
+            PhoneTab::People => self.phone_people_depth(),
+        }
+    }
+
+    /// Whether the active screen lets its content scroll beneath the tab
+    /// bar. Lists do, and pad their ends to clear it; forms stop above it.
+    pub(super) fn phone_scrolls_under_tabs(&self, tab: PhoneTab) -> bool {
+        match tab {
+            PhoneTab::Todo | PhoneTab::Calendar => self.phone_depth(tab) == 0,
+            PhoneTab::Documents => {
+                self.editor.is_none()
+                    && matches!(self.route, Route::Library { .. } | Route::Note(_))
+            }
+            PhoneTab::Chat => false,
+            PhoneTab::People => self.phone_people_scrolls_under(),
+        }
+    }
+
+    /// Goes back one screen in the active tab, returning whether it did.
+    /// Unsaved-change guards may keep the screen where it is.
+    pub(super) fn phone_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(tab) = self.phone.as_ref().map(|phone| phone.active) else {
+            return false;
+        };
+        let before = self.phone_depth(tab);
+        if before == 0 {
+            return false;
+        }
+        match tab {
+            PhoneTab::Todo => self.close_task_overlays(cx),
+            PhoneTab::Calendar => {
+                self.close_calendar_details(window, cx);
+            }
+            PhoneTab::Documents => {
+                self.traverse_route_history(HistoryDirection::Back, window, cx);
+            }
+            PhoneTab::Chat => {}
+            PhoneTab::People => self.phone_people_back(cx),
+        }
+        self.phone_depth(tab) < before
+    }
+
+    /// Returns the active tab to its root screen at once, without sliding.
+    /// At the root already, scrolls its list back to the top instead.
+    pub(super) fn phone_pop_to_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(phone) = self.phone.as_mut() else {
+            return;
+        };
+        let tab = phone.active;
+        phone.back_progress = None;
+        let depth = self.phone_depth(tab);
+        if depth == 0 {
+            match tab {
+                PhoneTab::Todo => self.phone_tasks_to_top(),
+                PhoneTab::People => self.phone_people_to_top(),
+                PhoneTab::Documents if matches!(self.route, Route::Note(_)) => {
+                    self.note_scroll.set_offset(gpui::Point::default());
+                }
+                _ => {}
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(phone) = self.phone.as_mut() {
+            phone.screen.get_mut().arrive(Arrival::Snap);
+        }
+        if tab == PhoneTab::Documents {
+            // One traversal, so only the root route loads.
+            self.navigate_with_history(Navigation::Traverse(0), cx);
+        } else {
+            // Each step closes one layer; a guard that refuses stops the walk.
+            while self.phone_depth(tab) > 0 && self.phone_back(window, cx) {}
+        }
+        cx.notify();
+    }
+
+    /// Drives the leading-edge back swipe: the screen follows the finger,
+    /// then either leaves to reveal the one beneath or springs back.
+    pub(super) fn phone_back_gesture(
+        &mut self,
+        event: &BackGestureEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(phone) = self.phone.as_mut() else {
+            return;
+        };
+        match event.phase {
+            BackGesturePhase::Started => phone.back_progress = Some(0.),
+            BackGesturePhase::Progressed => {
+                if phone.back_progress.is_some() {
+                    phone.back_progress = Some(event.progress);
+                }
+            }
+            BackGesturePhase::Committed => {
+                let progress = phone.back_progress.take().unwrap_or(0.);
+                let went_back = self.phone_back(window, cx);
+                if let Some(phone) = self.phone.as_mut() {
+                    // The revealed screen picks up where the swipe left it.
+                    phone.screen.get_mut().arrive(Arrival::From(if went_back {
+                        POP_FROM * (1. - progress)
+                    } else {
+                        progress
+                    }));
+                }
+            }
+            BackGesturePhase::Cancelled => {
+                let progress = phone.back_progress.take().unwrap_or(0.);
+                phone.screen.get_mut().arrive(Arrival::From(progress));
+            }
+        }
+        cx.notify();
+    }
+}

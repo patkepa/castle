@@ -5,6 +5,7 @@ typedef bool (*CanvasMagnify)(void *, double, double, double, bool, bool);
 @interface CastleCanvasMagnify : NSObject <UIGestureRecognizerDelegate>
 @property(nonatomic, weak) UIView *surface;
 @property(nonatomic, strong) UIPinchGestureRecognizer *pinch;
+@property(nonatomic, strong) UITapGestureRecognizer *zoomOut;
 @property(nonatomic) void *context;
 @property(nonatomic) CanvasMagnify magnify;
 @end
@@ -15,6 +16,20 @@ typedef bool (*CanvasMagnify)(void *, double, double, double, bool, bool);
     if (!surface) return NO;
     CGPoint point = [recognizer locationInView:surface];
     return self.magnify(self.context, point.x, point.y, 0, true, false);
+}
+
+// GPUI's own recognizers on the Metal view must not hold the zoom back.
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer
+    shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    return YES;
+}
+
+// A two-finger tap zooms out around the fingers, as in Maps.
+- (void)handleZoomOut:(UITapGestureRecognizer *)recognizer {
+    UIView *surface = self.surface;
+    if (!surface || recognizer.state != UIGestureRecognizerStateEnded) return;
+    CGPoint point = [recognizer locationInView:surface];
+    self.magnify(self.context, point.x, point.y, -1.0 / 3.0, true, true);
 }
 
 - (void)handlePinch:(UIPinchGestureRecognizer *)recognizer {
@@ -43,6 +58,11 @@ void *castle_canvas_magnify_start(UIView *view, void *context, CanvasMagnify mag
     // GPUI's Metal view uses gestureRecognizerShouldBegin: for its edge swipe.
     // Attach to the window so that view hook does not reject the pinch.
     [window addGestureRecognizer:monitor.pinch];
+    monitor.zoomOut = [[UITapGestureRecognizer alloc] initWithTarget:monitor
+        action:@selector(handleZoomOut:)];
+    monitor.zoomOut.numberOfTouchesRequired = 2;
+    monitor.zoomOut.delegate = monitor;
+    [window addGestureRecognizer:monitor.zoomOut];
     return (__bridge_retained void *)monitor;
 }
 
@@ -50,6 +70,7 @@ void castle_canvas_magnify_stop(void *pointer) {
     if (!pointer) return;
     CastleCanvasMagnify *monitor = (__bridge_transfer CastleCanvasMagnify *)pointer;
     [monitor.pinch.view removeGestureRecognizer:monitor.pinch];
+    [monitor.zoomOut.view removeGestureRecognizer:monitor.zoomOut];
 }
 
 bool castle_is_phone(void) {

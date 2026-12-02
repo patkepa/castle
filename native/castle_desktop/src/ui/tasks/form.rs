@@ -612,12 +612,14 @@ impl CastleApp {
                     )))
                     // Full screen, the phone top bar's back button closes it.
                     .when(layout == super::PanelLayout::Sidebar, |row| {
-                        row.child(button("close-task-inspector", "Close").on_click(cx.listener(
-                            |this, _, window, cx| {
-                                this.close_task_overlays(cx);
-                                this.focus_shell(window, cx);
-                            },
-                        )))
+                        row.child(
+                            button("close-task-inspector", "Close").on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.close_task_overlays(cx);
+                                    this.focus_shell(window, cx);
+                                },
+                            )),
+                        )
                     })
                     .child(self.task_delete_button(&task.id, busy, cx)),
             )

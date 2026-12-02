@@ -1,5 +1,7 @@
 mod documents;
 mod navigation;
+mod stack;
+mod tab_bar;
 mod top_bar;
 pub(super) use navigation::{PhoneNavigation, PhoneTab};
 pub(in crate::ui) use top_bar::{TopBar, icon_action, text_action};
@@ -11,17 +13,24 @@ use super::{
 };
 use crate::{route::Route, theme::*};
 use gpui::{
-    AnimationExt, AnimationPhase, Context, Div, Rgba, SpringAnimation, SpringConfig,
-    Transformation, Window, div, prelude::*, px, relative, rgb, rgba, size,
+    AnimationExt, Context, Div, Pixels, SpringAnimation, SpringConfig, Window, div, prelude::*, px,
+    relative, rgb,
 };
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 
-/// Glides the selection capsule between tabs with a slight settle.
-const TAB_SLIDE: SpringConfig = SpringConfig::new(420.0, 34.0, 1.0);
-/// Underdamped so the selected icon pops past its resting size, like UIKit.
-const TAB_POP: SpringConfig = SpringConfig::new(520.0, 18.0, 1.0);
-const TAB_BAR_HEIGHT: f32 = 54.0;
-const TAB_BAR_INSET: f32 = 5.0;
+/// How far scrolling content must reach past the tab bar floating over it,
+/// so its last row can scroll clear of the bar.
+pub(in crate::ui) const TAB_BAR_CLEARANCE: f32 = 96.;
+/// Slides a pushed or revealed screen into place without overshooting,
+/// like `UINavigationController`.
+const SCREEN_SLIDE: SpringConfig = SpringConfig::new(300.0, 34.6, 1.0);
+/// Shows behind a screen while a back swipe drags it aside.
+const BACKDROP: u32 = 0x050505;
+
+/// The bottom padding that keeps a phone scroll view's last row clear of the
+/// tab bar; zero on desktop and iPad.
+pub(in crate::ui) fn scroll_clearance(on_phone: bool) -> Pixels {
+    px(if on_phone { TAB_BAR_CLEARANCE } else { 0. })
+}
 
 pub(super) fn is_phone() -> bool {
     #[cfg(target_os = "ios")]
@@ -85,6 +94,14 @@ impl CastleApp {
         }
     }
 
+    /// Whether the phone shows its tabs, which it does once a library opens.
+    pub(super) fn phone_shows_tabs(&self) -> bool {
+        self.phone.is_some()
+            && self.library_state.snapshot().is_some()
+            && !self.library_chooser_visible
+            && self.library_state.error().is_none()
+    }
+
     pub(super) fn render_phone(
         &self,
         phone: &PhoneNavigation,
@@ -96,9 +113,15 @@ impl CastleApp {
         let library = self
             .library_state
             .snapshot()
-            .filter(|_| !self.library_chooser_visible && self.library_state.error().is_none());
+            .filter(|_| self.phone_shows_tabs());
         let content = match library {
-            None => self.render_content(heading, window, cx),
+            None => {
+                return div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(self.render_content(heading, window, cx));
+            }
             Some(library) => match tab {
                 PhoneTab::Todo => self.render_phone_todo(library, cx).into_any_element(),
                 PhoneTab::Calendar => self.render_phone_calendar(library, cx).into_any_element(),
@@ -111,95 +134,67 @@ impl CastleApp {
                 PhoneTab::People => self.render_phone_people(library, cx).into_any_element(),
             },
         };
-        let tabs = self.render_phone_tab_bar(tab, cx);
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .min_h_0()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .overflow_hidden()
-                    .child(content),
-            )
-            .when(library.is_some(), |page| page.child(tabs))
-    }
-}
-
-impl CastleApp {
-    /// A floating capsule tab bar in the style of iOS: icons only, with a
-    /// spring-driven highlight that slides to the selected tab.
-    fn render_phone_tab_bar(&self, active: PhoneTab, cx: &mut Context<Self>) -> Div {
-        let count = PhoneTab::ALL.len() as f32;
-        let highlight = div()
+        let insets = window.insets();
+        // The keyboard covers the tab bar, as it does in UIKit.
+        let keyboard = insets.ime.bottom > insets.safe_area.bottom;
+        let depth = self.phone_depth(tab);
+        let (serial, from) = phone.screen.borrow_mut().advance((tab, depth));
+        // Content runs to the bottom of the screen, under the floating tab
+        // bar. Screens that do not scroll stop above it instead.
+        let screen = div()
             .absolute()
             .top_0()
             .bottom_0()
-            .w(relative(1.0 / count))
-            .p(px(1.))
-            .child(
-                div()
-                    .size_full()
-                    .rounded_full()
-                    .bg(rgba(0x4f91df24))
-                    .border_1()
-                    .border_color(rgba(0x4f91df33)),
-            )
-            .with_spring(
-                "phone-tab-highlight",
-                SpringAnimation::new(TAB_SLIDE)
-                    .to(active.index() as f32)
-                    .with_epsilon(0.002),
-                move |this, index| this.left(relative(index / count)),
-            );
-        let tabs = PhoneTab::ALL.map(|item| {
-            let selected = item == active;
-            let muted: Rgba = rgb(MUTED);
-            let accent: Rgba = rgb(ACCENT_HOVER);
-            let index = item.index();
-            let glyph = super::icons::icon(item.icon(), 24, MUTED).with_spring(
-                ("phone-tab-icon", index),
-                SpringAnimation::new(TAB_POP).to(selected),
-                move |icon, phase: AnimationPhase| {
-                    let scale = phase.interpolate(1.0_f32, 1.1);
-                    icon.with_transformation(Transformation::scale(size(scale, scale)))
-                        .text_color(phase.interpolate_clamped(muted, accent))
-                },
-            );
-            Button::new(("phone-tab", index))
-                .custom(ButtonCustomVariant::new(cx))
-                .accessibility_label(item.label())
-                .toggled(selected)
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .rounded_full()
-                .child(glyph)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.select_phone_tab(item, cx);
-                    this.focus_shell(window, cx);
-                }))
-        });
-        div().flex_none().w_full().px_4().pt_1p5().pb_1().child(
-            div()
-                .h(px(TAB_BAR_HEIGHT))
-                .p(px(TAB_BAR_INSET))
-                .rounded_full()
-                .bg(rgba(0x161616f5))
-                .border_1()
-                .border_color(rgba(0xffffff14))
+            .w_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(CANVAS))
+            .when(!keyboard && !self.phone_scrolls_under_tabs(tab), |screen| {
+                screen.pb(px(TAB_BAR_CLEARANCE))
+            })
+            .child(content);
+        let screen = match phone.back_progress {
+            Some(progress) => screen
+                .left(relative(progress))
                 .shadow_lg()
-                .child(
-                    div()
-                        .relative()
-                        .size_full()
-                        .flex()
-                        .child(highlight)
-                        .children(tabs),
-                ),
-        )
+                .into_any_element(),
+            None if serial == 0 => screen.left_0().into_any_element(),
+            None => screen
+                .with_spring(
+                    ("phone-screen", serial),
+                    SpringAnimation::new(SCREEN_SLIDE)
+                        .to(0.0_f32)
+                        .from(from)
+                        .with_epsilon(0.0005),
+                    |screen, offset: f32| {
+                        screen
+                            .left(relative(offset))
+                            // A revealed screen brightens as it settles; a
+                            // pushed one casts a shadow over the one beneath.
+                            .when(offset < 0., |screen| screen.opacity(1. + offset))
+                            .when(offset > 0., |screen| screen.shadow_lg())
+                    },
+                )
+                .into_any_element(),
+        };
+        let stage = div()
+            .id("phone-stage")
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .bg(rgb(BACKDROP))
+            .child(screen)
+            .when(depth > 0, |stage| {
+                stage.on_back_gesture(cx.listener(Self::phone_back_gesture))
+            });
+        // Sit low, inside the home indicator's safe area, like iOS 26.
+        let bottom = (insets.safe_area.bottom - px(12.)).max(px(10.));
+        div()
+            .relative()
+            .size_full()
+            .child(stage)
+            .when(!keyboard, |page| {
+                page.child(self.render_phone_tab_bar(phone, bottom, cx))
+            })
     }
 }

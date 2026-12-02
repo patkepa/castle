@@ -12,6 +12,12 @@ impl CalendarState {
 }
 
 impl CastleApp {
+    /// Screens above the day: an event's details, then its edit form.
+    pub(in crate::ui) fn phone_calendar_depth(&self) -> usize {
+        usize::from(self.calendar.selected_event.is_some())
+            + usize::from(self.calendar.form.is_some())
+    }
+
     pub(in crate::ui) fn render_phone_calendar(
         &self,
         library: &AppSnapshot,

@@ -449,9 +449,9 @@ impl CastleApp {
     }
 
     fn calendar_create_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        calendar_button("calendar-create-event", "New event", true).on_click(cx.listener(
-            |this, _, window, cx| this.new_calendar_event_at_anchor(window, cx),
-        ))
+        calendar_button("calendar-create-event", "New event", true).on_click(
+            cx.listener(|this, _, window, cx| this.new_calendar_event_at_anchor(window, cx)),
+        )
     }
 
     /// Starts a new event on the shown day: at the next quarter hour today,
@@ -651,6 +651,7 @@ impl CastleApp {
                             .min_h_0()
                             .overflow_y_scroll()
                             .track_scroll(&self.calendar.time_scroll)
+                            .pb(super::phone::scroll_clearance(self.phone.is_some()))
                             .child(tracks),
                     ),
             )
