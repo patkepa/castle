@@ -8,8 +8,18 @@ use super::{
     route_history::{Destination, Navigation},
 };
 use crate::{route::Route, theme::*};
-use gpui::{Context, Div, Window, div, prelude::*, px, rgb};
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui::{
+    AnimationExt, AnimationPhase, Context, Div, Rgba, SpringAnimation, SpringConfig,
+    Transformation, Window, div, prelude::*, px, relative, rgb, rgba, size,
+};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
+
+/// Glides the selection capsule between tabs with a slight settle.
+const TAB_SLIDE: SpringConfig = SpringConfig::new(420.0, 34.0, 1.0);
+/// Underdamped so the selected icon pops past its resting size, like UIKit.
+const TAB_POP: SpringConfig = SpringConfig::new(520.0, 18.0, 1.0);
+const TAB_BAR_HEIGHT: f32 = 54.0;
+const TAB_BAR_INSET: f32 = 5.0;
 
 pub(super) fn is_phone() -> bool {
     #[cfg(target_os = "ios")]
@@ -98,38 +108,7 @@ impl CastleApp {
                     .into_any_element(),
             },
         };
-        let tabs = div()
-            .flex_none()
-            .flex()
-            .w_full()
-            .border_t_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(NAV))
-            .children(PhoneTab::ALL.map(|item| {
-                let active = item == tab;
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .justify_center()
-                    .items_center()
-                    .h(px(52.))
-                    .border_t_2()
-                    .border_color(rgb(if active { ACCENT } else { NAV }))
-                    .child(
-                        Button::new(item.label())
-                            .ghost()
-                            .compact()
-                            .label(item.label())
-                            .toggled(active)
-                            .w_full()
-                            .h(px(48.))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.select_phone_tab(item, cx);
-                                this.focus_shell(window, cx);
-                            })),
-                    )
-            }));
+        let tabs = self.render_phone_tab_bar(tab, cx);
         div()
             .size_full()
             .flex()
@@ -144,6 +123,81 @@ impl CastleApp {
                     .child(content),
             )
             .when(library.is_some(), |page| page.child(tabs))
+    }
+}
+
+impl CastleApp {
+    /// A floating capsule tab bar in the style of iOS: icons only, with a
+    /// spring-driven highlight that slides to the selected tab.
+    fn render_phone_tab_bar(&self, active: PhoneTab, cx: &mut Context<Self>) -> Div {
+        let count = PhoneTab::ALL.len() as f32;
+        let highlight = div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .w(relative(1.0 / count))
+            .p(px(1.))
+            .child(
+                div()
+                    .size_full()
+                    .rounded_full()
+                    .bg(rgba(0x4f91df24))
+                    .border_1()
+                    .border_color(rgba(0x4f91df33)),
+            )
+            .with_spring(
+                "phone-tab-highlight",
+                SpringAnimation::new(TAB_SLIDE)
+                    .to(active.index() as f32)
+                    .with_epsilon(0.002),
+                move |this, index| this.left(relative(index / count)),
+            );
+        let tabs = PhoneTab::ALL.map(|item| {
+            let selected = item == active;
+            let muted: Rgba = rgb(MUTED);
+            let accent: Rgba = rgb(ACCENT_HOVER);
+            let index = item.index();
+            let glyph = super::icons::icon(item.icon(), 24, MUTED).with_spring(
+                ("phone-tab-icon", index),
+                SpringAnimation::new(TAB_POP).to(selected),
+                move |icon, phase: AnimationPhase| {
+                    let scale = phase.interpolate(1.0_f32, 1.1);
+                    icon.with_transformation(Transformation::scale(size(scale, scale)))
+                        .text_color(phase.interpolate_clamped(muted, accent))
+                },
+            );
+            Button::new(("phone-tab", index))
+                .custom(ButtonCustomVariant::new(cx))
+                .accessibility_label(item.label())
+                .toggled(selected)
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .rounded_full()
+                .child(glyph)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.select_phone_tab(item, cx);
+                    this.focus_shell(window, cx);
+                }))
+        });
+        div().flex_none().w_full().px_4().pt_1p5().pb_1().child(
+            div()
+                .h(px(TAB_BAR_HEIGHT))
+                .p(px(TAB_BAR_INSET))
+                .rounded_full()
+                .bg(rgba(0x161616f5))
+                .border_1()
+                .border_color(rgba(0xffffff14))
+                .shadow_lg()
+                .child(
+                    div()
+                        .relative()
+                        .size_full()
+                        .flex()
+                        .child(highlight)
+                        .children(tabs),
+                ),
+        )
     }
 }
 

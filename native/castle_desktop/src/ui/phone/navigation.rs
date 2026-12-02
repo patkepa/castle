@@ -40,6 +40,19 @@ impl PhoneTab {
             Self::Chat => "Agents Chat",
         }
     }
+
+    pub(in crate::ui) fn icon(self) -> &'static str {
+        match self {
+            Self::Todo => "tick-circle",
+            Self::Calendar => "calendar",
+            Self::Documents => "document",
+            Self::Chat => "chat",
+        }
+    }
+
+    pub(super) fn index(self) -> usize {
+        Self::ALL.iter().position(|tab| *tab == self).unwrap_or(0)
+    }
 }
 
 pub(in crate::ui) struct PhoneNavigation {
