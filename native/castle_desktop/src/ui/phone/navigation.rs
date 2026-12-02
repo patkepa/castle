@@ -18,8 +18,8 @@ impl PhoneTab {
         Self::Todo,
         Self::Calendar,
         Self::Documents,
-        Self::Chat,
         Self::People,
+        Self::Chat,
     ];
 
     pub(in crate::ui) fn for_route(route: &Route) -> Self {

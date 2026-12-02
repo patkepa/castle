@@ -70,6 +70,11 @@ impl RouteHistory {
         self.index
     }
 
+    /// The entry a back step returns to.
+    pub(super) fn previous(&self) -> Option<&Destination> {
+        self.entries.get(self.index.checked_sub(1)?)
+    }
+
     pub(super) fn current(&self) -> &Destination {
         &self.entries[self.index]
     }

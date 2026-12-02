@@ -1759,8 +1759,8 @@ impl CastleApp {
             .flex()
             .flex_col()
             .bg(rgb(CANVAS))
-            .p_8()
-            .pb_16();
+            // The phone names the place in its top bar and lists edge to edge.
+            .when(self.phone.is_none(), |page| page.p_8().pb_16());
         let query = self.search_input.read(cx).text().trim().to_lowercase();
 
         if let Some(section_id) = section_id {
@@ -1793,33 +1793,42 @@ impl CastleApp {
                     query.is_empty() || note_search_text(&library.notes[*index]).contains(&query)
                 })
                 .collect::<Vec<_>>();
-            page = page.child(self.library_heading(
-                &current_label,
-                &format!(
-                    "{} {} and {} {}",
-                    folder_count,
-                    plural(folder_count, "folder", "folders"),
-                    note_count,
-                    plural(note_count, "note", "notes")
-                ),
-            ));
+            if self.phone.is_none() {
+                page = page.child(self.library_heading(
+                    &current_label,
+                    &format!(
+                        "{} {} and {} {}",
+                        folder_count,
+                        plural(folder_count, "folder", "folders"),
+                        note_count,
+                        plural(note_count, "note", "notes")
+                    ),
+                ));
+            }
             if let Some((controls, body)) =
                 self.render_library_playlists(library, &self.route, &notes, cx)
             {
-                page = page.child(controls);
+                page = page.child(
+                    div()
+                        .when(self.phone.is_some(), |controls| controls.px_4().pt_2())
+                        .child(controls),
+                );
                 if let Some(body) = body {
                     return page.child(body);
                 }
             }
             if section_id == "stash" {
-                page = page.child(self.render_stash(
-                    library,
-                    &folders,
-                    &notes,
-                    directory.is_empty(),
-                    !query.is_empty(),
-                    cx,
-                ));
+                page = page.child(
+                    self.render_stash(
+                        library,
+                        &folders,
+                        &notes,
+                        directory.is_empty(),
+                        !query.is_empty(),
+                        cx,
+                    )
+                    .when(self.phone.is_some(), |stash| stash.px_4().pt_2()),
+                );
             } else if folders.is_empty() && notes.is_empty() {
                 page = page.child(self.empty_library());
             } else {
@@ -1896,7 +1905,7 @@ impl CastleApp {
             cx.processor(move |this, rows: Range<usize>, _, cx| {
                 rows.map(|row| {
                     let mut container = div()
-                        .h(px(if columns == 3 { 136.0 } else { 56.0 }))
+                        .h(px(this.library_row_height(columns)))
                         .w_full()
                         .when(columns == 3, |row| row.grid().grid_cols(3))
                         .when(columns == 1, |row| row.flex());
@@ -1920,9 +1929,9 @@ impl CastleApp {
         )
         .min_h_0()
         .flex_1()
-        .border_t_1()
-        .border_l_1()
-        .border_color(rgb(LINE))
+        .when(self.phone.is_none(), |list| {
+            list.border_t_1().border_l_1().border_color(rgb(LINE))
+        })
         .track_scroll(&self.library_scroll)
         .pb(phone::scroll_clearance(self.phone.is_some()))
     }
@@ -1932,11 +1941,27 @@ impl CastleApp {
         section: &SectionSummary,
         selected: bool,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
         let destination = Route::Library {
             section: Some(section.id.clone()),
             directory: Vec::new(),
         };
+        let detail = format!(
+            "{} {}",
+            section.count,
+            plural(section.count, "note", "notes")
+        );
+        if self.phone.is_some() {
+            return self.phone_library_row(
+                SharedString::from(format!("section-tile-{}", section.id)),
+                &section.icon,
+                section.label.clone(),
+                detail,
+                false,
+                destination,
+                cx,
+            );
+        }
         let grid = self.view_mode() == ViewMode::Grid;
         self.library_context_target(
             div().id(SharedString::from(format!("section-tile-{}", section.id))),
@@ -1977,14 +2002,11 @@ impl CastleApp {
                         .mt_1()
                         .text_size(px(10.0))
                         .text_color(rgb(MUTED))
-                        .child(format!(
-                            "{} {}",
-                            section.count,
-                            plural(section.count, "note", "notes")
-                        )),
+                        .child(detail),
                 ),
         )
         .child(div().ml_auto().child(icon("chevron-right", 16, MUTED)))
+        .into_any_element()
     }
 
     fn render_entries(
@@ -2019,7 +2041,7 @@ impl CastleApp {
             cx.processor(move |this, rows: Range<usize>, _, cx| {
                 rows.map(|row| {
                     let mut container = div()
-                        .h(px(if columns == 3 { 136.0 } else { 56.0 }))
+                        .h(px(this.library_row_height(columns)))
                         .w_full()
                         .when(columns == 3, |row| row.grid().grid_cols(3))
                         .when(columns == 1, |row| row.flex());
@@ -2046,10 +2068,12 @@ impl CastleApp {
         )
         .min_h_0()
         .flex_1()
-        .mt_6()
-        .border_t_1()
-        .border_l_1()
-        .border_color(rgb(LINE))
+        .when(self.phone.is_none(), |list| {
+            list.mt_6()
+                .border_t_1()
+                .border_l_1()
+                .border_color(rgb(LINE))
+        })
         .track_scroll(&self.library_scroll)
         .pb(phone::scroll_clearance(self.phone.is_some()))
     }
@@ -2129,7 +2153,10 @@ impl CastleApp {
         selected: bool,
         destination: Route,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
+        if self.phone.is_some() {
+            return self.phone_library_row(id, icon_name, title, detail, note, destination, cx);
+        }
         let grid = self.view_mode() == ViewMode::Grid;
         self.library_context_target(div().id(id), destination.clone(), false, cx)
             .when(self.route.is_stash(), |tile| tile.tab_index(0))
@@ -2176,6 +2203,7 @@ impl CastleApp {
                     .when(grid, |arrow| arrow.mt_auto())
                     .child(icon("chevron-right", 16, MUTED)),
             )
+            .into_any_element()
     }
 
     fn library_icon(&self, icon_name: &str, note: bool) -> impl IntoElement {
@@ -2197,15 +2225,15 @@ impl CastleApp {
 
     fn empty_library(&self) -> impl IntoElement {
         div()
-            .mt_6()
             .h(px(280.0))
             .flex()
             .flex_col()
             .items_center()
             .justify_center()
             .gap_3()
-            .border_1()
-            .border_color(rgb(LINE))
+            .when(self.phone.is_none(), |empty| {
+                empty.mt_6().border_1().border_color(rgb(LINE))
+            })
             .text_color(rgb(MUTED))
             .child(icon("folder-open", 24, ACCENT_HOVER))
             .child(
@@ -2230,8 +2258,9 @@ impl CastleApp {
             .items_center()
             .justify_center()
             .gap_3()
-            .border_1()
-            .border_color(rgb(LINE))
+            .when(self.phone.is_none(), |empty| {
+                empty.border_1().border_color(rgb(LINE))
+            })
             .text_color(rgb(MUTED))
             .child(icon("search", 24, ACCENT_HOVER))
             .child(

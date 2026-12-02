@@ -126,7 +126,7 @@ impl CastleApp {
                 PhoneTab::Todo => self.render_phone_todo(library, cx).into_any_element(),
                 PhoneTab::Calendar => self.render_phone_calendar(library, cx).into_any_element(),
                 PhoneTab::Documents => self
-                    .render_phone_documents(heading, window, cx)
+                    .render_phone_documents(library, heading, window, cx)
                     .into_any_element(),
                 PhoneTab::Chat => self
                     .render_chat_content("Agents Chat", cx)

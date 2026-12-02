@@ -1,21 +1,42 @@
+//! The iPhone Documents tab: the library as full-screen lists, one screen per
+//! section or folder, named in the top bar.
+
 use super::{PhoneTab, TopBar, text_action};
-use crate::ui::{CastleApp, library_creation::EntryKind, route_history::HistoryDirection};
-use gpui::{Context, Div, Window, div, prelude::*};
+use crate::{
+    route::Route,
+    theme::*,
+    ui::{
+        CastleApp, icons::icon, library::title_case, library_creation::EntryKind,
+        route_history::HistoryDirection,
+    },
+};
+use castle_runtime::AppSnapshot;
+use gpui::{AnyElement, Context, Div, SharedString, Window, div, prelude::*, px, rgb};
+
+/// Matches the People tab's rows, a comfortable touch target.
+const ROW_HEIGHT: f32 = 60.;
 
 impl CastleApp {
     pub(super) fn render_phone_documents(
         &self,
+        library: &AppSnapshot,
         heading: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let back = self
+            .history()
+            .previous()
+            .map(|previous| phone_documents_title(library, &previous.route))
+            .filter(|label| !label.is_empty())
+            .unwrap_or_else(|| "Back".to_owned());
         let bar =
-            TopBar::new(PhoneTab::Documents.label())
+            TopBar::new(phone_documents_title(library, &self.route))
                 .when(
                     self.history().step(HistoryDirection::Back).is_some(),
                     |bar| {
                         bar.back(
-                            "Back",
+                            back,
                             cx.listener(|this, _, window, cx| {
                                 this.traverse_route_history(HistoryDirection::Back, window, cx);
                             }),
@@ -43,5 +64,93 @@ impl CastleApp {
             .flex_col()
             .child(bar)
             .child(self.render_content(heading, window, cx))
+    }
+
+    /// The height of one row in the library's lists.
+    pub(in crate::ui) fn library_row_height(&self, columns: usize) -> f32 {
+        match (columns, self.phone.is_some()) {
+            (3, _) => 136.,
+            (_, true) => ROW_HEIGHT,
+            _ => 56.,
+        }
+    }
+
+    /// A section, folder or note as a full-width list row, with its divider
+    /// inset past the icon like a UIKit table.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::ui) fn phone_library_row(
+        &self,
+        id: SharedString,
+        icon_name: &str,
+        title: String,
+        detail: String,
+        note: bool,
+        destination: Route,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.library_context_target(div().id(id), destination.clone(), false, cx)
+            .h(px(ROW_HEIGHT))
+            .w_full()
+            .px_4()
+            .flex()
+            .items_center()
+            .gap_3()
+            .bg(rgb(CANVAS))
+            .cursor_pointer()
+            .active(|row| row.bg(rgb(HOVER)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.focus_shell(window, cx);
+                this.navigate(destination.clone(), cx)
+            }))
+            .child(self.library_icon(icon_name, note))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(rgb(LINE))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .child(div().truncate().text_color(rgb(TEXT)).child(title))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(rgb(MUTED))
+                                    .child(detail),
+                            ),
+                    )
+                    .child(icon("chevron-right", 16, MUTED)),
+            )
+            .into_any_element()
+    }
+}
+
+/// What the top bar calls `route`: the folder or section it lists, or the
+/// tab's name at the library root. A note's reader shows its own title.
+fn phone_documents_title(library: &AppSnapshot, route: &Route) -> String {
+    match route {
+        Route::Library {
+            section: Some(section),
+            directory,
+        } => directory
+            .last()
+            .map(|name| title_case(name))
+            .unwrap_or_else(|| {
+                library
+                    .section(section)
+                    .map(|section| section.label.clone())
+                    .unwrap_or_else(|| title_case(section))
+            }),
+        Route::Note(_) => String::new(),
+        _ => PhoneTab::Documents.label().to_owned(),
     }
 }

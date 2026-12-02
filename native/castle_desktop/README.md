@@ -84,8 +84,8 @@ device and accepts `--device NAME_OR_UDID` if several devices match. Use
 `--team TEAM_ID` when Xcode has multiple Apple Developer teams configured.
 The iPhone and iPad builds use separate bundle IDs.
 
-On iPhone, the bottom tabs open Todo, Calendar, Documents, Agents Chat, and
-People.
+On iPhone, the bottom tabs open Todo, Calendar, Documents, People, and
+Agents Chat.
 The chat tab uses on-device library retrieval and opens citations in Documents.
 
 ### Developing phone screens
