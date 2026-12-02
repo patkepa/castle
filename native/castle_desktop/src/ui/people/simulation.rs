@@ -155,12 +155,13 @@ impl Simulation {
         let center = self.bounds * 0.5;
         for (index, body) in self.bodies.iter().enumerate() {
             self.force[index] = tree.repulsion(index, &self.bodies)
-                + (center - body.position) * (0.00264 * body.center_weight);
+                + (center - body.position) * ((0.22 * 0.0022) * body.center_weight);
         }
         for spring in &self.springs {
             let delta = self.bodies[spring.target].position - self.bodies[spring.source].position;
             let (direction, length) = delta.direction_and_length(spring.source, spring.target);
-            let acceleration = direction * ((length - spring.length) * 0.063).clamp(-18., 18.);
+            let acceleration =
+                direction * ((length - spring.length) * (0.9 * 0.021)).clamp(-18., 18.);
             self.force[spring.source] += acceleration;
             self.force[spring.target] += acceleration * -1.;
         }
@@ -168,8 +169,8 @@ impl Simulation {
             if fixed(&body.id).is_some() {
                 continue;
             }
-            body.velocity = (body.velocity + *force * self.energy) * 0.72;
-            body.velocity = body.velocity.limited(24.);
+            body.velocity = (body.velocity + *force * self.energy) * 0.84;
+            body.velocity = body.velocity.limited(9.);
             let point = body.position + body.velocity;
             let radius = body.radius.min(self.bounds.x.min(self.bounds.y) * 0.25);
             body.position = Vector::new(
@@ -177,7 +178,7 @@ impl Simulation {
                 point.y.clamp(radius, self.bounds.y - radius),
             );
         }
-        self.energy *= 0.966;
+        self.energy *= 0.987;
     }
 }
 
@@ -298,8 +299,8 @@ impl Quad {
 
 fn repel(delta: Vector, mass: f32, separation: f32, source: usize, target: usize) -> Vector {
     let (direction, distance) = delta.direction_and_length(source, target);
-    let force = 1800. * mass / (distance * distance + 80.);
-    let collision = (separation + 3. - distance).max(0.) * 0.55;
+    let force = (180. * 5.4) * mass / (distance * distance).max(110.);
+    let collision = (separation + 8. - distance).max(0.) * 0.16;
     direction * (force + collision).min(24.)
 }
 

@@ -102,7 +102,7 @@ impl CastleApp {
             .into_any_element()
     }
 
-    fn focus_relationship_node(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(super) fn focus_relationship_node(&mut self, id: &str, cx: &mut Context<Self>) {
         self.select_relationship(id, cx);
         if self.people.selected.as_deref() != Some(id) {
             return;
@@ -118,11 +118,11 @@ impl CastleApp {
         };
         let (x, y) = self.people.graph_position(node);
         let viewport = self.people.graph_scroll.bounds().size;
-        let max = self.people.graph_scroll.max_offset();
-        self.people.graph_scroll.set_offset(point(
-            (viewport.width / 2. - px(x * self.people.zoom)).clamp(-max.x, px(0.)),
-            (viewport.height / 2. - px(y * self.people.zoom)).clamp(-max.y, px(0.)),
-        ));
+        self.people.auto_fit = false;
+        self.people.graph_origin = point(
+            viewport.width / 2. - px(x * self.people.zoom),
+            viewport.height / 2. - px(y * self.people.zoom),
+        );
         cx.notify();
     }
 }

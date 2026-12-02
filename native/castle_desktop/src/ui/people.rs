@@ -1,12 +1,17 @@
+mod chrome;
 mod context_menu;
 mod editor;
+#[cfg(test)]
+mod graph_tests;
 mod map;
 mod model;
 mod phone;
+mod presentation;
 mod simulation;
 pub(super) use editor::LeavePersonEditor;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
 
 use castle_runtime::{
     AppSnapshot, RelationshipEdge, RelationshipEdgeKind as Edge, RelationshipNode,
@@ -16,6 +21,10 @@ use gpui::{
     AnyElement, Context, Div, Entity, FocusHandle, FontWeight, MouseButton, MouseDownEvent,
     MouseMoveEvent, PathBuilder, Pixels, Point, ScrollEvent, ScrollHandle, ScrollSource,
     SharedString, Stateful, Window, canvas, div, img, point, prelude::*, px, rgb,
+};
+use gpui_kit::component::{
+    button::{Button, ButtonVariants},
+    checkbox::Checkbox,
 };
 use url::Url;
 
@@ -79,9 +88,9 @@ pub(super) struct PeopleState {
     /// Keeps the graph framed while its layout settles, until the user pans,
     /// pinches or zooms.
     auto_fit: bool,
-    /// Space before the graph, so a graph smaller than its viewport can be
-    /// centered where a scroll offset cannot reach.
-    graph_pad: Point<Pixels>,
+    hovered: Option<String>,
+    avatars: HashMap<String, PathBuf>,
+    graph_origin: Point<Pixels>,
 }
 
 struct GraphDrag {
@@ -130,8 +139,10 @@ impl PeopleState {
             phone_view: on_phone.then_some(phone::PhoneView::Contacts),
             phone_profile: false,
             phone_list_scroll: ScrollHandle::new(),
-            auto_fit: false,
-            graph_pad: Point::default(),
+            auto_fit: true,
+            hovered: None,
+            avatars: HashMap::new(),
+            graph_origin: Point::default(),
         }
     }
 
@@ -148,7 +159,7 @@ impl PeopleState {
         self.show_links = false;
         self.simulation_running = true;
         self.graph_scroll = ScrollHandle::new();
-        self.graph_pad = Point::default();
+        self.graph_origin = Point::default();
         self.profile_scroll = ScrollHandle::new();
         self.zoom = 0.62;
         self.editor = None;
@@ -158,7 +169,7 @@ impl PeopleState {
         }
         self.phone_profile = false;
         self.phone_list_scroll = ScrollHandle::new();
-        self.auto_fit = false;
+        self.auto_fit = true;
     }
 
     fn set_grouping(&mut self, grouping: &'static str) {
@@ -170,6 +181,8 @@ impl PeopleState {
     }
 
     fn reset_simulation(&mut self) {
+        self.hovered = None;
+        self.auto_fit = true;
         self.pins.clear();
         self.simulation = simulation::Simulation::default();
         self.simulation_key = None;
@@ -194,30 +207,28 @@ impl PeopleState {
         if width < 1. || height < 1. {
             return false;
         }
-        // Labels sit to the right of their dots and keep their size at any
-        // zoom, so leave room for them beside the rightmost nodes.
-        const LABEL: f32 = 110.;
-        let scale = ((width - 40. - LABEL).max(40.) / (right - left).max(64.))
-            .min((height - 72.).max(40.) / (bottom - top).max(64.))
+        let full = self.phone_view.is_none() && self.mode == Mode::Graph;
+        let left_pad = if full && width > 760. && self.controls_open {
+            284.
+        } else {
+            48.
+        };
+        let right_pad = if full && width > 900. && self.selected.is_some() {
+            294.
+        } else {
+            48.
+        };
+        let top_pad = if full { 80. } else { 54. };
+        let bottom_pad = 54.;
+        let scale = ((width - left_pad - right_pad).max(40.) / (right - left).max(64.))
+            .min((height - top_pad - bottom_pad).max(40.) / (bottom - top).max(64.))
             .clamp(0.15, 1.8);
         self.zoom = scale;
-        self.set_graph_origin(point(
-            px((width - LABEL) / 2. - (left + right) * 0.5 * scale),
-            px(height / 2. - (top + bottom) * 0.5 * scale),
-        ));
+        self.graph_origin = point(
+            px((width + left_pad - right_pad) / 2. - (left + right) * 0.5 * scale),
+            px((height + top_pad - bottom_pad) / 2. - (top + bottom) * 0.5 * scale),
+        );
         true
-    }
-
-    /// Places the graph's top-left corner in the viewport, padding the graph
-    /// where scrolling alone cannot move it right or down.
-    fn set_graph_origin(&mut self, origin: Point<Pixels>) {
-        self.graph_pad = point(origin.x.max(px(0.)), origin.y.max(px(0.)));
-        self.graph_scroll
-            .set_offset(point(origin.x.min(px(0.)), origin.y.min(px(0.))));
-    }
-
-    fn graph_origin(&self) -> Point<Pixels> {
-        self.graph_scroll.offset() + self.graph_pad
     }
 
     fn graph_visible(&self) -> bool {
@@ -293,6 +304,15 @@ impl CastleApp {
                 .map(|node| node.id.as_str())
                 .collect::<HashSet<_>>();
             let edges = self.people.graph_edges(view, &visible);
+            self.people.avatars = view
+                .nodes
+                .iter()
+                .filter_map(|node| {
+                    library
+                        .asset_path(&node.avatar_url)
+                        .map(|path| (node.id.clone(), path))
+                })
+                .collect();
             self.people.simulation.reconcile(
                 (view.width, view.height),
                 view.nodes
@@ -316,7 +336,9 @@ impl CastleApp {
         }
         if self.people.auto_fit {
             let framed = self.people.fit_graph();
-            if !framed || self.people.simulation_running && self.people.simulation.active() {
+            if (!framed && self.people.graph_scroll.bounds().size.width <= px(0.))
+                || self.people.simulation_running && self.people.simulation.active()
+            {
                 window.request_animation_frame();
             } else {
                 self.people.auto_fit = false;
@@ -360,11 +382,11 @@ impl CastleApp {
         let previous = self.people.zoom;
         self.people.zoom = (previous * factor).clamp(0.15, 1.8);
         let ratio = self.people.zoom / previous;
-        let old = self.people.graph_origin();
-        self.people.set_graph_origin(point(
+        let old = self.people.graph_origin;
+        self.people.graph_origin = point(
             anchor.x + (old.x - anchor.x) * ratio,
             anchor.y + (old.y - anchor.y) * ratio,
-        ));
+        );
         cx.notify();
     }
 
@@ -402,6 +424,8 @@ impl CastleApp {
             return;
         }
         self.people.mode = mode;
+        self.people.hovered = None;
+        self.people.auto_fit = true;
         if mode == Mode::Split {
             self.people.set_grouping("known_from");
         }
@@ -461,16 +485,11 @@ impl CastleApp {
             .selected
             .as_deref()
             .and_then(|id| index.nodes.get(id).copied());
+        if self.people.mode == Mode::Graph {
+            return self.render_graph_workspace(view, &index, &query, selected, cx);
+        }
         let search_match = (!query.is_empty())
-            .then(|| {
-                if self.people.mode == Mode::Graph {
-                    view.nodes
-                        .iter()
-                        .find(|node| self.people.node_visible(node) && matches_query(node, &query))
-                } else {
-                    people.first().copied()
-                }
-            })
+            .then(|| people.first().copied())
             .flatten()
             .map(|node| {
                 let (x, y) = self.people.graph_position(node);
@@ -510,24 +529,16 @@ impl CastleApp {
                             {
                                 let scale = this.people.zoom;
                                 let viewport = this.people.graph_scroll.bounds().size;
-                                this.people.set_graph_origin(point(
+                                this.people.auto_fit = false;
+                                this.people.graph_origin = point(
                                     viewport.width / 2. - px(x * scale),
                                     viewport.height / 2. - px(y * scale),
-                                ));
+                                );
                             }
                         }
                     }))
                     .children(self.people_view_tabs(cx))
                     .child(div().flex_1())
-                    .when(mode == Mode::Graph, |toolbar| {
-                        toolbar.child(
-                            people_button("people-controls", "Filters", self.people.controls_open)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.people.controls_open = !this.people.controls_open;
-                                    cx.notify();
-                                })),
-                        )
-                    })
                     .child(self.people.search.clone())
                     .child(
                         div()
@@ -544,10 +555,7 @@ impl CastleApp {
                         ),
                     ),
             )
-            .when(
-                mode != Mode::Graph || self.people.controls_open,
-                |workspace| workspace.child(self.render_people_filters(view, cx)),
-            )
+            .child(self.render_people_filters(view, cx))
             .when(mode == Mode::Split, |workspace| {
                 workspace.child(
                     div()
@@ -567,6 +575,7 @@ impl CastleApp {
                                 people_button(label, label, browser == choice).on_click(
                                     cx.listener(move |this, _, _, cx| {
                                         this.people.browser = choice;
+                                        this.people.auto_fit = true;
                                         if choice != Browser::Graph {
                                             this.people.set_grouping("known_from");
                                         }
@@ -615,6 +624,7 @@ impl CastleApp {
             .iter()
             .map(|category| category.id.clone())
             .collect::<HashSet<_>>();
+        let panel = self.people.mode == Mode::Graph && self.people.phone_view.is_none();
         let mut filters = div()
             .flex()
             .flex_wrap()
@@ -623,63 +633,108 @@ impl CastleApp {
             .py_2()
             .border_b_1()
             .border_color(rgb(LINE))
-            .children(
-                [("known_from", "Known from"), ("relation", "Relationship")].map(|(key, label)| {
-                    people_button(label, label, self.people.grouping == key).on_click(cx.listener(
-                        move |this, _, _, cx| {
+            .when(panel, |section| {
+                section.flex_col().child(muted("Group people by"))
+            })
+            .child(div().flex().gap_1().children(
+                [("known_from", "Known from"), ("relation", "Relation")].map(|(key, label)| {
+                    Button::new(label)
+                        .ghost()
+                        .label(label)
+                        .when(self.people.grouping == key, |button| {
+                            button.bg(rgb(ACTIVE)).text_color(rgb(ACCENT_HOVER))
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             this.people.set_grouping(key);
                             cx.notify();
-                        },
-                    ))
+                        }))
                 }),
-            )
+            ))
             .child(
-                people_button(
-                    "people-all-categories",
-                    "All groups",
-                    self.people.excluded.is_empty(),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.people.excluded.is_empty() {
-                        this.people.excluded.clone_from(&category_ids);
-                    } else {
-                        this.people.excluded.clear();
-                    }
-                    this.people.filter_revision += 1;
-                    cx.notify();
-                })),
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .when(panel, |row| row.child(muted("Visible groups")))
+                    .child(
+                        Button::new("people-all-categories")
+                            .ghost()
+                            .label(if self.people.excluded.is_empty() {
+                                "Hide all"
+                            } else {
+                                "Show all"
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.people.excluded.is_empty() {
+                                    this.people.excluded.clone_from(&category_ids);
+                                } else {
+                                    this.people.excluded.clear();
+                                }
+                                this.people.filter_revision += 1;
+                                cx.notify();
+                            })),
+                    ),
             )
             .children(view.categories.iter().map(|category| {
                 let key = category.id.clone();
-                people_button(
-                    SharedString::from(format!("people-filter-{key}")),
-                    category.label.clone(),
-                    !self.people.excluded.contains(&key),
-                )
-                .border_l_2()
-                .border_color(rgb(parse_color(&category.color)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    toggle(&mut this.people.excluded, &key);
-                    this.people.filter_revision += 1;
-                    cx.notify();
-                }))
+                Checkbox::new(SharedString::from(format!("people-filter-{key}")))
+                    .checked(!self.people.excluded.contains(&key))
+                    .accessibility_label(category.label.clone())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .size(px(7.))
+                                    .rounded_full()
+                                    .bg(rgb(parse_color(&category.color))),
+                            )
+                            .child(category.label.clone()),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        toggle(&mut this.people.excluded, &key);
+                        this.people.filter_revision += 1;
+                        cx.notify();
+                    }))
             }));
         if is_graph {
+            if panel {
+                filters = filters.child(muted("Connections"));
+            }
             for (label, flag) in [
-                ("Connections", PeopleFlag::Connections),
-                ("Departments", PeopleFlag::Departments),
+                ("Show hierarchy", PeopleFlag::Connections),
+                ("Show departments", PeopleFlag::Departments),
                 ("Person relations", PeopleFlag::Relations),
                 ("Note links", PeopleFlag::Links),
             ] {
+                let selected_kind = self
+                    .people
+                    .selected
+                    .as_ref()
+                    .and_then(|id| view.nodes.iter().find(|node| node.id == *id))
+                    .map(|node| node.kind);
                 filters = filters.child(
-                    people_button(label, label, flag.get(&self.people)).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            let value = flag.get_mut(&mut this.people);
-                            *value = !*value;
+                    Checkbox::new(label)
+                        .label(label)
+                        .checked(flag.get(&self.people))
+                        .on_click(cx.listener(move |this, checked, _, cx| {
+                            *flag.get_mut(&mut this.people) = *checked;
+                            if !checked
+                                && matches!(
+                                    (flag, selected_kind),
+                                    (
+                                        PeopleFlag::Connections,
+                                        Some(Kind::Category | Kind::Company | Kind::Department)
+                                    ) | (PeopleFlag::Departments, Some(Kind::Department))
+                                )
+                            {
+                                this.people.selected = None;
+                            }
                             this.people.filter_revision += 1;
                             cx.notify();
-                        },
-                    )),
+                        })),
                 );
             }
         }
@@ -702,20 +757,42 @@ impl CastleApp {
             .collect::<HashSet<_>>();
         let scale = self.people.zoom;
         let selected = self.people.selected.as_deref();
-        let mut lines = BTreeMap::<(bool, u32), Vec<_>>::new();
-        for (source, target, edge) in self.people.graph_edges(view, &visible) {
+        let edges = self.people.graph_edges(view, &visible);
+        let edge_count = edges.len();
+        let focus = self
+            .people
+            .hovered
+            .as_deref()
+            .filter(|id| visible.contains(id))
+            .or(selected.filter(|id| visible.contains(id)));
+        let matches = view
+            .nodes
+            .iter()
+            .filter(|node| !query.is_empty() && matches_query(node, query))
+            .map(|node| node.id.as_str())
+            .collect::<HashSet<_>>();
+        let mut neighbors = HashSet::new();
+        let mut lines = BTreeMap::new();
+        for (source, target, edge) in edges {
             let (Some(from), Some(to)) = (index.nodes.get(source), index.nodes.get(target)) else {
                 continue;
             };
-            let active = Some(source) == selected || Some(target) == selected;
-            let color = if edge.color.is_empty() {
-                if active { ACCENT_HOVER } else { LINE }
-            } else {
-                parse_color(&edge.color)
-            };
+            if Some(source) == focus {
+                neighbors.insert(target);
+            }
+            if Some(target) == focus {
+                neighbors.insert(source);
+            }
+            let active = Some(source) == focus || Some(target) == focus;
+            let style = presentation::edge_style(
+                edge,
+                active,
+                focus.is_some(),
+                matches.contains(source) || matches.contains(target),
+            );
             let (x1, y1) = self.people.graph_position(from);
             let (x2, y2) = self.people.graph_position(to);
-            lines.entry((active, color)).or_default().push((
+            lines.entry(style).or_insert_with(Vec::new).push((
                 x1 * scale,
                 y1 * scale,
                 x2 * scale,
@@ -732,14 +809,19 @@ impl CastleApp {
                 super::canvas::listen_magnify(pinch_owner.clone(), _window, _cx);
             },
             move |bounds, (), window, _| {
-                for ((active, color), group) in lines {
-                    let mut path = PathBuilder::stroke(px(if active { 2. } else { 1. }));
+                for (style, group) in lines {
+                    let mut path = PathBuilder::stroke(px(f32::from(style.width) / 100.));
                     for (x1, y1, x2, y2) in group {
-                        path.move_to(bounds.origin + point(px(x1), px(y1)));
-                        path.line_to(bounds.origin + point(px(x2), px(y2)));
+                        presentation::line(
+                            &mut path,
+                            bounds.origin,
+                            (x1, y1),
+                            (x2, y2),
+                            style.dashed,
+                        );
                     }
                     if let Ok(path) = path.build() {
-                        window.paint_path(path, rgb(color));
+                        window.paint_path(path, gpui::rgba(style.color));
                     }
                 }
             },
@@ -750,10 +832,9 @@ impl CastleApp {
         .w(width)
         .h(height);
         let graph = div()
-            .relative()
-            .flex_none()
-            .ml(self.people.graph_pad.x)
-            .mt(self.people.graph_pad.y)
+            .absolute()
+            .left(self.people.graph_origin.x)
+            .top(self.people.graph_origin.y)
             .w(width)
             .h(height)
             .child(edge_canvas)
@@ -765,39 +846,57 @@ impl CastleApp {
                         let id = node.id.clone();
                         let drag_id = id.clone();
                         let (x, y) = self.people.graph_position(node);
-                        let radius = (simulation::node_radius(node.kind) * scale).clamp(3., 22.);
-                        let active = Some(node.id.as_str()) == selected;
-                        let highlight = !query.is_empty() && matches_query(node, query);
+                        let radius = simulation::node_radius(node.kind) * scale;
+                        let active = Some(node.id.as_str()) == focus;
+                        let searched = matches.contains(node.id.as_str());
+                        let neighbor = neighbors.contains(node.id.as_str());
+                        let faded = focus.is_some() && !active && !neighbor;
+                        let hover_id = id.clone();
                         let target = div()
                             .id(SharedString::from(format!("people-graph-node-{id}")))
+                            .aria_label(node.label.clone())
                             .tab_index(0)
+                            .size(px((radius * 2.).max(16.)))
                             .flex()
                             .items_center()
-                            .gap_1()
+                            .justify_center()
                             .cursor_pointer()
-                            .hover(|mark| mark.bg(rgb(HOVER)))
-                            .focus(|mark| mark.bg(rgb(HOVER)))
-                            .child(
-                                div()
-                                    .size(px(radius * 2.))
-                                    .rounded_full()
-                                    .bg(rgb(parse_color(&node.color)))
-                                    .when(active || highlight, |dot| {
-                                        dot.border_2().border_color(rgb(TEXT))
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .px_1()
-                                    .rounded_sm()
-                                    .bg(rgb(CANVAS))
-                                    .text_xs()
-                                    .text_color(rgb(if active || highlight { TEXT } else { MUTED }))
-                                    .child(node.label.clone()),
+                            .focus(|mark| mark.border_1().border_color(rgb(ACCENT_HOVER)))
+                            .on_hover(cx.listener(move |this, over, _, cx| {
+                                if *over {
+                                    this.people.hovered = Some(hover_id.clone());
+                                } else if this.people.hovered.as_ref() == Some(&hover_id) {
+                                    this.people.hovered = None;
+                                }
+                                cx.notify();
+                            }))
+                            .child(presentation::marker(
+                                node,
+                                radius,
+                                active,
+                                searched,
+                                faded,
+                                self.people.avatars.get(&id),
+                            ))
+                            .when(
+                                active
+                                    || searched
+                                    || neighbor
+                                    || scale >= presentation::label_threshold(node.kind),
+                                |mark| {
+                                    mark.child(presentation::label(
+                                        node,
+                                        radius,
+                                        faded,
+                                        active || searched || neighbor,
+                                    ))
+                                },
                             )
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                    this.people.graph_focus.focus(window, cx);
+                                    this.people.auto_fit = false;
                                     this.people.drag = Some(GraphDrag {
                                         start: event.position,
                                         target: DragTarget::Node {
@@ -808,19 +907,23 @@ impl CastleApp {
                                     });
                                 }),
                             )
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.select_relationship(&id, cx)
-                                }),
-                            );
+                            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                                if event.click_count() == 2 {
+                                    this.people.pins.remove(&id);
+                                    this.people.simulation.reheat();
+                                }
+                                this.select_relationship(&id, cx);
+                                cx.notify();
+                            }));
                         div()
                             .absolute()
-                            .left(px(x * scale - radius))
-                            .top(px(y * scale - radius))
+                            .left(px(x * scale - radius.max(8.)))
+                            .top(px(y * scale - radius.max(8.)))
                             .child(self.relationship_item_menu(target, node, true, cx))
                     }),
             );
         div()
+            .relative()
             .flex()
             .flex_col()
             .min_h_0()
@@ -845,7 +948,10 @@ impl CastleApp {
                     }))
                     .flex_1()
                     .min_h_0()
-                    .overflow_scroll()
+                    .relative()
+                    .overflow_hidden()
+                    .bg(rgb(presentation::BACKGROUND))
+                    .child(presentation::grid())
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -856,9 +962,13 @@ impl CastleApp {
                                 return;
                             }
                             this.people.graph_focus.focus(window, cx);
+                            if event.click_count == 2 {
+                                this.fit_people_graph(cx);
+                                return;
+                            }
                             this.people.drag = Some(GraphDrag {
                                 start: event.position,
-                                target: DragTarget::Background(this.people.graph_scroll.offset()),
+                                target: DragTarget::Background(this.people.graph_origin),
                             });
                         }),
                     )
@@ -873,12 +983,8 @@ impl CastleApp {
                         let distance = event.position - drag.start;
                         match &drag.target {
                             DragTarget::Background(origin) => {
-                                let next = *origin + distance;
-                                let maximum = this.people.graph_scroll.max_offset();
-                                this.people.graph_scroll.set_offset(point(
-                                    next.x.clamp(-maximum.x, px(0.)),
-                                    next.y.clamp(-maximum.y, px(0.)),
-                                ));
+                                this.people.graph_origin = *origin + distance;
+                                this.people.auto_fit = false;
                             }
                             DragTarget::Node { id, x, y } => {
                                 let next_x = (*x + f32::from(distance.x) / scale)
@@ -921,6 +1027,9 @@ impl CastleApp {
                         if event.source == ScrollSource::Touch {
                             // A finger pans the graph; pinching zooms it.
                             this.people.auto_fit = false;
+                            this.people.graph_origin += event.delta.pixel_delta(px(24.));
+                            cx.stop_propagation();
+                            cx.notify();
                             return;
                         }
                         let amount = f32::from(event.delta.pixel_delta(px(24.)).y);
@@ -938,12 +1047,13 @@ impl CastleApp {
                     .child(graph),
             )
             .when(!compact, |page| {
-                page.child(self.render_people_graph_footer(visible.len(), cx))
+                page.child(self.render_people_graph_footer(visible.len(), edge_count))
+                    .child(self.graph_tool_strip(cx))
             })
             .into_any_element()
     }
 
-    fn render_people_graph_footer(&self, nodes: usize, cx: &mut Context<Self>) -> Div {
+    fn render_people_graph_footer(&self, nodes: usize, edges: usize) -> Div {
         div()
             .flex()
             .items_center()
@@ -956,7 +1066,7 @@ impl CastleApp {
                 div()
                     .text_xs()
                     .text_color(rgb(MUTED))
-                    .child(format!("{nodes} nodes")),
+                    .child(format!("{nodes} nodes   ·   {edges} edges")),
             )
             .child(muted(if !self.people.simulation_running {
                 "Layout paused"
@@ -965,41 +1075,6 @@ impl CastleApp {
             } else {
                 "Layout settled"
             }))
-            .child(div().flex_1())
-            .children(
-                [("Zoom out", 0.84), ("Zoom in", 1.2)].map(|(label, factor)| {
-                    people_button(label, label, false).on_click(
-                        cx.listener(move |this, _, _, cx| this.zoom_people_graph(factor, cx)),
-                    )
-                }),
-            )
-            .child(
-                people_button("people-fit-graph", "Fit graph", false)
-                    .on_click(cx.listener(|this, _, _, cx| this.fit_people_graph(cx))),
-            )
-            .child(
-                people_button("people-reset-layout", "Reset layout", false).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.people.reset_simulation();
-                        this.people.zoom = 0.62;
-                        this.people.graph_scroll = ScrollHandle::new();
-                        this.people.graph_pad = Point::default();
-                        cx.notify();
-                    },
-                )),
-            )
-            .child(
-                people_button(
-                    "people-toggle-simulation",
-                    if self.people.simulation_running {
-                        "Pause simulation"
-                    } else {
-                        "Resume simulation"
-                    },
-                    self.people.simulation_running,
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_people_simulation(cx))),
-            )
     }
 
     fn render_people_list(
