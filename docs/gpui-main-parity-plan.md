@@ -35,7 +35,7 @@ Track each row as open until GPUI passes its comparison with Electron. Use the s
 | 1 | **Shell, routing, and library lifecycle.** Home and shortcuts, navigation history, sidebar modes, settings, menus, context actions, pins, recent notes, and the library chooser. Reference the navigation, library chooser, keyboard shortcut, window chrome, and preference tests. | Extend the existing shell, typed routes, watcher, and chooser. Preserve encoded paths, aliases and redirects, back/forward, focus, shortcuts, and compact sidebar behavior. Open, switch, recover, and relaunch libraries with the same per-library settings and cache isolation. Verify missing folders, stale snapshots, and pending operations across switches. |
 | 2 | **Library and reader.** `/library`, `/browse/:sectionId/*`, `/note/*`, built-in Help, note links, assets, outlines, backlinks, navigation, and reading progress. Reference `noteMarkdown`, `noteBacklinks`, `readingProgress`, and `builtInDocumentManifest`. | Extend the existing reader and list/grid views. Cover every supported Markdown construct, anchor, linked asset, empty/error state, and built-in override. Restore the deferred reader parity fixtures using the merged reference. Drive representative flows entirely by keyboard. |
 | 3 | **Editing and Search.** Note and folder actions, source/preview, library preferences, command palette, lexical and semantic/hybrid search, and index feedback. Reference `note_source_editor`, `libraryNoteCreation`, `libraryPaths`, `noteSearch`, `indexStatus`, and `searchShadowDiagnostics`. | Complete create, move, rename, delete, and restore wherever Electron offers them. Match preview, undo, validation, revision conflicts, dirty-close, and recovery. Match search filters, result ordering and navigation, shortcuts, index readiness and fallbacks. Compare stored Markdown and verify external edits and overlapping operations preserve user changes. |
-| 4 | **Structured workspaces.** Tasks, Calendar, Projects, Stash, People, relationship hierarchy, graph and map, and Castle Actions. Reference the corresponding feature tests and record builders. | Complete Tasks with the inspector/form, planner, list and custom groups, ordering, and keyboard support. Port the other surfaces in vertical slices from route to mutation and refresh. Compare forms, views, filters, status changes, and resulting records, including calendar date behavior, location handling, delete/restore, and error states that Electron exposes. |
+| 4 | **Structured workspaces.** Tasks, Calendar, Stash, People, relationship hierarchy, graph and map, and Castle Actions. Reference the corresponding feature tests and record builders. | Complete Tasks with the inspector/form, planner, list and custom groups, ordering, and keyboard support. Port the other surfaces in vertical slices from route to mutation and refresh. Compare forms, views, filters, status changes, and resulting records, including calendar date behavior, location handling, delete/restore, and error states that Electron exposes. |
 | 5 | **Documents and media.** Canvas, Sheets, playlists, and note media. Reference the JSON Canvas, canvas library/media, ODS, sheet library, playlist, and video tests. | Match Canvas file navigation, imports, editing, connections, drag/resize, undo/redo, and atomic autosave, preserving compatible extension fields. Match Sheets navigation, supported ODS operations and calculation behavior, and file round-trips. Match playlist and supported media interactions, asset permissions, and missing-file handling. Open GPUI-written files in Electron to verify compatibility. |
 | 6 | **AI and knowledge integrations.** AI chat sidebar, provider configuration, retrieval/citations, audit state, index, and existing CLI/MCP access. Reference the AI privacy, provider, orchestrator, matching, and audit tests. | Match the provider and consent flows, grounding and citations, streaming, cancellation, errors, and audit behavior. Use a fake provider for deterministic comparisons. Confirm that index, CLI, and MCP workflows still work against libraries edited by GPUI. |
 | 7 | **Packaged desktop parity.** Identity and signing, native dialogs, clipboard/IME, accessibility, clean-machine startup, and relaunch. Reference the Electron identity, security, and window chrome tests. | Exercise the signed GPUI bundle on each desktop platform supported by the reference release. Verify platform-specific behavior, keyboard focus, assistive technology, accessibility labels and controls, and app identity. Measure startup, large-library refresh, scrolling, and input latency on the same fixtures and hardware used for the Electron baseline. Validate signing, notarization, and clean-machine installation for macOS distribution. |
@@ -175,25 +175,21 @@ verification.
 
 GPUI Tasks opens an inspector from task cards. The create and edit form
 saves the title, description, workflow status, schedule, estimate,
-project, people, and tags through the shared Markdown mutation service.
+people, and tags through the shared Markdown mutation service.
 Group and final-deadline tags retain Electron's format. The inspector
 can add, complete, and remove checklist items. Task edits check the
 revision from the displayed snapshot and preserve the draft if the
 source changes. The Tasks workspace now defaults to List, with Board as
-an alternate view. Personal and per-project tabs share group, status,
+an alternate view. All tasks share group, status,
 and text filters. The list groups tasks by due date and supports
 keyboard selection. Custom groups and view mode use Electron's
 per-library settings, and new tasks inherit defaults from the selected
-group and workspace. List and Board support dragging before or after a
+group. List and Board support dragging before or after a
 task and dropping onto a status to append it. Alt+Up or Alt+Down moves
 within a status, and Alt+Left or Alt+Right moves to an adjacent status.
 The library worker resolves placement against current tasks, including
 tasks hidden by filters, and checks the dragged source revision before
-saving. The project tabs can create projects through Castle's shared
-creation service, group selected projects into folders, rename and
-remove folders, and reorder tabs and folder members by dragging.
-Project folders and tab order use the same per-library settings as
-Electron. Task list rows and board cards now have a GPUI Kit context menu
+saving. Task list rows and board cards now have a GPUI Kit context menu
 for opening the source note, copying links and record IDs, editing, setting
 status, and moving the task to Trash after confirmation. A GPUI window
 test opens the list menu with Shift+F10 and the board menu by right-click,
@@ -209,13 +205,6 @@ desktop and browser verification remain open, so the parity rows still need
 their acceptance checks.
 Event context menus open the source note and copy the Castle link,
 event details, or record ID.
-
-The Projects workspace is available from the sidebar, search, and the
-Create Project action. It includes status and text filters, keyboard
-selection, connected tasks, events, and people, a Markdown note preview,
-and link and record-ID copying. Right-click or Shift+F10 opens the project
-row menu. Opening it selects the row, and its actions open the source
-note or copy a reference. Side-by-side interaction testing remains open.
 
 Stash uses the shared native capture action for its multiline composer and
 lists filtered captures by local date, with 24 items per page. Its cards

@@ -162,12 +162,12 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new(
             "shift-f10",
             ShowContextMenu,
-            Some("CastleCalendarEntry || CastlePeopleItem || CastleProjectRow || CastleStashItem"),
+            Some("CastleCalendarEntry || CastlePeopleItem || CastleStashItem"),
         ),
         KeyBinding::new(
             "menu",
             ShowContextMenu,
-            Some("CastleCalendarEntry || CastlePeopleItem || CastleProjectRow || CastleStashItem"),
+            Some("CastleCalendarEntry || CastlePeopleItem || CastleStashItem"),
         ),
         KeyBinding::new("cmd-[", NavigateBack, Some(FOCUS_REGION_CONTEXT)),
         KeyBinding::new("cmd-]", NavigateForward, Some(FOCUS_REGION_CONTEXT)),

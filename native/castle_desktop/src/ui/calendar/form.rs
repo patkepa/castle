@@ -29,13 +29,7 @@ pub(super) struct EventForm {
     inputs: [Entity<TextInput>; FIELDS.len()],
     source: Option<SourceDocument>,
     confirm_delete: bool,
-    picker: Option<Picker>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Picker {
-    Project,
-    People,
+    people_open: bool,
 }
 
 pub(super) struct TrashedEvent {
@@ -88,7 +82,7 @@ impl EventForm {
             inputs,
             source,
             confirm_delete: false,
-            picker: None,
+            people_open: false,
         }
     }
 
@@ -169,7 +163,6 @@ impl CastleApp {
             recurrence: None,
             repeat_until: String::new(),
             kind: CalendarEventKind::Work,
-            project_id: String::new(),
             people_ids: Vec::new(),
         };
         self.calendar.selected_event = None;
@@ -424,8 +417,7 @@ impl CastleApp {
                     }),
                 ),
             )
-            .child(self.render_event_picker(library, form, Picker::Project, cx))
-            .child(self.render_event_picker(library, form, Picker::People, cx))
+            .child(self.render_event_people(library, form, cx))
             .child(form.field(6))
             .when_some(form.source.as_ref().filter(|_| !busy), |attrs, source| {
                 let note_id = source.note_id.clone();
@@ -568,46 +560,29 @@ impl CastleApp {
             )
     }
 
-    fn render_event_picker(
+    fn render_event_people(
         &self,
         library: &AppSnapshot,
         form: &EventForm,
-        picker: Picker,
         cx: &mut Context<Self>,
     ) -> Div {
-        let (label, options, selected) = match picker {
-            Picker::Project => (
-                "Project",
-                std::iter::once((String::new(), "No project".to_owned()))
-                    .chain(
-                        library
-                            .projects
-                            .iter()
-                            .map(|project| (project.id.clone(), project.title.clone())),
-                    )
-                    .collect::<Vec<_>>(),
-                vec![form.fields.project_id.clone()],
-            ),
-            Picker::People => (
-                "People",
-                library
-                    .notes_in_section(Some("people"))
-                    .into_iter()
-                    .map(|index| {
-                        let note = &library.notes[index];
-                        (note.id.clone(), note.title.clone())
-                    })
-                    .collect(),
-                form.fields.people_ids.clone(),
-            ),
-        };
+        let label = "People";
+        let options: Vec<_> = library
+            .notes_in_section(Some("people"))
+            .into_iter()
+            .map(|index| {
+                let note = &library.notes[index];
+                (note.id.clone(), note.title.clone())
+            })
+            .collect();
+        let selected = &form.fields.people_ids;
         let summary = options
             .iter()
             .filter(|(id, _)| selected.contains(id))
             .map(|(_, title)| title.as_str())
             .collect::<Vec<_>>()
             .join(", ");
-        let open = form.picker == Some(picker);
+        let open = form.people_open;
         div()
             .flex()
             .flex_col()
@@ -625,7 +600,7 @@ impl CastleApp {
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(form) = &mut this.calendar.form {
-                        form.picker = (form.picker != Some(picker)).then_some(picker);
+                        form.people_open = !form.people_open;
                         cx.notify();
                     }
                 })),
@@ -653,20 +628,11 @@ impl CastleApp {
                                     let Some(form) = &mut this.calendar.form else {
                                         return;
                                     };
-                                    match picker {
-                                        Picker::Project => {
-                                            form.fields.project_id.clone_from(&id);
-                                            form.picker = None;
-                                        }
-                                        Picker::People => {
-                                            if form.fields.people_ids.contains(&id) {
-                                                form.fields
-                                                    .people_ids
-                                                    .retain(|person| person != &id);
-                                            } else {
-                                                form.fields.people_ids.push(id.clone());
-                                            }
-                                        }
+
+                                    if form.fields.people_ids.contains(&id) {
+                                        form.fields.people_ids.retain(|person| person != &id);
+                                    } else {
+                                        form.fields.people_ids.push(id.clone());
                                     }
                                     cx.notify();
                                 },

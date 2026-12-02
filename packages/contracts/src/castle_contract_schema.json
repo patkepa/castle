@@ -66,9 +66,6 @@
     "tasks_resource": {
       "$ref": "#/$defs/TasksResource"
     },
-    "projects_resource": {
-      "$ref": "#/$defs/ProjectsResource"
-    },
     "calendar_resource": {
       "$ref": "#/$defs/CalendarResource"
     },
@@ -122,7 +119,6 @@
     "generated_resource_manifest",
     "notes_resource",
     "tasks_resource",
-    "projects_resource",
     "calendar_resource",
     "compilation_delta",
     "mutate_task_input",
@@ -538,12 +534,6 @@
             "$ref": "#/$defs/Task"
           }
         },
-        "projects": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/Project"
-          }
-        },
         "shortcutCollections": {
           "type": "array",
           "items": {
@@ -559,7 +549,6 @@
         "notes",
         "calendarEvents",
         "tasks",
-        "projects",
         "shortcutCollections"
       ]
     },
@@ -877,16 +866,6 @@
           "items": {
             "$ref": "#/$defs/CalendarEventPerson"
           }
-        },
-        "project": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ProjectReference"
-            },
-            {
-              "type": "null"
-            }
-          ]
         }
       },
       "required": [
@@ -930,25 +909,6 @@
       "required": [
         "noteId",
         "name",
-        "route"
-      ]
-    },
-    "ProjectReference": {
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "title": {
-          "type": "string"
-        },
-        "route": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "id",
-        "title",
         "route"
       ]
     },
@@ -1007,16 +967,6 @@
           "items": {
             "$ref": "#/$defs/TaskPerson"
           }
-        },
-        "project": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ProjectReference"
-            },
-            {
-              "type": "null"
-            }
-          ]
         },
         "subtasks": {
           "type": "array",
@@ -1093,88 +1043,6 @@
         "id",
         "title",
         "completed"
-      ]
-    },
-    "Project": {
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "noteId": {
-          "type": "string"
-        },
-        "route": {
-          "type": "string"
-        },
-        "title": {
-          "type": "string"
-        },
-        "description": {
-          "type": "string"
-        },
-        "status": {
-          "$ref": "#/$defs/ProjectStatus"
-        },
-        "startedAt": {
-          "type": "string"
-        },
-        "completedAt": {
-          "type": "string"
-        },
-        "modifiedAt": {
-          "type": "string"
-        },
-        "tags": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "people": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/TaskPerson"
-          }
-        },
-        "taskIds": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "eventIds": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        }
-      },
-      "required": [
-        "id",
-        "noteId",
-        "route",
-        "title",
-        "description",
-        "status",
-        "startedAt",
-        "completedAt",
-        "modifiedAt",
-        "tags",
-        "people",
-        "taskIds",
-        "eventIds"
-      ]
-    },
-    "ProjectStatus": {
-      "type": "string",
-      "enum": [
-        "idea",
-        "planned",
-        "active",
-        "paused",
-        "completed",
-        "archived"
       ]
     },
     "ShortcutCollection": {
@@ -1444,30 +1312,6 @@
         "tasks"
       ]
     },
-    "ProjectsResource": {
-      "type": "object",
-      "properties": {
-        "contractVersion": {
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
-        },
-        "generatedAt": {
-          "type": "string"
-        },
-        "projects": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/Project"
-          }
-        }
-      },
-      "required": [
-        "contractVersion",
-        "generatedAt",
-        "projects"
-      ]
-    },
     "CalendarResource": {
       "type": "object",
       "properties": {
@@ -1521,11 +1365,8 @@
         "tasks": {
           "$ref": "#/$defs/EntityDelta2"
         },
-        "projects": {
-          "$ref": "#/$defs/EntityDelta3"
-        },
         "calendarEvents": {
-          "$ref": "#/$defs/EntityDelta4"
+          "$ref": "#/$defs/EntityDelta3"
         },
         "shortcutCollections": {
           "type": "array",
@@ -1547,7 +1388,6 @@
         "folders",
         "notes",
         "tasks",
-        "projects",
         "calendarEvents",
         "shortcutCollections",
         "mutableResourcePaths"
@@ -1614,36 +1454,6 @@
       ]
     },
     "EntityDelta3": {
-      "type": "object",
-      "properties": {
-        "upserted": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/Project"
-          }
-        },
-        "removedIds": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "orderedIds": {
-          "type": [
-            "array",
-            "null"
-          ],
-          "items": {
-            "type": "string"
-          }
-        }
-      },
-      "required": [
-        "upserted",
-        "removedIds"
-      ]
-    },
-    "EntityDelta4": {
       "type": "object",
       "properties": {
         "upserted": {
@@ -1815,9 +1625,6 @@
           "type": "integer",
           "format": "int64"
         },
-        "projectId": {
-          "type": "string"
-        },
         "peopleIds": {
           "type": "array",
           "items": {
@@ -1838,7 +1645,6 @@
         "targetDate",
         "targetTime",
         "estimateMinutes",
-        "projectId",
         "peopleIds",
         "tags"
       ]
@@ -2054,5 +1860,5 @@
     }
   },
   "x-castle-rpc-protocol-version": 1,
-  "x-castle-content-contract-version": 2
+  "x-castle-content-contract-version": 3
 }

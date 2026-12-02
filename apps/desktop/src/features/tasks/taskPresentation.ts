@@ -2,8 +2,6 @@ import { startOfDay } from "../../lib/calendarDate";
 import type { Task, TaskStatus, TaskSubtask } from "../../types";
 
 export type TaskFilter = "all" | TaskStatus;
-export type TaskScope = "personal" | "projects";
-export type TaskWorkspaceId = "personal" | string;
 export type TaskGroupFilter =
   | "all"
   | "inbox"
@@ -79,20 +77,6 @@ const metadataDateFormatter = new Intl.DateTimeFormat("en-GB", {
   month: "short",
   year: "numeric",
 });
-
-export function tasksForScope(tasks: Task[], scope: TaskScope) {
-  return tasks.filter((task) =>
-    scope === "personal" ? !task.project : Boolean(task.project),
-  );
-}
-
-export function tasksForWorkspace(tasks: Task[], workspaceId: TaskWorkspaceId) {
-  return tasks.filter((task) =>
-    workspaceId === "personal"
-      ? !task.project
-      : task.project?.id === workspaceId,
-  );
-}
 
 export function filterTasksByGroup(
   tasks: Task[],
@@ -342,7 +326,6 @@ function taskSearchText(task: Task) {
     task.status,
     task.tags.join(" "),
     task.people.map((person) => person.name).join(" "),
-    task.project?.title ?? "personal",
     task.subtasks.map((subtask) => subtask.title).join(" "),
   ]
     .join(" ")

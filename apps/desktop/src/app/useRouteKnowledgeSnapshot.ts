@@ -3,7 +3,6 @@ import type {
   CalendarResource,
   GeneratedResourceManifest,
   NotesResource,
-  ProjectsResource,
   TasksResource,
 } from "@castle/contracts";
 import {
@@ -12,7 +11,6 @@ import {
   validateGeneratedResourceManifest,
   validateKnowledgeBase,
   validateNotesResource,
-  validateProjectsResource,
   validateTasksResource,
 } from "../lib/generatedData";
 import type { KnowledgeBase } from "../types";
@@ -37,9 +35,6 @@ export function useRouteKnowledgeSnapshot(
   const bootstrapPath = resourcePath(manifest, "bootstrap");
   const notesPath = required.has("notes") ? resourcePath(manifest, "notes") : null;
   const tasksPath = required.has("tasks") ? resourcePath(manifest, "tasks") : null;
-  const projectsPath = required.has("projects")
-    ? resourcePath(manifest, "projects")
-    : null;
   const calendarPath = required.has("calendar")
     ? resourcePath(manifest, "calendar")
     : null;
@@ -58,11 +53,6 @@ export function useRouteKnowledgeSnapshot(
     validateTasksResource,
     "Tasks resource",
   );
-  const projectsRequest = useGeneratedResource(
-    projectsPath,
-    validateProjectsResource,
-    "Projects resource",
-  );
   const calendarRequest = useGeneratedResource(
     calendarPath,
     validateCalendarResource,
@@ -72,17 +62,15 @@ export function useRouteKnowledgeSnapshot(
   const bootstrap = currentData(bootstrapRequest, bootstrapPath);
   const notes = currentData(notesRequest, notesPath);
   const tasks = currentData(tasksRequest, tasksPath);
-  const projects = currentData(projectsRequest, projectsPath);
   const calendar = currentData(calendarRequest, calendarPath);
   const generationError = generationMismatch(manifest, [
     bootstrap,
     notes,
     tasks,
-    projects,
     calendar,
   ]);
   const snapshot = bootstrap && !generationError
-    ? mergeResources(bootstrap, { notes, tasks, projects, calendar })
+    ? mergeResources(bootstrap, { notes, tasks, calendar })
     : null;
   const missingDescriptor = manifest
     ? [...required, "bootstrap"].find((name) => !manifest.resources[name])
@@ -91,7 +79,6 @@ export function useRouteKnowledgeSnapshot(
     currentError(bootstrapRequest, bootstrapPath) ??
     currentError(notesRequest, notesPath) ??
     currentError(tasksRequest, tasksPath) ??
-    currentError(projectsRequest, projectsPath) ??
     currentError(calendarRequest, calendarPath) ??
     (missingDescriptor
       ? new Error(`Castle manifest is missing its ${missingDescriptor} resource.`)
@@ -101,7 +88,6 @@ export function useRouteKnowledgeSnapshot(
     !bootstrap ||
     (required.has("notes") && !notes) ||
     (required.has("tasks") && !tasks) ||
-    (required.has("projects") && !projects) ||
     (required.has("calendar") && !calendar)
   );
 
@@ -114,19 +100,17 @@ export function useRouteKnowledgeSnapshot(
       bootstrapRequest.reload();
       notesRequest.reload();
       tasksRequest.reload();
-      projectsRequest.reload();
       calendarRequest.reload();
     },
     snapshot,
   };
 }
 
-type DomainName = "notes" | "tasks" | "projects" | "calendar";
+type DomainName = "notes" | "tasks" | "calendar";
 type DomainResource =
   | KnowledgeBase
   | NotesResource
   | TasksResource
-  | ProjectsResource
   | CalendarResource;
 
 export function requiredDomains(pathname: string, notesRequested: boolean) {
@@ -147,18 +131,10 @@ export function requiredDomains(pathname: string, notesRequested: boolean) {
   if (pathname === "/tasks") {
     domains.add("notes");
     domains.add("tasks");
-    domains.add("projects");
-  }
-  if (pathname === "/projects") {
-    domains.add("notes");
-    domains.add("tasks");
-    domains.add("projects");
-    domains.add("calendar");
   }
   if (pathname === "/calendar") {
     domains.add("notes");
     domains.add("tasks");
-    domains.add("projects");
     domains.add("calendar");
   }
   return domains;
@@ -205,7 +181,6 @@ function mergeResources(
   resources: {
     notes: NotesResource | null;
     tasks: TasksResource | null;
-    projects: ProjectsResource | null;
     calendar: CalendarResource | null;
   },
 ): KnowledgeBase {
@@ -213,7 +188,6 @@ function mergeResources(
     ...bootstrap,
     notes: resources.notes?.notes ?? bootstrap.notes,
     tasks: resources.tasks?.tasks ?? bootstrap.tasks,
-    projects: resources.projects?.projects ?? bootstrap.projects,
     calendarEvents:
       resources.calendar?.calendarEvents ?? bootstrap.calendarEvents,
   };

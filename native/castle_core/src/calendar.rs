@@ -10,17 +10,15 @@ use serde_json::Value;
 use crate::{
     model::SourceNote,
     normalization::{clean_inline_markdown, first_string},
-    references::{build_reference_lookup, project_reference, resolve_many, resolve_one},
+    references::{build_reference_lookup, resolve_many},
     tasks::{assert_date, assert_time, required, time_minutes},
 };
 
 pub(crate) fn build_calendar_events(
     event_notes: &[&SourceNote],
     person_notes: &[&SourceNote],
-    project_notes: &[&SourceNote],
 ) -> Result<Vec<CalendarEvent>> {
     let people_lookup = build_reference_lookup(person_notes);
-    let projects_lookup = build_reference_lookup(project_notes);
     let mut ids = HashSet::new();
     let mut events = Vec::new();
     for note in event_notes {
@@ -111,13 +109,6 @@ pub(crate) fn build_calendar_events(
             context,
             "people",
         )?;
-        let project = resolve_one(
-            frontmatter.get("project"),
-            project_notes,
-            &projects_lookup,
-            context,
-            "project",
-        )?;
         let description = first_string(frontmatter.get("description"));
         let description = if description.is_empty() {
             markdown_description(&note.content)
@@ -145,7 +136,6 @@ pub(crate) fn build_calendar_events(
                     route: person.route.clone(),
                 })
                 .collect(),
-            project: project_reference(project),
         });
     }
     events.sort_by(|left, right| {

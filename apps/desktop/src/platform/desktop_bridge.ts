@@ -74,7 +74,6 @@ export interface CastleDesktopBridge extends CastleDesktopServices {
   relatedNotes(noteId: string, limit?: number): Promise<CastleSearchResponse>;
   queryTasks(request: CastleEntityQuery): Promise<CastleStructuredQueryResponse>;
   queryEvents(request: CastleEntityQuery): Promise<CastleStructuredQueryResponse>;
-  listProjects(request: CastleEntityQuery): Promise<CastleStructuredQueryResponse>;
   queryPeople(request: CastleEntityQuery): Promise<CastleStructuredQueryResponse>;
   queryRelationships(request: CastleEntityQuery): Promise<CastleStructuredQueryResponse>;
   getKnowledgeOverview(): Promise<CastleKnowledgeOverview>;
@@ -262,7 +261,6 @@ export function parseCastleContentDelta(value: unknown): CastleContentDelta {
   const delta = value as Record<string, unknown>;
   const notes = parseEntityDelta(delta.notes);
   const tasks = parseEntityDelta(delta.tasks);
-  const projects = parseEntityDelta(delta.projects);
   const calendarEvents = parseEntityDelta(delta.calendarEvents);
   if (
     typeof delta.contractVersion !== "number" ||
@@ -283,7 +281,6 @@ export function parseCastleContentDelta(value: unknown): CastleContentDelta {
     folders: delta.folders as CastleContentDelta["folders"],
     notes,
     tasks,
-    projects,
     calendarEvents,
     shortcutCollections:
       delta.shortcutCollections as CastleContentDelta["shortcutCollections"],

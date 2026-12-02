@@ -12,7 +12,6 @@ mod migrations;
 mod model;
 mod normalization;
 mod obsidian;
-mod projects;
 mod records;
 mod references;
 mod relationships;

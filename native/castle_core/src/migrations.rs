@@ -344,17 +344,8 @@ fn inferred_record_type(source_file: &str) -> Option<&'static str> {
         "people" => Some("person"),
         "tasks" => Some("task"),
         "events" => Some("event"),
-        "projects" if is_project_root_record(source_file) => Some("project"),
         _ => None,
     }
-}
-
-fn is_project_root_record(source_file: &str) -> bool {
-    let path = Path::new(source_file);
-    path.parent()
-        .and_then(Path::file_name)
-        .zip(path.file_stem())
-        .is_some_and(|(directory, stem)| directory == stem)
 }
 
 fn inferred_record_id(record_type: &str, source_file: &str) -> String {

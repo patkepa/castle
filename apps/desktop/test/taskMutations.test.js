@@ -37,11 +37,11 @@ test("calculates task order across statuses and project scopes", () => {
 
   assert.equal(
     taskSortOrderAt(tasks, "personal_todo", "done", { position: "end" }),
-    2000,
+    3000,
   );
 });
 
-test("keeps task ordering isolated to the exact project", () => {
+test("orders legacy project tasks together", () => {
   const castle = { id: "project_castle", title: "Castle", route: "/castle" };
   const voxile = { id: "project_voxile", title: "Voxile", route: "/voxile" };
   const tasks = [
@@ -52,7 +52,7 @@ test("keeps task ordering isolated to the exact project", () => {
 
   assert.equal(
     taskSortOrderAt(tasks, "castle_first", "todo", { position: "end" }),
-    3000,
+    10000,
   );
 });
 

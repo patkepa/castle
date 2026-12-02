@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use castle_contracts::{CalendarEvent, PersonNoteSidebar, Project, Task};
+use castle_contracts::{CalendarEvent, PersonNoteSidebar, Task};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -15,7 +15,7 @@ use crate::model::{
     CatalogNote, KnowledgeBase, NoteContent, NoteResource, SearchEntry, SearchIndex,
 };
 
-pub const INDEX_PROJECTION_SCHEMA_VERSION: u32 = 3;
+pub const INDEX_PROJECTION_SCHEMA_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -95,7 +95,6 @@ pub struct IndexDomainData {
     pub relationship_graph: Value,
     pub tasks: Vec<Task>,
     pub calendar_events: Vec<CalendarEvent>,
-    pub projects: Vec<Project>,
     pub entities: Vec<IndexEntity>,
 }
 
@@ -104,7 +103,6 @@ pub struct IndexDomainData {
 pub enum IndexEntityKind {
     Task,
     Event,
-    Project,
     Person,
     Relationship,
 }
@@ -114,7 +112,6 @@ impl IndexEntityKind {
         match self {
             Self::Task => "task",
             Self::Event => "event",
-            Self::Project => "project",
             Self::Person => "person",
             Self::Relationship => "relationship",
         }
@@ -130,7 +127,6 @@ pub struct IndexEntity {
     pub ordinal: usize,
     pub status: String,
     pub entity_date: String,
-    pub project_id: Option<String>,
     pub person_note_ids: Vec<String>,
     pub payload: Value,
 }
@@ -242,7 +238,6 @@ pub fn build_index_projection(compilation: &CastleCompilation) -> IndexProjectio
     let entities = build_index_entities(
         &compilation.knowledge_base.tasks,
         &compilation.knowledge_base.calendar_events,
-        &compilation.knowledge_base.projects,
         &compilation.relationship_graph,
     );
     IndexProjection {
@@ -257,7 +252,6 @@ pub fn build_index_projection(compilation: &CastleCompilation) -> IndexProjectio
             relationship_graph: compilation.relationship_graph.clone(),
             tasks: compilation.knowledge_base.tasks.clone(),
             calendar_events: compilation.knowledge_base.calendar_events.clone(),
-            projects: compilation.knowledge_base.projects.clone(),
             entities,
         },
     }
@@ -266,7 +260,6 @@ pub fn build_index_projection(compilation: &CastleCompilation) -> IndexProjectio
 fn build_index_entities(
     tasks: &[Task],
     events: &[CalendarEvent],
-    projects: &[Project],
     relationship_graph: &Value,
 ) -> Vec<IndexEntity> {
     let mut entities = Vec::new();
@@ -278,7 +271,6 @@ fn build_index_entities(
             ordinal,
             status: task.status.as_str().to_owned(),
             entity_date: task.target_date.clone(),
-            project_id: task.project.as_ref().map(|project| project.id.clone()),
             person_note_ids: task
                 .people
                 .iter()
@@ -295,30 +287,12 @@ fn build_index_entities(
             ordinal,
             status: String::new(),
             entity_date: event.date.clone(),
-            project_id: event.project.as_ref().map(|project| project.id.clone()),
             person_note_ids: event
                 .people
                 .iter()
                 .map(|person| person.note_id.clone())
                 .collect(),
             payload: serde_json::to_value(event).expect("calendar-event contract serializes"),
-        }
-    }));
-    entities.extend(projects.iter().enumerate().map(|(ordinal, project)| {
-        IndexEntity {
-            kind: IndexEntityKind::Project,
-            entity_id: project.id.clone(),
-            note_id: Some(project.note_id.clone()),
-            ordinal,
-            status: project.status.as_str().to_owned(),
-            entity_date: project.started_at.clone(),
-            project_id: Some(project.id.clone()),
-            person_note_ids: project
-                .people
-                .iter()
-                .map(|person| person.note_id.clone())
-                .collect(),
-            payload: serde_json::to_value(project).expect("project contract serializes"),
         }
     }));
     if let Some(nodes) = relationship_graph.get("nodes").and_then(Value::as_array) {
@@ -340,7 +314,6 @@ fn build_index_entities(
                             .unwrap_or_default()
                             .to_owned(),
                         entity_date: String::new(),
-                        project_id: None,
                         person_note_ids: vec![note_id],
                         payload: value.clone(),
                     })
@@ -373,7 +346,6 @@ fn build_index_entities(
                         .unwrap_or_default()
                         .to_owned(),
                     entity_date: String::new(),
-                    project_id: None,
                     person_note_ids: ["source", "target"]
                         .into_iter()
                         .filter_map(|key| {
@@ -402,7 +374,6 @@ impl IndexProjection {
             notes: self.notes.iter().map(IndexNote::catalog_note).collect(),
             calendar_events: self.domain.calendar_events.clone(),
             tasks: self.domain.tasks.clone(),
-            projects: self.domain.projects.clone(),
             shortcut_collections: Vec::new(),
         }
     }

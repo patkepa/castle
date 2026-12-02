@@ -13,17 +13,11 @@ test("creates canonical calendar event records with resolved Castle links", () =
     ...emptyCalendarEventFormValues("2026-08-03", "09:30"),
     title: "Work on Castle",
     description: "Focused work on the calendar.",
-    projectId: "project_castle",
     peopleIds: ["person_alex_morgan"],
   };
   const markdown = buildCalendarEventMarkdown({
     id: "event_2026_08_03_work_on_castle",
     values,
-    projects: [{
-      id: "project_castle",
-      title: "Castle",
-      route: "/note/projects/castle/castle",
-    }],
     people: [{
       id: "person_alex_morgan",
       title: "Alex Morgan",
@@ -35,7 +29,6 @@ test("creates canonical calendar event records with resolved Castle links", () =
   assert.match(markdown, /date: "2026-08-03"/);
   assert.match(markdown, /start: "09:30"/);
   assert.match(markdown, /end: "10:30"/);
-  assert.match(markdown, /project: "\[\[projects\/castle\/castle\|Castle\]\]"/);
   assert.match(markdown, /people: \["\[\[people\/alex_morgan\|Alex Morgan\]\]"\]/);
   assert.match(markdown, /# Work on Castle\n\nFocused work on the calendar\./);
 });
@@ -62,7 +55,6 @@ tags:
       ...emptyCalendarEventFormValues("2026-08-04", "10:00"),
       title: "Updated",
     },
-    projects: [],
     people: [],
     originalMarkdown,
   });
@@ -81,7 +73,6 @@ test("writes and reads weekly recurrence metadata", () => {
   const markdown = buildCalendarEventMarkdown({
     id: "event_2026_08_03_weekly_planning",
     values,
-    projects: [],
     people: [],
   });
 

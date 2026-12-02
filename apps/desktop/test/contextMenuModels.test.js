@@ -7,7 +7,6 @@ import {
   createGraphNodeContextMenu,
   createNoteContextMenu,
   createPersonContextMenu,
-  createProjectContextMenu,
   createStashContextMenu,
   createTaskContextMenu,
 } from "../src/features/context_menu/context_menu_models.ts";
@@ -166,22 +165,7 @@ test("task menus expose status and delete actions only when callbacks are connec
   assert.equal(hasAction(readOnlyMenu, "delete"), false);
 });
 
-test("project and calendar menus hide unsupported entity mutations", () => {
-  const projectMenu = createProjectContextMenu({
-    id: "project_castle",
-    noteId: "project_castle",
-    route: "/note/projects/castle/castle",
-    title: "Castle",
-    description: "",
-    status: "active",
-    startedAt: "",
-    completedAt: "",
-    modifiedAt: "2026-08-02T00:00:00.000Z",
-    tags: [],
-    people: [],
-    taskIds: [],
-    eventIds: [],
-  });
+test("calendar menus hide unsupported entity mutations", () => {
   const eventMenu = createCalendarEventContextMenu({
     id: "event_context_menu",
     noteId: "event_context_menu",
@@ -196,9 +180,6 @@ test("project and calendar menus hide unsupported entity mutations", () => {
     project: null,
   });
 
-  assert.equal(hasAction(projectMenu, "new-task"), false);
-  assert.equal(hasAction(projectMenu, "set-status"), false);
-  assert.equal(hasAction(projectMenu, "delete"), false);
   assert.equal(
     findAction(eventMenu, "copy-details").operation.value,
     "Context menu review\n2026-08-02 · 13:00–14:00\nReview the interaction.",

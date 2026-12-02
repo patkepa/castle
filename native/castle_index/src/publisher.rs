@@ -630,8 +630,8 @@ async fn import_projection(
         .prepare(
             "INSERT INTO domain_entities (
                kind, entity_id, note_id, ordinal, status, entity_date,
-               project_id, payload_json
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+               payload_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         )
         .await?;
     let mut insert_entity_person = transaction
@@ -656,22 +656,9 @@ async fn import_projection(
                 entity.ordinal as i64,
                 entity.status.clone(),
                 entity.entity_date.clone(),
-                entity.project_id.clone(),
                 serde_json::to_string(&entity.payload)?,
             ))
             .await?;
-        if let (Some(note_id), Some(project_id)) = (&entity.note_id, &entity.project_id) {
-            insert_reference
-                .execute((note_id.clone(), "project", project_id.clone()))
-                .await?;
-        }
-        if kind == "project"
-            && let Some(note_id) = &entity.note_id
-        {
-            insert_reference
-                .execute((note_id.clone(), "project", entity.entity_id.clone()))
-                .await?;
-        }
         for person_note_id in &entity.person_note_ids {
             insert_entity_person
                 .execute((kind, entity.entity_id.clone(), person_note_id.clone()))

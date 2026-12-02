@@ -7,7 +7,6 @@ import type {
   CalendarResource,
   GeneratedResourceManifest,
   NotesResource,
-  ProjectsResource,
   TasksResource,
 } from "@castle/contracts";
 import type {
@@ -206,9 +205,6 @@ export function validateKnowledgeBase(value: unknown): asserts value is Knowledg
   requireArray(catalog.tasks, "Knowledge-base catalog tasks").forEach(
     validateTask,
   );
-  requireArray(catalog.projects, "Knowledge-base catalog projects").forEach(
-    validateProject,
-  );
   requireArray(
     catalog.shortcutCollections,
     "Knowledge-base catalog shortcutCollections",
@@ -230,12 +226,6 @@ export function validateTasksResource(value: unknown): asserts value is TasksRes
   parseCastleContract("TasksResource", value);
 }
 
-export function validateProjectsResource(
-  value: unknown,
-): asserts value is ProjectsResource {
-  parseCastleContract("ProjectsResource", value);
-}
-
 export function validateCalendarResource(
   value: unknown,
 ): asserts value is CalendarResource {
@@ -254,7 +244,6 @@ export function applyKnowledgeBaseDelta(
     notes: applyEntityDelta(current.notes, delta.notes),
     calendarEvents: applyEntityDelta(current.calendarEvents, delta.calendarEvents),
     tasks: applyEntityDelta(current.tasks, delta.tasks),
-    projects: applyEntityDelta(current.projects, delta.projects),
     shortcutCollections: delta.shortcutCollections,
   };
   validateKnowledgeBase(candidate);
@@ -464,7 +453,6 @@ function validateCalendarEvent(value: unknown, index: number) {
     (person, personIndex) =>
       validatePersonReference(person, `Calendar event ${index} person ${personIndex}`),
   );
-  validateNullableProjectReference(event.project, `Calendar event ${index} project`);
 }
 
 function validateTask(value: unknown, index: number) {
@@ -495,7 +483,6 @@ function validateTask(value: unknown, index: number) {
     (person, personIndex) =>
       validateTaskPerson(person, `Task ${index} person ${personIndex}`),
   );
-  validateNullableProjectReference(task.project, `Task ${index} project`);
   requireArray(task.subtasks, `Task ${index} subtasks`).forEach(
     (value, subtaskIndex) => {
       const subtask = requireRecord(value, `Task ${index} subtask ${subtaskIndex}`);
@@ -506,34 +493,6 @@ function validateTask(value: unknown, index: number) {
         `Task ${index} subtask ${subtaskIndex} completed`,
       );
     },
-  );
-}
-
-function validateProject(value: unknown, index: number) {
-  const project = requireRecord(value, `Project ${index}`);
-  for (const field of [
-    "id",
-    "noteId",
-    "route",
-    "title",
-    "description",
-    "startedAt",
-    "completedAt",
-    "modifiedAt",
-  ]) {
-    requireString(project[field], `Project ${index} ${field}`);
-  }
-  requireEnum(
-    project.status,
-    ["idea", "planned", "active", "paused", "completed", "archived"],
-    `Project ${index} status`,
-  );
-  requireStringArray(project.tags, `Project ${index} tags`);
-  requireStringArray(project.taskIds, `Project ${index} taskIds`);
-  requireStringArray(project.eventIds, `Project ${index} eventIds`);
-  requireArray(project.people, `Project ${index} people`).forEach(
-    (person, personIndex) =>
-      validateTaskPerson(person, `Project ${index} person ${personIndex}`),
   );
 }
 
@@ -570,14 +529,6 @@ function validateTaskPerson(value: unknown, label: string) {
   const person = requireRecord(value, label);
   validatePersonReference(person, label);
   requireString(person.avatarUrl, `${label} avatarUrl`);
-}
-
-function validateNullableProjectReference(value: unknown, label: string) {
-  if (value === null) return;
-  const project = requireRecord(value, label);
-  requireString(project.id, `${label} id`);
-  requireString(project.title, `${label} title`);
-  requireString(project.route, `${label} route`);
 }
 
 function validateGraphView(value: unknown, label: string) {

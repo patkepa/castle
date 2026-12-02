@@ -32,14 +32,13 @@ test("reports a failed catalog response", async () => {
 
 function emptyCatalog() {
   return {
-    contractVersion: 2,
+    contractVersion: 3,
     generatedAt: "2026-07-31T00:00:00.000Z",
     sections: [],
     folders: [],
     notes: [],
     calendarEvents: [],
     tasks: [],
-    projects: [],
     shortcutCollections: [],
   };
 }

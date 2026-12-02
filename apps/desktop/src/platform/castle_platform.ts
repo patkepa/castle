@@ -5,7 +5,6 @@ import type {
   CalendarEvent,
   LibraryFolder,
   Note,
-  Project,
   SectionSummary,
   ShortcutCollection,
   Task,
@@ -135,7 +134,6 @@ export interface CastleContentDelta {
   folders: LibraryFolder[];
   notes: CastleEntityDelta<Note>;
   tasks: CastleEntityDelta<Task>;
-  projects: CastleEntityDelta<Project>;
   calendarEvents: CastleEntityDelta<CalendarEvent>;
   shortcutCollections: ShortcutCollection[];
   mutableResourcePaths: string[];

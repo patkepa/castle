@@ -330,13 +330,12 @@ test("validates source-generation change events", () => {
 test("validates incremental content publication deltas", () => {
   const entityDelta = { upserted: [], removedIds: [] };
   const delta = {
-    contractVersion: 2,
+    contractVersion: 3,
     generatedAt: "2026-08-03T00:00:00.000Z",
     sections: [],
     folders: [],
     notes: entityDelta,
     tasks: { ...entityDelta, orderedIds: ["task_one"] },
-    projects: entityDelta,
     calendarEvents: entityDelta,
     shortcutCollections: [],
     mutableResourcePaths: ["/generated/search-index.json"],

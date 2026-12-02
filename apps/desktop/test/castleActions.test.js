@@ -63,7 +63,6 @@ test("builds minimal validated task, person, and journal inputs", () => {
     targetDate: "",
     targetTime: "",
     estimateMinutes: 0,
-    projectId: "",
     peopleIds: [],
     tags: [],
   });

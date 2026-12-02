@@ -9,7 +9,7 @@ use crate::route::{Route, folder_path};
 
 const CONTENT_LIMIT: usize = 12;
 
-const PAGES: [(&str, &str, &str, &str); 9] = [
+const PAGES: [(&str, &str, &str, &str); 8] = [
     (
         "Home",
         "Saved links and quick actions",
@@ -35,14 +35,8 @@ const PAGES: [(&str, &str, &str, &str); 9] = [
         "/browse/stash",
     ),
     (
-        "Projects",
-        "Project plans and progress",
-        "plans progress work",
-        "/projects",
-    ),
-    (
         "Tasks",
-        "Personal and project tasks",
+        "Task list and board",
         "todos to do actions",
         "/tasks",
     ),

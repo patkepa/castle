@@ -47,7 +47,6 @@ struct SearchToolInput {
     record_type: Option<String>,
     tag: Option<String>,
     status: Option<String>,
-    project_id: Option<String>,
     person_id: Option<String>,
     current_note_id: Option<String>,
     #[serde(default)]
@@ -116,7 +115,6 @@ struct IdentifierInput {
 struct EntityQueryInput {
     status: Option<String>,
     person_id: Option<String>,
-    project_id: Option<String>,
     date_from: Option<String>,
     date_to: Option<String>,
     relation: Option<String>,
@@ -130,7 +128,6 @@ impl From<EntityQueryInput> for EntityQuery {
         Self {
             status: value.status,
             person_id: value.person_id,
-            project_id: value.project_id,
             date_from: value.date_from,
             date_to: value.date_to,
             relation: value.relation,
@@ -181,7 +178,6 @@ impl CastleMcpServer {
                     record_type: input.record_type,
                     tag: input.tag,
                     status: input.status,
-                    project_id: input.project_id,
                     person_id: input.person_id,
                     ..SearchFilters::default()
                 },
@@ -277,30 +273,6 @@ impl CastleMcpServer {
     }
 
     #[tool(
-        name = "list_projects",
-        description = "List and filter typed Castle projects."
-    )]
-    async fn list_projects(
-        &self,
-        Parameters(input): Parameters<EntityQueryInput>,
-    ) -> Result<Json<ToolEnvelope>, McpError> {
-        let tools = Arc::clone(&self.tools);
-        blocking_json(move || tools.list_projects(input.into())).await
-    }
-
-    #[tool(
-        name = "get_project_context",
-        description = "Get one typed Castle project with its tasks and events."
-    )]
-    async fn get_project_context(
-        &self,
-        Parameters(input): Parameters<IdentifierInput>,
-    ) -> Result<Json<ToolEnvelope>, McpError> {
-        let tools = Arc::clone(&self.tools);
-        blocking_json(move || tools.get_project_context(input.id)).await
-    }
-
-    #[tool(
         name = "query_tasks",
         description = "Filter typed Castle tasks without raw SQL."
     )]
@@ -350,7 +322,7 @@ impl CastleMcpServer {
 
     #[tool(
         name = "knowledge_overview",
-        description = "Read bounded SQL-backed counts and status summaries across Castle notes, links, chunks, tasks, events, projects, people, and relationships."
+        description = "Read bounded SQL-backed counts and status summaries across Castle notes, links, chunks, tasks, events, people, and relationships."
     )]
     async fn knowledge_overview(
         &self,

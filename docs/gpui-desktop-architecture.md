@@ -172,7 +172,7 @@ implementation publicly. The important properties are:
 
 | State | Owner | Examples |
 | --- | --- | --- |
-| Authoritative library data | `castle_runtime` snapshot | notes, sections, folders, tasks, projects, events, relationships |
+| Authoritative library data | `castle_runtime` snapshot | notes, sections, folders, tasks, events, relationships |
 | Source mutation state | library session actor | revisions, trash IDs, compilation and publication |
 | Search state | index service | generation, embedding readiness, results |
 | Durable UI preferences | runtime preferences service | pins, sidebar mode, list/grid/board choices, hidden tabs |
@@ -186,7 +186,7 @@ model. Replace it with an `Arc<AppSnapshot>` containing the existing contract
 types plus lookup tables built once per generation.
 
 Recommended snapshot indexes include notes by ID and route, notes by section and
-directory, tasks/projects/events by ID, backlinks by note, and ordered sidebar
+directory, tasks/events by ID, backlinks by note, and ordered sidebar
 collections. Feature models hold IDs and query parameters, not cloned records.
 
 ### Mutation flow
@@ -284,7 +284,6 @@ castle_desktop/src/
     search/
     tasks/
     calendar/
-    projects/
     people/
     stash/
     canvas/
@@ -341,7 +340,6 @@ enum Route {
     Note { note_id: NoteId, anchor: Option<String> },
     People,
     Calendar { date: Option<DateKey> },
-    Projects,
     Tasks,
     Sheets { directory: Vec<String> },
     Sheet { relative_path: String },
@@ -500,14 +498,14 @@ interruption points without data loss.
 - Home shortcuts and Castle Actions.
 - Tasks including list, groups, kanban, inspector, checklist, delete, and undo.
 - Calendar month/week/year/timetable and event editing.
-- Projects, Stash, People, relationship hierarchy, graph, and person editing.
+- Stash, People, relationship hierarchy, graph, and person editing.
 
 Move deterministic Markdown builders and presentation selectors into Rust when
 they express shared domain behavior. Keep GPUI-only selection and layout logic
 inside each feature.
 
 Exit gate: native and Electron golden fixtures produce equivalent record writes
-and projections for tasks, events, projects, people, and stash entries.
+and projections for tasks, events, people, and stash entries.
 
 The first native Tasks slice is now end-to-end: the typed route and Castle shell
 open a searchable/filterable kanban, cards navigate to their source note, and

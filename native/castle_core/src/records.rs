@@ -11,16 +11,11 @@ static STABLE_ID: LazyLock<Regex> =
 static WIKI_LINK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]$").unwrap());
 
-const SCHEMAS: [(&str, &str, &str); 4] = [
+const SCHEMAS: [(&str, &str, &str); 3] = [
     (
         "person",
         "person_",
         include_str!("../schemas/person.schema.json"),
-    ),
-    (
-        "project",
-        "project_",
-        include_str!("../schemas/project.schema.json"),
     ),
     ("task", "task_", include_str!("../schemas/task.schema.json")),
     (
@@ -57,7 +52,7 @@ pub(crate) fn validate_records(
     let mut warnings = Vec::new();
     for note in notes {
         let record_type = first_string(note.frontmatter.get("type"));
-        if record_type.is_empty() {
+        if record_type.is_empty() || record_type == "project" {
             continue;
         }
         let Some((prefix, validator)) = RECORD_VALIDATORS.get(record_type.as_str()) else {
@@ -121,7 +116,7 @@ pub(crate) fn validate_record_frontmatter(
 ) -> Result<()> {
     let record_type = first_string(frontmatter.get("type"));
     let required_type = required_record_type(source_file);
-    if record_type.is_empty() {
+    if record_type.is_empty() || record_type == "project" {
         if let Some(required_type) = required_type {
             bail!("{source_file}: type must be \"{required_type}\"");
         }
@@ -170,11 +165,6 @@ fn required_record_type(source_file: &str) -> Option<&'static str> {
         ["people", _] => Some("person"),
         ["tasks", _] => Some("task"),
         ["events", _, _] => Some("calendar_event"),
-        ["projects", project, rest @ ..]
-            if rest.first().is_some_and(|candidate| *candidate == *project) =>
-        {
-            Some("project")
-        }
         _ => None,
     }
 }
@@ -185,7 +175,6 @@ fn validate_record_location(record_type: &str, source_file: &str) -> Result<()> 
     }
     let required_root = match record_type {
         "person" => "people/",
-        "project" => "projects/<project>/<project>.md",
         "task" => "tasks/",
         "calendar_event" => "events/<year>/",
         _ => "its required Castle path",
@@ -206,9 +195,6 @@ fn validate_required_locations(notes: &HashMap<String, &SourceNote>) -> Result<(
             }
             ["events", _, _] => {
                 required.insert(source.clone(), "calendar_event");
-            }
-            ["projects", project, ..] => {
-                required.insert(format!("projects/{project}/{project}"), "project");
             }
             _ => {}
         }
@@ -305,6 +291,9 @@ fn validate_links(
         }
         Value::Object(values) => {
             for (key, value) in values {
+                if field == "frontmatter" && key == "project" {
+                    continue;
+                }
                 validate_links(
                     value,
                     source,

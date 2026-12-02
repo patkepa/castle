@@ -174,7 +174,6 @@ for (const filePath of sourceFiles(packagesRoot)) {
 
 for (const obsoleteRoute of [
   "CalendarPage.tsx",
-  "ProjectsPage.tsx",
   "RelationshipGraph.tsx",
   "TasksPage.tsx",
 ]) {

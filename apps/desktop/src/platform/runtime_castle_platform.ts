@@ -102,7 +102,6 @@ export function createDesktopCastlePlatform(
         bridge.relatedNotes(noteId, limit),
       queryTasks: (request: CastleEntityQuery = {}) => bridge.queryTasks(request),
       queryEvents: (request: CastleEntityQuery = {}) => bridge.queryEvents(request),
-      listProjects: (request: CastleEntityQuery = {}) => bridge.listProjects(request),
       queryPeople: (request: CastleEntityQuery = {}) => bridge.queryPeople(request),
       queryRelationships: (request: CastleEntityQuery = {}) =>
         bridge.queryRelationships(request),

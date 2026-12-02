@@ -22,7 +22,6 @@ pub(super) enum PaletteAction {
     CreateTask,
     CreateEvent,
     CreatePerson,
-    CreateProject,
     NewFolderNote { parent: String, label: String },
     TodayJournal,
     ToggleSidebar,
@@ -36,7 +35,6 @@ impl PaletteAction {
             Self::CreateTask => "Create task",
             Self::CreateEvent => "Create event",
             Self::CreatePerson => "Create person",
-            Self::CreateProject => "Create project",
             Self::NewFolderNote { .. } => "New note in current folder",
             Self::TodayJournal => "Open today’s journal",
             Self::ToggleSidebar if app.sidebar_collapsed() => "Show navigation sidebar",
@@ -54,7 +52,6 @@ impl PaletteAction {
             Self::CreateTask => "Create a personal task and open Tasks.",
             Self::CreateEvent => "Create a one-hour event today and open Calendar.",
             Self::CreatePerson => "Create a minimal person record in People.",
-            Self::CreateProject => "Create an active project record and open Projects.",
             Self::NewFolderNote { label, .. } => return format!("Create Markdown in {label}."),
             Self::TodayJournal => "Open or create the journal entry for today.",
             Self::ToggleSidebar => "Toggle Castle’s left navigation panel.",
@@ -69,7 +66,6 @@ impl PaletteAction {
             Self::CreateTask => "new task todo work",
             Self::CreateEvent => "new event calendar meeting appointment",
             Self::CreatePerson => "new person people contact relationship",
-            Self::CreateProject => "new project initiative workspace",
             Self::NewFolderNote { .. } => "create note markdown current folder library",
             Self::TodayJournal => "today journal diary daily note",
             Self::ToggleSidebar => "toggle panel sidebar navigation interface",
@@ -83,7 +79,6 @@ impl PaletteAction {
             Self::CreateTask => Some(("Task title", "Create task")),
             Self::CreateEvent => Some(("Event title", "Create event")),
             Self::CreatePerson => Some(("Person name", "Create person")),
-            Self::CreateProject => Some(("Project title", "Create project")),
             Self::NewFolderNote { .. } => Some(("Note title", "Create note")),
             Self::TodayJournal | Self::ToggleSidebar | Self::ToggleOutline => None,
         }
@@ -104,7 +99,6 @@ impl PaletteAction {
                 CastleCreation::CreatePerson(value),
                 Some(Route::from_path("/browse/people", |_| None)),
             ),
-            Self::CreateProject => (CastleCreation::CreateProject(value), Some(Route::Projects)),
             Self::NewFolderNote { parent, .. } => {
                 client.create_titled_note(parent, value)?;
                 return Ok(None);
@@ -146,7 +140,6 @@ impl CastleApp {
             PaletteAction::CreateTask,
             PaletteAction::CreateEvent,
             PaletteAction::CreatePerson,
-            PaletteAction::CreateProject,
         ];
         if let Some(action) = self.current_folder_action(library) {
             actions.push(action);

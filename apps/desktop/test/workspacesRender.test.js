@@ -3,10 +3,9 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
-import { ProjectsPage } from "../src/features/projects/ProjectsPage.tsx";
 import { LibraryBrowser } from "../src/components/library_browser.tsx";
 import { StashList } from "../src/components/StashList.tsx";
-import { orderProjects, TasksPage } from "../src/features/tasks/TasksPage.tsx";
+import { TasksPage } from "../src/features/tasks/TasksPage.tsx";
 import { TaskBrowser } from "../src/features/tasks/TaskBrowser.tsx";
 import { TaskKanban } from "../src/features/tasks/TaskKanban.tsx";
 import { TaskInspector } from "../src/features/tasks/TaskInspector.tsx";
@@ -372,7 +371,6 @@ test("omits calendar creation controls from the static page", () => {
   const markup = render(createElement(CalendarPage, {
     events: [projectEvent],
     tasks: [personalTask],
-    projects: [project],
     people: [],
   }));
 
@@ -389,7 +387,6 @@ test("renders event details without mutation controls on the static page", () =>
       ...emptyCalendarEventFormValues("2026-08-03", "09:30"),
       title: "Work on Castle",
     },
-    projects: [project],
     people: [],
     canEdit: false,
     canDelete: false,
@@ -404,43 +401,21 @@ test("renders event details without mutation controls on the static page", () =>
   assert.match(markup, /Work on Castle/);
   assert.match(markup, /End date/);
   assert.match(markup, /Kind/);
-  assert.match(markup, /Project/);
+  assert.doesNotMatch(markup, />Project</);
   assert.match(markup, /Description/);
   assert.match(markup, /Open this library in the Castle desktop app/);
   assert.doesNotMatch(markup, /Delete event/);
   assert.doesNotMatch(markup, /Save changes/);
 });
 
-test("renders the Projects list-and-inspector workspace from generated records", () => {
-  const markup = render(
-    createElement(ProjectsPage, {
-      projects: [project],
-      tasks: [projectTask],
-      events: [projectEvent],
-      notes: [note],
-    }),
-  );
-
-  assert.match(markup, /File-based workspace/);
-  assert.match(markup, /A file-based personal knowledge workspace/);
-  assert.match(markup, /Implement Castle Records/);
-  assert.match(markup, /Castle review/);
-  assert.match(markup, /Open note/);
-  assert.match(markup, /aria-label="All projects"/);
-  assert.match(markup, /aria-orientation="vertical"/);
-  assert.match(markup, /data-kui-selectable-option="true"[^>]*tabindex="0"/);
-});
-
-test("renders the default Personal task browser and inspector workspace", () => {
+test("renders the unified task browser and inspector workspace", () => {
   const markup = render(
     createElement(TasksPage, {
       tasks: [personalTask, projectTask],
-      projects: [project],
       people: [],
     }),
   );
 
-  assert.match(markup, /Direct task planning across personal work and projects/);
   assert.match(markup, /aria-label="Task planning workspace"/);
   assert.match(markup, /class="task-groups"/);
   assert.match(markup, /class="tasks-browser"/);
@@ -451,25 +426,11 @@ test("renders the default Personal task browser and inspector workspace", () => 
   assert.doesNotMatch(markup, />Workspace</);
   assert.doesNotMatch(markup, />Current group</);
   assert.equal(markup.match(/class="task-pane-count"/g)?.length, 1);
-  assert.doesNotMatch(markup, /Implement Castle Records/);
+  assert.match(markup, /Implement Castle Records/);
   assert.doesNotMatch(markup, /aria-label="Create project"/);
   assert.doesNotMatch(markup, /aria-label="Create task"/);
   assert.doesNotMatch(markup, /aria-label="Add task group"/);
   assert.doesNotMatch(markup, /draggable="true"/);
-});
-
-test("orders task projects with saved positions while keeping new projects visible", () => {
-  const projects = [
-    { id: "project_alpha", title: "Alpha" },
-    { id: "project_beta", title: "Beta" },
-    { id: "project_gamma", title: "Gamma" },
-  ];
-
-  assert.deepEqual(
-    orderProjects(projects, ["project_gamma", "project_alpha", "project_missing"])
-      .map((project) => project.id),
-    ["project_gamma", "project_alpha", "project_beta"],
-  );
 });
 
 test("omits the redundant project label from a project-scoped task list", () => {
@@ -543,7 +504,6 @@ test("renders task details as direct editable controls without an edit gate", ()
   const markup = render(
     createElement(TaskInspector, {
       task: personalTask,
-      projects: [project],
       people: [],
       groups: [],
       canEdit: true,
@@ -569,7 +529,7 @@ test("renders task details as direct editable controls without an edit gate", ()
   assert.match(markup, /aria-label="Task final deadline"/);
   assert.match(markup, /aria-label="Task group"/);
   assert.match(markup, /aria-label="Task target person"/);
-  assert.match(markup, /aria-label="Task project"/);
+  assert.doesNotMatch(markup, /aria-label="Task project"/);
   assert.match(markup, /aria-label="Task tags"/);
   assert.match(markup, /class="task-control-trigger"/);
   assert.doesNotMatch(markup, /task-inspector-eyebrow/);

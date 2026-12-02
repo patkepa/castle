@@ -17,8 +17,8 @@ use crate::IndexProjection;
 use crate::{CastleCompilation, model::KnowledgeBase};
 use castle_contracts::{
     CONTENT_CONTRACT_VERSION, CalendarResource, GeneratedResourceDescriptor,
-    GeneratedResourceManifest, NotesResource, ProjectsResource, PublicCatalogNote,
-    PublicKnowledgeBase, PublicNoteContent, PublicSectionSummary, TasksResource,
+    GeneratedResourceManifest, NotesResource, PublicCatalogNote, PublicKnowledgeBase,
+    PublicNoteContent, PublicSectionSummary, TasksResource,
 };
 
 const PUBLIC_CATALOG_FIELDS: [&str; 4] = ["contractVersion", "generatedAt", "sections", "notes"];
@@ -556,7 +556,6 @@ fn bootstrap_knowledge_base(knowledge_base: &KnowledgeBase) -> KnowledgeBase {
         notes,
         calendar_events: knowledge_base.calendar_events.clone(),
         tasks: Vec::new(),
-        projects: Vec::new(),
         shortcut_collections: knowledge_base.shortcut_collections.clone(),
     }
 }
@@ -592,15 +591,6 @@ fn write_domain_resources(knowledge_base: &KnowledgeBase, generated_root: &Path)
                 tasks: knowledge_base.tasks.clone(),
             })?,
             knowledge_base.tasks.len(),
-        ),
-        (
-            "projects",
-            serde_json::to_vec(&ProjectsResource {
-                contract_version: CONTENT_CONTRACT_VERSION,
-                generated_at: generated_at.clone(),
-                projects: knowledge_base.projects.clone(),
-            })?,
-            knowledge_base.projects.len(),
         ),
         (
             "calendar",
@@ -1092,7 +1082,6 @@ mod tests {
             notes,
             calendar_events: Vec::new(),
             tasks: Vec::new(),
-            projects: Vec::new(),
             shortcut_collections: Vec::new(),
         };
 
@@ -1118,7 +1107,6 @@ mod tests {
             notes: Vec::new(),
             calendar_events: Vec::new(),
             tasks: Vec::new(),
-            projects: Vec::new(),
             shortcut_collections: Vec::new(),
         };
 
@@ -1127,7 +1115,7 @@ mod tests {
             serde_json::from_slice(&fs::read(generated.join("manifest.json")).unwrap()).unwrap();
         assert_eq!(
             manifest.resources.keys().cloned().collect::<Vec<_>>(),
-            ["bootstrap", "calendar", "notes", "projects", "tasks"]
+            ["bootstrap", "calendar", "notes", "tasks"]
         );
         for descriptor in manifest.resources.values() {
             let relative = descriptor.path.trim_start_matches("/generated/");

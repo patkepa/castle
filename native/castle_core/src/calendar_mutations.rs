@@ -27,7 +27,6 @@ pub struct CalendarEventFields {
     pub recurrence: Option<CalendarEventRecurrence>,
     pub repeat_until: String,
     pub kind: CalendarEventKind,
-    pub project_id: String,
     pub people_ids: Vec<String>,
 }
 
@@ -43,11 +42,6 @@ impl From<&CalendarEvent> for CalendarEventFields {
             recurrence: event.recurrence,
             repeat_until: event.repeat_until.clone().unwrap_or_default(),
             kind: event.kind,
-            project_id: event
-                .project
-                .as_ref()
-                .map(|project| project.id.clone())
-                .unwrap_or_default(),
             people_ids: event
                 .people
                 .iter()
@@ -147,13 +141,7 @@ impl CalendarEventFields {
         self.source_file(&format!("{}_{}", self.date_slug(), slug))
     }
 
-    pub(crate) fn markdown(
-        &self,
-        id: &str,
-        project: &str,
-        people: &[String],
-        original: &str,
-    ) -> Result<String> {
+    pub(crate) fn markdown(&self, id: &str, people: &[String], original: &str) -> Result<String> {
         let title = self
             .title
             .split(['\r', '\n'])
@@ -187,9 +175,6 @@ impl CalendarEventFields {
         };
         rows.push(format!("kind: {kind}"));
         rows.extend(preserved_block(original, "timezone"));
-        if !project.is_empty() {
-            rows.push(format!("project: {}", quote(project)?));
-        }
         if !people.is_empty() {
             rows.push(format!("people: {}", serde_json::to_string(people)?));
         }

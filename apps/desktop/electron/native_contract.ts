@@ -79,10 +79,6 @@ export interface CastleNativeMethodMap {
     params: CastleEntityQuery;
     result: CastleStructuredQueryResponse;
   };
-  listProjects: {
-    params: CastleEntityQuery;
-    result: CastleStructuredQueryResponse;
-  };
   queryPeople: {
     params: CastleEntityQuery;
     result: CastleStructuredQueryResponse;
@@ -263,11 +259,6 @@ export const nativeMethodSpecs: {
     parse: parseCastleStructuredQueryResponse,
   },
   queryEvents: {
-    lane: "read",
-    timeoutMilliseconds: 15_000,
-    parse: parseCastleStructuredQueryResponse,
-  },
-  listProjects: {
     lane: "read",
     timeoutMilliseconds: 15_000,
     parse: parseCastleStructuredQueryResponse,

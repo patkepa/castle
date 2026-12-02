@@ -58,8 +58,6 @@ function serializePreferencesToml(preferences: CastleUserPreferences) {
     `pinned_folder_routes = ${JSON.stringify(preferences.pinnedFolderRoutes)}`,
     `library_view_mode = ${JSON.stringify(preferences.libraryViewMode)}`,
     `task_view_mode = ${JSON.stringify(preferences.taskViewMode)}`,
-    `task_project_folders = ${JSON.stringify(preferences.taskProjectFolders)}`,
-    `task_project_order = ${JSON.stringify(preferences.taskProjectOrder)}`,
     `reading_progress = ${preferences.readingProgress}`,
     `table_of_contents = ${preferences.tableOfContents}`,
     "",

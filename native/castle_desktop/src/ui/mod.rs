@@ -26,7 +26,6 @@ mod phone;
 mod playback;
 mod playlists;
 mod preferences;
-mod projects;
 mod route_history;
 mod search_palette;
 mod sheets;
@@ -116,7 +115,6 @@ pub struct CastleApp {
     playlists: playlists::PlaylistsState,
     playback: playback::PlaybackState,
     note_media_error: Option<String>,
-    projects: projects::ProjectsState,
     people: people::PeopleState,
     stash: stash::StashState,
 }
@@ -231,7 +229,6 @@ impl CastleApp {
             playlists: playlists::PlaylistsState::default(),
             playback: playback::PlaybackState::default(),
             note_media_error: None,
-            projects: projects::ProjectsState::new(cx),
             people: people::PeopleState::new(cx),
             stash: stash::StashState::new(cx),
         }
@@ -544,7 +541,6 @@ impl CastleApp {
         self.drop_playlist_posters(cx);
         self.playlists = playlists::PlaylistsState::default();
         self.note_media_error = None;
-        self.projects.reset(cx);
         self.people.reset(cx);
         self.stash.reset(cx);
         self.ai_chat.reset(cx);
@@ -713,9 +709,6 @@ impl CastleApp {
         } else {
             self.calendar.stop_clock();
         }
-        if self.route == Route::Projects {
-            self.projects.reset(cx);
-        }
         if self.route == Route::RelationshipGraph {
             self.people.reset(cx);
         }
@@ -759,8 +752,6 @@ impl CastleApp {
             window.focus(&find_input.focus_handle(cx), cx);
         } else if self.route == Route::RelationshipGraph {
             window.focus(&self.people.search.focus_handle(cx), cx);
-        } else if self.route == Route::Projects {
-            window.focus(&self.projects.search.focus_handle(cx), cx);
         } else if self.route.is_tasks() {
             window.focus(&self.task_search_input.focus_handle(cx), cx);
         } else {
@@ -877,7 +868,6 @@ impl CastleApp {
                     event: None,
                 },
             ),
-            ("projects", "projects", "Projects", Route::Projects),
             ("canvas", "grid-view", "Canvas", Route::Canvas),
         ] {
             if self.sidebar_tab_visible(id) {
@@ -1728,7 +1718,6 @@ impl CastleApp {
             Route::Tasks => self.render_tasks(cx),
             Route::Canvas => self.render_canvas(library, window, cx).into_any_element(),
             Route::Sheet(_) | Route::SheetLibrary(_) => self.render_sheets(cx),
-            Route::Projects => self.render_projects(library, cx).into_any_element(),
             Route::RelationshipGraph => self.render_people(library, cx).into_any_element(),
             Route::KnowledgeInsights => self.render_knowledge_insights(cx).into_any_element(),
             Route::Calendar { .. } => self.render_calendar(library, cx).into_any_element(),

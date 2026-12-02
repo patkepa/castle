@@ -10,7 +10,6 @@ use super::{
     form::SelectedTask,
     presentation::{
         DateGroup, PERSONAL, TaskGroup, custom_groups, default_task, due_label, task_matches,
-        workspace_id,
     },
 };
 use crate::{
@@ -44,31 +43,6 @@ fn list_rows(mut tasks: Vec<&Task>, today: NaiveDate) -> Vec<ListRow<'_>> {
 }
 
 impl CastleApp {
-    pub(super) fn task_workspace<'a>(&'a self, library: &AppSnapshot) -> &'a str {
-        self.tasks
-            .workspace
-            .as_deref()
-            .filter(|id| {
-                library.projects.iter().any(|project| project.id == *id)
-                    || self
-                        .tasks
-                        .project_tabs
-                        .pending_project
-                        .as_ref()
-                        .is_some_and(|(pending, _)| pending == id)
-            })
-            .unwrap_or(PERSONAL)
-    }
-
-    fn scoped_tasks<'a>(&self, library: &'a AppSnapshot) -> Vec<&'a Task> {
-        let workspace = self.task_workspace(library);
-        library
-            .tasks
-            .iter()
-            .filter(|task| self.phone.is_some() || workspace_id(task) == workspace)
-            .collect()
-    }
-
     pub(super) fn visible_tasks<'a>(
         &self,
         library: &'a AppSnapshot,
@@ -76,9 +50,9 @@ impl CastleApp {
         cx: &App,
     ) -> Vec<&'a Task> {
         let query = self.task_search_input.read(cx).text().trim().to_lowercase();
-        let mut visible = self
-            .scoped_tasks(library)
-            .into_iter()
+        let mut visible = library
+            .tasks
+            .iter()
             .filter(|task| {
                 self.tasks.group.matches(task, today)
                     && task_matches(task, self.tasks.filter, &query)
@@ -107,23 +81,7 @@ impl CastleApp {
         let Some(library) = self.library_state.snapshot() else {
             return;
         };
-        if self
-            .tasks
-            .project_tabs
-            .pending_project
-            .as_ref()
-            .is_some_and(|(id, _)| library.projects.iter().any(|project| project.id == *id))
-        {
-            self.tasks.project_tabs.pending_project = None;
-        }
         if self.tasks.form.is_some() {
-            return;
-        }
-        if self.tasks.workspace.is_some() && self.task_workspace(library) == PERSONAL {
-            self.tasks.workspace = None;
-            self.tasks.group = TaskGroup::All;
-            self.tasks.filter = None;
-            self.reset_task_selection(cx);
             return;
         }
         let Some(selection) = self.tasks.selected.as_ref() else {
@@ -143,19 +101,20 @@ impl CastleApp {
         today: NaiveDate,
         cx: &mut Context<Self>,
     ) -> Div {
-        let tasks = self.scoped_tasks(library);
+        let tasks = library.tasks.iter().collect::<Vec<_>>();
         let saved = self
             .library_state
             .preferences()
             .task_groups
-            .get(self.task_workspace(library))
-            .map(Vec::as_slice)
-            .unwrap_or_default();
+            .values()
+            .flatten()
+            .cloned()
+            .collect::<Vec<_>>();
         let groups = TaskGroup::BUILT_IN
             .into_iter()
             .filter(|group| !self.tasks.hide_completed || *group != TaskGroup::Completed)
             .chain(
-                custom_groups(saved, &tasks)
+                custom_groups(&saved, &tasks)
                     .into_iter()
                     .map(TaskGroup::Custom),
             );
@@ -278,12 +237,11 @@ impl CastleApp {
         if name.is_empty() || !self.can_leave_task_form(cx) {
             return;
         }
-        let (Some(client), Some(library)) = (&self.client, self.library_state.snapshot()) else {
+        let Some(client) = &self.client else {
             return;
         };
-        let workspace = self.task_workspace(library).to_owned();
         match client.update_view_preference(UpdateViewPreference::AddTaskGroup {
-            workspace,
+            workspace: PERSONAL.to_owned(),
             name: name.clone(),
         }) {
             Ok(()) => {

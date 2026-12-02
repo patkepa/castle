@@ -163,11 +163,6 @@ impl CastleService {
             &next.knowledge_base.tasks,
             |task| task.id.as_str(),
         );
-        let projects = diff_entities(
-            &current.knowledge_base.projects,
-            &next.knowledge_base.projects,
-            |project| project.id.as_str(),
-        );
         let calendar_events = diff_entities(
             &current.knowledge_base.calendar_events,
             &next.knowledge_base.calendar_events,
@@ -187,7 +182,6 @@ impl CastleService {
             folders: next.knowledge_base.folders.clone(),
             notes,
             tasks,
-            projects,
             calendar_events,
             shortcut_collections: next.knowledge_base.shortcut_collections.clone(),
             mutable_resource_paths,
@@ -449,16 +443,6 @@ impl CastleService {
         fields.validate()?;
         self.refresh_if_changed()?;
         let knowledge = &self.compilation.knowledge_base;
-        let project = if fields.project_id.is_empty() {
-            String::new()
-        } else {
-            let project = knowledge
-                .projects
-                .iter()
-                .find(|project| project.id == fields.project_id)
-                .context("Castle could not resolve that event project.")?;
-            self.note_wiki_link(&project.note_id)?
-        };
         let people = fields
             .people_ids
             .iter()
@@ -475,7 +459,7 @@ impl CastleService {
                 .context("Castle could not find that calendar event.")?;
             let source = self.read_source(&edit.note_id)?;
             assert_revision(&source.markdown, &edit.expected_revision)?;
-            let markdown = fields.markdown(&event.id, &project, &people, &source.markdown)?;
+            let markdown = fields.markdown(&event.id, &people, &source.markdown)?;
             let destination = fields.destination(&source.source_file);
             if destination == source.source_file {
                 self.save_source(SaveSourceInput {
@@ -525,7 +509,7 @@ impl CastleService {
                 }
             })
             .expect("unbounded event filenames")?;
-        let markdown = fields.markdown(&note_id, &project, &people, "")?;
+        let markdown = fields.markdown(&note_id, &people, "")?;
         let parents = prepare_parent(&self.library_root, &source_file)?;
         self.create_source(CreateSourceInput {
             note_id,
@@ -940,13 +924,12 @@ impl CastleService {
         let today = Local::now().date_naive().format("%Y-%m-%d").to_string();
         let markdown = match input.command {
             TaskCommand::Update { fields } => {
-                let (project_link, people_links) = self.resolve_task_links(&fields)?;
+                let people_links = self.resolve_task_links(&fields)?;
                 update_task_markdown(
                     &source.markdown,
                     ResolvedTaskFields {
                         fields: &fields,
                         sort_order: current.sort_order,
-                        project_link,
                         people_links,
                     },
                     &today,
@@ -1019,15 +1002,8 @@ impl CastleService {
         let id = format!("task_{slug}");
         let today = Local::now().date_naive().format("%Y-%m-%d").to_string();
         let sort_order = self.next_task_sort_order(&fields);
-        let (project_link, people_links) = self.resolve_task_links(&fields)?;
-        let markdown = create_task_markdown(
-            &id,
-            &fields,
-            sort_order,
-            &project_link,
-            &people_links,
-            &today,
-        )?;
+        let people_links = self.resolve_task_links(&fields)?;
+        let markdown = create_task_markdown(&id, &fields, sort_order, &people_links, &today)?;
         let result = self.create_source(CreateSourceInput {
             note_id: id.clone(),
             source_file: format!("tasks/{slug}.md"),
@@ -1122,25 +1098,12 @@ impl CastleService {
             .ok_or_else(|| anyhow!("Castle could not reload the updated task."))
     }
 
-    fn resolve_task_links(&self, fields: &TaskFields) -> Result<(String, Vec<String>)> {
-        let project_link = if fields.project_id.is_empty() {
-            String::new()
-        } else {
-            let project = self
-                .compilation
-                .knowledge_base
-                .projects
-                .iter()
-                .find(|project| project.id == fields.project_id)
-                .ok_or_else(|| anyhow!("Castle could not resolve that task project."))?;
-            self.note_wiki_link(&project.note_id)?
-        };
-        let people_links = fields
+    fn resolve_task_links(&self, fields: &TaskFields) -> Result<Vec<String>> {
+        fields
             .people_ids
             .iter()
             .map(|note_id| self.note_wiki_link(note_id))
-            .collect::<Result<Vec<_>>>()?;
-        Ok((project_link, people_links))
+            .collect()
     }
 
     fn note_wiki_link(&self, note_id: &str) -> Result<String> {
@@ -1163,15 +1126,7 @@ impl CastleService {
             .knowledge_base
             .tasks
             .iter()
-            .filter(|task| {
-                task.status == fields.status
-                    && task
-                        .project
-                        .as_ref()
-                        .map(|project| project.id.as_str())
-                        .unwrap_or("")
-                        == fields.project_id
-            })
+            .filter(|task| task.status == fields.status)
             .map(|task| task.sort_order)
             .filter(|order| *order > 0.0 && order.is_finite())
             .fold(0.0, f64::max)
@@ -1392,7 +1347,6 @@ mod tests {
             recurrence: Some(CalendarEventRecurrence::Weekly),
             repeat_until: "2027-01-14".into(),
             kind: CalendarEventKind::Social,
-            project_id: String::new(),
             people_ids: Vec::new(),
         };
         service.save_calendar_event(fields.clone(), None).unwrap();
@@ -1470,30 +1424,18 @@ mod tests {
     }
 
     #[test]
-    fn task_creation_order_is_isolated_to_the_exact_project() {
+    fn task_creation_appends_after_all_tasks_with_the_same_status() {
         let (_root, mut service) = service_fixture();
         let template = service.compilation.knowledge_base.tasks[0].clone();
-        let castle = castle_contracts::ProjectReference {
-            id: "project_castle".to_owned(),
-            title: "Castle".to_owned(),
-            route: "/note/projects/castle/castle".to_owned(),
-        };
-        let voxile = castle_contracts::ProjectReference {
-            id: "project_voxile".to_owned(),
-            title: "Voxile".to_owned(),
-            route: "/note/projects/voxile/voxile".to_owned(),
-        };
         Arc::make_mut(&mut service.compilation).knowledge_base.tasks = vec![
             Task {
                 id: "task_castle".to_owned(),
                 sort_order: 1000.0,
-                project: Some(castle),
                 ..template.clone()
             },
             Task {
                 id: "task_voxile".to_owned(),
                 sort_order: 9000.0,
-                project: Some(voxile),
                 ..template
             },
         ];
@@ -1504,12 +1446,11 @@ mod tests {
             target_date: String::new(),
             target_time: String::new(),
             estimate_minutes: 0,
-            project_id: "project_castle".to_owned(),
             people_ids: Vec::new(),
             tags: Vec::new(),
         };
 
-        assert_eq!(service.next_task_sort_order(&fields), 2000.0);
+        assert_eq!(service.next_task_sort_order(&fields), 10000.0);
     }
 
     #[test]

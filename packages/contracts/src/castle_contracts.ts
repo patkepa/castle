@@ -3,7 +3,7 @@
 import schemaDocument from "./castle_contract_schema.json";
 
 export const CASTLE_RPC_PROTOCOL_VERSION = 1 as const;
-export const CASTLE_CONTENT_CONTRACT_VERSION = 2 as const;
+export const CASTLE_CONTENT_CONTRACT_VERSION = 3 as const;
 
 export interface CalendarEvent {
   id: string;
@@ -19,7 +19,6 @@ export interface CalendarEvent {
   description: string;
   kind: CalendarEventKind;
   people: Array<CalendarEventPerson>;
-  project?: ProjectReference | null;
 }
 
 export type CalendarEventKind = "work" | "social";
@@ -68,8 +67,7 @@ export interface CompilationDelta {
   folders: Array<LibraryFolder>;
   notes: EntityDelta;
   tasks: EntityDelta2;
-  projects: EntityDelta3;
-  calendarEvents: EntityDelta4;
+  calendarEvents: EntityDelta3;
   shortcutCollections: Array<ShortcutCollection>;
   mutableResourcePaths: Array<string>;
 }
@@ -142,12 +140,6 @@ export interface EntityDelta2 {
 }
 
 export interface EntityDelta3 {
-  upserted: Array<Project>;
-  removedIds: Array<string>;
-  orderedIds?: Array<string> | null;
-}
-
-export interface EntityDelta4 {
   upserted: Array<CalendarEvent>;
   removedIds: Array<string>;
   orderedIds?: Array<string> | null;
@@ -173,7 +165,6 @@ export interface KnowledgeBase {
   notes: Array<CatalogNote>;
   calendarEvents: Array<CalendarEvent>;
   tasks: Array<Task>;
-  projects: Array<Project>;
   shortcutCollections: Array<ShortcutCollection>;
 }
 
@@ -265,36 +256,6 @@ export interface PersonNoteSidebar {
 export type PersonRelation = "positive" | "neutral" | "flirty" | "mixed" | "negative";
 
 export type PersonStatus = "active" | "former";
-
-export interface Project {
-  id: string;
-  noteId: string;
-  route: string;
-  title: string;
-  description: string;
-  status: ProjectStatus;
-  startedAt: string;
-  completedAt: string;
-  modifiedAt: string;
-  tags: Array<string>;
-  people: Array<TaskPerson>;
-  taskIds: Array<string>;
-  eventIds: Array<string>;
-}
-
-export interface ProjectReference {
-  id: string;
-  title: string;
-  route: string;
-}
-
-export interface ProjectsResource {
-  contractVersion: number;
-  generatedAt: string;
-  projects: Array<Project>;
-}
-
-export type ProjectStatus = "idea" | "planned" | "active" | "paused" | "completed" | "archived";
 
 export interface ProtocolHandshake {
   protocolVersion: number;
@@ -413,7 +374,6 @@ export interface Task {
   modifiedAt: string;
   tags: Array<string>;
   people: Array<TaskPerson>;
-  project?: ProjectReference | null;
   subtasks: Array<TaskSubtask>;
 }
 
@@ -426,7 +386,6 @@ export interface TaskFields {
   targetDate: string;
   targetTime: string;
   estimateMinutes: number;
-  projectId: string;
   peopleIds: Array<string>;
   tags: Array<string>;
 }
@@ -482,7 +441,6 @@ export interface CastleContractMap {
   EntityDelta: EntityDelta;
   EntityDelta2: EntityDelta2;
   EntityDelta3: EntityDelta3;
-  EntityDelta4: EntityDelta4;
   GeneratedResourceDescriptor: GeneratedResourceDescriptor;
   GeneratedResourceManifest: GeneratedResourceManifest;
   KnowledgeBase: KnowledgeBase;
@@ -499,10 +457,6 @@ export interface CastleContractMap {
   PersonNoteSidebar: PersonNoteSidebar;
   PersonRelation: PersonRelation;
   PersonStatus: PersonStatus;
-  Project: Project;
-  ProjectReference: ProjectReference;
-  ProjectsResource: ProjectsResource;
-  ProjectStatus: ProjectStatus;
   ProtocolHandshake: ProtocolHandshake;
   PublicCatalogNote: PublicCatalogNote;
   PublicKnowledgeBase: PublicKnowledgeBase;

@@ -1043,12 +1043,6 @@ fn handle_request(
                 serde_json::from_value::<EntityQuery>(params)?,
             )?,
         )?),
-        "listProjects" => Ok(serde_json::to_value(
-            TursoKnowledgeIndex::open(publisher)?.query_entities(
-                EntityKind::Project,
-                serde_json::from_value::<EntityQuery>(params)?,
-            )?,
-        )?),
         "queryPeople" => Ok(serde_json::to_value(
             TursoKnowledgeIndex::open(publisher)?.query_entities(
                 EntityKind::Person,
@@ -1253,12 +1247,11 @@ fn run(paths: Paths, write: bool) -> Result<()> {
     }
     let stats = compilation.stats;
     println!(
-        "{} {} notes across {} sections, {} records, {} projects, {} tasks, {} relationship nodes, and {} calendar events; converted {} Obsidian links and embeds.",
+        "{} {} notes across {} sections, {} records, {} tasks, {} relationship nodes, and {} calendar events; converted {} Obsidian links and embeds.",
         if write { "Generated" } else { "Validated" },
         stats.note_count,
         stats.section_count,
         stats.record_count,
-        stats.project_count,
         stats.task_count,
         stats.relationship_node_count,
         stats.calendar_event_count,

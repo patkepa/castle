@@ -4,7 +4,6 @@ mod form;
 mod ordering;
 mod phone;
 mod presentation;
-mod workspaces;
 
 use std::collections::HashSet;
 
@@ -31,12 +30,10 @@ pub(super) struct TasksState {
     pending_delete: Option<String>,
     last_deleted: Option<DeleteTaskResult>,
     busy: HashSet<String>,
-    workspace: Option<String>,
     group: TaskGroup,
     group_draft: Option<Entity<TextInput>>,
     hide_completed: bool,
     list_scroll: ScrollHandle,
-    project_tabs: workspaces::ProjectTabsState,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -55,7 +52,6 @@ enum TaskEdit {
 
 impl CastleApp {
     pub(super) fn render_tasks_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let workspaces = self.render_task_workspaces(cx);
         let mut filters = div().flex().items_center().gap_1();
         for (label, status) in [
             ("ALL", None),
@@ -67,7 +63,7 @@ impl CastleApp {
             filters = filters.child(self.task_filter_button(label, status, cx));
         }
         let mode = self.library_state.preferences().task_view_mode;
-        div().flex().flex_col().flex_none().child(workspaces).child(
+        div().flex().flex_col().flex_none().child(
             div()
                 .h(px(44.0))
                 .w_full()
@@ -689,9 +685,6 @@ impl CastleApp {
     }
 
     pub(super) fn close_task_overlays(&mut self, cx: &mut Context<Self>) {
-        if self.dismiss_project_tab_overlay(cx) {
-            return;
-        }
         if self.tasks.group_draft.take().is_some() {
             cx.notify();
             return;

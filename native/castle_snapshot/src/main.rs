@@ -93,11 +93,10 @@ fn main() -> Result<()> {
     }
     let stats = compilation.stats;
     println!(
-        "Generated {} notes across {} sections, {} records, {} projects, {} tasks, {} relationship nodes, and {} calendar events; converted {} Obsidian links and embeds.",
+        "Generated {} notes across {} sections, {} records, {} tasks, {} relationship nodes, and {} calendar events; converted {} Obsidian links and embeds.",
         stats.note_count,
         stats.section_count,
         stats.record_count,
-        stats.project_count,
         stats.task_count,
         stats.relationship_node_count,
         stats.calendar_event_count,

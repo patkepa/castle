@@ -97,13 +97,6 @@ const LazyTasksPage = lazy(() =>
     import("./styles/tasks.css"),
   ]).then(([module]) => ({ default: module.TasksPage })),
 );
-const LazyProjectsPage = lazy(() =>
-  Promise.all([
-    import("./features/projects/ProjectsPage"),
-    import("./styles/projects.css"),
-    import("./styles/reading.css"),
-  ]).then(([module]) => ({ default: module.ProjectsPage })),
-);
 const LazyShortcutsPage = lazy(() =>
   import("./components/ShortcutsPage").then((module) => ({
     default: module.ShortcutsPage,
@@ -654,7 +647,6 @@ function CastleApp({
               markdown: buildCalendarEventMarkdown({
                 id: identity.id,
                 values,
-                projects: knowledgeBase.projects,
                 people: knowledgeBase.notes.filter((note) => note.section === "people"),
               }),
             });
@@ -680,32 +672,6 @@ function CastleApp({
               createPersonSourceInput(input, existingEntityIds()),
             );
             navigate("/browse/people");
-          },
-        },
-        {
-          id: "create-project",
-          label: "Create project",
-          description: "Create an active project record and open Projects.",
-          icon: "projects",
-          keywords: ["new project", "initiative", "workspace"],
-          input: {
-            label: "Project title",
-            placeholder: "Project title",
-            submitLabel: "Create project",
-          },
-          execute: async (input) => {
-            const { createProjectSeed } = await import(
-              "./lib/projectCreation"
-            );
-            const projects = [
-              ...knowledgeBase.projects.map((project) => ({ id: project.id })),
-              ...[...reservedActionEntityIds.current]
-                .filter((id) => id.startsWith("project_"))
-                .map((id) => ({ id })),
-            ];
-            const project = createProjectSeed(input, projects);
-            await persistActionSource(project.source);
-            navigate("/projects");
           },
         },
       );
@@ -800,7 +766,6 @@ function CastleApp({
     currentLibraryFolder,
     knowledgeBase.calendarEvents,
     knowledgeBase.notes,
-    knowledgeBase.projects,
     knowledgeBase.tasks,
     navigate,
     persistActionSource,
@@ -941,21 +906,7 @@ function CastleApp({
               <LazyCalendarPage
                 events={knowledgeBase.calendarEvents}
                 tasks={knowledgeBase.tasks}
-                projects={knowledgeBase.projects}
                 people={knowledgeBase.notes.filter((note) => note.section === "people")}
-              />
-            </Suspense>
-          }
-        />
-        <Route
-          path="/projects"
-          element={
-            <Suspense fallback={<RouteLoading label="Opening projects…" />}>
-              <LazyProjectsPage
-                projects={knowledgeBase.projects}
-                tasks={knowledgeBase.tasks}
-                events={knowledgeBase.calendarEvents}
-                notes={knowledgeBase.notes}
               />
             </Suspense>
           }
@@ -966,7 +917,6 @@ function CastleApp({
             <Suspense fallback={<RouteLoading label="Organizing tasks…" />}>
               <LazyTasksPage
                 tasks={knowledgeBase.tasks}
-                projects={knowledgeBase.projects}
                 people={knowledgeBase.notes.filter((note) => note.section === "people")}
                 onTasksChange={replaceTasks}
               />
@@ -1159,7 +1109,6 @@ function createBreadcrumb(
 ) {
   if (pathname === "/") return <span>Home</span>;
   if (pathname === "/canvas") return <span>Canvas</span>;
-  if (pathname === "/projects") return <span>Projects</span>;
   if (pathname === "/tasks") return <span>Tasks</span>;
   if (pathname === "/calendar") return <span>Calendar</span>;
 

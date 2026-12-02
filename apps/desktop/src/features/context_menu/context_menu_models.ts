@@ -2,7 +2,6 @@ import type {
   CalendarEvent,
   GraphNode,
   Note,
-  Project,
   Task,
   TaskStatus,
 } from "../../types";
@@ -256,38 +255,6 @@ export function createTaskContextMenu(
             }],
           }]
         : []),
-    ],
-  };
-}
-
-export function createProjectContextMenu(
-  project: Project,
-): CastleContextMenuModel {
-  return {
-    kind: "Project",
-    subject: project.title,
-    groups: [
-      destinationGroup(project.route),
-      {
-        id: "copy",
-        actions: [
-          copyRouteAction(project.route),
-          copyAction(
-            "copy-obsidian-link",
-            "Copy Obsidian link",
-            "clipboard",
-            createObsidianLinkFromRoute(project.route, project.title),
-            "Obsidian link copied",
-          ),
-          copyAction(
-            "copy-record-id",
-            "Copy record ID",
-            "id-number",
-            project.id,
-            "Project ID copied",
-          ),
-        ],
-      },
     ],
   };
 }

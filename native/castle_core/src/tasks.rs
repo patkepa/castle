@@ -13,7 +13,7 @@ use serde_json::Value;
 use crate::{
     model::SourceNote,
     normalization::{clean_inline_markdown, first_string},
-    references::{build_reference_lookup, project_reference, resolve_many, resolve_one},
+    references::{build_reference_lookup, resolve_many},
 };
 
 static CHECKLIST: LazyLock<Regex> =
@@ -22,10 +22,8 @@ static CHECKLIST: LazyLock<Regex> =
 pub(crate) fn build_tasks(
     task_notes: &[&SourceNote],
     person_notes: &[&SourceNote],
-    project_notes: &[&SourceNote],
 ) -> Result<Vec<Task>> {
     let people_lookup = build_reference_lookup(person_notes);
-    let projects_lookup = build_reference_lookup(project_notes);
     let people_by_id = person_notes
         .iter()
         .map(|note| (note.id.as_str(), *note))
@@ -91,13 +89,6 @@ pub(crate) fn build_tasks(
                 people.push(person);
             }
         }
-        let project = resolve_one(
-            frontmatter.get("project"),
-            project_notes,
-            &projects_lookup,
-            context,
-            "project",
-        )?;
         tasks.push(Task {
             id: note.id.clone(),
             note_id: note.id.clone(),
@@ -115,7 +106,6 @@ pub(crate) fn build_tasks(
             modified_at: note.modified_at.clone(),
             tags: note.tags.clone(),
             people: people.into_iter().map(task_person).collect(),
-            project: project_reference(project),
             subtasks: parse_checklist(&note.content, &note.id),
         });
     }

@@ -79,12 +79,6 @@ pub(super) fn tag_value<'a>(tags: &'a [String], prefix: &str) -> &'a str {
         .unwrap_or_default()
 }
 
-pub(super) fn workspace_id(task: &Task) -> &str {
-    task.project
-        .as_ref()
-        .map_or(PERSONAL, |project| project.id.as_str())
-}
-
 pub(super) fn custom_groups(saved: &[String], tasks: &[&Task]) -> Vec<String> {
     let names = saved
         .iter()
@@ -116,9 +110,6 @@ pub(super) fn task_matches(task: &Task, status: Option<TaskStatus>, query: &str)
                 task.description.as_str(),
                 task.status.as_str(),
                 &task.tags.join(" "),
-                task.project
-                    .as_ref()
-                    .map_or(PERSONAL, |project| project.title.as_str()),
                 &task
                     .people
                     .iter()
@@ -220,7 +211,6 @@ mod tests {
             modified_at: String::new(),
             tags: tags.iter().map(|tag| (*tag).into()).collect(),
             people: Vec::new(),
-            project: None,
             subtasks: Vec::new(),
         }
     }

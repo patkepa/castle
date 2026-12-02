@@ -128,7 +128,7 @@ Markdown reader, revision-safe source editor, virtualized Library browser,
 packaged macOS application, and first writable Tasks workspace are live. The
 remaining editor release gate is a full accessibility and latency audit on
 representative hardware. Full search and command palette behavior, canvases,
-sheets, calendar/projects, AI chat, native menus, notarization, and parity tests
+sheets, calendar, AI chat, native menus, notarization, and parity tests
 remain unported. Per the current migration decision, Markdown reader parity
 fixtures are deferred rather than included in this slice. Filesystem watching,
 native library switching, the canonical recent-library registry, and

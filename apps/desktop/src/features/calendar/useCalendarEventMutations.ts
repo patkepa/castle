@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import { useCastlePlatform } from "../../platform/castle_platform_provider";
-import type { CalendarEvent, Note, Project } from "../../types";
+import type { CalendarEvent, Note } from "../../types";
 import {
   buildCalendarEventMarkdown,
   createCalendarEventIdentity,
@@ -16,11 +16,9 @@ interface DeletedCalendarEvent {
 
 export function useCalendarEventMutations({
   events,
-  projects,
   people,
 }: {
   events: CalendarEvent[];
-  projects: Project[];
   people: Note[];
 }) {
   const platform = useCastlePlatform();
@@ -50,7 +48,6 @@ export function useCalendarEventMutations({
         markdown: buildCalendarEventMarkdown({
           id: identity.id,
           values,
-          projects,
           people,
         }),
       });
@@ -63,7 +60,7 @@ export function useCalendarEventMutations({
       setBusyEventId(null);
       setMutationLabel("");
     }
-  }, [events, mutations, people, platform.capabilities.createContent, projects]);
+  }, [events, mutations, people, platform.capabilities.createContent]);
 
   const saveEvent = useCallback(async (
     event: CalendarEvent,
@@ -84,7 +81,6 @@ export function useCalendarEventMutations({
         markdown: buildCalendarEventMarkdown({
           id: event.id,
           values,
-          projects,
           people,
           originalMarkdown: source.markdown,
         }),
@@ -111,7 +107,7 @@ export function useCalendarEventMutations({
       setBusyEventId(null);
       setMutationLabel("");
     }
-  }, [mutations, people, platform.capabilities.editContent, platform.capabilities.moveContent, projects]);
+  }, [mutations, people, platform.capabilities.editContent, platform.capabilities.moveContent]);
 
   const deleteEvent = useCallback(async (event: CalendarEvent) => {
     if (!mutations || !platform.capabilities.deleteContent || busyRef.current) {

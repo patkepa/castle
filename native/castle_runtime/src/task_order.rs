@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use castle_core::locale_compare;
 
 use crate::{Task, TaskStatus};
@@ -34,7 +34,6 @@ pub(super) fn resolve_move(
         .iter()
         .find(|task| task.id == moved_id)
         .context("Castle could not find the task to move.")?;
-    let moved_project = project_id(moved);
     let status = match target {
         TaskMoveTarget::Start(status) | TaskMoveTarget::End(status) => *status,
         TaskMoveTarget::Relative { task_id, .. } => {
@@ -45,18 +44,12 @@ pub(super) fn resolve_move(
                 .iter()
                 .find(|task| task.id == *task_id)
                 .context("The destination task is unavailable.")?;
-            ensure!(
-                project_id(anchor) == moved_project,
-                "The destination task is in another workspace."
-            );
             anchor.status
         }
     };
     let mut candidates = tasks
         .iter()
-        .filter(|task| {
-            task.id != moved_id && task.status == status && project_id(task) == moved_project
-        })
+        .filter(|task| task.id != moved_id && task.status == status)
         .collect::<Vec<_>>();
     candidates.sort_by(|left, right| compare_task_order(left, right));
     let position = match target {
@@ -83,8 +76,4 @@ pub(super) fn resolve_move(
         (None, None) => 1000.,
     };
     Ok((moved.status != status || moved.sort_order != order).then_some((status, order)))
-}
-
-fn project_id(task: &Task) -> Option<&str> {
-    task.project.as_ref().map(|project| project.id.as_str())
 }

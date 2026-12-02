@@ -12,7 +12,7 @@ test("keeps normalized entity order authoritative across deltas", () => {
   const state = reduceKnowledgeBase(normalizeKnowledgeBase(initial), {
     type: "applyDelta",
     delta: {
-      contractVersion: 2,
+      contractVersion: 3,
       generatedAt: "2026-08-03T11:00:00.000Z",
       sections: [],
       folders: [],
@@ -22,7 +22,6 @@ test("keeps normalized entity order authoritative across deltas", () => {
         removedIds: ["second"],
         orderedIds: ["third", "first"],
       },
-      projects: { upserted: [], removedIds: [] },
       calendarEvents: { upserted: [], removedIds: [] },
       shortcutCollections: [],
       mutableResourcePaths: [],
@@ -78,14 +77,13 @@ function task(id, status) {
 
 function emptyKnowledgeBase(generatedAt) {
   return {
-    contractVersion: 2,
+    contractVersion: 3,
     generatedAt,
     sections: [],
     folders: [],
     notes: [],
     calendarEvents: [],
     tasks: [],
-    projects: [],
     shortcutCollections: [],
   };
 }

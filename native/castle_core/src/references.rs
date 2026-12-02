@@ -1,7 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
 use anyhow::{Result, bail};
-use castle_contracts::ProjectReference;
 use serde_json::Value;
 
 use crate::{
@@ -88,36 +87,4 @@ pub(crate) fn resolve_many<'a>(
         }
     }
     Ok(resolved)
-}
-
-pub(crate) fn resolve_one<'a>(
-    value: Option<&Value>,
-    notes: &'a [&SourceNote],
-    lookup: &ReferenceLookup,
-    context: &str,
-    field: &str,
-) -> Result<Option<&'a SourceNote>> {
-    let reference = first_string(value);
-    if reference.is_empty() {
-        return Ok(None);
-    }
-    let matches = lookup
-        .get(&normalize_reference(&reference))
-        .cloned()
-        .unwrap_or_default();
-    if matches.is_empty() {
-        bail!("{context}: unresolved {field} reference \"{reference}\"");
-    }
-    if matches.len() > 1 {
-        bail!("{context}: ambiguous {field} reference \"{reference}\"; use the full path");
-    }
-    Ok(Some(notes[matches[0]]))
-}
-
-pub(crate) fn project_reference(note: Option<&SourceNote>) -> Option<ProjectReference> {
-    note.map(|note| ProjectReference {
-        id: note.id.clone(),
-        title: note.title.clone(),
-        route: note.route.clone(),
-    })
 }

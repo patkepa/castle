@@ -111,7 +111,6 @@ pub struct CompilationStats {
     pub note_count: usize,
     pub section_count: usize,
     pub record_count: usize,
-    pub project_count: usize,
     pub task_count: usize,
     pub relationship_node_count: usize,
     pub calendar_event_count: usize,

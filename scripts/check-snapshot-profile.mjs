@@ -25,7 +25,6 @@ if (profile === "desktop") {
     "folders",
     "generatedAt",
     "notes",
-    "projects",
     "sections",
     "shortcutCollections",
     "tasks",

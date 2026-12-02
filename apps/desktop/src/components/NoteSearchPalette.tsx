@@ -732,7 +732,6 @@ function sectionIcon(section: string): IconName {
   if (section === "journal") return "manual";
   if (section === "events") return "timeline-events";
   if (section === "stash") return "inbox";
-  if (section === "projects") return "projects";
   if (section === "tasks") return "tick-circle";
   return "document";
 }

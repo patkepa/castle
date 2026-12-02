@@ -285,7 +285,6 @@ mod tests {
             description: String::new(),
             kind: castle_runtime::CalendarEventKind::Work,
             people: Vec::new(),
-            project: None,
         };
         let start = event_item(&event, date("2026-12-14")).unwrap();
         let continuation = event_item(&event, date("2026-12-15")).unwrap();

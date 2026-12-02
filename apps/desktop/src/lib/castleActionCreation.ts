@@ -10,7 +10,6 @@ export function createQuickTaskFields(title: string): TaskFields {
     targetDate: "",
     targetTime: "",
     estimateMinutes: 0,
-    projectId: "",
     peopleIds: [],
     tags: [],
   };

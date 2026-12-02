@@ -306,9 +306,6 @@ impl CastleApp {
                 );
                 panel.child(div().text_xs().text_color(rgb(MUTED)).child(recurrence))
             })
-            .when_some(event.project.as_ref(), |panel, project| {
-                panel.child(div().text_sm().child(project.title.clone()))
-            })
             .when(!event.people.is_empty(), |panel| {
                 panel.child(
                     div().text_sm().child(

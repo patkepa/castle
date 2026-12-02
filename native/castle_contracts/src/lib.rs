@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const RPC_PROTOCOL_VERSION: u32 = 1;
-pub const CONTENT_CONTRACT_VERSION: u32 = 2;
+pub const CONTENT_CONTRACT_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -272,14 +272,6 @@ pub struct TaskPerson {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct ProjectReference {
-    pub id: String,
-    pub title: String,
-    pub route: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
 pub struct TaskSubtask {
     pub id: String,
     pub title: String,
@@ -304,61 +296,7 @@ pub struct Task {
     pub modified_at: String,
     pub tags: Vec<String>,
     pub people: Vec<TaskPerson>,
-    pub project: Option<ProjectReference>,
     pub subtasks: Vec<TaskSubtask>,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum ProjectStatus {
-    Idea,
-    Planned,
-    Active,
-    Paused,
-    Completed,
-    Archived,
-}
-
-impl ProjectStatus {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Idea => "idea",
-            Self::Planned => "planned",
-            Self::Active => "active",
-            Self::Paused => "paused",
-            Self::Completed => "completed",
-            Self::Archived => "archived",
-        }
-    }
-
-    pub fn rank(self) -> usize {
-        match self {
-            Self::Active => 0,
-            Self::Planned => 1,
-            Self::Idea => 2,
-            Self::Paused => 3,
-            Self::Completed => 4,
-            Self::Archived => 5,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Project {
-    pub id: String,
-    pub note_id: String,
-    pub route: String,
-    pub title: String,
-    pub description: String,
-    pub status: ProjectStatus,
-    pub started_at: String,
-    pub completed_at: String,
-    pub modified_at: String,
-    pub tags: Vec<String>,
-    pub people: Vec<TaskPerson>,
-    pub task_ids: Vec<String>,
-    pub event_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -402,7 +340,6 @@ pub struct CalendarEvent {
     pub description: String,
     pub kind: CalendarEventKind,
     pub people: Vec<CalendarEventPerson>,
-    pub project: Option<ProjectReference>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -433,7 +370,6 @@ pub struct KnowledgeBase {
     pub notes: Vec<CatalogNote>,
     pub calendar_events: Vec<CalendarEvent>,
     pub tasks: Vec<Task>,
-    pub projects: Vec<Project>,
     pub shortcut_collections: Vec<ShortcutCollection>,
 }
 
@@ -515,14 +451,6 @@ pub struct TasksResource {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "camelCase")]
-pub struct ProjectsResource {
-    pub contract_version: u32,
-    pub generated_at: String,
-    pub projects: Vec<Project>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
-#[serde(rename_all = "camelCase")]
 pub struct CalendarResource {
     pub contract_version: u32,
     pub generated_at: String,
@@ -547,7 +475,6 @@ pub struct CompilationDelta {
     pub folders: Vec<LibraryFolder>,
     pub notes: EntityDelta<CatalogNote>,
     pub tasks: EntityDelta<Task>,
-    pub projects: EntityDelta<Project>,
     pub calendar_events: EntityDelta<CalendarEvent>,
     pub shortcut_collections: Vec<ShortcutCollection>,
     pub mutable_resource_paths: Vec<String>,
@@ -562,7 +489,6 @@ pub struct TaskFields {
     pub target_date: String,
     pub target_time: String,
     pub estimate_minutes: i64,
-    pub project_id: String,
     pub people_ids: Vec<String>,
     pub tags: Vec<String>,
 }
@@ -701,7 +627,6 @@ pub struct CastleContractBundle {
     pub generated_resource_manifest: GeneratedResourceManifest,
     pub notes_resource: NotesResource,
     pub tasks_resource: TasksResource,
-    pub projects_resource: ProjectsResource,
     pub calendar_resource: CalendarResource,
     pub compilation_delta: CompilationDelta,
     pub mutate_task_input: MutateTaskInput,

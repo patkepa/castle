@@ -6,15 +6,15 @@ test("route snapshots request only the domains each workspace consumes", () => {
   assert.deepEqual([...requiredDomains("/", false)], []);
   assert.deepEqual(
     [...requiredDomains("/calendar", false)],
-    ["notes", "tasks", "projects", "calendar"],
+    ["notes", "tasks", "calendar"],
   );
   assert.deepEqual(
     [...requiredDomains("/tasks", false)],
-    ["notes", "tasks", "projects"],
+    ["notes", "tasks"],
   );
   assert.deepEqual(
     [...requiredDomains("/projects", false)],
-    ["notes", "tasks", "projects", "calendar"],
+    [],
   );
   assert.deepEqual(
     [...requiredDomains("/relationship-graph", false)],

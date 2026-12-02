@@ -11,7 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import { Link } from "react-router-dom";
-import type { Note, Project, Task, TaskStatus, TaskSubtask } from "../../types";
+import type { Note, Task, TaskStatus, TaskSubtask } from "../../types";
 import { TaskPersonAvatar, TaskStatusLabel } from "./TaskStatus";
 import {
   TaskDateControl,
@@ -48,7 +48,6 @@ const taskStatusOptions: TaskControlOption[] = taskStatuses.map((status) => ({
 
 export function TaskInspector({
   task,
-  projects,
   people,
   groups = [],
   canEdit,
@@ -65,7 +64,6 @@ export function TaskInspector({
   onDelete,
 }: {
   task: Task | null;
-  projects: Project[];
   people: Note[];
   groups?: string[];
   canEdit: boolean;
@@ -95,7 +93,6 @@ export function TaskInspector({
     <TaskInspectorContent
       key={task.id}
       task={task}
-      projects={projects}
       people={people}
       groups={groups}
       canEdit={canEdit}
@@ -116,7 +113,6 @@ export function TaskInspector({
 
 function TaskInspectorContent({
   task,
-  projects,
   people,
   groups,
   canEdit,
@@ -133,7 +129,6 @@ function TaskInspectorContent({
   onDelete,
 }: {
   task: Task;
-  projects: Project[];
   people: Note[];
   groups: string[];
   canEdit: boolean;
@@ -171,13 +166,6 @@ function TaskInspectorContent({
       ...people.map((person) => ({ label: person.title, value: person.id })),
     ],
     [people],
-  );
-  const projectOptions = useMemo<TaskControlOption[]>(
-    () => [
-      { icon: "home", label: "Personal task", value: "" },
-      ...projects.map((project) => ({ icon: "projects" as const, label: project.title, value: project.id })),
-    ],
-    [projects],
   );
 
   const saveFields = (patch: Partial<TaskFormValues>) =>
@@ -386,26 +374,6 @@ function TaskInspectorContent({
               <TaskPeopleLinks people={[task.people[0]]} />
             ) : (
               "No target person"
-            )}
-          </TaskMetadata>
-          <TaskMetadata icon="projects" label="Project">
-            {canEdit ? (
-              <TaskSingleSelectControl
-                ariaLabel="Task project"
-                disabled={busy}
-                options={projectOptions}
-                placeholder="Personal task"
-                searchPlaceholder="Search projects"
-                value={task.project?.id ?? ""}
-                onChange={(projectId) => void saveFields({ projectId })}
-              />
-            ) : task.project ? (
-              <Link className="task-metadata-project" to={task.project.route}>
-                {task.project.title}
-                <Icon icon="arrow-top-right" size={11} aria-hidden="true" />
-              </Link>
-            ) : (
-              "Personal task"
             )}
           </TaskMetadata>
         </dl>
@@ -761,7 +729,6 @@ function TaskChecklistItem({
 
 export function TaskForm({
   initialValues,
-  projects,
   people,
   submitLabel,
   busy,
@@ -770,7 +737,6 @@ export function TaskForm({
   onSubmit,
 }: {
   initialValues: TaskFormValues;
-  projects: Project[];
   people: Note[];
   submitLabel: string;
   busy: boolean;
@@ -845,19 +811,6 @@ export function TaskForm({
             >
               {taskStatuses.map((status) => (
                 <option key={status} value={status}>{statusLabels[status]}</option>
-              ))}
-            </select>
-          </label>
-          <label className="task-form-field">
-            <span>Project</span>
-            <select
-              disabled={busy}
-              value={values.projectId}
-              onChange={(event) => setValues({ ...values, projectId: event.currentTarget.value })}
-            >
-              <option value="">Personal task</option>
-              {projects.map((project) => (
-                <option key={project.id} value={project.id}>{project.title}</option>
               ))}
             </select>
           </label>

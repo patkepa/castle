@@ -29,7 +29,6 @@ use crate::{
         normalize_lookup, strip_markdown,
     },
     obsidian::{create_index as create_obsidian_index, transform as transform_obsidian},
-    projects::{build_projects, connect_activity},
     records::validate_records,
     relationships::build_relationship_graph,
     shortcuts::build_shortcut_collections,
@@ -409,18 +408,12 @@ fn finalize_compilation(
         .iter()
         .filter(|note| note.section == "people")
         .collect::<Vec<_>>();
-    let project_notes = notes
-        .iter()
-        .filter(|note| first_string(note.frontmatter.get("type")) == "project")
-        .collect::<Vec<_>>();
-    let projects = build_projects(&project_notes, &people)?;
     let tasks = build_tasks(
         &notes
             .iter()
             .filter(|note| note.section == "tasks")
             .collect::<Vec<_>>(),
         &people,
-        &project_notes,
     )?;
     let calendar_events = build_calendar_events(
         &notes
@@ -428,9 +421,7 @@ fn finalize_compilation(
             .filter(|note| note.section == "events")
             .collect::<Vec<_>>(),
         &people,
-        &project_notes,
     )?;
-    let projects = connect_activity(projects, &tasks, &calendar_events);
     let shortcut_collections = build_shortcut_collections(
         &notes
             .iter()
@@ -451,7 +442,6 @@ fn finalize_compilation(
         &configuration.owner_display_name,
         &configuration.owner_avatar_url,
     )?;
-    drop(project_notes);
     drop(people);
     log_compile_phase("domain_projections", domains_started);
 
@@ -500,14 +490,12 @@ fn finalize_compilation(
         notes: catalog_notes,
         calendar_events,
         tasks,
-        projects,
         shortcut_collections,
     };
     let stats = CompilationStats {
         note_count: notes.len(),
         section_count: knowledge_base.sections.len(),
         record_count,
-        project_count: knowledge_base.projects.len(),
         task_count: knowledge_base.tasks.len(),
         relationship_node_count: relationship_graph["peopleCount"]
             .as_u64()

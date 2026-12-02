@@ -9,7 +9,6 @@ import {
   deleteTaskChannel,
   indexStatusChannel,
   knowledgeOverviewChannel,
-  listProjectsChannel,
   moveSourceChannel,
   mutateTaskChannel,
   parseCreateSourceInput,
@@ -99,7 +98,6 @@ export function registerContentIpc(options: ContentIpcOptions) {
   registerParsed(options, relatedNotesChannel, "relatedNotes", parseRelatedNotesRequest);
   registerParsed(options, queryTasksChannel, "queryTasks", parseEntityQuery);
   registerParsed(options, queryEventsChannel, "queryEvents", parseEntityQuery);
-  registerParsed(options, listProjectsChannel, "listProjects", parseEntityQuery);
   registerParsed(options, queryPeopleChannel, "queryPeople", parseEntityQuery);
   registerParsed(
     options,

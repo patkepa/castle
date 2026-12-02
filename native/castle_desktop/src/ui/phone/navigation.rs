@@ -23,7 +23,6 @@ impl PhoneTab {
             | Route::Library { .. }
             | Route::Note(_)
             | Route::Canvas
-            | Route::Projects
             | Route::RelationshipGraph
             | Route::KnowledgeInsights
             | Route::SheetLibrary(_)

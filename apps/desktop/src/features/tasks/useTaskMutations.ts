@@ -2,7 +2,7 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import type { TaskCommand, TaskFields } from "@castle/contracts";
 import { formatLocalDateKey } from "../../lib/calendarDate";
 import { useCastlePlatform } from "../../platform/castle_platform_provider";
-import type { Note, Project, Task, TaskStatus } from "../../types";
+import type { Note, Task, TaskStatus } from "../../types";
 
 export interface TaskFormValues {
   title: string;
@@ -11,7 +11,6 @@ export interface TaskFormValues {
   targetDate: string;
   targetTime: string;
   estimateMinutes: number;
-  projectId: string;
   peopleIds: string[];
   tags: string[];
 }
@@ -36,13 +35,12 @@ export function taskFormValues(task: Task): TaskFormValues {
     targetDate: task.targetDate,
     targetTime: task.targetTime,
     estimateMinutes: task.estimateMinutes,
-    projectId: task.project?.id ?? "",
     peopleIds: task.people.map((person) => person.noteId),
     tags: task.tags,
   };
 }
 
-export function emptyTaskFormValues(projectId = ""): TaskFormValues {
+export function emptyTaskFormValues(): TaskFormValues {
   return {
     title: "",
     description: "",
@@ -50,7 +48,6 @@ export function emptyTaskFormValues(projectId = ""): TaskFormValues {
     targetDate: "",
     targetTime: "",
     estimateMinutes: 0,
-    projectId,
     peopleIds: [],
     tags: [],
   };
@@ -58,12 +55,10 @@ export function emptyTaskFormValues(projectId = ""): TaskFormValues {
 
 export function useTaskMutations({
   tasks,
-  projects,
   people,
   onTasksChange,
 }: {
   tasks: Task[];
-  projects: Project[];
   people: Note[];
   onTasksChange: (tasks: Task[]) => void;
 }) {
@@ -74,10 +69,6 @@ export function useTaskMutations({
   const [mutationLabel, setMutationLabel] = useState("");
   const [error, setError] = useState("");
   const [deletedTask, setDeletedTask] = useState<DeletedTask | null>(null);
-  const projectsById = useMemo(
-    () => new Map(projects.map((project) => [project.id, project])),
-    [projects],
-  );
   const peopleById = useMemo(
     () => new Map(people.map((person) => [person.id, person])),
     [people],
@@ -125,11 +116,11 @@ export function useTaskMutations({
     const today = formatLocalDateKey(new Date());
     return persistExisting(
       task,
-      taskFromValues(task, values, projectsById, peopleById, today),
+      taskFromValues(task, values, peopleById, today),
       { kind: "update", fields: toTaskFields(values) },
       "Saving task…",
     );
-  }, [peopleById, persistExisting, projectsById]);
+  }, [peopleById, persistExisting]);
 
   const changeStatus = useCallback(async (task: Task, status: TaskStatus) => {
     if (task.status === status) return true;
@@ -342,12 +333,10 @@ export function taskSortOrderAt(
   ) {
     return movedTask.sortOrder;
   }
-  const projectId = movedTask?.project?.id ?? "";
   const candidates = tasks
     .filter((task) =>
       task.id !== movedTaskId &&
-      task.status === status &&
-      (task.project?.id ?? "") === projectId
+      task.status === status
     )
     .sort(compareTaskOrder);
   const targetIndex = "position" in target
@@ -383,7 +372,6 @@ export function taskMoveTargetAt(
 function taskFromValues(
   task: Task,
   values: TaskFormValues,
-  projectsById: Map<string, Project>,
   peopleById: Map<string, Note>,
   today: string,
 ): Task {
@@ -402,7 +390,6 @@ function taskFromValues(
       const person = peopleById.get(id);
       return person ? [toTaskPerson(person)] : [];
     }),
-    project: projectsById.get(values.projectId) ?? null,
   };
 }
 
@@ -414,7 +401,6 @@ function toTaskFields(values: TaskFormValues): TaskFields {
     targetDate: values.targetDate,
     targetTime: values.targetTime,
     estimateMinutes: values.estimateMinutes,
-    projectId: values.projectId,
     peopleIds: values.peopleIds,
     tags: values.tags,
   };

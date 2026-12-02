@@ -337,7 +337,7 @@ export function CalendarTimeGrid({
                       icon={event.kind === "work" ? "folder-close" : "people"}
                       aria-hidden="true"
                     />
-                    {event.project?.title ?? (event.kind === "work" ? "Work" : "Social")}
+                    {event.kind === "work" ? "Work" : "Social"}
                   </span>
                   <small>{formatMinuteValue(range.end)}</small>
                 </button>

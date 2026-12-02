@@ -86,7 +86,6 @@ import {
   relatedNotesChannel,
   queryTasksChannel,
   queryEventsChannel,
-  listProjectsChannel,
   queryPeopleChannel,
   queryRelationshipsChannel,
   knowledgeOverviewChannel,
@@ -279,8 +278,6 @@ const castleDesktopBridge: CastleDesktopBridge = Object.freeze({
     ipcRenderer.invoke(queryTasksChannel, request).then(parseCastleStructuredQueryResponse),
   queryEvents: (request: CastleEntityQuery) =>
     ipcRenderer.invoke(queryEventsChannel, request).then(parseCastleStructuredQueryResponse),
-  listProjects: (request: CastleEntityQuery) =>
-    ipcRenderer.invoke(listProjectsChannel, request).then(parseCastleStructuredQueryResponse),
   queryPeople: (request: CastleEntityQuery) =>
     ipcRenderer.invoke(queryPeopleChannel, request).then(parseCastleStructuredQueryResponse),
   queryRelationships: (request: CastleEntityQuery) =>

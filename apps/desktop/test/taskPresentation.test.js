@@ -12,28 +12,10 @@ import {
   taskTagsWithFinalDeadline,
   taskTagsWithGroup,
   taskTagsWithPublicTags,
-  tasksForScope,
-  tasksForWorkspace,
 } from "../src/features/tasks/taskPresentation.ts";
 
 const now = new Date("2026-08-01T12:00:00+02:00");
 
-test("separates personal and project tasks without duplicating records", () => {
-  const tasks = [
-    task("personal", { title: "Personal" }),
-    task("project", {
-      title: "Project",
-      project: { id: "project_castle", title: "Castle", route: "/castle" },
-    }),
-  ];
-
-  assert.deepEqual(tasksForScope(tasks, "personal").map(({ id }) => id), [
-    "personal",
-  ]);
-  assert.deepEqual(tasksForScope(tasks, "projects").map(({ id }) => id), [
-    "project",
-  ]);
-});
 
 test("groups visible tasks by time horizon and keeps completed work separate", () => {
   const tasks = [
@@ -73,24 +55,6 @@ test("groups Kanban tasks into every status column", () => {
   );
 });
 
-test("scopes tasks to an exact project tab", () => {
-  const tasks = [
-    task("personal"),
-    task("castle", {
-      project: { id: "project_castle", title: "Castle", route: "/castle" },
-    }),
-    task("atlas", {
-      project: { id: "project_atlas", title: "Atlas", route: "/atlas" },
-    }),
-  ];
-
-  assert.deepEqual(tasksForWorkspace(tasks, "personal").map(({ id }) => id), [
-    "personal",
-  ]);
-  assert.deepEqual(tasksForWorkspace(tasks, "project_castle").map(({ id }) => id), [
-    "castle",
-  ]);
-});
 
 test("uses reserved tags for planner groups and final deadlines", () => {
   const tags = taskTagsWithFinalDeadline(
@@ -113,7 +77,7 @@ test("uses reserved tags for planner groups and final deadlines", () => {
   );
 });
 
-test("searches connected people and projects and prefers contextual active work", () => {
+test("searches connected people and prefers contextual active work", () => {
   const personTask = task("person", {
     people: [
       {
@@ -136,7 +100,7 @@ test("searches connected people and projects and prefers contextual active work"
   );
   assert.deepEqual(
     filterTasks(tasks, "all", "castle").map(({ id }) => id),
-    ["project"],
+    [],
   );
 });
 

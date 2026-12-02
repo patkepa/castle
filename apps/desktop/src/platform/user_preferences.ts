@@ -2,12 +2,6 @@ export type CastleSidebarNoteView = "recent" | "pinned";
 export type CastleLibraryViewMode = "list" | "grid";
 export type CastleTaskViewMode = "list" | "kanban";
 
-export interface CastleTaskProjectFolder {
-  id: string;
-  title: string;
-  projectIds: string[];
-}
-
 export interface CastleUserPreferences {
   schemaVersion: 1;
   sidebarCollapsed: boolean;
@@ -19,8 +13,6 @@ export interface CastleUserPreferences {
   libraryViewMode: CastleLibraryViewMode;
   taskViewMode: CastleTaskViewMode;
   taskGroups: Record<string, string[]>;
-  taskProjectFolders: CastleTaskProjectFolder[];
-  taskProjectOrder: string[];
   readingProgress: boolean;
   tableOfContents: boolean;
 }
@@ -36,8 +28,6 @@ export const defaultCastleUserPreferences: CastleUserPreferences = Object.freeze
   libraryViewMode: "list",
   taskViewMode: "list",
   taskGroups: {},
-  taskProjectFolders: [],
-  taskProjectOrder: [],
   readingProgress: true,
   tableOfContents: true,
 });
@@ -77,10 +67,6 @@ export function parseCastleUserPreferences(
     !["list", "grid"].includes(String(preferences.libraryViewMode)) ||
     !["list", "kanban"].includes(String(preferences.taskViewMode)) ||
     !isStringArrayRecord(preferences.taskGroups) ||
-    (preferences.taskProjectFolders !== undefined &&
-      !isTaskProjectFolders(preferences.taskProjectFolders)) ||
-    (preferences.taskProjectOrder !== undefined &&
-      !isStringArray(preferences.taskProjectOrder)) ||
     typeof preferences.readingProgress !== "boolean" ||
     typeof preferences.tableOfContents !== "boolean"
   ) {
@@ -105,49 +91,11 @@ export function parseCastleUserPreferences(
         uniqueStrings(groups),
       ]),
     ),
-    taskProjectFolders:
-      preferences.taskProjectFolders === undefined
-        ? []
-        : normalizeTaskProjectFolders(preferences.taskProjectFolders),
-    taskProjectOrder:
-      preferences.taskProjectOrder === undefined
-        ? []
-        : uniqueStrings(preferences.taskProjectOrder as string[]),
     readingProgress: preferences.readingProgress,
     tableOfContents: preferences.tableOfContents,
   };
 }
 
-function isTaskProjectFolders(value: unknown): value is CastleTaskProjectFolder[] {
-  return Array.isArray(value) &&
-    value.length <= 200 &&
-    value.every((folder) => {
-      if (!folder || typeof folder !== "object" || Array.isArray(folder)) return false;
-      const candidate = folder as Record<string, unknown>;
-      return typeof candidate.id === "string" && candidate.id.length > 0 &&
-        candidate.id.length <= 512 &&
-        typeof candidate.title === "string" && candidate.title.trim().length > 0 &&
-        candidate.title.length <= 512 &&
-        isStringArray(candidate.projectIds);
-    });
-}
-
-function normalizeTaskProjectFolders(folders: CastleTaskProjectFolder[]) {
-  const folderIds = new Set<string>();
-  const projectIds = new Set<string>();
-  return folders.flatMap((folder) => {
-    const id = folder.id.trim();
-    const title = folder.title.trim();
-    if (!id || !title || folderIds.has(id)) return [];
-    folderIds.add(id);
-    const uniqueProjectIds = uniqueStrings(folder.projectIds).filter((projectId) => {
-      if (projectIds.has(projectId)) return false;
-      projectIds.add(projectId);
-      return true;
-    });
-    return [{ id, title, projectIds: uniqueProjectIds }];
-  });
-}
 
 function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) &&

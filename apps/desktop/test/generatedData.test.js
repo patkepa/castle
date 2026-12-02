@@ -122,7 +122,7 @@ test("applies validated catalog entity deltas without refetching the catalog", (
   const current = emptyCatalog();
   current.tasks = [task("first", "todo"), task("second", "todo")];
   const updated = applyKnowledgeBaseDelta(current, {
-    contractVersion: 2,
+    contractVersion: 3,
     generatedAt: "2026-08-03T12:00:00.000Z",
     sections: [],
     folders: [],
@@ -132,7 +132,6 @@ test("applies validated catalog entity deltas without refetching the catalog", (
       removedIds: [],
       orderedIds: ["second", "first"],
     },
-    projects: { upserted: [], removedIds: [] },
     calendarEvents: { upserted: [], removedIds: [] },
     shortcutCollections: [],
     mutableResourcePaths: [],
@@ -169,14 +168,13 @@ function task(id, status) {
 
 function emptyCatalog() {
   return {
-    contractVersion: 2,
+    contractVersion: 3,
     generatedAt: "2026-08-03T00:00:00.000Z",
     sections: [],
     folders: [],
     notes: [],
     calendarEvents: [],
     tasks: [],
-    projects: [],
     shortcutCollections: [],
   };
 }

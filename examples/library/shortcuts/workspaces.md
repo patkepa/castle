@@ -12,10 +12,6 @@ shortcuts:
     description: Browse linked work and social events
     href: /calendar
   - category: Plan
-    label: Projects
-    description: See active work, its tasks, and upcoming dates together
-    href: /projects
-  - category: Plan
     label: Event archive
     description: Open the collection of workshops, walks, and gatherings
     href: /browse/events

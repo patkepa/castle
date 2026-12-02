@@ -71,7 +71,6 @@ pub struct SearchFilters {
     pub record_type: Option<String>,
     pub tag: Option<String>,
     pub status: Option<String>,
-    pub project_id: Option<String>,
     pub person_id: Option<String>,
     pub modified_from: Option<String>,
     pub modified_to: Option<String>,
@@ -163,7 +162,6 @@ pub struct RelatedNotesRequest {
 pub enum EntityKind {
     Task,
     Event,
-    Project,
     Person,
     Relationship,
 }
@@ -173,7 +171,6 @@ impl EntityKind {
         match self {
             Self::Task => "task",
             Self::Event => "event",
-            Self::Project => "project",
             Self::Person => "person",
             Self::Relationship => "relationship",
         }
@@ -185,7 +182,6 @@ impl EntityKind {
 pub struct EntityQuery {
     pub status: Option<String>,
     pub person_id: Option<String>,
-    pub project_id: Option<String>,
     pub date_from: Option<String>,
     pub date_to: Option<String>,
     pub relation: Option<String>,
@@ -436,7 +432,6 @@ impl KnowledgeIndex for TursoKnowledgeIndex {
         for value in [
             request.status.as_deref(),
             request.person_id.as_deref(),
-            request.project_id.as_deref(),
             request.date_from.as_deref(),
             request.date_to.as_deref(),
             request.relation.as_deref(),
@@ -1295,10 +1290,7 @@ fn validate_search_request(request: &SearchRequest) -> Result<()> {
     if let Some(note_id) = &request.current_note_id {
         validate_identifier(note_id, "current note ID")?;
     }
-    for (value, label) in [
-        (request.filters.project_id.as_deref(), "project filter"),
-        (request.filters.person_id.as_deref(), "person filter"),
-    ] {
+    for (value, label) in [(request.filters.person_id.as_deref(), "person filter")] {
         if let Some(value) = value {
             validate_identifier(value, label)?;
         }
@@ -1350,7 +1342,6 @@ fn bounded_limit(requested: Option<usize>, default: usize, maximum: usize) -> Re
 
 #[derive(Default)]
 struct ReferenceFilterSets {
-    project_notes: Option<HashSet<String>>,
     person_notes: Option<HashSet<String>>,
 }
 
@@ -1359,8 +1350,6 @@ async fn load_reference_filters(
     filters: &SearchFilters,
 ) -> Result<ReferenceFilterSets> {
     Ok(ReferenceFilterSets {
-        project_notes: load_reference_notes(connection, "project", filters.project_id.as_deref())
-            .await?,
         person_notes: load_reference_notes(connection, "person", filters.person_id.as_deref())
             .await?,
     })
@@ -1449,10 +1438,6 @@ fn passes_filters(
             .as_deref()
             .is_none_or(|value| candidate.modified_at.as_str() <= value)
         && references
-            .project_notes
-            .as_ref()
-            .is_none_or(|notes| notes.contains(&candidate.note_id))
-        && references
             .person_notes
             .as_ref()
             .is_none_or(|notes| notes.contains(&candidate.note_id))
@@ -1463,13 +1448,6 @@ fn entity_matches(value: &JsonValue, request: &EntityQuery) -> bool {
         .status
         .as_deref()
         .is_none_or(|expected| value.get("status").and_then(JsonValue::as_str) == Some(expected))
-        && request.project_id.as_deref().is_none_or(|expected| {
-            value
-                .get("project")
-                .and_then(|project| project.get("id"))
-                .and_then(JsonValue::as_str)
-                == Some(expected)
-        })
         && request.person_id.as_deref().is_none_or(|expected| {
             value
                 .get("people")
@@ -1679,7 +1657,7 @@ mod tests {
     }
 
     #[test]
-    fn applies_project_and_person_filters_from_normalized_references() {
+    fn applies_person_filters_from_normalized_references() {
         let root = tempfile::tempdir().unwrap();
         let library = root.path().join("library/notes");
         fs::create_dir_all(&library).unwrap();
@@ -1696,24 +1674,6 @@ mod tests {
         ))
         .unwrap();
         let mut projection = build_index_projection(&compilation);
-        projection.domain.projects = vec![
-            serde_json::from_value(serde_json::json!({
-                "id": "project_alpha",
-                "noteId": "notes/project",
-                "route": "/note/notes/project",
-                "title": "Project alpha",
-                "description": "Project",
-                "status": "active",
-                "startedAt": "",
-                "completedAt": "",
-                "modifiedAt": "2026-08-02T00:00:00Z",
-                "tags": [],
-                "people": [],
-                "taskIds": ["task_alpha"],
-                "eventIds": []
-            }))
-            .unwrap(),
-        ];
         projection.domain.tasks = vec![
             serde_json::from_value(serde_json::json!({
                 "id": "task_alpha",
@@ -1730,11 +1690,6 @@ mod tests {
                 "sortOrder": 1000,
                 "modifiedAt": "2026-08-02T00:00:00Z",
                 "tags": [],
-                "project": {
-                    "id": "project_alpha",
-                    "title": "Project alpha",
-                    "route": "/note/notes/project"
-                },
                 "people": [{
                     "noteId": "notes/person",
                     "name": "Person",
@@ -1756,24 +1711,12 @@ mod tests {
         });
         projection.domain.entities = vec![
             castle_core::IndexEntity {
-                kind: castle_core::IndexEntityKind::Project,
-                entity_id: "project_alpha".to_owned(),
-                note_id: Some("notes/project".to_owned()),
-                ordinal: 0,
-                status: "active".to_owned(),
-                entity_date: String::new(),
-                project_id: None,
-                person_note_ids: Vec::new(),
-                payload: serde_json::to_value(&projection.domain.projects[0]).unwrap(),
-            },
-            castle_core::IndexEntity {
                 kind: castle_core::IndexEntityKind::Task,
                 entity_id: "task_alpha".to_owned(),
                 note_id: Some("notes/task".to_owned()),
                 ordinal: 0,
                 status: "todo".to_owned(),
                 entity_date: "2026-08-02".to_owned(),
-                project_id: Some("project_alpha".to_owned()),
                 person_note_ids: vec!["notes/person".to_owned()],
                 payload: serde_json::to_value(&projection.domain.tasks[0]).unwrap(),
             },
@@ -1784,7 +1727,6 @@ mod tests {
                 ordinal: 0,
                 status: "active".to_owned(),
                 entity_date: String::new(),
-                project_id: None,
                 person_note_ids: vec!["notes/person".to_owned()],
                 payload: projection.domain.relationship_graph["nodes"][0].clone(),
             },
@@ -1796,25 +1738,6 @@ mod tests {
         .unwrap();
         publisher.publish(&projection).unwrap();
         let index = TursoKnowledgeIndex::open(&publisher).unwrap();
-
-        let project = index
-            .search(SearchRequest {
-                query: "shared".to_owned(),
-                filters: SearchFilters {
-                    project_id: Some("project_alpha".to_owned()),
-                    ..SearchFilters::default()
-                },
-                ..SearchRequest::default()
-            })
-            .unwrap();
-        assert_eq!(
-            project
-                .results
-                .iter()
-                .map(|result| result.note_id.as_str())
-                .collect::<HashSet<_>>(),
-            HashSet::from(["notes/project", "notes/task"])
-        );
 
         let person = index
             .search(SearchRequest {
@@ -2002,7 +1925,6 @@ mod tests {
                 ordinal: 0,
                 status: "todo".to_owned(),
                 entity_date: String::new(),
-                project_id: None,
                 person_note_ids: Vec::new(),
                 payload: serde_json::json!({ "id": "task_one", "status": "todo" }),
             },
@@ -2013,7 +1935,6 @@ mod tests {
                 ordinal: 1,
                 status: "done".to_owned(),
                 entity_date: String::new(),
-                project_id: None,
                 person_note_ids: Vec::new(),
                 payload: serde_json::json!({ "id": "task_two", "status": "done" }),
             },

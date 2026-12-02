@@ -1,8 +1,7 @@
 use std::sync::Arc;
 
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Result, ensure};
 use serde::Serialize;
-use serde_json::{Value as JsonValue, json};
 
 use crate::{
     EmbeddingProvider, EntityKind, EntityQuery, KnowledgeIndex, KnowledgeOverview, NoteContext,
@@ -120,39 +119,6 @@ impl CastleToolService {
             end_line: None,
             max_bytes,
         })
-    }
-
-    pub fn list_projects(&self, request: EntityQuery) -> Result<StructuredQueryResponse> {
-        bounded(self.index.query_entities(EntityKind::Project, request)?)
-    }
-
-    pub fn get_project_context(&self, project_id: String) -> Result<JsonValue> {
-        ensure!(!project_id.is_empty(), "Castle project ID cannot be empty");
-        let projects = self.index.query_entities(
-            EntityKind::Project,
-            EntityQuery {
-                limit: Some(100),
-                ..EntityQuery::default()
-            },
-        )?;
-        let project = projects
-            .items
-            .into_iter()
-            .find(|project| {
-                project.get("id").and_then(JsonValue::as_str) == Some(project_id.as_str())
-            })
-            .ok_or_else(|| anyhow!("Castle could not find project {project_id}"))?;
-        let filter = EntityQuery {
-            project_id: Some(project_id),
-            limit: Some(100),
-            ..EntityQuery::default()
-        };
-        bounded(json!({
-            "project": project,
-            "tasks": self.index.query_entities(EntityKind::Task, filter.clone())?,
-            "events": self.index.query_entities(EntityKind::Event, filter)?,
-            "index": self.metadata(),
-        }))
     }
 
     pub fn query_tasks(&self, request: EntityQuery) -> Result<StructuredQueryResponse> {

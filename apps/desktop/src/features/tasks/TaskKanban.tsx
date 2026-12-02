@@ -293,7 +293,6 @@ function TaskKanbanCard({
   onKeyboardMove: (event: KeyboardEvent<HTMLButtonElement>) => void;
 }) {
   const firstPerson = task.people[0];
-  const contextLabel = task.project?.title ?? firstPerson?.name;
   const completedSubtasks = countCompletedSubtasks(task.subtasks);
 
   return (
@@ -354,14 +353,10 @@ function TaskKanbanCard({
             <Icon icon="calendar" size={12} aria-hidden="true" />
             {formatTaskDue(task, now)}
           </time>
-          {contextLabel ? (
+          {firstPerson ? (
             <span className="tasks-kanban-card-context">
-              {firstPerson && !task.project ? (
-                <TaskPersonAvatar person={firstPerson} />
-              ) : (
-                <Icon icon="projects" size={12} aria-hidden="true" />
-              )}
-              <span>{contextLabel}</span>
+              <TaskPersonAvatar person={firstPerson} />
+              <span>{firstPerson.name}</span>
             </span>
           ) : null}
         </span>

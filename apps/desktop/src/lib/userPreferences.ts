@@ -17,8 +17,6 @@ const storageKeys = {
   libraryViewMode: "castle.library-view.v1",
   taskViewMode: "castle.task-view.v1",
   taskGroups: "castle.task-groups.v1",
-  taskProjectFolders: "castle.task-project-folders.v1",
-  taskProjectOrder: "castle.task-project-order.v1",
   noteView: "castle.view-settings.v1",
 } as const;
 
@@ -28,8 +26,6 @@ let preferences = typeof window === "undefined"
   ? {
     ...defaultCastleUserPreferences,
     taskGroups: {},
-    taskProjectFolders: [],
-    taskProjectOrder: [],
   }
   : readLegacyPreferences();
 let hydrationStarted = false;
@@ -131,12 +127,6 @@ function readLegacyPreferences(): CastleUserPreferences {
       taskGroups: readStringArrayRecord(
         window.localStorage.getItem(storageKeys.taskGroups),
       ),
-      taskProjectFolders: readTaskProjectFolders(
-        window.localStorage.getItem(storageKeys.taskProjectFolders),
-      ),
-      taskProjectOrder: readStringArray(
-        window.localStorage.getItem(storageKeys.taskProjectOrder),
-      ),
       readingProgress:
         typeof noteView.readingProgress === "boolean"
           ? noteView.readingProgress
@@ -150,8 +140,6 @@ function readLegacyPreferences(): CastleUserPreferences {
     return {
       ...defaultCastleUserPreferences,
       taskGroups: {},
-      taskProjectFolders: [],
-      taskProjectOrder: [],
     };
   }
 }
@@ -174,14 +162,6 @@ function writeLegacyPreferences(next: CastleUserPreferences) {
     window.localStorage.setItem(storageKeys.taskViewMode, next.taskViewMode);
     window.localStorage.setItem(storageKeys.taskGroups, JSON.stringify(next.taskGroups));
     window.localStorage.setItem(
-      storageKeys.taskProjectFolders,
-      JSON.stringify(next.taskProjectFolders),
-    );
-    window.localStorage.setItem(
-      storageKeys.taskProjectOrder,
-      JSON.stringify(next.taskProjectOrder),
-    );
-    window.localStorage.setItem(
       storageKeys.noteView,
       JSON.stringify({
         readingProgress: next.readingProgress,
@@ -190,40 +170,6 @@ function writeLegacyPreferences(next: CastleUserPreferences) {
     );
   } catch {
     // Browser storage is only a compatibility cache for the web version.
-  }
-}
-
-function readTaskProjectFolders(
-  value: string | null,
-): CastleUserPreferences["taskProjectFolders"] {
-  if (!value) return [];
-  try {
-    const parsed: unknown = JSON.parse(value);
-    if (!Array.isArray(parsed)) return [];
-    const knownProjectIds = new Set<string>();
-    return parsed.flatMap((folder) => {
-      if (!folder || typeof folder !== "object" || Array.isArray(folder)) return [];
-      const candidate = folder as Record<string, unknown>;
-      if (
-        typeof candidate.id !== "string" ||
-        typeof candidate.title !== "string" ||
-        !Array.isArray(candidate.projectIds) ||
-        !candidate.projectIds.every((projectId) => typeof projectId === "string")
-      ) {
-        return [];
-      }
-      const id = candidate.id.trim();
-      const title = candidate.title.trim();
-      if (!id || !title) return [];
-      const projectIds = [...new Set(candidate.projectIds)].filter((projectId) => {
-        if (knownProjectIds.has(projectId)) return false;
-        knownProjectIds.add(projectId);
-        return true;
-      });
-      return [{ id, title, projectIds }];
-    });
-  } catch {
-    return [];
   }
 }
 

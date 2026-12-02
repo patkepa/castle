@@ -25,7 +25,6 @@ and switch between relation and “known from” grouping.
 ## Structured records
 
 - People: [[people/alex_morgan|Alex]], [[people/amara_okafor|Amara]], and the full People section
-- Projects: [[projects/neighborhood_atlas/neighborhood_atlas|active]], [[projects/mobile_story_booth/mobile_story_booth|planned]], [[projects/listening_garden/listening_garden|completed]], and [[projects/night_market_signage/night_market_signage|idea]]
 - Tasks: todo, in progress, blocked, and done records with subtasks and deadlines
 - Calendar: social and work events, a weekly series, project links, and a cross-midnight event
 

@@ -1,4 +1,4 @@
-pub const INDEX_SCHEMA_VERSION: u32 = 2;
+pub const INDEX_SCHEMA_VERSION: u32 = 3;
 
 pub const SCHEMA_V2: &str = r#"
 PRAGMA foreign_keys = ON;
@@ -110,7 +110,6 @@ CREATE TABLE domain_entities (
   ordinal INTEGER NOT NULL,
   status TEXT NOT NULL,
   entity_date TEXT NOT NULL,
-  project_id TEXT,
   payload_json TEXT NOT NULL,
   PRIMARY KEY (kind, entity_id)
 );
@@ -118,7 +117,6 @@ CREATE INDEX domain_entities_note ON domain_entities(note_id);
 CREATE INDEX domain_entities_order ON domain_entities(kind, ordinal);
 CREATE INDEX domain_entities_status ON domain_entities(kind, status);
 CREATE INDEX domain_entities_date ON domain_entities(kind, entity_date);
-CREATE INDEX domain_entities_project ON domain_entities(kind, project_id);
 
 CREATE TABLE domain_entity_people (
   kind TEXT NOT NULL,
@@ -131,7 +129,7 @@ CREATE INDEX domain_entity_people_person ON domain_entity_people(person_note_id,
 
 CREATE TABLE note_entity_references (
   note_id TEXT NOT NULL REFERENCES notes(note_id) ON DELETE CASCADE,
-  reference_kind TEXT NOT NULL CHECK (reference_kind IN ('person', 'project')),
+  reference_kind TEXT NOT NULL CHECK (reference_kind = 'person'),
   reference_id TEXT NOT NULL,
   PRIMARY KEY (note_id, reference_kind, reference_id)
 );

@@ -1,6 +1,6 @@
 import { Icon } from "@patkepa/kantzen-ui/primitives";
 import { useEffect, useState, type FormEvent } from "react";
-import type { Note, Project } from "../../types";
+import type { Note } from "../../types";
 import {
   validateCalendarEventForm,
   type CalendarEventFormValues,
@@ -9,7 +9,6 @@ import {
 export function CalendarEventEditor({
   mode,
   initialValues,
-  projects,
   people,
   canEdit,
   canDelete,
@@ -21,7 +20,6 @@ export function CalendarEventEditor({
 }: {
   mode: "create" | "edit";
   initialValues: CalendarEventFormValues;
-  projects: Project[];
   people: Note[];
   canEdit: boolean;
   canDelete: boolean;
@@ -229,26 +227,6 @@ export function CalendarEventEditor({
               </label>
             </div>
           </fieldset>
-
-          <label className="calendar-form-field calendar-form-field--wide">
-            <span>Project</span>
-            <span className="calendar-select-wrap">
-              <Icon icon="folder-close" aria-hidden="true" />
-              <select
-                disabled={disabled}
-                value={values.projectId}
-                onChange={(event) => setValues({
-                  ...values,
-                  projectId: event.currentTarget.value,
-                })}
-              >
-                <option value="">No project</option>
-                {projects.map((project) => (
-                  <option key={project.id} value={project.id}>{project.title}</option>
-                ))}
-              </select>
-            </span>
-          </label>
 
           <label className="calendar-form-field calendar-form-field--wide">
             <span>People</span>

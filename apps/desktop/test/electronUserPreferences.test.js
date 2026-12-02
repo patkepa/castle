@@ -20,8 +20,6 @@ const preferences = {
   libraryViewMode: "grid",
   taskViewMode: "kanban",
   taskGroups: { personal: ["Home", "Work"] },
-  taskProjectFolders: [{ id: "folder_work", title: "Work", projectIds: ["project_castle"] }],
-  taskProjectOrder: ["project_castle"],
   readingProgress: false,
   tableOfContents: true,
 };
@@ -40,8 +38,6 @@ test("stores interface preferences as readable TOML inside the library", () => {
     assert.match(source, /auto_hide_sidebar = true/);
     assert.match(source, /pinned_folder_routes = \["\/browse\/wiki\/travel"\]/);
     assert.match(source, /\[task_groups\]/);
-    assert.match(source, /task_project_folders = \[{"id":"folder_work"/);
-    assert.match(source, /task_project_order = \["project_castle"\]/);
     assert.deepEqual(readUserPreferences(libraryRoot), preferences);
   } finally {
     rmSync(temporaryRoot, { recursive: true, force: true });
@@ -85,8 +81,6 @@ test("loads older preference files without folder pins", () => {
     const stored = readUserPreferences(libraryRoot);
     assert.deepEqual(stored?.pinnedFolderRoutes, []);
     assert.equal(stored?.autoHideSidebar, false);
-    assert.deepEqual(stored?.taskProjectFolders, []);
-    assert.deepEqual(stored?.taskProjectOrder, []);
   } finally {
     rmSync(temporaryRoot, { recursive: true, force: true });
   }

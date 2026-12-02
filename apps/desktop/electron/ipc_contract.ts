@@ -69,7 +69,6 @@ export const readNoteContextChannel = "castle:knowledge:read-note";
 export const relatedNotesChannel = "castle:knowledge:related-notes";
 export const queryTasksChannel = "castle:knowledge:query-tasks";
 export const queryEventsChannel = "castle:knowledge:query-events";
-export const listProjectsChannel = "castle:knowledge:list-projects";
 export const queryPeopleChannel = "castle:knowledge:query-people";
 export const queryRelationshipsChannel = "castle:knowledge:query-relationships";
 export const knowledgeOverviewChannel = "castle:knowledge:overview";
@@ -443,7 +442,6 @@ function parseFolderSourceDirectory(value: unknown, operation: "create" | "remov
     "events",
     "notes",
     "stash",
-    "projects",
     "tasks",
   ]);
   if (
@@ -554,7 +552,6 @@ export function parseEntityQuery(value: unknown): CastleEntityQuery {
     new Set([
       "status",
       "personId",
-      "projectId",
       "dateFrom",
       "dateTo",
       "relation",
@@ -567,7 +564,6 @@ export function parseEntityQuery(value: unknown): CastleEntityQuery {
   for (const key of [
     "status",
     "personId",
-    "projectId",
     "dateFrom",
     "dateTo",
     "relation",
@@ -640,7 +636,6 @@ function parseSearchFilters(value: unknown): CastleSearchFilters | undefined {
     "recordType",
     "tag",
     "status",
-    "projectId",
     "personId",
     "modifiedFrom",
     "modifiedTo",

@@ -1,5 +1,5 @@
 import { addDays, formatLocalDateKey, parseLocalDateKey } from "../../lib/calendarDate";
-import type { CalendarEvent, Note, Project } from "../../types";
+import type { CalendarEvent, Note } from "../../types";
 
 export interface CalendarEventFormValues {
   title: string;
@@ -11,7 +11,6 @@ export interface CalendarEventFormValues {
   recurrence: "none" | "weekly";
   repeatUntil: string;
   kind: CalendarEvent["kind"];
-  projectId: string;
   peopleIds: string[];
 }
 
@@ -32,7 +31,6 @@ export function calendarEventFormValues(event: CalendarEvent): CalendarEventForm
     recurrence: event.recurrence ?? "none",
     repeatUntil: event.repeatUntil ?? "",
     kind: event.kind,
-    projectId: event.project?.id ?? "",
     peopleIds: event.people.map((person) => person.noteId),
   };
 }
@@ -53,7 +51,6 @@ export function emptyCalendarEventFormValues(
     recurrence: "none",
     repeatUntil: "",
     kind: "work",
-    projectId: "",
     peopleIds: [],
   };
 }
@@ -83,24 +80,16 @@ export function createCalendarEventIdentity(
 export function buildCalendarEventMarkdown({
   id,
   values,
-  projects,
   people,
   originalMarkdown = "",
 }: {
   id: string;
   values: CalendarEventFormValues;
-  projects: readonly Project[];
   people: readonly Note[];
   originalMarkdown?: string;
 }) {
   const title = oneLine(values.title).trim();
   const description = values.description.trim();
-  const project = values.projectId
-    ? projects.find((candidate) => candidate.id === values.projectId)
-    : null;
-  if (values.projectId && !project) {
-    throw new Error("Castle could not resolve that event project.");
-  }
   const peopleById = new Map(people.map((person) => [person.id, person]));
   const selectedPeople = values.peopleIds.map((noteId) => {
     const person = peopleById.get(noteId);
@@ -124,7 +113,6 @@ export function buildCalendarEventMarkdown({
 
   const timezoneBlock = preservedFrontmatterBlock(originalMarkdown, "timezone");
   if (timezoneBlock) rows.push(timezoneBlock);
-  if (project) rows.push(`project: ${yamlString(wikiLink(project.route, project.title))}`);
   if (selectedPeople.length > 0) {
     rows.push(`people: ${JSON.stringify(
       selectedPeople.map((person) => wikiLink(person.route, person.title)),

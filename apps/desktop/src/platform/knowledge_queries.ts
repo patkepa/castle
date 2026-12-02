@@ -5,7 +5,6 @@ export interface CastleSearchFilters {
   recordType?: string;
   tag?: string;
   status?: string;
-  projectId?: string;
   personId?: string;
   modifiedFrom?: string;
   modifiedTo?: string;
@@ -74,7 +73,6 @@ export interface CastleNoteContext {
 export interface CastleEntityQuery {
   status?: string;
   personId?: string;
-  projectId?: string;
   dateFrom?: string;
   dateTo?: string;
   relation?: string;
@@ -180,7 +178,6 @@ export interface CastleKnowledgeQueries {
   relatedNotes(noteId: string, limit?: number): Promise<CastleSearchResponse>;
   queryTasks(request?: CastleEntityQuery): Promise<CastleStructuredQueryResponse>;
   queryEvents(request?: CastleEntityQuery): Promise<CastleStructuredQueryResponse>;
-  listProjects(request?: CastleEntityQuery): Promise<CastleStructuredQueryResponse>;
   queryPeople(request?: CastleEntityQuery): Promise<CastleStructuredQueryResponse>;
   queryRelationships(request?: CastleEntityQuery): Promise<CastleStructuredQueryResponse>;
   overview(): Promise<CastleKnowledgeOverview>;

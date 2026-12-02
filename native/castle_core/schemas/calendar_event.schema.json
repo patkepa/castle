@@ -20,7 +20,7 @@
     "kind": { "enum": ["work", "social"] },
     "description": { "type": "string", "minLength": 1 },
     "people": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/wikiLink" } },
-    "project": { "$ref": "#/$defs/wikiLink" },
+    "project": { "deprecated": true },
     "tags": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
   },
   "$defs": {

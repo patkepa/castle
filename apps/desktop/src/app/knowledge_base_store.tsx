@@ -12,7 +12,6 @@ import type {
   CalendarEvent,
   KnowledgeBase,
   Note,
-  Project,
   ShortcutCollection,
   Task,
 } from "../types";
@@ -29,7 +28,6 @@ interface KnowledgeBaseState {
   folders: KnowledgeBase["folders"];
   notes: EntityTable<Note>;
   tasks: EntityTable<Task>;
-  projects: EntityTable<Project>;
   calendarEvents: EntityTable<CalendarEvent>;
   shortcutCollections: ShortcutCollection[];
 }
@@ -99,7 +97,6 @@ export function normalizeKnowledgeBase(snapshot: KnowledgeBase): KnowledgeBaseSt
     folders: snapshot.folders,
     notes: createEntityTable(snapshot.notes),
     tasks: createEntityTable(snapshot.tasks),
-    projects: createEntityTable(snapshot.projects),
     calendarEvents: createEntityTable(snapshot.calendarEvents),
     shortcutCollections: snapshot.shortcutCollections,
   };
@@ -113,7 +110,6 @@ export function materializeKnowledgeBase(state: KnowledgeBaseState): KnowledgeBa
     folders: state.folders,
     notes: materializeEntityTable(state.notes),
     tasks: materializeEntityTable(state.tasks),
-    projects: materializeEntityTable(state.projects),
     calendarEvents: materializeEntityTable(state.calendarEvents),
     shortcutCollections: state.shortcutCollections,
   };
@@ -139,10 +135,6 @@ export function reduceKnowledgeBase(
     folders: delta.folders,
     notes: applyEntityDelta(state.notes, delta.notes as CastleEntityDelta<Note>),
     tasks: applyEntityDelta(state.tasks, delta.tasks as CastleEntityDelta<Task>),
-    projects: applyEntityDelta(
-      state.projects,
-      delta.projects as CastleEntityDelta<Project>,
-    ),
     calendarEvents: applyEntityDelta(
       state.calendarEvents,
       delta.calendarEvents as CastleEntityDelta<CalendarEvent>,

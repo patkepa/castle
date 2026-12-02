@@ -164,13 +164,13 @@ mod tests {
         let note = Route::Note("notes/example".into());
         history.commit(Navigation::push(note.clone(), None));
         history.commit(Navigation::push(note.clone(), Some("heading".into())));
-        history.commit(Navigation::push(Route::Projects, None));
+        history.commit(Navigation::push(Route::Tasks, None));
         let back = history.step(HistoryDirection::Back).unwrap();
         assert_eq!(
             history.destination(&back).unwrap().heading.as_deref(),
             Some("heading")
         );
-        assert_eq!(history.current().route, Route::Projects);
+        assert_eq!(history.current().route, Route::Tasks);
         history.commit(back);
 
         assert_eq!(history.current().route, note);

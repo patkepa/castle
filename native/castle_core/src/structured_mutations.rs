@@ -23,7 +23,6 @@ static FRONTMATTER_NESTED_LINE: LazyLock<Regex> =
 pub(crate) struct ResolvedTaskFields<'a> {
     pub fields: &'a TaskFields,
     pub sort_order: f64,
-    pub project_link: String,
     pub people_links: Vec<String>,
 }
 
@@ -74,11 +73,6 @@ pub(crate) fn update_task_markdown(
         &frontmatter,
         "sort_order",
         Some(format_sort_order(resolved.sort_order)),
-    );
-    frontmatter = set_scalar(
-        &frontmatter,
-        "project",
-        optional_quoted(&resolved.project_link),
     );
     frontmatter = set_scalar(
         &frontmatter,
@@ -154,7 +148,6 @@ pub(crate) fn create_task_markdown(
     id: &str,
     fields: &TaskFields,
     sort_order: f64,
-    project_link: &str,
     people_links: &[String],
     created: &str,
 ) -> Result<String> {
@@ -179,7 +172,6 @@ pub(crate) fn create_task_markdown(
     if fields.estimate_minutes > 0 {
         rows.push(format!("estimate_minutes: {}", fields.estimate_minutes));
     }
-    push_optional(&mut rows, "project", project_link);
     if !people_links.is_empty() {
         rows.push(format!("people: {}", serde_json::to_string(people_links)?));
     }
@@ -661,7 +653,6 @@ mod tests {
             target_date: "2026-08-05".to_owned(),
             target_time: "09:30".to_owned(),
             estimate_minutes: 45,
-            project_id: "project_castle".to_owned(),
             people_ids: vec!["person_alex".to_owned()],
             tags: vec!["important".to_owned()],
         };
@@ -670,7 +661,6 @@ mod tests {
             ResolvedTaskFields {
                 fields: &fields,
                 sort_order: 1500.5,
-                project_link: "[[projects/castle/castle|Castle]]".to_owned(),
                 people_links: vec!["[[people/alex_morgan|Alex Morgan]]".to_owned()],
             },
             "2026-08-03",
@@ -686,7 +676,6 @@ mod tests {
             "task_new_title",
             &fields,
             2000.0,
-            "[[projects/castle/castle|Castle]]",
             &["[[people/alex_morgan|Alex Morgan]]".to_owned()],
             "2026-08-03",
         )

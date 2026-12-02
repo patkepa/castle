@@ -62,7 +62,7 @@ fn parse_shortcut_collection(
         .and_then(Value::as_array)
         .ok_or_else(|| anyhow::anyhow!("{source_file}: shortcuts must be a YAML list"))?;
     let mut destinations = HashSet::new();
-    let shortcuts = entries
+    let mut shortcuts = entries
         .iter()
         .enumerate()
         .map(|(index, entry)| {
@@ -85,6 +85,8 @@ fn parse_shortcut_collection(
             Ok(shortcut)
         })
         .collect::<Result<Vec<_>>>()?;
+
+    shortcuts.retain(|shortcut| shortcut.href != "/projects");
 
     Ok(ShortcutCollection {
         id,

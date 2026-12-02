@@ -17,7 +17,6 @@ pub enum CastleCreation {
     CreateTask(String),
     CreateEvent(String),
     CreatePerson(String),
-    CreateProject(String),
     OpenTodayJournal,
 }
 
@@ -33,7 +32,6 @@ enum SeedKind {
     Stash,
     Event,
     Person,
-    Project,
 }
 
 impl CastleService {
@@ -60,7 +58,6 @@ impl CastleService {
                     target_date: String::new(),
                     target_time: String::new(),
                     estimate_minutes: 0,
-                    project_id: String::new(),
                     people_ids: Vec::new(),
                     tags: Vec::new(),
                 },
@@ -170,19 +167,6 @@ fn action_input(
                 name,
             )
         }
-        CastleCreation::CreateProject(title) => {
-            let title = title_for_action(&title)?;
-            let slug = snake_case(&title);
-            (
-                if slug.is_empty() {
-                    "new_project".into()
-                } else {
-                    slug
-                },
-                SeedKind::Project,
-                title,
-            )
-        }
         CastleCreation::CreateTask(_) => unreachable!("tasks use the task mutation service"),
     };
 
@@ -200,10 +184,6 @@ fn action_input(
                 format!("events/{}/{stem}.md", date.format("%Y")),
             ),
             SeedKind::Person => (format!("person_{stem}"), format!("people/{stem}.md")),
-            SeedKind::Project => (
-                format!("project_{stem}"),
-                format!("projects/{stem}/{stem}.md"),
-            ),
         };
         validate_new_source_file(&path)?;
         if !occupied(&id, &path)? {
@@ -232,9 +212,6 @@ fn action_input(
         }
         SeedKind::Person => format!(
             "---\ntype: person\nschema_version: 1\nid: {id}\nalignment:\n  - unknown\nrelation: neutral\nknown_from:\n  - \"unknown\"\nname: {quoted}\nlocation: \"unknown\"\ntags:\n  - relationship\n---\n\n# {value}\n"
-        ),
-        SeedKind::Project => format!(
-            "---\ntype: project\nschema_version: 1\nid: {id}\ntitle: {quoted}\nstatus: active\nstarted: \"{date}\"\n---\n\n# {value}\n"
         ),
     };
     Ok(CreateSourceInput {

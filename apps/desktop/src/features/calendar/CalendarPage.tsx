@@ -13,7 +13,7 @@ import {
   startOfDay,
   startOfWeek,
 } from "../../lib/calendarDate";
-import type { CalendarEvent, Note, Project, Task } from "../../types";
+import type { CalendarEvent, Note, Task } from "../../types";
 import { CalendarEventEditor } from "./CalendarEventEditor";
 import { CalendarTimeGrid } from "./CalendarTimeGrid";
 import {
@@ -46,12 +46,10 @@ const monthYearFormatter = new Intl.DateTimeFormat("en-GB", {
 export function CalendarPage({
   events,
   tasks,
-  projects,
   people,
 }: {
   events: CalendarEvent[];
   tasks: Task[];
-  projects: Project[];
   people: Note[];
 }) {
   const [searchParams] = useSearchParams();
@@ -66,7 +64,7 @@ export function CalendarPage({
   const currentTime = useCurrentTime();
   const today = startOfDay(currentTime);
   const periodLabel = formatPeriodLabel(anchorDate, view);
-  const mutation = useCalendarEventMutations({ events, projects, people });
+  const mutation = useCalendarEventMutations({ events, people });
   const selectedEvent = editorState?.mode === "edit"
     ? events.find((event) => event.id === editorState.eventId) ?? null
     : null;
@@ -254,7 +252,6 @@ export function CalendarPage({
             mode={editorState.mode}
             mutationError={mutation.error}
             people={people}
-            projects={projects}
             onClose={closeEditor}
             onDelete={selectedEvent ? async () => {
               if (!window.confirm(`Move “${selectedEvent.title}” to Castle Trash?`)) {

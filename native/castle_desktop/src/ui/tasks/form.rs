@@ -15,9 +15,7 @@ use gpui_kit::component::{
 
 use super::{
     CastleApp, TASK_STATUSES,
-    presentation::{
-        DEADLINE_TAG as DEADLINE, GROUP_TAG as GROUP, PERSONAL, TaskGroup, tag_value, workspace_id,
-    },
+    presentation::{DEADLINE_TAG as DEADLINE, GROUP_TAG as GROUP, TaskGroup, tag_value},
 };
 use crate::{
     route::Route,
@@ -39,12 +37,6 @@ const FIELDS: [(&str, &str, &str); 8] = [
     ("task-group", "Group", "Inbox"),
 ];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Picker {
-    Projects,
-    People,
-}
-
 #[derive(Clone)]
 struct StatusOption(TaskStatus);
 
@@ -63,13 +55,12 @@ impl SelectItem for StatusOption {
 pub(super) struct TaskForm {
     original: [String; FIELDS.len()],
     inputs: [Entity<TextInput>; FIELDS.len()],
-    original_choices: (TaskStatus, String, Vec<String>),
+    original_choices: (TaskStatus, Vec<String>),
     status: TaskStatus,
     status_picker: Entity<SelectState<Vec<StatusOption>>>,
-    project: String,
     people: Vec<String>,
     editing: Option<(String, String)>,
-    picker: Option<Picker>,
+    people_open: bool,
     pub(super) busy: bool,
     error: Option<String>,
 }
@@ -140,26 +131,20 @@ impl TaskForm {
         Self {
             original,
             inputs,
-            original_choices: (
-                fields.status,
-                fields.project_id.clone(),
-                fields.people_ids.clone(),
-            ),
+            original_choices: (fields.status, fields.people_ids.clone()),
             status: fields.status,
             status_picker,
-            project: fields.project_id,
             people: fields.people_ids,
             editing,
-            picker: None,
+            people_open: false,
             busy: false,
             error: None,
         }
     }
 
     fn dirty(&self, cx: &App) -> bool {
-        let (status, project, people) = &self.original_choices;
+        let (status, people) = &self.original_choices;
         self.status != *status
-            || self.project != *project
             || self.people != *people
             || self
                 .inputs
@@ -174,7 +159,6 @@ impl TaskForm {
                 .each_ref()
                 .map(|input| input.read(cx).text().trim()),
             self.status,
-            self.project.clone(),
             self.people.clone(),
         )
     }
@@ -290,15 +274,6 @@ impl CastleApp {
                 Some((task.id.clone(), revision.to_owned())),
             )
         } else {
-            let workspace = self
-                .library_state
-                .snapshot()
-                .map_or(PERSONAL, |library| self.task_workspace(library));
-            let project_id = if workspace == PERSONAL {
-                String::new()
-            } else {
-                workspace.to_owned()
-            };
             let status = if self.tasks.group == TaskGroup::Completed {
                 TaskStatus::Done
             } else {
@@ -320,7 +295,6 @@ impl CastleApp {
                     target_date,
                     target_time: String::new(),
                     estimate_minutes: 0,
-                    project_id,
                     people_ids: Vec::new(),
                     tags,
                     status,
@@ -335,9 +309,6 @@ impl CastleApp {
     }
 
     pub(in crate::ui) fn submit_task_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.submit_project_tab_if_focused(window, cx) {
-            return;
-        }
         if self
             .tasks
             .group_draft
@@ -401,17 +372,13 @@ impl CastleApp {
                 match result {
                     Ok(saved) => {
                         this.tasks.form = None;
-                        let workspace = workspace_id(&saved.task);
-                        let workspace = (workspace != PERSONAL).then(|| workspace.to_owned());
-                        if this.tasks.workspace != workspace
-                            || !this
-                                .tasks
-                                .group
-                                .matches(&saved.task, Local::now().date_naive())
+                        if !this
+                            .tasks
+                            .group
+                            .matches(&saved.task, Local::now().date_naive())
                         {
                             this.tasks.group = TaskGroup::All;
                         }
-                        this.tasks.workspace = workspace;
                         this.tasks.filter = None;
                         this.task_search_input
                             .update(cx, |input, cx| input.clear(cx));
@@ -527,11 +494,6 @@ impl CastleApp {
         library: &AppSnapshot,
         cx: &mut Context<Self>,
     ) -> Div {
-        let project_label = library
-            .projects
-            .iter()
-            .find(|project| project.id == form.project)
-            .map_or("Personal task", |project| project.title.as_str());
         let people_label = form
             .people
             .iter()
@@ -539,103 +501,73 @@ impl CastleApp {
             .collect::<Vec<_>>()
             .join(", ");
         let mut section = div().flex().flex_col().gap_2();
-        for (picker, id, label, value) in [
-            (Picker::Projects, "task-project", "Project", project_label),
-            (
-                Picker::People,
-                "task-people",
-                "People",
-                if people_label.is_empty() {
-                    "No people"
-                } else {
-                    &people_label
-                },
-            ),
-        ] {
+        let value = if people_label.is_empty() {
+            "No people"
+        } else {
+            &people_label
+        };
+        section = section.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(button("task-people", "People").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        if let Some(form) = this.editable_task_form() {
+                            form.people_open = !form.people_open;
+                            cx.notify();
+                        }
+                    },
+                )))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_SECONDARY))
+                        .child(value.to_owned()),
+                ),
+        );
+        if form.people_open {
+            let choices: Vec<_> = library
+                .notes
+                .iter()
+                .filter(|note| note.section == "people")
+                .map(|note| (note.id.as_str(), note.title.as_str()))
+                .collect();
             section = section.child(
                 div()
+                    .id("task-relation-options")
+                    .max_h(px(185.))
+                    .overflow_y_scroll()
                     .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        button(id, label).on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(form) = this.editable_task_form() {
-                                form.picker = (form.picker != Some(picker)).then_some(picker);
-                                cx.notify();
-                            }
-                        })),
-                    )
-                    .child(
+                    .flex_col()
+                    .gap_1()
+                    .children(choices.into_iter().map(|(value, title)| {
+                        let selected = form.people.iter().any(|id| id == value);
+                        let value = value.to_owned();
                         div()
-                            .text_xs()
-                            .text_color(rgb(TEXT_SECONDARY))
-                            .child(value.to_owned()),
-                    ),
-            );
-            if form.picker == Some(picker) {
-                let choices: Vec<_> = match picker {
-                    Picker::Projects => std::iter::once(("", "Personal task"))
-                        .chain(
-                            library
-                                .projects
-                                .iter()
-                                .map(|project| (project.id.as_str(), project.title.as_str())),
-                        )
-                        .collect(),
-                    Picker::People => library
-                        .notes
-                        .iter()
-                        .filter(|note| note.section == "people")
-                        .map(|note| (note.id.as_str(), note.title.as_str()))
-                        .collect(),
-                };
-                section = section.child(
-                    div()
-                        .id("task-relation-options")
-                        .max_h(px(185.))
-                        .overflow_y_scroll()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .children(choices.into_iter().map(|(value, title)| {
-                            let selected = match picker {
-                                Picker::Projects => form.project == value,
-                                Picker::People => form.people.iter().any(|id| id == value),
-                            };
-                            let value = value.to_owned();
-                            div()
-                                .id(SharedString::from(format!("task-choice-{value}")))
-                                .tab_index(0)
-                                .cursor_pointer()
-                                .px_2()
-                                .py_1()
-                                .text_sm()
-                                .when(selected, |row| row.bg(rgb(ACTIVE)))
-                                .hover(|row| row.bg(rgb(HOVER)))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(form) = this.editable_task_form() {
-                                        match picker {
-                                            Picker::Projects => {
-                                                form.project.clone_from(&value);
-                                                form.picker = None;
-                                            }
-                                            Picker::People => {
-                                                if let Some(index) =
-                                                    form.people.iter().position(|id| id == &value)
-                                                {
-                                                    form.people.remove(index);
-                                                } else {
-                                                    form.people.push(value.clone());
-                                                }
-                                            }
-                                        }
-                                        cx.notify();
+                            .id(SharedString::from(format!("task-choice-{value}")))
+                            .tab_index(0)
+                            .cursor_pointer()
+                            .px_2()
+                            .py_1()
+                            .text_sm()
+                            .when(selected, |row| row.bg(rgb(ACTIVE)))
+                            .hover(|row| row.bg(rgb(HOVER)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(form) = this.editable_task_form() {
+                                    if let Some(index) =
+                                        form.people.iter().position(|id| id == &value)
+                                    {
+                                        form.people.remove(index);
+                                    } else {
+                                        form.people.push(value.clone());
                                     }
-                                }))
-                                .child(title.to_owned())
-                        })),
-                );
-            }
+                                    cx.notify();
+                                }
+                            }))
+                            .child(title.to_owned())
+                    })),
+            );
         }
         section
     }
@@ -812,7 +744,7 @@ fn readable_status(status: TaskStatus) -> &'static str {
     }
 }
 
-fn inspector_metadata(task: &Task) -> [(&'static str, String); 7] {
+fn inspector_metadata(task: &Task) -> [(&'static str, String); 6] {
     let tags = task
         .tags
         .iter()
@@ -843,12 +775,6 @@ fn inspector_metadata(task: &Task) -> [(&'static str, String); 7] {
         ("Final deadline", reserved_value(&task.tags, DEADLINE)),
         ("Group", reserved_value(&task.tags, GROUP)),
         ("Tags", tags),
-        (
-            "Project",
-            task.project
-                .as_ref()
-                .map_or_else(String::new, |project| project.title.clone()),
-        ),
         ("Target person", target),
         ("Cooperators", cooperators),
     ]
@@ -862,10 +788,6 @@ fn fields_from_task(task: &Task) -> TaskFields {
         target_date: task.target_date.clone(),
         target_time: task.target_time.clone(),
         estimate_minutes: task.estimate_minutes,
-        project_id: task
-            .project
-            .as_ref()
-            .map_or_else(String::new, |project| project.id.clone()),
         people_ids: task
             .people
             .iter()
@@ -896,7 +818,6 @@ fn parse_fields(
         group,
     ]: [&str; FIELDS.len()],
     status: TaskStatus,
-    project_id: String,
     people_ids: Vec<String>,
 ) -> Result<TaskFields> {
     ensure!(!title.is_empty(), "Enter a task title.");
@@ -941,7 +862,6 @@ fn parse_fields(
         target_date: date.into(),
         target_time: time.into(),
         estimate_minutes,
-        project_id,
         people_ids,
         tags,
     })
@@ -1156,7 +1076,6 @@ mod tests {
                 "Planning",
             ],
             TaskStatus::Blocked,
-            "project".into(),
             vec!["people/alex".into()],
         )
         .unwrap();
@@ -1172,7 +1091,6 @@ mod tests {
             parse_fields(
                 ["Task", "", "2026-02-29", "", "", "", "", ""],
                 TaskStatus::Todo,
-                String::new(),
                 Vec::new(),
             )
             .is_err()

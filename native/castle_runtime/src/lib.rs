@@ -4,7 +4,6 @@ mod playlist_state;
 mod relationship_views;
 mod search;
 mod task_order;
-mod task_projects;
 mod view_preferences;
 
 pub use castle_project::media_mime;
@@ -38,9 +37,7 @@ use castle_core::{CastleCompilation, CastleService, ServiceOptions};
 use notify::{Event, EventKind, RecursiveMode, Watcher};
 use serde::Deserialize;
 
-pub use castle_contracts::{
-    CalendarEvent, CalendarEventKind, CalendarEventRecurrence, Project, ProjectStatus,
-};
+pub use castle_contracts::{CalendarEvent, CalendarEventKind, CalendarEventRecurrence};
 pub use castle_core::{BacklinkGroup, BacklinkOccurrence, Heading, NoteContent, github_slug};
 pub use castle_core::{
     CalendarEventEdit, CalendarEventFields, CastleCreation, CastleCreationResult,
@@ -69,9 +66,6 @@ pub use relationship_views::{
 };
 pub use search::KnowledgeInsights;
 pub use task_order::{TaskDropEdge, TaskMoveTarget, compare_task_order};
-pub use task_projects::{
-    TaskProjectChange, TaskProjectFolder, TaskProjectTab, ordered_task_project_ids,
-};
 pub use view_preferences::{
     LibraryViewMode, SidebarNoteView, TaskViewMode, UpdateViewPreference, ViewPreferences,
 };
@@ -535,10 +529,6 @@ enum LibraryCommand {
         destination: PathBuf,
         reply: Reply<()>,
     },
-    OrganizeTaskProjects {
-        change: TaskProjectChange,
-        reply: Reply<()>,
-    },
     SaveSheet {
         path: String,
         revision: String,
@@ -681,10 +671,6 @@ pub struct LibraryClient {
 }
 
 impl LibraryClient {
-    pub fn organize_task_projects(&self, change: TaskProjectChange) -> Result<()> {
-        self.request(|reply| LibraryCommand::OrganizeTaskProjects { change, reply })
-    }
-
     pub fn save_sheet(
         &self,
         path: String,
@@ -1215,29 +1201,6 @@ fn run_library_session(
             }
             LibraryCommand::SaveProjectCopy { destination, reply } => {
                 send_reply(reply, service.save_project_copy(&destination))
-            }
-            LibraryCommand::OrganizeTaskProjects { change, reply } => {
-                let compilation = service.publication_compilation();
-                let projects = compilation
-                    .knowledge_base
-                    .projects
-                    .iter()
-                    .map(|project| project.id.as_str())
-                    .collect::<Vec<_>>();
-                let result =
-                    view_preferences::organize_task_projects(&library_root, &projects, change)
-                        .and_then(|preferences| {
-                            service.project_library.commit()?;
-                            events
-                                .send(RuntimeEvent::ViewPreferencesChanged {
-                                    epoch,
-                                    preferences: Ok(preferences),
-                                })
-                                .map_err(|_| {
-                                    anyhow!("The library closed while publishing its project tabs.")
-                                })
-                        });
-                send_reply(reply, result);
             }
             LibraryCommand::UpdateViewPreference(update) => {
                 let preferences = view_preferences::update(&library_root, update)
@@ -2064,9 +2027,6 @@ mod tests {
         let person = client
             .run_creation_action(CastleCreation::CreatePerson("Łucja Palette".into()))
             .unwrap();
-        let project = client
-            .run_creation_action(CastleCreation::CreateProject("Palette project".into()))
-            .unwrap();
         let journal = client
             .run_creation_action(CastleCreation::OpenTodayJournal)
             .unwrap();
@@ -2086,18 +2046,10 @@ mod tests {
                 .markdown,
             "# Trail\n\nA thought.\n"
         );
-        assert_eq!(
-            client
-                .read_source(project.note_id.clone())
-                .unwrap()
-                .source_file,
-            "projects/palette_project/palette_project.md"
-        );
         loop {
             if let RuntimeEvent::ContentChanged { snapshot, .. } =
                 events.recv_timeout(Duration::from_secs(30)).unwrap()
                 && snapshot.note_by_id(&journal.note_id).is_some()
-                && snapshot.note_by_id(&project.note_id).is_some()
             {
                 assert!(
                     snapshot
@@ -2112,12 +2064,6 @@ mod tests {
                         .iter()
                         .any(|entry| entry.note_id == event.note_id
                             && entry.title == "Palette event")
-                );
-                assert!(
-                    snapshot
-                        .projects
-                        .iter()
-                        .any(|entry| entry.note_id == project.note_id)
                 );
                 assert_eq!(
                     snapshot.note_by_id(&person.note_id).unwrap().section,
@@ -2565,50 +2511,6 @@ mod tests {
     }
 
     #[test]
-    fn organizes_new_projects_in_the_active_library_session() {
-        let temporary = tempfile::tempdir().unwrap();
-        let library = temporary.path().join("library");
-        fs::create_dir_all(library.join("notes")).unwrap();
-        fs::write(library.join("notes/welcome.md"), "# Welcome\n").unwrap();
-        let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
-            import_fixture(&library),
-            temporary.path(),
-            temporary.path().join("cache"),
-        ));
-        receive_ready(&events);
-        let client = session.client();
-        let create = || {
-            client
-                .run_creation_action(CastleCreation::CreateProject("Mój Nowy Projekt".into()))
-                .unwrap()
-                .note_id
-        };
-        let first = create();
-        let second = create();
-        assert_eq!(first, "project_mój_nowy_projekt");
-        assert_eq!(second, "project_mój_nowy_projekt_2");
-        client
-            .organize_task_projects(TaskProjectChange::CreateFolder {
-                title: "Work".into(),
-                project_ids: vec![first.clone(), second.clone()],
-            })
-            .unwrap();
-        loop {
-            if let RuntimeEvent::ViewPreferencesChanged { preferences, .. } =
-                events.recv_timeout(Duration::from_secs(10)).unwrap()
-            {
-                let preferences = preferences.unwrap();
-                assert_eq!(
-                    preferences.task_project_folders[0].project_ids,
-                    [first, second]
-                );
-                break;
-            }
-        }
-        session.shutdown();
-    }
-
-    #[test]
     fn task_reorders_use_latest_neighbors_and_preserve_external_edits() {
         let temporary = tempfile::tempdir().unwrap();
         let library = temporary.path().join("library");
@@ -2660,15 +2562,6 @@ mod tests {
             client
                 .move_task(
                     "task_first".into(),
-                    relative("task_project", TaskDropEdge::After),
-                    revision("task_first")
-                )
-                .is_err()
-        );
-        assert!(
-            client
-                .move_task(
-                    "task_first".into(),
                     relative("task_first", TaskDropEdge::After),
                     revision("task_first")
                 )
@@ -2701,7 +2594,7 @@ mod tests {
             )
             .unwrap()
             .unwrap();
-        assert_eq!(completed.task.sort_order, 2000.);
+        assert_eq!(completed.task.sort_order, 10000.);
         assert_eq!(completed.task.status, TaskStatus::Done);
         assert!(!completed.task.completed_at.is_empty());
         let path = library.join(&completed.source.source_file);
@@ -2740,7 +2633,6 @@ mod tests {
             .task_source_revision(&task.note_id)
             .unwrap()
             .to_owned();
-        let project_id = before.projects.first().unwrap().id.clone();
         let person_id = before
             .notes
             .iter()
@@ -2759,7 +2651,6 @@ mod tests {
                     target_date: "2026-12-10".into(),
                     target_time: "09:30".into(),
                     estimate_minutes: 25,
-                    project_id: project_id.clone(),
                     people_ids: vec![person_id.clone()],
                     tags: vec!["group:Planning".into(), "deadline:2026-12-12".into()],
                 },
@@ -2771,7 +2662,6 @@ mod tests {
         assert_eq!(saved.task.title, "Revised task");
         assert_eq!(saved.task.target_time, "09:30");
         assert_eq!(saved.task.estimate_minutes, 25);
-        assert_eq!(saved.task.project.unwrap().id, project_id);
         assert_eq!(saved.task.people[0].note_id, person_id);
         assert_ne!(saved.source.revision, previous_revision);
         let updated = loop {
