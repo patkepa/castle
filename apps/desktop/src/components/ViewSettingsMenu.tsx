@@ -1,3 +1,4 @@
+import { CloudProjects } from "./CloudProjects";
 import { WorkspacePortal } from "@patkepa/kantzen-ui/app-shell";
 import { Icon, type IconName } from "@patkepa/kantzen-ui/primitives";
 import {
@@ -184,6 +185,7 @@ export function ViewSettingsMenu({
           />
         ) : null}
 
+        {desktopServices && <CloudProjects services={desktopServices} active />}
         <section aria-labelledby="view-settings-interface">
           <h2 id="view-settings-interface">Interface</h2>
           <SettingsToggle

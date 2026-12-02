@@ -1,0 +1,11 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#11151a"><link rel="stylesheet" href="/castle.css"><title>Castle</title></head>
+<body><main><header><strong>Castle</strong><output id="status" aria-live="polite"></output></header>
+<section id="login"><h1>Open your workspace</h1><form id="signin"><label>One-time sign-in ticket<input id="ticket" required type="password" autocomplete="one-time-code"></label><button>Sign in</button></form></section>
+<section id="workspace" hidden><label>Project<select id="projects"></select></label><div class="tabs"><button id="tasks" aria-pressed="true">Tasks</button><button id="documents" aria-pressed="false">Documents</button></div>
+<div class="tools"><input type="search" aria-label="Search this project" id="search" placeholder="Search this project"></div><div id="list"></div><button id="create">Add task</button>
+<section id="editor" hidden><form id="edit"><label>Project path<input id="path" required></label><label>Markdown<textarea id="source" required rows="14" spellcheck="false"></textarea></label><div class="tools"><button>Save on device</button><button type="button" id="cancel">Close</button></div></form></section>
+<details><summary>Project settings</summary><button id="sync">Sync now</button><a id="export" download>Download .castle project</a><button id="recover">Export local changes</button><button id="signout">Sign out</button><div id="review"></div>
+<form id="invite"><label>Invite a teammate<select id="role"><option value="editor">Editor</option><option value="viewer">Viewer</option></select></label><button>Create invitation</button><output id="invitation"></output></form>
+<form id="join"><label>Invitation code<input id="code" autocomplete="off"></label><button>Join project</button></form>
+<button id="history">Change history</button><ol id="changes"></ol><button id="devices">Manage devices</button><div id="device-list"></div></details></section>
+<p id="error" role="alert"></p></main><script type="module" src="/castle.js"></script></body></html>

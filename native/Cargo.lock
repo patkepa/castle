@@ -1171,6 +1171,7 @@ dependencies = [
  "castle-project",
  "clap",
  "notify 8.2.0",
+ "serde",
  "serde_json",
  "tokio",
 ]
@@ -1274,9 +1275,12 @@ name = "castle-project"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
+ "castle-sync",
  "chrono",
  "percent-encoding",
  "rustix 1.1.4",
+ "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "tokio",
@@ -1300,6 +1304,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "castle-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "bytes",
+ "castle-project",
+ "castle-sync",
+ "clap",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "turso",
+]
+
+[[package]]
 name = "castle-snapshot"
 version = "0.1.0"
 dependencies = [
@@ -1307,6 +1333,23 @@ dependencies = [
  "castle-core",
  "castle-project",
  "clap",
+]
+
+[[package]]
+name = "castle-sync"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2 0.10.9",
+ "similar",
+ "ureq",
+ "url",
+ "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4355,6 +4398,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
+name = "httpdate"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
+
+[[package]]
 name = "hybrid-array"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4377,6 +4426,7 @@ dependencies = [
  "http",
  "http-body",
  "httparse",
+ "httpdate",
  "itoa",
  "pin-project-lite",
  "smallvec",

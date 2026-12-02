@@ -1,3 +1,4 @@
+import { CloudProjects } from "./CloudProjects";
 import { Icon } from "@patkepa/kantzen-ui/primitives";
 import { useState } from "react";
 import type {
@@ -56,6 +57,7 @@ export function LibraryChooser({
           </p>
         </header>
 
+        <CloudProjects services={desktopServices} active={false} />
         {libraries.length > 0 ? (
           <section className="library-launcher-recents" aria-labelledby="recent-libraries-title">
             <h2 id="recent-libraries-title">Recent projects</h2>

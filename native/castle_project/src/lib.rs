@@ -1,5 +1,12 @@
 //! Versioned Castle project files. Each acknowledged write includes a WAL checkpoint.
 mod media;
+mod reconcile_worktree;
+mod sync;
+pub use castle_sync::{
+    Client as CloudClient, ConflictReview as CloudConflict, Content as CloudContent,
+    Entry as CloudEntry, ProjectInfo as CloudProjectInfo, Request as CloudRequest,
+    Revision as CloudRevision,
+};
 pub use media::mime as media_mime;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -8,6 +15,7 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, UNIX_EPOCH},
 };
+pub use sync::{CloudPoller, Transfer};
 
 use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
@@ -37,6 +45,8 @@ fn validate_path(path: &str) -> Result<()> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Stamp {
+    #[cfg(unix)]
+    inode: (u64, u64),
     directory: bool,
     size: u64,
     modified_ns: i64,
@@ -68,6 +78,11 @@ fn scan(root: &Path) -> Result<BTreeMap<String, Stamp>> {
         list.insert(
             path,
             Stamp {
+                #[cfg(unix)]
+                inode: {
+                    use std::os::unix::fs::MetadataExt;
+                    (m.dev(), m.ino())
+                },
                 directory: ty.is_dir(),
                 size: if ty.is_dir() { 0 } else { m.len() },
                 modified_ns: ns,
@@ -97,6 +112,7 @@ pub struct Project {
     _owner: Owner,
     path: PathBuf,
     marker: Option<String>,
+    sync_enabled: bool,
 }
 
 impl Project {
@@ -149,7 +165,7 @@ impl Project {
             Builder::new_local(path.to_str().context("Invalid database path")?).build(),
         )?;
         let db = database.connect()?;
-        rt.block_on(async {
+        let version = rt.block_on(async {
             if initialize {
                 db.execute_batch(include_str!("schema.sql")).await?;
             }
@@ -157,15 +173,16 @@ impl Project {
                 .query("SELECT version FROM project WHERE format='castle'", ())
                 .await
                 .context("Invalid Castle project")?;
+            let version = rows
+                .next()
+                .await?
+                .context("Missing Castle project header")?
+                .get::<i64>(0)?;
             ensure!(
-                rows.next()
-                    .await?
-                    .context("Missing Castle project header")?
-                    .get::<i64>(0)?
-                    == 1,
+                (1..=2).contains(&version),
                 "Unsupported Castle project version"
             );
-            Ok::<_, anyhow::Error>(())
+            Ok::<_, anyhow::Error>(version)
         })?;
         Ok(Self {
             db,
@@ -174,6 +191,7 @@ impl Project {
             _owner: owner,
             path: path.to_owned(),
             marker: None,
+            sync_enabled: version == 2,
         })
     }
 
@@ -259,17 +277,20 @@ impl Project {
             let row = self.db.query("SELECT pending FROM cleanup", ()).await?
                 .next().await?.context("Missing cleanup state")?;
             if row.get::<i64>(0)? != 0 {
-                self.db.execute_batch(
+                let retain_pending = if self.sync_enabled {
+                    "AND NOT EXISTS (SELECT 1 FROM sync_change WHERE sync_change.digest=piece.payload)"
+                } else { "" };
+                self.db.execute_batch(&format!(
                     "BEGIN;
                      DELETE FROM piece WHERE NOT EXISTS (
                          SELECT 1 FROM entry WHERE entry.digest = piece.payload AND entry.kind = 'binary'
-                     );
+                     ) {retain_pending};
                      DELETE FROM chunk WHERE NOT EXISTS (
                          SELECT 1 FROM piece WHERE piece.digest = chunk.digest
                      );
                      UPDATE cleanup SET pending = 0;
                      COMMIT;"
-                ).await?;
+                )).await?;
             }
             Ok(())
         })
@@ -319,6 +340,9 @@ impl Project {
     }
 
     pub fn publish_copy(&self, dest: &Path) -> Result<()> {
+        if self.sync_enabled {
+            self.hydrate_all()?;
+        }
         self.reclaim()?;
         self.checkpoint()?;
         let parent = destination_parent(dest)?;
@@ -336,7 +360,25 @@ impl Project {
             self.header()? == copy.header()?,
             "Project copy has a stale revision"
         );
-        drop(copy);
+        if copy.sync_enabled {
+            copy.rt.block_on(copy.db.execute_batch(
+                "BEGIN IMMEDIATE;
+                 DROP TABLE sync_pin;
+                 DROP TABLE sync_conflict;
+                 DROP TABLE sync_change;
+                 DROP TABLE sync_entry;
+                 DROP TABLE sync_state;
+                 UPDATE project SET version=1,uuid=lower(hex(randomblob(16)));
+                 UPDATE cleanup SET pending=1;
+                 COMMIT;",
+            ))?;
+            let mut copy = copy;
+            copy.sync_enabled = false;
+            copy.reclaim()?;
+            copy.checkpoint()?;
+        } else {
+            drop(copy);
+        }
         output.persist_noclobber(dest)?;
         #[cfg(unix)]
         File::open(parent)?.sync_all()?;
@@ -412,7 +454,27 @@ impl Project {
             }
             self.db.execute("BEGIN IMMEDIATE", ()).await?;
             let result = async {
+                let mut renames = HashMap::<&String, &String>::new();
+                #[cfg(unix)]
+                if self.sync_enabled {
+                    let mut removed = HashMap::new();
+                    for (name, stamp) in old.iter().filter(|(name, _)| !new.contains_key(*name)) {
+                        removed
+                            .entry(stamp.inode)
+                            .and_modify(|v| *v = None)
+                            .or_insert(Some(name));
+                    }
+                    for (name, stamp) in new.iter().filter(|(name, _)| !old.contains_key(*name)) {
+                        if let Some(Some(previous)) = removed.remove(&stamp.inode) {
+                            renames.insert(name, previous);
+                        }
+                    }
+                }
+                let moved: HashSet<_> = renames.values().copied().collect();
                 for name in old.keys().filter(|n| !new.contains_key(*n)) {
+                    if !moved.contains(name) {
+                        self.journal(name, name, true).await?;
+                    }
                     self.db
                         .execute("DELETE FROM entry WHERE path=?", [name.as_str()])
                         .await?;
@@ -455,6 +517,8 @@ impl Project {
                                 source
                             ],
                         )
+                        .await?;
+                    self.journal(name, renames.get(name).copied().unwrap_or(name), false)
                         .await?;
                 }
                 self.db
@@ -560,60 +624,61 @@ impl Project {
     }
 
     fn extract(&self, root: &Path, live: bool) -> Result<()> {
-        self.rt.block_on(async {
-            let mut rows = self
-                .db
-                .query(
-                    "SELECT path,kind,size,modified_ns,digest,source FROM entry ORDER BY path",
-                    (),
-                )
-                .await?;
-            while let Some(row) = rows.next().await? {
-                let name = row.get::<String>(0)?;
-                validate_path(&name)?;
-                let dest = root.join(name);
-                let kind = row.get::<String>(1)?;
-                if kind == "directory" {
-                    fs::create_dir(&dest)?;
-                    continue;
-                }
-                let mut f = File::create_new(&dest)?;
-                let size = u64::try_from(row.get::<i64>(2)?)?;
-                let expected = row.get::<String>(4)?;
-                if live && kind == "binary" && media::mime(dest.to_str().unwrap_or("")).is_some() {
-                    write!(
-                        f,
-                        "{} {expected} {size}",
-                        self.marker.as_deref().context("Missing session marker")?
-                    )?;
-                    continue;
-                }
-                let mut writer = HashWriter {
-                    out: &mut f,
-                    hash: Sha256::new(),
-                };
-                match kind.as_str() {
-                    "text" => writer.write_all(row.get::<String>(5)?.as_bytes())?,
-                    "binary" => copy_bytes(&self.db, &expected, 0, size, &mut writer).await?,
-                    _ => bail!("Unknown project entry type"),
-                }
-                ensure!(
-                    format!("{:x}", writer.hash.finalize()) == expected
-                        && f.metadata()?.len() == size,
-                    "Project entry integrity check failed for {}",
-                    dest.display()
-                );
-                let ns = row.get::<i64>(3)?;
-                let dur = Duration::from_nanos(ns.unsigned_abs());
-                let time = if ns < 0 {
-                    UNIX_EPOCH - dur
-                } else {
-                    UNIX_EPOCH + dur
-                };
-                f.set_times(FileTimes::new().set_modified(time))?;
+        self.rt.block_on(self.extract_entries(root, live))
+    }
+    async fn extract_entries(&self, root: &Path, live: bool) -> Result<()> {
+        let mut rows = self
+            .db
+            .query(
+                "SELECT path,kind,size,modified_ns,digest,source FROM entry ORDER BY path",
+                (),
+            )
+            .await?;
+        while let Some(row) = rows.next().await? {
+            let name = row.get::<String>(0)?;
+            validate_path(&name)?;
+            let dest = root.join(name);
+            let kind = row.get::<String>(1)?;
+            fs::create_dir_all(dest.parent().context("Missing entry parent")?)?;
+            if kind == "directory" {
+                fs::create_dir_all(&dest)?;
+                continue;
             }
-            Ok(())
-        })
+            let mut f = File::create_new(&dest)?;
+            let size = u64::try_from(row.get::<i64>(2)?)?;
+            let expected = row.get::<String>(4)?;
+            if live && kind == "binary" && media::mime(dest.to_str().unwrap_or("")).is_some() {
+                write!(
+                    f,
+                    "{} {expected} {size}",
+                    self.marker.as_deref().context("Missing session marker")?
+                )?;
+                continue;
+            }
+            let mut writer = HashWriter {
+                out: &mut f,
+                hash: Sha256::new(),
+            };
+            match kind.as_str() {
+                "text" => writer.write_all(row.get::<String>(5)?.as_bytes())?,
+                "binary" => copy_bytes(&self.db, &expected, 0, size, &mut writer).await?,
+                _ => bail!("Unknown project entry type"),
+            }
+            ensure!(
+                format!("{:x}", writer.hash.finalize()) == expected && f.metadata()?.len() == size,
+                "Project entry integrity check failed for {}",
+                dest.display()
+            );
+            let ns = row.get::<i64>(3)?;
+            let dur = Duration::from_nanos(ns.unsigned_abs());
+            let time = if ns < 0 {
+                UNIX_EPOCH - dur
+            } else {
+                UNIX_EPOCH + dur
+            };
+            f.set_times(FileTimes::new().set_modified(time))?;
+        }
+        Ok(())
     }
 
     pub fn export(&self, dest: &Path) -> Result<()> {
@@ -805,19 +870,11 @@ async fn copy_bytes(
 ) -> Result<()> {
     while pos < end {
         let ordinal = pos / CHUNK as u64;
-        let mut rows = db
-            .query(
-                "SELECT chunk.bytes FROM piece JOIN chunk ON chunk.digest = piece.digest
-             WHERE payload = ? AND ordinal = ?",
-                params![digest, ordinal as i64],
-            )
-            .await?;
-        let bytes = rows
-            .next()
-            .await?
-            .context("Missing project chunk")?
-            .get::<Vec<u8>>(0)?;
-        drop(rows);
+        let row=db.query("SELECT piece.digest,chunk.bytes FROM piece LEFT JOIN chunk ON chunk.digest=piece.digest WHERE piece.payload=? AND piece.ordinal=?",params![digest,ordinal as i64]).await?.next().await?.context("Missing attachment manifest")?;
+        let bytes = match row.get::<Option<Vec<u8>>>(1)? {
+            Some(bytes) => bytes,
+            None => sync::fetch_chunk(db, &row.get::<String>(0)?).await?,
+        };
         let start = (pos % CHUNK as u64) as usize;
         let count = (end - pos).min((CHUNK - start) as u64) as usize;
         out.write_all(

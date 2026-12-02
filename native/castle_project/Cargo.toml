@@ -9,6 +9,9 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+castle-sync = { path = "../castle_sync" }
+base64 = "0.22"
+serde_json.workspace = true
 chrono.workspace = true
 percent-encoding = "2.3.2"
 sha2.workspace = true

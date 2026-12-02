@@ -1,0 +1,459 @@
+use anyhow::{Context, Result, bail, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use castle_sync::{
+    Change, Content, Entry, Request, Revision, digest, reconcile, valid_id, validate_change,
+};
+use serde_json::{Value, json};
+use turso::{Connection, Row, params};
+
+pub async fn init(db: &Connection) -> Result<()> {
+    db.execute_batch(include_str!("schema.sql")).await?;
+    Ok(())
+}
+async fn token(db: &Connection) -> Result<String> {
+    Ok(db
+        .query("SELECT lower(hex(randomblob(32)))", ())
+        .await?
+        .next()
+        .await?
+        .unwrap()
+        .get(0)?)
+}
+pub async fn login_ticket(db: &Connection, account: &str) -> Result<String> {
+    let ticket = token(db).await?;
+    db.execute(
+        "INSERT INTO login VALUES(?,?)",
+        params![digest(ticket.as_bytes()), account],
+    )
+    .await?;
+    Ok(ticket)
+}
+fn revision(row: Row) -> Result<Revision> {
+    Ok(Revision {
+        cursor: row.get(0)?,
+        change: serde_json::from_str(&row.get::<String>(1)?)?,
+        result: serde_json::from_str(&row.get::<String>(2)?)?,
+        conflict: row.get::<i64>(3)? != 0,
+    })
+}
+async fn push(db: &Connection, p: &str, c: Change) -> Result<Value> {
+    validate_change(&c)?;
+    let duplicate = db
+        .query(
+            "SELECT cursor,change,result,conflict FROM revision WHERE project=? AND operation=?",
+            params![p, c.operation.as_str()],
+        )
+        .await?
+        .next()
+        .await?;
+    if let Some(row) = duplicate {
+        let rev = revision(row)?;
+        ensure!(rev.change == c, "Operation ID already used");
+        return Ok(json!(rev));
+    }
+    let latest=db.query("SELECT cursor,change,result,conflict FROM revision WHERE project=? AND identity=? ORDER BY cursor DESC LIMIT 1",params![p,c.identity.as_str()]).await?.next().await?.map(revision).transpose()?;
+    let base = if let Some(parent) = &c.parent {
+        let row=db.query("SELECT cursor,change,result,conflict FROM revision WHERE project=? AND identity=? AND operation=?",params![p,c.identity.as_str(),parent.as_str()]).await?.next().await?.context("Unknown parent revision")?;
+        Some(revision(row)?)
+    } else {
+        None
+    };
+    ensure!(latest.is_none() == base.is_none(), "Invalid entry ancestry");
+    if let Some(Entry {
+        content:
+            Content::Binary {
+                size,
+                digest: expected,
+                chunks,
+            },
+        ..
+    }) = &c.entry
+    {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        let mut remaining = *size;
+        for chunk in chunks {
+            let bytes = db
+                .query(
+                    "SELECT data FROM blob WHERE project=? AND digest=?",
+                    params![p, chunk.as_str()],
+                )
+                .await?
+                .next()
+                .await?
+                .context("Missing chunk")?
+                .get::<Vec<u8>>(0)?;
+            ensure!(
+                bytes.len() as u64 == remaining.min(1024 * 1024),
+                "Invalid chunk size"
+            );
+            remaining -= bytes.len() as u64;
+            hash.update(bytes);
+        }
+        ensure!(
+            format!("{:x}", hash.finalize()) == *expected,
+            "Attachment digest mismatch"
+        );
+    }
+    let current = latest.as_ref().and_then(|r| r.result.clone());
+    let ancestor = base.as_ref().and_then(|r| {
+        if c.parent_pending {
+            r.change.entry.clone()
+        } else {
+            r.result.clone()
+        }
+    });
+    let mut merged = reconcile(&ancestor, &c.entry, &current);
+    if let Some(Some(e)) = &merged {
+        if db
+            .query(
+                "SELECT identity FROM head WHERE project=? AND path=? AND identity<>?",
+                params![p, e.path.as_str(), c.identity.as_str()],
+            )
+            .await?
+            .next()
+            .await?
+            .is_some()
+        {
+            merged = None;
+        }
+    }
+    let conflict = merged.is_none();
+    if let Some(resolved) = &c.resolves {
+        ensure!(!conflict, "Resolve the path collision first");
+        ensure!(
+            db.execute(
+                "DELETE FROM conflict WHERE project=? AND operation=? AND identity=?",
+                params![p, resolved.as_str(), c.identity.as_str()]
+            )
+            .await?
+                == 1,
+            "Conflict already resolved"
+        );
+    }
+    if conflict {
+        db.execute(
+            "INSERT INTO conflict VALUES(?,?,?)",
+            params![p, c.operation.as_str(), c.identity.as_str()],
+        )
+        .await?;
+    }
+    let result = merged.unwrap_or(current);
+    db.execute("INSERT INTO revision(project,operation,identity,change,result,conflict) VALUES(?,?,?,?,?,?)",
+        params![p,c.operation.as_str(),c.identity.as_str(),serde_json::to_string(&c)?,serde_json::to_string(&result)?,i64::from(conflict)]).await?;
+    let cursor = db.last_insert_rowid();
+    db.execute(
+        "INSERT OR REPLACE INTO head VALUES(?,?,?,?)",
+        params![
+            p,
+            c.identity.as_str(),
+            result.as_ref().map(|e| e.path.as_str()),
+            c.operation.as_str()
+        ],
+    )
+    .await?;
+    Ok(json!(Revision {
+        cursor,
+        change: c,
+        result,
+        conflict
+    }))
+}
+
+async fn run(db: &Connection, credential: &str, request: Request) -> Result<Value> {
+    if let Request::SignIn { ticket, device } = request {
+        ensure!(device.len() <= 256, "Device name too long");
+        let hash = digest(ticket.as_bytes());
+        let account = db
+            .query("SELECT account FROM login WHERE ticket=?", [hash.as_str()])
+            .await?
+            .next()
+            .await?
+            .context("Invalid sign-in ticket")?
+            .get::<String>(0)?;
+        let secret = token(db).await?;
+        let id = token(db).await?;
+        db.execute(
+            "INSERT INTO device VALUES(?,?,?,?)",
+            params![
+                id.as_str(),
+                account.as_str(),
+                device,
+                digest(secret.as_bytes())
+            ],
+        )
+        .await?;
+        db.execute("DELETE FROM login WHERE ticket=?", [hash])
+            .await?;
+        return Ok(json!({"token":secret,"account":account,"device":id}));
+    }
+    let account = db
+        .query(
+            "SELECT account FROM device WHERE credential=?",
+            [digest(credential.as_bytes())],
+        )
+        .await?
+        .next()
+        .await?
+        .context("Sign in required")?
+        .get::<String>(0)?;
+    let a = account.as_str();
+    let (project, write, owner) = match &request {
+        Request::Resolve { project, .. }
+        | Request::Push { project, .. }
+        | Request::PutChunk { project, .. } => (Some(project), true, false),
+        Request::Conflicts { project }
+        | Request::Pull { project, .. }
+        | Request::GetChunk { project, .. }
+        | Request::MissingChunks { project, .. }
+        | Request::Snapshot { project } => (Some(project), false, false),
+        Request::RemoveMember { project, .. } | Request::Invite { project, .. } => {
+            (Some(project), true, true)
+        }
+        _ => (None, false, false),
+    };
+    if let Some(p) = project {
+        let role = db
+            .query(
+                "SELECT role FROM member WHERE project=? AND account=?",
+                params![p.as_str(), a],
+            )
+            .await?
+            .next()
+            .await?
+            .context("Project access denied")?
+            .get::<String>(0)?;
+        ensure!(
+            (!write || role != "viewer") && (!owner || role == "owner"),
+            "Project access denied"
+        );
+    }
+    match request {
+        Request::Create { project, name } => {
+            ensure!(
+                valid_id(&project, 32) && name.len() <= 256,
+                "Invalid project"
+            );
+            if let Some(row) = db
+                .query(
+                    "SELECT role FROM member WHERE project=? AND account=?",
+                    params![project.as_str(), a],
+                )
+                .await?
+                .next()
+                .await?
+            {
+                ensure!(row.get::<String>(0)? == "owner", "Project access denied");
+            } else {
+                db.execute(
+                    "INSERT INTO project VALUES(?,?)",
+                    params![project.as_str(), name],
+                )
+                .await?;
+                db.execute(
+                    "INSERT INTO member VALUES(?,?,'owner')",
+                    params![project, a],
+                )
+                .await?;
+            }
+        }
+        Request::Projects => {
+            let mut rows=db.query("SELECT p.id,p.name,m.role FROM project p JOIN member m ON m.project=p.id WHERE m.account=? ORDER BY p.name",[a]).await?;
+            let mut items = Vec::new();
+            while let Some(r) = rows.next().await? {
+                items.push(json!({"id":r.get::<String>(0)?,"name":r.get::<String>(1)?,"role":r.get::<String>(2)?}));
+            }
+            return Ok(json!(items));
+        }
+        Request::Push { project, change } => {
+            ensure!(
+                change.resolves.is_none(),
+                "Use conflict resolution for this operation"
+            );
+            return push(db, &project, change).await;
+        }
+        Request::RemoveMember { project, account } => {
+            ensure!(
+                db.execute(
+                    "DELETE FROM member WHERE project=? AND account=? AND role<>'owner'",
+                    params![project, account]
+                )
+                .await?
+                    == 1,
+                "Unknown member"
+            );
+        }
+        Request::Conflicts { project } => {
+            let mut rows=db.query("SELECT r.cursor,r.change,r.result,r.conflict,h.operation FROM conflict c JOIN revision r ON r.project=c.project AND r.operation=c.operation JOIN head h ON h.project=c.project AND h.identity=c.identity WHERE c.project=? ORDER BY r.cursor",[project]).await?;
+            let mut values = Vec::new();
+            while let Some(row) = rows.next().await? {
+                let head = row.get::<String>(4)?;
+                values.push(json!({"head":head,"revision":revision(row)?}));
+            }
+            return Ok(json!(values));
+        }
+        Request::Resolve {
+            project,
+            conflict,
+            head,
+            operation,
+            use_incoming,
+        } => {
+            if let Some(row)=db.query("SELECT cursor,change,result,conflict FROM revision WHERE project=? AND operation=?",params![project.as_str(),operation.as_str()]).await?.next().await? {
+                let prior=revision(row)?;
+                ensure!(prior.change.resolves.as_ref()==Some(&conflict),"Operation ID already used");
+                return Ok(json!(prior));
+            }
+            let row=db.query("SELECT r.cursor,r.change,r.result,r.conflict,h.operation,v.result FROM conflict c JOIN revision r ON r.project=c.project AND r.operation=c.operation JOIN head h ON h.project=c.project AND h.identity=c.identity JOIN revision v ON v.project=h.project AND v.operation=h.operation WHERE c.project=? AND c.operation=?",params![project.as_str(),conflict.as_str()]).await?.next().await?.context("Conflict already resolved")?;
+            ensure!(row.get::<String>(4)? == head, "Entry changed during review");
+            let current = serde_json::from_str(&row.get::<String>(5)?)?;
+            let rev = revision(row)?;
+            let entry = if use_incoming {
+                rev.change.entry
+            } else {
+                current
+            };
+            return push(
+                db,
+                &project,
+                Change {
+                    identity: rev.change.identity,
+                    operation,
+                    parent: Some(head),
+                    parent_pending: false,
+                    resolves: Some(conflict),
+                    entry,
+                },
+            )
+            .await;
+        }
+        Request::Pull { project, after } => {
+            let mut rows=db.query("SELECT cursor,change,result,conflict FROM revision WHERE project=? AND cursor>? ORDER BY cursor LIMIT 32",params![project,after]).await?;
+            let mut items = Vec::new();
+            let mut bytes = 0;
+            while let Some(row) = rows.next().await? {
+                bytes += row.get::<String>(1)?.len() + row.get::<String>(2)?.len();
+                items.push(revision(row)?);
+                if bytes > 2 * 1024 * 1024 {
+                    break;
+                }
+            }
+            return Ok(json!(items));
+        }
+        Request::Snapshot { project } => {
+            let mut rows=db.query("SELECT cursor,change,result,conflict FROM revision r JOIN head h ON h.project=r.project AND h.operation=r.operation WHERE r.project=? ORDER BY cursor",[project]).await?;
+            let mut items = Vec::new();
+            while let Some(row) = rows.next().await? {
+                items.push(revision(row)?);
+            }
+            return Ok(json!(items));
+        }
+        Request::PutChunk {
+            project,
+            digest: hash,
+            data,
+        } => {
+            ensure!(data.len() <= 1_398_104, "Chunk too large");
+            let bytes = STANDARD.decode(data)?;
+            ensure!(
+                digest(&bytes) == hash && bytes.len() <= 1024 * 1024,
+                "Invalid chunk"
+            );
+            db.execute(
+                "INSERT OR IGNORE INTO blob VALUES(?,?,?)",
+                params![project, hash, bytes],
+            )
+            .await?;
+        }
+        Request::MissingChunks { project, digests } => {
+            ensure!(digests.len() <= 4096, "Too many chunks");
+            let mut missing = Vec::new();
+            for hash in digests {
+                if db
+                    .query(
+                        "SELECT 1 FROM blob WHERE project=? AND digest=?",
+                        params![project.as_str(), hash.as_str()],
+                    )
+                    .await?
+                    .next()
+                    .await?
+                    .is_none()
+                {
+                    missing.push(hash);
+                }
+            }
+            return Ok(json!(missing));
+        }
+        Request::GetChunk { project, digest } => {
+            let bytes = db
+                .query(
+                    "SELECT data FROM blob WHERE project=? AND digest=?",
+                    params![project, digest],
+                )
+                .await?
+                .next()
+                .await?
+                .context("Missing chunk")?
+                .get::<Vec<u8>>(0)?;
+            return Ok(json!(STANDARD.encode(bytes)));
+        }
+        Request::Invite { project, role } => {
+            ensure!(matches!(role.as_str(), "editor" | "viewer"), "Invalid role");
+            let ticket = token(db).await?;
+            db.execute(
+                "INSERT INTO invitation VALUES(?,?,?)",
+                params![digest(ticket.as_bytes()), project, role],
+            )
+            .await?;
+            return Ok(json!(ticket));
+        }
+        Request::Accept { ticket } => {
+            let hash = digest(ticket.as_bytes());
+            let row = db
+                .query(
+                    "SELECT project,role FROM invitation WHERE ticket=?",
+                    [hash.as_str()],
+                )
+                .await?
+                .next()
+                .await?
+                .context("Invalid invitation")?;
+            db.execute(
+                "INSERT OR IGNORE INTO member VALUES(?,?,?)",
+                params![row.get::<String>(0)?, a, row.get::<String>(1)?],
+            )
+            .await?;
+            db.execute("DELETE FROM invitation WHERE ticket=?", [hash])
+                .await?;
+        }
+        Request::Devices => {
+            let mut rows = db
+                .query("SELECT id,label FROM device WHERE account=?", [a])
+                .await?;
+            let mut devices = Vec::new();
+            while let Some(row) = rows.next().await? {
+                devices.push(json!({"id":row.get::<String>(0)?,"label":row.get::<String>(1)?}));
+            }
+            return Ok(json!(devices));
+        }
+        Request::Revoke { device } => {
+            db.execute(
+                "DELETE FROM device WHERE id=? AND account=?",
+                params![device, a],
+            )
+            .await?;
+        }
+        Request::SignIn { .. } => bail!("Unexpected sign-in"),
+    }
+    Ok(json!(true))
+}
+pub async fn handle(db: &Connection, credential: &str, request: Request) -> Result<Value> {
+    db.execute("BEGIN IMMEDIATE", ()).await?;
+    let result = run(db, credential, request).await;
+    if result.is_ok() {
+        db.execute("COMMIT", ()).await?;
+    } else {
+        db.execute("ROLLBACK", ()).await?;
+    }
+    result
+}

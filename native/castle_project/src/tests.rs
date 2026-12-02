@@ -124,7 +124,7 @@ fn rejects_future_project_versions_before_cleanup() -> Result<()> {
     let project = Project::open(&path)?;
     project
         .rt
-        .block_on(project.db.execute("UPDATE project SET version=2", ()))?;
+        .block_on(project.db.execute("UPDATE project SET version=999", ()))?;
     project.checkpoint()?;
     drop(project);
     let error = Project::open(&path)
@@ -135,5 +135,45 @@ fn rejects_future_project_versions_before_cleanup() -> Result<()> {
             .to_string()
             .contains("Unsupported Castle project version")
     );
+    Ok(())
+}
+
+#[test]
+fn offline_changes_survive_reopen_and_copies_start_independent() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("shared.castle");
+    Project::create(&file)?;
+    let mut project = Project::open(&file)?;
+    project.enable_sync("https://castle.example")?;
+    let id = project.header()?.0;
+    drop(project);
+    let mut library = Library::open(&file)?;
+    fs::write(library.root().join("notes/task.md"), "draft")?;
+    library.commit()?;
+    fs::rename(
+        library.root().join("notes/task.md"),
+        library.root().join("notes/renamed.md"),
+    )?;
+    library.commit()?;
+    fs::remove_file(library.root().join("notes/renamed.md"))?;
+    library.commit()?;
+    let copy = dir.path().join("independent.castle");
+    library.save_copy(&copy)?;
+    drop(library);
+    let project = Project::open(&file)?;
+    project.rt.block_on(async {
+        let mut rows = project.db.query("SELECT identity,parent,operation,kind FROM sync_change WHERE path LIKE '%.md' ORDER BY sequence", ()).await?;
+        let first = rows.next().await?.unwrap();
+        let rename = rows.next().await?.unwrap();
+        let delete = rows.next().await?.unwrap();
+        assert_eq!(first.get::<String>(0)?, rename.get::<String>(0)?);
+        assert_eq!(first.get::<String>(2)?, rename.get::<String>(1)?);
+        assert_eq!(rename.get::<String>(2)?, delete.get::<String>(1)?);
+        assert_eq!(delete.get::<String>(3)?, "deleted");
+        Ok::<_,anyhow::Error>(())
+    })?;
+    let independent = Project::open(&copy)?;
+    assert!(independent.sync_endpoint()?.is_none());
+    assert_ne!(id, independent.header()?.0);
     Ok(())
 }

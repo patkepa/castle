@@ -163,6 +163,7 @@ export interface CastleMediaPreviews {
 
 /** Desktop-only services exposed to renderer features without leaking the preload bridge. */
 export interface CastleDesktopServices {
+  cloud(input: import("./cloud").CloudAction): Promise<unknown>;
   supportsCanvasWebPreviews: boolean;
   getInfo(): Promise<CastleDesktopInfo>;
   onContentServiceStatusChange(

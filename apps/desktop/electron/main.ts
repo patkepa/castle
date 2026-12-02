@@ -522,6 +522,30 @@ function registerDesktopIpc(
     return rememberSelectedLibrary(result.filePaths[0]);
   });
 
+  ipcMain.handle("castle:cloud", async (event, input: unknown) => {
+    assertTrustedIpcSenderUrl(event.senderFrame?.url, MAIN_WINDOW_VITE_DEV_SERVER_URL);
+    if (!input || typeof input !== "object" || !("action" in input)) throw new Error("Invalid cloud action");
+    if (input.action === "status") return requireContentService(serviceAccess).request("cloudStatus",{});
+    if (!("endpoint" in input) || typeof input.endpoint !== "string") throw new Error("Missing server URL");
+    if (input.action === "enable") return requireContentService(serviceAccess).request("enableCloud",{endpoint:input.endpoint});
+    if (input.action !== "open" && input.action !== "connect") throw new Error("Unknown cloud action");
+    const result = await new Promise<unknown>((resolve, reject) => {
+      const process = execFile(nativeBinaryPath(), ["cloud"], {timeout: 300000}, (error, stdout, stderr) => {
+        if (error) return reject(new Error(stderr.trim() || "Cloud request failed"));
+        try {resolve(JSON.parse(stdout))} catch (reason) {reject(reason)}
+      });
+      process.stdin?.on("error", reject);
+      process.stdin?.end(JSON.stringify(input));
+    });
+    if (input.action === "open") {
+      if (typeof result !== "string") throw new Error("Invalid cloud replica");
+      const selection=rememberSelectedLibrary(result);
+      if (selection.status !== "selected") throw new Error("Could not open downloaded project");
+      return true;
+    }
+    return result;
+  });
+
   ipcMain.handle(
     openLibraryChannel,
     (event: IpcMainInvokeEvent, rawInput: unknown) => {

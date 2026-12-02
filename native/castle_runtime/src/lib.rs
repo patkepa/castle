@@ -521,6 +521,13 @@ type RuntimeResult<T> = std::result::Result<T, String>;
 type Reply<T> = mpsc::Sender<RuntimeResult<T>>;
 
 enum LibraryCommand {
+    CloudStatus {
+        reply: Reply<serde_json::Value>,
+    },
+    EnableCloud {
+        endpoint: String,
+        reply: Reply<()>,
+    },
     AddMedia {
         source: PathBuf,
         reply: Reply<String>,
@@ -670,7 +677,21 @@ pub struct LibraryClient {
     commands: SyncSender<LibraryCommand>,
 }
 
+pub use castle_project::{
+    CloudClient, CloudConflict, CloudContent, CloudEntry, CloudProjectInfo, CloudRequest,
+};
+pub fn open_cloud_replica(endpoint: &str, id: &str, destination: &Path) -> Result<()> {
+    castle_project::Project::download(&CloudClient::saved(endpoint)?, id, destination)
+}
+
 impl LibraryClient {
+    pub fn cloud_status(&self) -> Result<serde_json::Value> {
+        self.request(|reply| LibraryCommand::CloudStatus { reply })
+    }
+    pub fn enable_cloud(&self, endpoint: String) -> Result<()> {
+        self.request(|reply| LibraryCommand::EnableCloud { endpoint, reply })
+    }
+
     pub fn save_sheet(
         &self,
         path: String,
@@ -1189,8 +1210,36 @@ fn run_library_session(
         return;
     }
 
-    while let Ok(command) = commands.recv() {
+    let mut cloud = castle_project::CloudPoller::default();
+    loop {
+        if let Err(error) = cloud
+            .tick(&mut service.project_library)
+            .and_then(|changed| {
+                if changed {
+                    service.refresh()?;
+                    publish_current(&mut service, epoch, &events, ContentOperation::Refresh)?;
+                }
+                Ok(())
+            })
+        {
+            cloud.error = Some(format!("{error:#}"));
+        }
+        let command = match commands.recv_timeout(Duration::from_millis(500)) {
+            Ok(command) => command,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
         match command {
+            LibraryCommand::CloudStatus { reply } => {
+                let status = service.project_library.sync_status().map(|mut v| {
+                    v["error"] = serde_json::json!(cloud.error);
+                    v
+                });
+                send_reply(reply, status);
+            }
+            LibraryCommand::EnableCloud { endpoint, reply } => {
+                send_reply(reply, service.project_library.enable_cloud(&endpoint))
+            }
             LibraryCommand::AddMedia { source, reply } => {
                 let result = service.project_library.add_media(&source).and_then(|path| {
                     service.refresh()?;

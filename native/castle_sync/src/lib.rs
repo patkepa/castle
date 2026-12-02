@@ -1,0 +1,375 @@
+//! Wire types shared by replicas and the sync service.
+mod credentials;
+mod frontmatter;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+#[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Content {
+    Directory,
+    Text {
+        source: String,
+    },
+    Binary {
+        size: u64,
+        digest: String,
+        chunks: Vec<String>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq)]
+pub struct Entry {
+    pub path: String,
+    pub content: Content,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq)]
+pub struct Change {
+    pub operation: String,
+    pub identity: String,
+    pub parent: Option<String>,
+    pub parent_pending: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolves: Option<String>,
+    pub entry: Option<Entry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq)]
+pub struct Revision {
+    pub cursor: i64,
+    pub change: Change,
+    pub result: Option<Entry>,
+    pub conflict: bool,
+}
+
+pub fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn field<T: Eq + Clone>(base: &T, local: &T, remote: &T) -> Option<T> {
+    if base == local || local == remote {
+        Some(remote.clone())
+    } else if base == remote {
+        Some(local.clone())
+    } else {
+        None
+    }
+}
+
+#[derive(PartialEq)]
+struct Edit<'a> {
+    range: std::ops::Range<usize>,
+    replacement: Vec<&'a str>,
+}
+
+fn edits<'a>(base: &[&str], changed: &[&'a str]) -> Vec<Edit<'a>> {
+    similar::capture_diff_slices(similar::Algorithm::Myers, base, changed)
+        .into_iter()
+        .filter(|op| op.tag() != similar::DiffTag::Equal)
+        .map(|op| Edit {
+            range: op.old_range(),
+            replacement: changed[op.new_range()].to_vec(),
+        })
+        .collect()
+}
+
+fn merge_text(base: &str, local: &str, remote: &str) -> Option<String> {
+    let base: Vec<_> = base.split_inclusive('\n').collect();
+    let local: Vec<_> = local.split_inclusive('\n').collect();
+    let remote: Vec<_> = remote.split_inclusive('\n').collect();
+    let mut changes = edits(&base, &local);
+    for incoming in edits(&base, &remote) {
+        if changes.contains(&incoming) {
+            continue;
+        }
+        if changes.iter().any(|e| {
+            e.range.start == incoming.range.start
+                || (e.range.start < incoming.range.end && incoming.range.start < e.range.end)
+        }) {
+            return None;
+        }
+        changes.push(incoming);
+    }
+    changes.sort_by_key(|e| e.range.start);
+    let mut output = String::new();
+    let mut cursor = 0;
+    for edit in changes {
+        output.extend(base[cursor..edit.range.start].iter().copied());
+        output.extend(edit.replacement);
+        cursor = edit.range.end;
+    }
+    output.extend(base[cursor..].iter().copied());
+    Some(output)
+}
+
+/// Outer None indicates an unresolved conflict. Inner None is an agreed deletion.
+pub fn reconcile(
+    base: &Option<Entry>,
+    local: &Option<Entry>,
+    remote: &Option<Entry>,
+) -> Option<Option<Entry>> {
+    if let Some(value) = field(base, local, remote) {
+        return Some(value);
+    }
+    let (b, l, r) = (base.as_ref()?, local.as_ref()?, remote.as_ref()?);
+    let path = field(&b.path, &l.path, &r.path)?;
+    let content = if let Some(value) = field(&b.content, &l.content, &r.content) {
+        value
+    } else if let (
+        Content::Text { source: b },
+        Content::Text { source: l },
+        Content::Text { source: r },
+    ) = (&b.content, &l.content, &r.content)
+    {
+        let source = frontmatter::merge(b, l, r)?;
+        Content::Text { source }
+    } else {
+        return None;
+    };
+    Some(Some(Entry { path, content }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn offline_task_edits_merge_and_overlaps_require_review() {
+        let base = "---\ntype: task\nstatus: todo\ndescription: first\n---\n";
+        let a = base.replace("todo", "done");
+        let b = base.replace("first", "revised");
+        assert_eq!(
+            merge_text(base, &a, &b),
+            Some(a.replace("first", "revised"))
+        );
+        assert_eq!(merge_text(base, &a, &base.replace("todo", "blocked")), None);
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Request {
+    SignIn {
+        ticket: String,
+        device: String,
+    },
+    Projects,
+    Conflicts {
+        project: String,
+    },
+    Resolve {
+        project: String,
+        conflict: String,
+        head: String,
+        operation: String,
+        use_incoming: bool,
+    },
+    RemoveMember {
+        project: String,
+        account: String,
+    },
+    Create {
+        project: String,
+        name: String,
+    },
+    Push {
+        project: String,
+        change: Change,
+    },
+    Pull {
+        project: String,
+        after: i64,
+    },
+    Snapshot {
+        project: String,
+    },
+    PutChunk {
+        project: String,
+        digest: String,
+        data: String,
+    },
+    GetChunk {
+        project: String,
+        digest: String,
+    },
+    MissingChunks {
+        project: String,
+        digests: Vec<String>,
+    },
+    Invite {
+        project: String,
+        role: String,
+    },
+    Accept {
+        ticket: String,
+    },
+    Devices,
+    Revoke {
+        device: String,
+    },
+}
+
+pub fn valid_id(value: &str, len: usize) -> bool {
+    value.len() == len
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
+pub fn validate_change(change: &Change) -> anyhow::Result<()> {
+    use anyhow::ensure;
+    ensure!(
+        valid_id(&change.identity, 32)
+            && valid_id(&change.operation, 32)
+            && change.parent.as_ref().is_none_or(|p| valid_id(p, 32)),
+        "Invalid identity"
+    );
+    if let Some(entry) = &change.entry {
+        ensure!(
+            entry.path.len() <= 4096
+                && entry.path.split('/').all(|segment| !segment.is_empty()
+                    && segment != "."
+                    && segment != ".."
+                    && !segment.contains(['\\', ':', '\0'])),
+            "Invalid path"
+        );
+        match &entry.content {
+            Content::Binary {
+                size,
+                digest,
+                chunks,
+            } => ensure!(
+                valid_id(digest, 64)
+                    && size.div_ceil(1024 * 1024) == chunks.len() as u64
+                    && chunks.iter().all(|s| valid_id(s, 64)),
+                "Invalid attachment manifest"
+            ),
+            Content::Text { source } => {
+                ensure!(source.len() <= 16 * 1024 * 1024, "Document too large")
+            }
+            Content::Directory => (),
+        }
+    }
+    Ok(())
+}
+
+pub struct Client {
+    endpoint: String,
+    credential: String,
+    agent: ureq::Agent,
+}
+impl Client {
+    pub fn new(endpoint: &str, credential: String) -> anyhow::Result<Self> {
+        let url = url::Url::parse(endpoint)?;
+        anyhow::ensure!(
+            url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+                && (url.scheme() == "https"
+                    || (url.scheme() == "http"
+                        && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))),
+            "Choose an HTTPS server or a local test server"
+        );
+        Ok(Self {
+            endpoint: url.as_str().trim_end_matches('/').to_owned(),
+            credential,
+            agent: ureq::Agent::config_builder()
+                .max_redirects(0)
+                .timeout_global(Some(std::time::Duration::from_secs(60)))
+                .build()
+                .into(),
+        })
+    }
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+    pub fn call<T: serde::de::DeserializeOwned>(&self, request: &Request) -> anyhow::Result<T> {
+        let mut req = self
+            .agent
+            .post(format!("{}/v1/sync", self.endpoint))
+            .header("content-type", "application/json");
+        if !self.credential.is_empty() {
+            req = req.header("authorization", format!("Bearer {}", self.credential));
+        }
+        let mut response = req.send(serde_json::to_vec(request)?)?;
+        Ok(serde_json::from_reader(
+            response
+                .body_mut()
+                .with_config()
+                .limit(256 * 1024 * 1024)
+                .reader(),
+        )?)
+    }
+}
+
+impl Client {
+    /// Retrieve the device credential for exactly this server.
+    pub fn saved(endpoint: &str) -> anyhow::Result<Self> {
+        let client = Self::new(endpoint, String::new())?;
+        let secret = credentials::load(client.endpoint())?;
+        Self::new(client.endpoint(), secret)
+    }
+    pub fn sign_in(endpoint: &str, ticket: String, device: String) -> anyhow::Result<Self> {
+        #[derive(Deserialize)]
+        struct Session {
+            token: String,
+        }
+        let mut client = Self::new(endpoint, String::new())?;
+        let session: Session = client.call(&Request::SignIn { ticket, device })?;
+        credentials::save(client.endpoint(), &session.token)?;
+        client.credential = session.token;
+        Ok(client)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProjectInfo {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+}
+impl Client {
+    pub fn projects(&self) -> anyhow::Result<Vec<ProjectInfo>> {
+        self.call(&Request::Projects)
+    }
+    pub fn replica_path(&self, project: &str) -> anyhow::Result<std::path::PathBuf> {
+        anyhow::ensure!(valid_id(project, 32), "Invalid project ID");
+        let home =
+            std::env::home_dir().ok_or_else(|| anyhow::anyhow!("Missing device home directory"))?;
+        #[cfg(target_vendor = "apple")]
+        let root = home.join("Library/Application Support/Castle");
+        #[cfg(not(target_vendor = "apple"))]
+        let root = home.join(".local/share/castle");
+        let folder = root.join("Cloud").join(digest(self.endpoint.as_bytes()));
+        std::fs::create_dir_all(&folder)?;
+        Ok(folder.join(format!("{project}.castle")))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConflictReview {
+    pub head: String,
+    pub revision: Revision,
+}
+impl Client {
+    pub fn conflicts(&self, project: &str) -> anyhow::Result<Vec<ConflictReview>> {
+        self.call(&Request::Conflicts {
+            project: project.into(),
+        })
+    }
+    pub fn resolve(
+        &self,
+        project: &str,
+        review: &ConflictReview,
+        use_incoming: bool,
+    ) -> anyhow::Result<Revision> {
+        self.call(&Request::Resolve {
+            project: project.into(),
+            conflict: review.revision.change.operation.clone(),
+            head: review.head.clone(),
+            operation: uuid::Uuid::new_v4().simple().to_string(),
+            use_incoming,
+        })
+    }
+}

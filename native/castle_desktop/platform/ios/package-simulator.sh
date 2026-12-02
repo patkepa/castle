@@ -22,5 +22,14 @@ cp "$platform_dir/Info.plist" "$app/"
     -c "Set :CFBundleIdentifier app.castle.$device" \
     -c "Set :CFBundleURLTypes:0:CFBundleURLName app.castle.$device" "$app/Info.plist"
 cp "$repo/examples/Library.castle" "$app/"
-codesign --force --sign - "$app"
+# Simulator Keychain checks the application's access group even for ad-hoc builds.
+entitlements="$target_dir/castle-$device-simulator/keychain.plist"
+cat > "$entitlements" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>application-identifier</key><string>CASTLELOCAL.app.castle.$device</string>
+<key>keychain-access-groups</key><array><string>CASTLELOCAL.app.castle.$device</string></array>
+</dict></plist>
+PLIST
+codesign --force --sign - --entitlements "$entitlements" "$app"
 printf 'Built %s\n' "$app"

@@ -1,3 +1,4 @@
+import {parseCloudStatus, type CloudStatus} from "../src/platform/cloud";
 import {
   parseCastleContract,
   type CreateFolderInput,
@@ -43,6 +44,8 @@ import {
 type EmptyParams = Record<string, never>;
 
 export interface CastleNativeMethodMap {
+  enableCloud: {params:{endpoint:string};result:CloudStatus};
+  cloudStatus: {params:EmptyParams;result:CloudStatus};
   getState: { params: EmptyParams; result: ServiceState };
   readSource: { params: { noteId: string }; result: SourceDocument };
   saveSource: { params: SaveSourceInput; result: SaveSourceResult };
@@ -139,6 +142,8 @@ const cancellationParser = (value: unknown) => {
 export const nativeMethodSpecs: {
   [Method in CastleNativeMethod]: NativeMethodSpec<Method>;
 } = {
+  enableCloud: {lane:"write",timeoutMilliseconds:90000,parse:parseCloudStatus},
+  cloudStatus: {lane:"read",timeoutMilliseconds:10000,parse:parseCloudStatus},
   addProjectMedia: {
     lane: "write",
     timeoutMilliseconds: 600_000,

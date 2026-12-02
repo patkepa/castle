@@ -122,7 +122,9 @@ impl CastleApp {
                     .overflow_hidden()
                     .child(content),
             )
-            .when(library.is_some(), |page| page.child(tabs))
+            .when(library.is_some(), |page| {
+                page.child(self.cloud_trigger(cx)).child(tabs)
+            })
     }
 }
 
