@@ -5,8 +5,15 @@
 //! tab beneath it; tapping the tab already showing returns it to its root.
 //! Sliding it along the bar switches tabs as it passes over them while the
 //! highlight follows the finger.
+//!
+//! The bar holds the first four tabs of the user's order. Its fifth place,
+//! "More", opens a menu of the remaining tabs; while one of those shows, or
+//! while the menu is open, "More" holds the highlight.
 
-use super::{PhoneNavigation, PhoneTab, navigation::TabScrub};
+use super::{
+    PhoneNavigation, PhoneTab,
+    navigation::{Slot, TabScrub},
+};
 use crate::{theme::*, ui::CastleApp};
 use gpui::{
     AnimationExt, AnimationPhase, Bounds, Context, DispatchPhase, Div, Pixels, Rgba,
@@ -21,7 +28,7 @@ const TAB_SLIDE: SpringConfig = SpringConfig::new(420.0, 34.0, 1.0);
 const TAB_FOLLOW: SpringConfig = SpringConfig::new(900.0, 60.0, 1.0);
 /// Underdamped so the selected icon pops past its resting size, like UIKit.
 const TAB_POP: SpringConfig = SpringConfig::new(520.0, 18.0, 1.0);
-const TAB_BAR_HEIGHT: f32 = 62.0;
+pub(super) const TAB_BAR_HEIGHT: f32 = 62.0;
 const TAB_BAR_INSET: f32 = 6.0;
 /// How far a finger travels before a press on the bar becomes a slide.
 const SLIDE_SLOP: f32 = 6.0;
@@ -34,15 +41,23 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(phone) = &self.phone else {
+        let Some(phone) = self.phone.as_mut() else {
             return;
         };
         if phone.active == tab {
+            phone.more = None;
             self.phone_pop_to_root(window, cx);
         } else {
             self.select_phone_tab(tab, cx);
         }
         self.focus_shell(window, cx);
+    }
+
+    fn tap_phone_slot(&mut self, slot: Slot, window: &mut Window, cx: &mut Context<Self>) {
+        match slot {
+            Slot::Tab(tab) => self.tap_phone_tab(tab, window, cx),
+            Slot::More => self.toggle_phone_more_menu(window, cx),
+        }
     }
 
     fn scrub_phone_tabs(
@@ -55,11 +70,12 @@ impl CastleApp {
         let Some(phone) = self.phone.as_mut() else {
             return;
         };
-        let tab_at = |x: Pixels| {
+        let order = phone.order;
+        let slot_at = |x: Pixels| {
             let fraction = ((x - bounds.left()) / bounds.size.width).clamp(0., 1.);
-            let count = PhoneTab::ALL.len();
+            let count = Slot::COUNT;
             let index = ((fraction * count as f32) as usize).min(count - 1);
-            (fraction, PhoneTab::ALL[index])
+            (fraction, Slot::at(&order, index))
         };
         match event.phase {
             TouchPhase::Started => {
@@ -86,9 +102,12 @@ impl CastleApp {
                 {
                     return;
                 }
-                let (fraction, tab) = tab_at(event.position.x);
+                let (fraction, slot) = slot_at(event.position.x);
                 scrub.sliding = Some(fraction);
-                if tab != phone.active {
+                // Sliding onto "More" leaves the tab showing until a tap.
+                if let Slot::Tab(tab) = slot
+                    && tab != phone.active
+                {
                     self.select_phone_tab(tab, cx);
                 }
             }
@@ -97,7 +116,7 @@ impl CastleApp {
                     return;
                 };
                 if scrub.sliding.is_none() {
-                    self.tap_phone_tab(tab_at(event.position.x).1, window, cx);
+                    self.tap_phone_slot(slot_at(event.position.x).1, window, cx);
                 } else {
                     self.focus_shell(window, cx);
                 }
@@ -118,13 +137,19 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> Div {
         let active = phone.active;
-        let count = PhoneTab::ALL.len() as f32;
+        let order = phone.order;
+        let selected_slot = if phone.more.is_some() {
+            Slot::COUNT - 1
+        } else {
+            Slot::index_of(&order, active)
+        };
+        let count = Slot::COUNT as f32;
         let pressed = phone.scrub.is_some();
         let sliding = phone.scrub.and_then(|scrub| scrub.sliding);
         // While sliding, the highlight centers under the finger.
         let (spring, target) = match sliding {
             Some(fraction) => (TAB_FOLLOW, (fraction * count - 0.5).clamp(0., count - 1.)),
-            None => (TAB_SLIDE, active.index() as f32),
+            None => (TAB_SLIDE, selected_slot as f32),
         };
         let highlight = div()
             .absolute()
@@ -145,12 +170,17 @@ impl CastleApp {
                 SpringAnimation::new(spring).to(target).with_epsilon(0.002),
                 move |this, index| this.left(relative(index / count)),
             );
-        let tabs = PhoneTab::ALL.map(|item| {
-            let selected = item == active;
+        let tabs = (0..Slot::COUNT).map(|place| {
+            let slot = Slot::at(&order, place);
+            let selected = place == selected_slot;
             let muted: Rgba = rgb(MUTED);
             let accent: Rgba = rgb(ACCENT_HOVER);
-            let index = item.index();
-            let glyph = super::super::icons::icon(item.icon(), 24, MUTED).with_spring(
+            // Keyed by tab, so a tab's icon keeps its state when it moves.
+            let (index, icon_name, label) = match slot {
+                Slot::Tab(tab) => (tab.index(), tab.icon(), tab.label()),
+                Slot::More => (PhoneTab::ALL.len(), "more", "More"),
+            };
+            let glyph = super::super::icons::icon(icon_name, 24, MUTED).with_spring(
                 ("phone-tab-icon", index),
                 SpringAnimation::new(TAB_POP).to(selected),
                 move |icon, phase: AnimationPhase| {
@@ -163,7 +193,7 @@ impl CastleApp {
             // VoiceOver, keyboards and pointers.
             Button::new(("phone-tab", index))
                 .custom(ButtonCustomVariant::new(cx))
-                .accessibility_label(item.label())
+                .accessibility_label(label)
                 .toggled(selected)
                 .flex_1()
                 .min_w_0()
@@ -171,7 +201,7 @@ impl CastleApp {
                 .rounded_full()
                 .child(glyph)
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.tap_phone_tab(item, window, cx);
+                    this.tap_phone_slot(slot, window, cx);
                 }))
         });
         let owner = cx.entity().downgrade();

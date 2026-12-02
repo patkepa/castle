@@ -4,22 +4,25 @@ use gpui::{Pixels, Point, UniformListScrollHandle};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(in crate::ui) enum PhoneTab {
     Todo,
     Calendar,
     Documents,
     Chat,
     People,
+    Canvas,
 }
 
 impl PhoneTab {
-    pub(super) const ALL: [Self; 5] = [
+    /// Every tab, in the order a fresh install shows them.
+    pub(super) const ALL: [Self; 6] = [
         Self::Todo,
         Self::Calendar,
         Self::Documents,
         Self::People,
         Self::Chat,
+        Self::Canvas,
     ];
 
     pub(in crate::ui) fn for_route(route: &Route) -> Self {
@@ -28,10 +31,10 @@ impl PhoneTab {
             Route::Calendar { .. } => Self::Calendar,
             Route::AgentsChat => Self::Chat,
             Route::RelationshipGraph => Self::People,
+            Route::Canvas => Self::Canvas,
             Route::Home
             | Route::Library { .. }
             | Route::Note(_)
-            | Route::Canvas
             | Route::KnowledgeInsights
             | Route::SheetLibrary(_)
             | Route::Sheet(_)
@@ -46,6 +49,19 @@ impl PhoneTab {
             Self::Documents => "Documents",
             Self::Chat => "Agents Chat",
             Self::People => "People",
+            Self::Canvas => "Canvas",
+        }
+    }
+
+    /// The tab's name in the saved tab order.
+    pub(super) fn key(self) -> &'static str {
+        match self {
+            Self::Todo => "todo",
+            Self::Calendar => "calendar",
+            Self::Documents => "documents",
+            Self::Chat => "chat",
+            Self::People => "people",
+            Self::Canvas => "canvas",
         }
     }
 
@@ -56,9 +72,11 @@ impl PhoneTab {
             Self::Documents => "document",
             Self::Chat => "chat",
             Self::People => "people",
+            Self::Canvas => "grid-view",
         }
     }
 
+    /// A stable number for the tab, whatever its place in the bar.
     pub(super) fn index(self) -> usize {
         Self::ALL.iter().position(|tab| *tab == self).unwrap_or(0)
     }
@@ -72,6 +90,12 @@ pub(in crate::ui) struct PhoneNavigation {
     documents: RouteHistory,
     chat: RouteHistory,
     people: RouteHistory,
+    canvas: RouteHistory,
+    /// Every tab in the user's order. The first [`BAR_TABS`] sit in the bar;
+    /// the rest wait behind its "More" button.
+    pub(in crate::ui) order: TabOrder,
+    /// The "More" menu, while it is open.
+    pub(super) more: Option<MoreMenu>,
     pub(in crate::ui) folders: HashMap<Route, UniformListScrollHandle>,
     /// How far an interactive back swipe has dragged the screen, from 0 to 1.
     pub(super) back_progress: Option<f32>,
@@ -79,6 +103,96 @@ pub(in crate::ui) struct PhoneNavigation {
     pub(super) scrub: Option<TabScrub>,
     /// Which screen was drawn last, to animate the move to the next one.
     pub(super) screen: RefCell<ScreenMemo>,
+}
+
+/// How many tabs the bar shows before its "More" button.
+pub(super) const BAR_TABS: usize = 4;
+
+pub(in crate::ui) type TabOrder = [PhoneTab; PhoneTab::ALL.len()];
+
+/// A place in the tab bar: one of the leading tabs, or "More".
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Slot {
+    Tab(PhoneTab),
+    More,
+}
+
+impl Slot {
+    /// How many places the bar has.
+    pub(super) const COUNT: usize = BAR_TABS + 1;
+
+    pub(super) fn at(order: &TabOrder, index: usize) -> Self {
+        if index < BAR_TABS {
+            Self::Tab(order[index])
+        } else {
+            Self::More
+        }
+    }
+
+    /// Where `tab` sits in the bar; a tab past the bar sits under "More".
+    pub(super) fn index_of(order: &TabOrder, tab: PhoneTab) -> usize {
+        order
+            .iter()
+            .position(|item| *item == tab)
+            .unwrap_or(0)
+            .min(BAR_TABS)
+    }
+}
+
+/// The menu that lists the tabs past the bar, and rearranges every tab.
+#[derive(Clone, Copy, Default)]
+pub(super) struct MoreMenu {
+    pub(super) editing: bool,
+    /// A row a finger is carrying while the tabs are being rearranged.
+    pub(super) drag: Option<RowDrag>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct RowDrag {
+    pub(super) tab: PhoneTab,
+    /// How far below the row's top the finger landed.
+    pub(super) grab: f32,
+    /// The finger's height within the list.
+    pub(super) y: f32,
+}
+
+/// Moves `tab` to `index`, sliding the tabs between them one place over.
+pub(super) fn move_tab(order: &mut TabOrder, tab: PhoneTab, index: usize) -> bool {
+    let Some(from) = order.iter().position(|item| *item == tab) else {
+        return false;
+    };
+    let to = index.min(order.len() - 1);
+    if from < to {
+        order[from..=to].rotate_left(1);
+    } else if to < from {
+        order[to..=from].rotate_right(1);
+    }
+    from != to
+}
+
+/// Reads a saved tab order, one tab name per line. Names it does not know
+/// are skipped, and tabs it does not name follow in their usual order.
+pub(super) fn parse_order(source: &str) -> TabOrder {
+    let mut tabs: Vec<PhoneTab> = Vec::with_capacity(PhoneTab::ALL.len());
+    for name in source.lines().map(str::trim) {
+        if let Some(tab) = PhoneTab::ALL.into_iter().find(|tab| tab.key() == name)
+            && !tabs.contains(&tab)
+        {
+            tabs.push(tab);
+        }
+    }
+    for tab in PhoneTab::ALL {
+        if !tabs.contains(&tab) {
+            tabs.push(tab);
+        }
+    }
+    let mut order = PhoneTab::ALL;
+    order.copy_from_slice(&tabs);
+    order
+}
+
+pub(super) fn format_order(order: &TabOrder) -> String {
+    order.iter().map(|tab| format!("{}\n", tab.key())).collect()
 }
 
 /// A touch held on the tab bar. Sliding it switches tabs as the finger
@@ -144,9 +258,16 @@ impl ScreenMemo {
 
 impl Default for PhoneNavigation {
     fn default() -> Self {
+        Self::with_order(PhoneTab::ALL)
+    }
+}
+
+impl PhoneNavigation {
+    /// Fresh navigation that opens on the first tab of `order`.
+    pub(in crate::ui) fn with_order(order: TabOrder) -> Self {
         Self {
-            active: PhoneTab::Todo,
-            chat_origin: PhoneTab::Todo,
+            active: order[0],
+            chat_origin: order[0],
             todo: RouteHistory::new(Route::Tasks),
             calendar: RouteHistory::new(Route::Calendar {
                 date: None,
@@ -158,15 +279,16 @@ impl Default for PhoneNavigation {
             }),
             chat: RouteHistory::new(Route::AgentsChat),
             people: RouteHistory::new(Route::RelationshipGraph),
+            canvas: RouteHistory::new(Route::Canvas),
+            order,
+            more: None,
             folders: HashMap::new(),
             back_progress: None,
             scrub: None,
             screen: RefCell::default(),
         }
     }
-}
 
-impl PhoneNavigation {
     pub(in crate::ui) fn history(&self, tab: PhoneTab) -> &RouteHistory {
         match tab {
             PhoneTab::Todo => &self.todo,
@@ -174,6 +296,7 @@ impl PhoneNavigation {
             PhoneTab::Documents => &self.documents,
             PhoneTab::Chat => &self.chat,
             PhoneTab::People => &self.people,
+            PhoneTab::Canvas => &self.canvas,
         }
     }
 
@@ -184,6 +307,7 @@ impl PhoneNavigation {
             PhoneTab::Documents => &mut self.documents,
             PhoneTab::Chat => &mut self.chat,
             PhoneTab::People => &mut self.people,
+            PhoneTab::Canvas => &mut self.canvas,
         }
     }
 
@@ -194,6 +318,7 @@ impl PhoneNavigation {
         if tab != self.active {
             self.back_progress = None;
         }
+        self.more = None;
         self.active = tab;
         self.history(tab).current().route.clone()
     }
@@ -202,6 +327,47 @@ impl PhoneNavigation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_saved_order_keeps_known_tabs_and_appends_the_rest() {
+        let order = parse_order("canvas\nchat\nunknown\ncanvas\n people \n");
+        assert_eq!(
+            order,
+            [
+                PhoneTab::Canvas,
+                PhoneTab::Chat,
+                PhoneTab::People,
+                PhoneTab::Todo,
+                PhoneTab::Calendar,
+                PhoneTab::Documents,
+            ]
+        );
+        assert_eq!(parse_order(&format_order(&order)), order);
+        assert_eq!(parse_order(""), PhoneTab::ALL);
+    }
+
+    #[test]
+    fn moving_a_tab_slides_the_tabs_between() {
+        let mut order = PhoneTab::ALL;
+        assert!(move_tab(&mut order, PhoneTab::Canvas, 1));
+        assert_eq!(
+            &order[..3],
+            [PhoneTab::Todo, PhoneTab::Canvas, PhoneTab::Calendar]
+        );
+        assert!(move_tab(&mut order, PhoneTab::Todo, 5));
+        assert_eq!(order[5], PhoneTab::Todo);
+        assert_eq!(order[0], PhoneTab::Canvas);
+        assert!(!move_tab(&mut order, PhoneTab::Todo, 9));
+    }
+
+    #[test]
+    fn tabs_past_the_bar_sit_under_more() {
+        let order = PhoneTab::ALL;
+        assert_eq!(Slot::at(&order, 3), Slot::Tab(PhoneTab::People));
+        assert_eq!(Slot::at(&order, BAR_TABS), Slot::More);
+        assert_eq!(Slot::index_of(&order, PhoneTab::People), 3);
+        assert_eq!(Slot::index_of(&order, PhoneTab::Canvas), BAR_TABS);
+    }
 
     #[test]
     fn pushing_and_popping_a_screen_slides_it_from_opposite_sides() {

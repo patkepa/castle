@@ -1,8 +1,11 @@
+mod canvas_tab;
 mod documents;
+mod more_menu;
 mod navigation;
 mod stack;
 mod tab_bar;
 mod top_bar;
+pub(super) use more_menu::load_phone_navigation;
 pub(super) use navigation::{PhoneNavigation, PhoneTab};
 pub(in crate::ui) use top_bar::{TopBar, icon_action, text_action};
 
@@ -57,6 +60,12 @@ impl CastleApp {
         self.library_context = None;
         self.search_palette = None;
         if old != tab {
+            if old == PhoneTab::Canvas {
+                self.leave_canvas_surface();
+            }
+            if old == PhoneTab::Canvas || tab == PhoneTab::Canvas {
+                self.refresh_canvas_web_previews(cx);
+            }
             if tab == PhoneTab::Calendar {
                 self.calendar.start_clock(cx);
             }
@@ -132,6 +141,9 @@ impl CastleApp {
                     .render_chat_content("Agents Chat", cx)
                     .into_any_element(),
                 PhoneTab::People => self.render_phone_people(library, cx).into_any_element(),
+                PhoneTab::Canvas => self
+                    .render_phone_canvas(library, window, cx)
+                    .into_any_element(),
             },
         };
         let insets = window.insets();
@@ -194,7 +206,10 @@ impl CastleApp {
             .size_full()
             .child(stage)
             .when(!keyboard, |page| {
-                page.child(self.render_phone_tab_bar(phone, bottom, cx))
+                page.when_some(phone.more, |page, menu| {
+                    page.child(self.render_phone_more_menu(phone, menu, bottom, cx))
+                })
+                .child(self.render_phone_tab_bar(phone, bottom, cx))
             })
     }
 }

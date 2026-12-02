@@ -25,7 +25,7 @@ impl CastleApp {
                 .phone
                 .as_ref()
                 .map_or(0, |phone| phone.history(PhoneTab::Documents).index()),
-            PhoneTab::Chat => 0,
+            PhoneTab::Chat | PhoneTab::Canvas => 0,
             PhoneTab::People => self.phone_people_depth(),
         }
     }
@@ -39,7 +39,8 @@ impl CastleApp {
                 self.editor.is_none()
                     && matches!(self.route, Route::Library { .. } | Route::Note(_))
             }
-            PhoneTab::Chat => false,
+            // The canvas keeps its controls clear of the bar.
+            PhoneTab::Chat | PhoneTab::Canvas => false,
             PhoneTab::People => self.phone_people_scrolls_under(),
         }
     }
@@ -62,7 +63,7 @@ impl CastleApp {
             PhoneTab::Documents => {
                 self.traverse_route_history(HistoryDirection::Back, window, cx);
             }
-            PhoneTab::Chat => {}
+            PhoneTab::Chat | PhoneTab::Canvas => {}
             PhoneTab::People => self.phone_people_back(cx),
         }
         self.phone_depth(tab) < before

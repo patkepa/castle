@@ -744,6 +744,23 @@ impl OpenCanvas {
     }
 }
 impl CastleApp {
+    /// The open canvas's name, without its folder or extension.
+    pub(in crate::ui) fn open_canvas_title(&self) -> Option<String> {
+        let active = self
+            .canvas
+            .active
+            .as_ref()
+            .filter(|_| !self.canvas.opening)?;
+        let path = active
+            .local_path
+            .as_deref()
+            .unwrap_or_else(|| std::path::Path::new(&active.document.file.relative_path));
+        path.file_stem()
+            .and_then(|stem| stem.to_str())
+            .filter(|stem| !stem.is_empty())
+            .map(str::to_owned)
+    }
+
     pub(in crate::ui) fn leave_canvas_surface(&mut self) {
         if let Some(active) = &mut self.canvas.active {
             active.cancel_gesture();

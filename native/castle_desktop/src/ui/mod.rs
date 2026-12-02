@@ -180,7 +180,14 @@ impl CastleApp {
         })
         .detach();
 
-        let phone = on_phone.then(phone::PhoneNavigation::default);
+        let phone = on_phone.then(|| phone::load_phone_navigation(launcher.cache_root()));
+        let mut calendar = calendar::CalendarState::for_layout(on_phone);
+        if phone
+            .as_ref()
+            .is_some_and(|phone| phone.active == phone::PhoneTab::Calendar)
+        {
+            calendar.start_clock(cx);
+        }
         let route_history = RouteHistory::default();
         Self {
             launcher,
@@ -192,11 +199,9 @@ impl CastleApp {
             library_chooser_visible: show_chooser,
             chooser_open: false,
             switching_library: false,
-            route: if phone.is_some() {
-                Route::Tasks
-            } else {
-                Route::Home
-            },
+            route: phone.as_ref().map_or(Route::Home, |phone| {
+                phone.history(phone.active).current().route.clone()
+            }),
             desktop_history: route_history,
             phone,
             shortcut_collection: None,
@@ -230,7 +235,7 @@ impl CastleApp {
             task_search_input,
             task_list_focus: cx.focus_handle(),
             tasks: tasks::TasksState::default(),
-            calendar: calendar::CalendarState::for_layout(on_phone),
+            calendar,
             canvas: canvas::CanvasState::new(cx),
             sheets: sheets::SheetsState::default(),
             playlists: playlists::PlaylistsState::default(),
@@ -539,7 +544,11 @@ impl CastleApp {
         self.library_notice = None;
         self.library_state.begin_switch(&path.to_string_lossy());
         self.desktop_history = RouteHistory::default();
-        self.phone = self.phone.as_ref().map(|_| Default::default());
+        // A new library starts afresh, but keeps the tabs where they were.
+        self.phone = self
+            .phone
+            .as_ref()
+            .map(|phone| phone::PhoneNavigation::with_order(phone.order));
         self.route = self.history().current().route.clone();
         self.calendar = calendar::CalendarState::for_layout(self.phone.is_some());
         self.canvas.reset(cx);
