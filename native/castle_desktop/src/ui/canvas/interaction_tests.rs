@@ -30,7 +30,7 @@ fn canvas_fixture(
         copy_fixture(&repo.join("examples/library"), &library);
     }
     let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
-        &library,
+        crate::ui::import_test_project(&library),
         &repo,
         dir.path().join("cache"),
     ));

@@ -899,9 +899,10 @@ mod tests {
             "---\ntype: task\nschema_version: 1\nid: task_explore_castle\ntitle: Explore Castle\nstatus: todo\nsort_order: 10\n---\n\n# Explore Castle\n",
         )
         .unwrap();
+        let project = crate::ui::import_test_project(&library);
         let open = || {
             let (session, events) =
-                LibrarySession::spawn(LibrarySessionOptions::new(&library, &repo, &cache));
+                LibrarySession::spawn(LibrarySessionOptions::new(&project, &repo, &cache));
             loop {
                 let event = events.recv_timeout(Duration::from_secs(30)).unwrap();
                 match &event {

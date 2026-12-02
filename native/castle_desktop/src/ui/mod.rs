@@ -65,6 +65,13 @@ pub(crate) fn bind_keys(cx: &mut gpui::App) {
     ai_chat::bind_composer_keys(cx);
 }
 
+#[cfg(test)]
+fn import_test_project(folder: &std::path::Path) -> std::path::PathBuf {
+    let project = folder.with_extension("castle");
+    castle_project::Project::import(folder, &project).unwrap();
+    project
+}
+
 pub struct CastleApp {
     launcher: SessionLauncher,
     session: Option<LibrarySession>,

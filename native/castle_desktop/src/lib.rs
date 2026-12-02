@@ -209,6 +209,8 @@ mod tests {
             "# Hello\n\nPackaged launch fixture.",
         )
         .unwrap();
+        let project = checkout.join("Library.castle");
+        castle_project::Project::import(&library, &project).unwrap();
         let cache = temporary.path().join("custom app data");
         let executable = Path::new("/Applications/Castle.app/Contents/MacOS/castle-desktop");
         let launch =
@@ -227,7 +229,7 @@ mod tests {
                 .is_err()
         );
         let (session, events) = launcher
-            .launch_at_startup(Some(&checkout), None, &[])
+            .launch_at_startup(Some(&project), None, &[])
             .unwrap()
             .unwrap();
         let snapshot = loop {
@@ -244,10 +246,12 @@ mod tests {
                 _ => {}
             }
         };
-        assert_eq!(snapshot.library_root(), library.canonicalize().unwrap());
-        assert_eq!(snapshot.repository_root(), checkout.canonicalize().unwrap());
+        assert_eq!(
+            snapshot.project_path.as_deref(),
+            Some(project.canonicalize().unwrap().as_path())
+        );
         assert!(snapshot.note_by_id("notes/hello").is_some());
-        launcher.remember_library(snapshot.library_root()).unwrap();
+        launcher.remember_library(&project).unwrap();
         session.shutdown();
 
         let relaunched = launch();

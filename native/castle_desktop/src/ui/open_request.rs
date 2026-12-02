@@ -278,8 +278,11 @@ mod tests {
         fs::create_dir_all(library.join("notes")).unwrap();
         fs::write(library.join("notes/guide.md"), "# Guide\n\n## Details\n").unwrap();
         let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let (session, events) =
-            LibrarySession::spawn(LibrarySessionOptions::new(&library, &repository, &cache));
+        let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
+            crate::ui::import_test_project(&library),
+            &repository,
+            &cache,
+        ));
         let ready = loop {
             let event = events.recv_timeout(Duration::from_secs(30)).unwrap();
             if matches!(event, RuntimeEvent::LibraryReady { .. }) {

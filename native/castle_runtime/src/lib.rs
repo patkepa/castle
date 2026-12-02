@@ -2282,7 +2282,7 @@ mod tests {
     fn queues_preference_updates_in_order_and_reloads_the_library_settings() {
         let temporary = tempfile::tempdir().unwrap();
         let library = temporary.path().join("library");
-        copy_tree(&repository_root().join("examples/library"), &library);
+        fs::create_dir(&library).unwrap();
         let options = LibrarySessionOptions::new(
             import_fixture(&library),
             repository_root(),

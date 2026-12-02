@@ -118,7 +118,7 @@ mod tests {
         fs::create_dir_all(library.join("notes")).unwrap();
         let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
-            &library,
+            crate::ui::import_test_project(&library),
             repository,
             temporary.path().join("cache"),
         ));

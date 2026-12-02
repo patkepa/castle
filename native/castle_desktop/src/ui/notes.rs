@@ -1518,7 +1518,7 @@ mod asset_tests {
         )
         .unwrap();
         let (_session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
-            &library,
+            crate::ui::import_test_project(&library),
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
             temporary.path().join("cache"),
         ));
@@ -1570,7 +1570,7 @@ mod asset_tests {
         )
         .unwrap();
         let (_session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
-            &library,
+            crate::ui::import_test_project(&library),
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
             temporary.path().join("cache"),
         ));
