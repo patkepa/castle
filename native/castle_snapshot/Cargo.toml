@@ -12,6 +12,7 @@ name = "castle-snapshot"
 path = "src/main.rs"
 
 [dependencies]
+castle-project = { path = "../castle_project" }
 anyhow.workspace = true
 castle-core = { path = "../castle_core" }
 clap.workspace = true

@@ -3,7 +3,7 @@
 Castle is organized around one content engine and two application targets.
 
 ```text
-Markdown library
+Portable .castle project
        |
        v
 castle-core (compile, validate, normalize, project)
@@ -12,6 +12,12 @@ castle-core (compile, validate, normalize, project)
        |
        +-- live service --------> desktop (Electron, local read/write)
 ```
+
+## Portable project storage
+
+The Rust `castle_project` crate owns the versioned Turso database, incremental writes, media range reads, and import/export. It has no application dependencies. Markdown source, project settings, and binary attachments belong to the project. The existing `castle_index` database is a rebuildable search cache.
+
+Each writable project has a single owner. The runtime exposes a private working directory to Castle's existing compiler and editors, then commits changed entries and checkpoints the database before acknowledging a save. Audio and video use lightweight references in that directory. The native player and Electron asset protocol read byte ranges through the owner's session-scoped loopback endpoint. Static desktop snapshots and explicit folder exports materialize the original media. Public snapshots keep their existing publication rules.
 
 ## Application boundaries
 

@@ -50,6 +50,7 @@ pub struct ServiceOptions {
 }
 
 pub struct CastleService {
+    pub project_library: castle_project::Library,
     library_root: PathBuf,
     repository_root: PathBuf,
     cache_root: PathBuf,
@@ -67,17 +68,23 @@ impl CastleService {
                 options.library_root.display()
             )
         })?;
+        let project_library = castle_project::Library::open_live(&library_root)?;
+        let library_root = project_library.root().to_owned();
         let repository_root = options
             .repository_root
             .canonicalize()
             .unwrap_or(options.repository_root);
         fs::create_dir_all(&options.cache_root)?;
         let cache_root = options.cache_root.canonicalize()?;
-        let compilation = compile_library(&CompileOptions::new(&library_root, &repository_root))?;
+        let compilation = compile_library(&CompileOptions::for_library(
+            &project_library,
+            &repository_root,
+        )?)?;
         write_service_snapshot(&compilation, &cache_root)?;
         let fingerprint = library_fingerprint(&library_root)?;
         let source_files_by_note_id = compilation.source_files_by_note_id.clone();
         Ok(Self {
+            project_library,
             library_root,
             repository_root,
             cache_root,
@@ -86,6 +93,10 @@ impl CastleService {
             source_files_by_note_id,
             fingerprint,
         })
+    }
+
+    pub fn save_project_copy(&mut self, destination: &Path) -> Result<()> {
+        self.project_library.save_copy(destination)
     }
 
     pub fn state(&self) -> ServiceState {
@@ -190,10 +201,10 @@ impl CastleService {
     }
 
     pub fn refresh(&mut self) -> Result<ServiceState> {
-        let compilation = compile_library(&CompileOptions::new(
-            &self.library_root,
+        let compilation = compile_library(&CompileOptions::for_library(
+            &self.project_library,
             &self.repository_root,
-        ))?;
+        )?)?;
         self.install(compilation)
     }
 
@@ -363,10 +374,10 @@ impl CastleService {
 
         if publish {
             let result = (|| {
-                let compilation = compile_library(&CompileOptions::new(
-                    &self.library_root,
+                let compilation = compile_library(&CompileOptions::for_library(
+                    &self.project_library,
                     &self.repository_root,
-                ))?;
+                )?)?;
                 if compilation.source_files_by_note_id.get(&input.note_id)
                     != Some(&destination_source_file)
                 {
@@ -608,10 +619,10 @@ impl CastleService {
         fs::create_dir(&folder_path)?;
         sync_directory(folder_path.parent().unwrap_or(&self.library_root));
 
-        let compilation = match compile_library(&CompileOptions::new(
-            &self.library_root,
+        let compilation = match compile_library(&CompileOptions::for_library(
+            &self.project_library,
             &self.repository_root,
-        )) {
+        )?) {
             Ok(compilation) => compilation,
             Err(reason) => {
                 let _ = fs::remove_dir(&folder_path);
@@ -770,10 +781,10 @@ impl CastleService {
         };
         sync_directory(folder_path.parent().unwrap_or(&self.library_root));
 
-        let compilation = match compile_library(&CompileOptions::new(
-            &self.library_root,
+        let compilation = match compile_library(&CompileOptions::for_library(
+            &self.project_library,
             &self.repository_root,
-        )) {
+        )?) {
             Ok(compilation) => compilation,
             Err(reason) => {
                 if let Some((trash_path, _)) = &trash {
@@ -1331,8 +1342,10 @@ mod tests {
             "---\ntype: task\nschema_version: 1\nid: task_dependent\nstatus: todo\ndescription: \"[[notes/hello]]\"\n---\n\n# Dependent\n",
         )
         .unwrap();
+        let project = root.path().join("Library.castle");
+        castle_project::Project::import(&library, &project).unwrap();
         let service = CastleService::open(ServiceOptions {
-            library_root: library,
+            library_root: project,
             repository_root: root.path().to_owned(),
             cache_root: root.path().join("cache"),
         })
@@ -1501,7 +1514,7 @@ mod tests {
 
     #[test]
     fn commits_source_changes_without_waiting_for_snapshot_publication() {
-        let (root, mut service) = service_fixture();
+        let (_root, mut service) = service_fixture();
         let original_state = service.state();
         let original = service.read_source("notes/hello").unwrap();
         let saved = service
@@ -1516,14 +1529,14 @@ mod tests {
         assert_ne!(saved.revision, source_revision(&original.markdown));
         assert_eq!(service.state().generated_at, original_state.generated_at);
         assert_eq!(
-            fs::read_to_string(root.path().join("library/notes/hello.md")).unwrap(),
+            fs::read_to_string(service.project_library.root().join("notes/hello.md")).unwrap(),
             "# Hello\n\nCommitted quickly.\n"
         );
     }
 
     #[test]
     fn fast_commits_validate_identity_and_update_the_source_registry() {
-        let (root, mut service) = service_fixture();
+        let (_root, mut service) = service_fixture();
         let original = service.read_source("notes/hello").unwrap();
         assert!(
             service
@@ -1536,7 +1549,7 @@ mod tests {
                 .is_err()
         );
         assert_eq!(
-            fs::read_to_string(root.path().join("library/notes/hello.md")).unwrap(),
+            fs::read_to_string(service.project_library.root().join("notes/hello.md")).unwrap(),
             original.markdown
         );
 
@@ -1581,7 +1594,13 @@ mod tests {
             .unwrap();
         assert_eq!(moved.previous_source_file, "notes/new_note.md");
         assert_eq!(moved.source_file, "notes/renamed_note.md");
-        assert!(!root.path().join("library/notes/new_note.md").exists());
+        assert!(
+            !service
+                .project_library
+                .root()
+                .join("notes/new_note.md")
+                .exists()
+        );
         let moved_source = service.read_source("notes/new_note").unwrap();
         assert_eq!(moved_source.source_file, "notes/renamed_note.md");
         assert!(moved_source.markdown.contains("id: \"notes/new_note\""));
@@ -1655,7 +1674,7 @@ mod tests {
 
     #[test]
     fn rejects_record_moves_to_incompatible_schema_paths_without_mutating_source() {
-        let (root, mut service) = service_fixture();
+        let (_root, mut service) = service_fixture();
         let task = service.read_source("task_dependent").unwrap();
         let reason = service
             .commit_move_source(MoveSourceInput {
@@ -1667,13 +1686,25 @@ mod tests {
             .unwrap_err();
 
         assert!(format!("{reason:#}").contains("tasks/"));
-        assert!(root.path().join("library/tasks/dependent.md").is_file());
-        assert!(!root.path().join("library/notes/dependent.md").exists());
+        assert!(
+            service
+                .project_library
+                .root()
+                .join("tasks/dependent.md")
+                .is_file()
+        );
+        assert!(
+            !service
+                .project_library
+                .root()
+                .join("notes/dependent.md")
+                .exists()
+        );
     }
 
     #[test]
     fn creates_and_deletes_validated_sources() {
-        let (root, mut service) = service_fixture();
+        let (_root, mut service) = service_fixture();
         let created = service
             .create_source(CreateSourceInput {
                 note_id: "notes/new_note".to_owned(),
@@ -1681,7 +1712,13 @@ mod tests {
                 markdown: "# New note\n".to_owned(),
             })
             .unwrap();
-        assert!(root.path().join("library/notes/new_note.md").is_file());
+        assert!(
+            service
+                .project_library
+                .root()
+                .join("notes/new_note.md")
+                .is_file()
+        );
         let deleted = service
             .delete_source(DeleteSourceInput {
                 note_id: created.note_id.clone(),
@@ -1689,10 +1726,18 @@ mod tests {
                 expected_revision: created.revision,
             })
             .unwrap();
-        assert!(!root.path().join("library/notes/new_note.md").exists());
         assert!(
-            root.path()
-                .join("library/.castle/trash")
+            !service
+                .project_library
+                .root()
+                .join("notes/new_note.md")
+                .exists()
+        );
+        assert!(
+            service
+                .project_library
+                .root()
+                .join(".castle/trash")
                 .join(&deleted.trash_id)
                 .is_file()
         );
@@ -1704,20 +1749,32 @@ mod tests {
                 trash_id: deleted.trash_id,
             })
             .unwrap();
-        assert!(root.path().join("library/notes/new_note.md").is_file());
+        assert!(
+            service
+                .project_library
+                .root()
+                .join("notes/new_note.md")
+                .is_file()
+        );
         assert_eq!(restored.revision, source_revision("# New note\n"));
     }
 
     #[test]
     fn creates_empty_folders_and_moves_populated_folders_to_trash() {
-        let (root, mut service) = service_fixture();
+        let (_root, mut service) = service_fixture();
         let created = service
             .create_folder(CreateFolderInput {
                 source_directory: "notes/reference".to_owned(),
             })
             .unwrap();
         assert_eq!(created.source_directory, "notes/reference");
-        assert!(root.path().join("library/notes/reference").is_dir());
+        assert!(
+            service
+                .project_library
+                .root()
+                .join("notes/reference")
+                .is_dir()
+        );
         assert!(
             service
                 .compilation
@@ -1728,7 +1785,10 @@ mod tests {
         );
 
         fs::write(
-            root.path().join("library/notes/reference/attachment.txt"),
+            service
+                .project_library
+                .root()
+                .join("notes/reference/attachment.txt"),
             "keep this safe",
         )
         .unwrap();
@@ -1740,8 +1800,10 @@ mod tests {
             .unwrap_err();
         assert!(format!("{reason:#}").contains("without confirmation"));
         assert!(
-            root.path()
-                .join("library/notes/reference/attachment.txt")
+            service
+                .project_library
+                .root()
+                .join("notes/reference/attachment.txt")
                 .is_file()
         );
 
@@ -1754,10 +1816,18 @@ mod tests {
         let trash_id = deleted
             .trash_id
             .expect("populated folder is moved to trash");
-        assert!(!root.path().join("library/notes/reference").exists());
         assert!(
-            root.path()
-                .join("library/.castle/trash")
+            !service
+                .project_library
+                .root()
+                .join("notes/reference")
+                .exists()
+        );
+        assert!(
+            service
+                .project_library
+                .root()
+                .join(".castle/trash")
                 .join(trash_id)
                 .join("attachment.txt")
                 .is_file()
@@ -1766,7 +1836,7 @@ mod tests {
 
     #[test]
     fn rolls_back_invalid_saves_creates_and_deletes() {
-        let (root, mut service) = service_fixture();
+        let (_root, mut service) = service_fixture();
         let original = service.read_source("notes/hello").unwrap();
         assert!(
             service
@@ -1779,7 +1849,7 @@ mod tests {
                 .is_err()
         );
         assert_eq!(
-            fs::read_to_string(root.path().join("library/notes/hello.md")).unwrap(),
+            fs::read_to_string(service.project_library.root().join("notes/hello.md")).unwrap(),
             original.markdown
         );
 
@@ -1792,7 +1862,13 @@ mod tests {
                 })
                 .is_err()
         );
-        assert!(!root.path().join("library/notes/invalid.md").exists());
+        assert!(
+            !service
+                .project_library
+                .root()
+                .join("notes/invalid.md")
+                .exists()
+        );
 
         assert!(
             service
@@ -1804,17 +1880,17 @@ mod tests {
                 .is_err()
         );
         assert_eq!(
-            fs::read_to_string(root.path().join("library/notes/hello.md")).unwrap(),
+            fs::read_to_string(service.project_library.root().join("notes/hello.md")).unwrap(),
             original.markdown
         );
     }
 
     #[test]
     fn refreshes_after_external_changes() {
-        let (root, mut service) = service_fixture();
+        let (_root, mut service) = service_fixture();
         assert!(service.refresh_if_changed().unwrap().is_none());
         fs::write(
-            root.path().join("library/notes/hello.md"),
+            service.project_library.root().join("notes/hello.md"),
             "# Hello\n\nExternally changed.\n",
         )
         .unwrap();
@@ -1830,9 +1906,9 @@ mod tests {
 
     #[test]
     fn preserves_external_changes_that_arrive_just_before_a_save() {
-        let (root, mut service) = service_fixture();
+        let (_root, mut service) = service_fixture();
         let original = service.read_source("notes/hello").unwrap();
-        let dependent_path = root.path().join("library/tasks/dependent.md");
+        let dependent_path = service.project_library.root().join("tasks/dependent.md");
         let dependent = fs::read_to_string(&dependent_path).unwrap();
         fs::write(
             &dependent_path,
@@ -1857,7 +1933,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn excludes_source_symlinks_that_escape_the_library() {
+    fn rejects_symlinks_when_importing_a_project() {
         use std::os::unix::fs::symlink;
 
         let root = tempfile::tempdir().unwrap();
@@ -1866,12 +1942,8 @@ mod tests {
         let outside = root.path().join("private.md");
         fs::write(&outside, "Private\n").unwrap();
         symlink(&outside, library.join("notes/linked.md")).unwrap();
-        let service = CastleService::open(ServiceOptions {
-            library_root: library,
-            repository_root: root.path().to_owned(),
-            cache_root: root.path().join("cache"),
-        })
-        .unwrap();
-        assert!(service.read_source("notes/linked").is_err());
+        let error = castle_project::Project::import(&library, &root.path().join("Library.castle"))
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("Unsupported file type"));
     }
 }

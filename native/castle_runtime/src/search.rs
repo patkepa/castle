@@ -220,7 +220,12 @@ impl LibrarySearch {
             Some(published) => published.publisher.clone(),
             None => IndexPublisher::new(IndexPublisherOptions {
                 indexes_root: self.knowledge_root.join("indexes"),
-                library_key: create_library_key(snapshot.library_root())?,
+                library_key: create_library_key(
+                    snapshot
+                        .project_path
+                        .as_deref()
+                        .unwrap_or_else(|| snapshot.library_root()),
+                )?,
             })?,
         };
         let projection = build_index_projection(&snapshot.compilation);

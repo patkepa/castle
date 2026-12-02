@@ -37,8 +37,8 @@ export function LibraryChooser({
     setWorkingPath(null);
   };
 
-  const openFolder = () =>
-    finishSelection(desktopServices.chooseLibrary(), "choose-folder");
+  const openProject = () =>
+    finishSelection(desktopServices.chooseLibrary(), "choose-project");
   const openRecent = (library: CastleDesktopLibrary) =>
     finishSelection(desktopServices.openLibrary(library.path), library.path);
 
@@ -50,16 +50,15 @@ export function LibraryChooser({
         </div>
         <header className="library-launcher-header">
           <span>Castle</span>
-          <h1 id="library-launcher-title">Open a library</h1>
+          <h1 id="library-launcher-title">Open a project</h1>
           <p>
-            Your Markdown stays in its folder. Castle builds a private local view
-            and remembers libraries you open on this device.
+            Castle keeps your Markdown and media together in one project file.
           </p>
         </header>
 
         {libraries.length > 0 ? (
           <section className="library-launcher-recents" aria-labelledby="recent-libraries-title">
-            <h2 id="recent-libraries-title">Recent libraries</h2>
+            <h2 id="recent-libraries-title">Recent projects</h2>
             <div className="library-choice-list">
               {libraries.map((library) => (
                 <button
@@ -68,7 +67,7 @@ export function LibraryChooser({
                   key={library.path}
                   disabled={opening}
                   onClick={() =>
-                    void (library.available ? openRecent(library) : openFolder())
+                    void (library.available ? openRecent(library) : openProject())
                   }
                 >
                   <Icon
@@ -104,14 +103,13 @@ export function LibraryChooser({
           type="button"
           className="library-open-folder"
           disabled={opening}
-          onClick={() => void openFolder()}
+          onClick={() => void openProject()}
         >
           <Icon icon="folder-open" aria-hidden="true" />
-          {workingPath === "choose-folder" ? "Choosing…" : "Open folder…"}
+          {workingPath === "choose-project" ? "Choosing…" : "Open project…"}
         </button>
         <p className="library-launcher-hint">
-          Choose either a repository containing <code>library/</code> or the
-          library folder itself.
+          Open a <code>.castle</code> project file.
         </p>
       </section>
     </main>

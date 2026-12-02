@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use castle_contracts::{
     CreateTaskInput, DeleteTaskInput, MutateTaskInput, RestoreTaskInput, UpdatePersonInput,
 };
@@ -65,6 +65,11 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Create, export, or copy a portable project.
+    Project {
+        #[command(subcommand)]
+        command: ProjectCommand,
+    },
     Build(Paths),
     Validate(Paths),
     Migrate(MigrationPaths),
@@ -74,6 +79,25 @@ enum Command {
         command: IndexCommand,
     },
     Mcp(IndexLocation),
+}
+
+#[derive(Debug, Subcommand)]
+enum ProjectCommand {
+    /// Create an empty project containing a notes directory.
+    Create { destination: PathBuf },
+    /// Convert a Markdown folder into a portable project file.
+    Import {
+        source: PathBuf,
+        destination: PathBuf,
+    },
+    Export {
+        project: PathBuf,
+        destination: PathBuf,
+    },
+    Copy {
+        project: PathBuf,
+        destination: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -156,6 +180,21 @@ struct IndexLocation {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
+        Command::Project { command } => match command {
+            ProjectCommand::Create { destination } => castle_project::Project::create(&destination),
+            ProjectCommand::Import {
+                source,
+                destination,
+            } => castle_project::Project::import(&source, &destination),
+            ProjectCommand::Export {
+                project,
+                destination,
+            } => castle_project::Project::open(&project)?.export(&destination),
+            ProjectCommand::Copy {
+                project,
+                destination,
+            } => castle_project::Project::open(&project)?.publish_copy(&destination),
+        },
         Command::Build(paths) => run(paths, true),
         Command::Validate(paths) => run(paths, false),
         Command::Migrate(paths) => run_migrations(paths),
@@ -181,21 +220,31 @@ fn configured_paths(
     repository: Option<PathBuf>,
 ) -> Result<(PathBuf, PathBuf)> {
     let configuration = load_castle_configuration(&std::env::current_dir()?)?;
-    Ok((
-        library.unwrap_or(configuration.library_path),
-        repository.unwrap_or(configuration.repository_path),
-    ))
+    let library_path = library.unwrap_or(configuration.library_path);
+    anyhow::ensure!(
+        castle_project::is_project(&library_path),
+        "--library must point to a .castle project file"
+    );
+    let repository_path =
+        repository.unwrap_or_else(|| library_path.parent().unwrap_or(Path::new(".")).to_owned());
+    Ok((library_path, repository_path))
 }
 
 fn configured_library(library: Option<PathBuf>) -> Result<PathBuf> {
     let configuration = load_castle_configuration(&std::env::current_dir()?)?;
-    Ok(library.unwrap_or(configuration.library_path))
+    let library = library.unwrap_or(configuration.library_path);
+    anyhow::ensure!(
+        castle_project::is_project(&library),
+        "--library must point to a .castle project file"
+    );
+    Ok(library)
 }
 
 fn run_migrations(paths: MigrationPaths) -> Result<()> {
     let (library_root, repository_root) = configured_paths(paths.library, paths.repository)?;
+    let mut opened = castle_project::Library::open(&library_root)?;
     let options = MigrationOptions {
-        library_root,
+        library_root: opened.root().to_owned(),
         repository_root,
         target_version: paths.target,
         backup_root: paths.backup_root,
@@ -238,11 +287,28 @@ fn run_migrations(paths: MigrationPaths) -> Result<()> {
         bail!("Castle migration plan contains errors; no files were changed.");
     }
     if paths.apply {
-        let outcome = apply_record_migrations(&options, &plan)?;
-        println!(
-            "Migrated {} files. Backup: {}",
-            outcome.changed_files, outcome.backup_path
+        ensure!(
+            opened.identity() != opened.root(),
+            "Record migrations require an open .castle project."
         );
+        let outcome = apply_record_migrations(&options, &plan)?;
+        opened.commit()?;
+        let backup = Path::new(&outcome.backup_path);
+        if opened.identity() != opened.root()
+            && let Ok(relative) = backup.strip_prefix(opened.root())
+        {
+            println!(
+                "Migrated {} files. Backup in {} at {}",
+                outcome.changed_files,
+                opened.identity().display(),
+                relative.display()
+            );
+        } else {
+            println!(
+                "Migrated {} files. Backup: {}",
+                outcome.changed_files, outcome.backup_path
+            );
+        }
     } else if !plan.changes.is_empty() {
         println!("Dry-run only. Re-run with --apply after reviewing this plan.");
     }
@@ -276,7 +342,8 @@ fn run_index_build(paths: IndexPaths) -> Result<()> {
         indexes: paths.indexes,
         library_key: paths.library_key,
     })?;
-    let compilation = compile_library(&CompileOptions::new(&library, &repository))
+    let opened = castle_project::Library::open_for_compilation(&library)?;
+    let compilation = compile_library(&CompileOptions::for_library(&opened, &repository)?)
         .with_context(|| format!("Castle could not compile {}", library.display()))?;
     let result = publisher.publish(&castle_core::build_index_projection(&compilation))?;
     println!("{}", serde_json::to_string_pretty(&result)?);
@@ -340,12 +407,26 @@ fn run_daemon(paths: DaemonPaths) -> Result<()> {
         repository_root: repository,
         cache_root,
     })?));
+    let library_root = service
+        .lock()
+        .map_err(lock_error)?
+        .project_library
+        .root()
+        .to_owned();
     let writer = Arc::new(Mutex::new(BufWriter::new(std::io::stdout())));
     let running = Arc::new(AtomicBool::new(true));
     let index_status = Arc::new(Mutex::new(building_index_status(&publisher)?));
+    let media_base = service
+        .lock()
+        .map_err(lock_error)?
+        .project_library
+        .media_base()
+        .map(str::to_owned);
     emit(
         &writer,
         &json!({
+            "workspace": library_root,
+            "mediaBase": media_base,
             "event": "ready",
             "data": service.lock().map_err(lock_error)?.state(),
         }),
@@ -737,6 +818,12 @@ fn run_daemon(paths: DaemonPaths) -> Result<()> {
                 method,
                 params,
             );
+            let result = result.and_then(|value| {
+                if is_source_mutation(method) {
+                    service.project_library.commit()?;
+                }
+                Ok(value)
+            });
             let generation = result
                 .as_ref()
                 .ok()
@@ -864,6 +951,27 @@ fn handle_request(
     params: Value,
 ) -> Result<Value> {
     match method {
+        "addProjectMedia" => {
+            let source = params
+                .get("source")
+                .and_then(Value::as_str)
+                .context("Missing media path")?;
+            let path = service.project_library.add_media(Path::new(source))?;
+            service.refresh()?;
+            Ok(json!(path))
+        }
+        "saveProjectCopy" => {
+            let dest = params
+                .get("destination")
+                .and_then(Value::as_str)
+                .context("Missing copy destination")?;
+            service.save_project_copy(Path::new(dest))?;
+            Ok(json!({"ok":true}))
+        }
+        "commitProject" => {
+            service.project_library.commit()?;
+            Ok(json!({"ok":true}))
+        }
         "getState" => Ok(serde_json::to_value(service.state())?),
         "readSource" => {
             let note_id = params
@@ -1111,7 +1219,12 @@ fn lock_error<T>(_: std::sync::PoisonError<T>) -> anyhow::Error {
 
 fn run(paths: Paths, write: bool) -> Result<()> {
     let (library, repository) = configured_paths(paths.library, paths.repository)?;
-    let compilation = compile_library(&CompileOptions::new(&library, &repository))
+    let opened = if write {
+        castle_project::Library::open(&library)?
+    } else {
+        castle_project::Library::open_for_compilation(&library)?
+    };
+    let compilation = compile_library(&CompileOptions::for_library(&opened, &repository)?)
         .with_context(|| format!("Castle could not compile {}", library.display()))?;
     if write {
         write_snapshot(

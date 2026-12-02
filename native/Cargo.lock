@@ -1168,6 +1168,7 @@ dependencies = [
  "castle-core",
  "castle-index",
  "castle-mcp",
+ "castle-project",
  "clap",
  "notify 8.2.0",
  "serde_json",
@@ -1189,6 +1190,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "castle-contracts",
+ "castle-project",
  "chrono",
  "crc32fast",
  "flate2",
@@ -1267,6 +1269,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "castle-project"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "percent-encoding",
+ "rustix 1.1.4",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "turso",
+ "walkdir",
+]
+
+[[package]]
 name = "castle-runtime"
 version = "0.1.0"
 dependencies = [
@@ -1274,6 +1291,7 @@ dependencies = [
  "castle-contracts",
  "castle-core",
  "castle-index",
+ "castle-project",
  "notify 8.2.0",
  "serde",
  "serde_json",
@@ -1286,6 +1304,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "castle-core",
+ "castle-project",
  "clap",
 ]
 

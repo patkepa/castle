@@ -11,7 +11,7 @@ const bridge = {
   restartApp: async () => {},
 };
 
-test("renders the first-run library workflow and remembered folders", () => {
+test("renders the first-run project workflow and remembered projects", () => {
   const markup = renderToStaticMarkup(
     createElement(LibraryChooser, {
       bridge,
@@ -32,22 +32,22 @@ test("renders the first-run library workflow and remembered folders", () => {
     }),
   );
 
-  assert.match(markup, /Open a library/);
-  assert.match(markup, /Recent libraries/);
+  assert.match(markup, /Open a project/);
+  assert.match(markup, /Recent projects/);
   assert.match(markup, /Personal wiki/);
   assert.match(markup, /Archive/);
-  assert.match(markup, /Open folder…/);
-  assert.match(markup, /repository containing <code>library\/<\/code>/);
+  assert.match(markup, /Open project…/);
+  assert.match(markup, /<code>\.castle<\/code> project file/);
   assert.equal(markup.match(/class="library-choice"/g)?.length, 2);
 });
 
-test("keeps the empty first launch focused on choosing a folder", () => {
+test("keeps the empty first launch focused on choosing a project file", () => {
   const markup = renderToStaticMarkup(
     createElement(LibraryChooser, { bridge, libraries: [] }),
   );
 
-  assert.doesNotMatch(markup, /Recent libraries/);
-  assert.match(markup, /Open folder…/);
+  assert.doesNotMatch(markup, /Recent projects/);
+  assert.match(markup, /Open project…/);
 });
 
 test("renders the current and alternate libraries in View settings", () => {
@@ -74,10 +74,10 @@ test("renders the current and alternate libraries in View settings", () => {
     }),
   );
 
-  assert.match(markup, /id="view-settings-library">Library/);
+  assert.match(markup, /id="view-settings-library">Project/);
   assert.match(markup, /Personal wiki/);
   assert.match(markup, /Current/);
   assert.match(markup, /Work notes/);
   assert.match(markup, /Switch/);
-  assert.match(markup, /Open another library…/);
+  assert.match(markup, /Open another project…/);
 });

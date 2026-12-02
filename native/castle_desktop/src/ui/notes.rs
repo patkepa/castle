@@ -476,6 +476,24 @@ impl CastleApp {
         }
     }
 
+    pub(super) fn note_attachment_url(&self, path: &std::path::Path) -> Option<url::Url> {
+        self.library_state.snapshot().and_then(|library| {
+            if let Some(base) = &library.media_base
+                && castle_runtime::media_mime(path.to_str()?).is_some()
+            {
+                let relative = path.strip_prefix(library.library_root()).ok()?;
+                let mut url = url::Url::parse(base).ok()?;
+                url.path_segments_mut()
+                    .ok()?
+                    .pop_if_empty()
+                    .extend(relative.iter().map(|part| part.to_string_lossy()));
+                Some(url)
+            } else {
+                url::Url::from_file_path(path).ok()
+            }
+        })
+    }
+
     fn open_note_attachment(
         &mut self,
         route: &str,
@@ -490,9 +508,10 @@ impl CastleApp {
         self.note_media_error = if let Some(path) = path {
             let kind = asset_kind(route);
             let video = kind == Some(NoteAssetKind::Video);
+            let url = self.note_attachment_url(&path);
             let played = matches!(kind, Some(NoteAssetKind::Video | NoteAssetKind::Audio))
                 && matches!(&self.route, Route::Note(_))
-                && url::Url::from_file_path(&path).is_ok_and(|url| {
+                && url.as_ref().is_some_and(|url| {
                     let Route::Note(note) = &self.route else {
                         return false;
                     };
@@ -502,13 +521,17 @@ impl CastleApp {
                             asset: route.to_owned(),
                             inline,
                         },
-                        &url,
+                        url,
                         video,
                         cx,
                     )
                 });
             if !played {
-                cx.open_with_system(&path);
+                if let Some(url) = url.filter(|u| u.scheme() == "http") {
+                    cx.open_url(url.as_str());
+                } else {
+                    cx.open_with_system(&path);
+                }
             } else if !inline {
                 self.note_scroll.set_offset(gpui::point(px(0.), px(0.)));
             }

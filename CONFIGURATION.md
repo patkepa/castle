@@ -4,7 +4,7 @@ application:
   name: Castle
   bundle_id: app.castle.desktop
 library:
-  path: examples/library
+  path: examples/Library.castle
   repository_path: .
 owner:
   note_id: people/alex_morgan
@@ -24,17 +24,18 @@ without changing application source code.
 - `application.bundle_id` must be a reverse-DNS identifier unique to your
   packaged desktop application.
 
-## Library
+## Project file
 
-- `library.path` points to the Markdown library Castle should compile into the
-  immutable snapshot consumed by Astro and the desktop browser preview.
-- `library.repository_path` points to the repository containing that library.
+- `library.path` points to the `.castle` project Castle opens and compiles into
+  the immutable snapshot consumed by Astro and the desktop browser preview.
+- `library.repository_path` points to the repository containing the project.
   Castle uses it only for repository-aware metadata such as original stash
   creation dates.
 
-The defaults use the synthetic `examples/library/` included in this repository.
-Point a local override at your own library; absolute paths and paths relative
-to this file are both accepted.
+The default uses `examples/Library.castle`, the bundled sample project. Point a
+local override at another `.castle` file; absolute paths and paths relative to
+this file are both accepted. Use `castle project import` to convert a folder
+once before opening it in Castle.
 
 ## Owner
 

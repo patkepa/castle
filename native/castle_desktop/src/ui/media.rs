@@ -146,7 +146,7 @@ fn extension(path: &str) -> String {
 fn is_video_path(path: &str) -> bool {
     matches!(
         extension(path).as_str(),
-        "m3u8" | "m4v" | "mov" | "mp4" | "ogg" | "ogv" | "webm"
+        "m3u8" | "m4v" | "mov" | "mp4" | "ogg" | "ogv" | "webm" | "mkv"
     )
 }
 
@@ -162,7 +162,7 @@ impl NoteAssetKind {
     pub(super) fn from_path(path: &str) -> Option<Self> {
         Some(match extension(path).as_str() {
             "png" | "apng" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "avif" => Self::Image,
-            "mp3" | "wav" | "m4a" => Self::Audio,
+            "mp3" | "wav" | "m4a" | "aac" | "opus" | "flac" => Self::Audio,
             "pdf" => Self::Document,
             _ if is_video_path(path) => Self::Video,
             _ => return None,

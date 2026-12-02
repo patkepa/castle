@@ -31,10 +31,10 @@ cargo xtask dev
 `cargo xtask dev desktop` for Electron or `cargo xtask dev viewer` for a browser
 preview of the desktop renderer.
 
-The experimental GPUI app has separate commands:
+The GPUI app has separate commands:
 
 ```sh
-cargo xtask dev gpui -- --library /path/to/library
+cargo xtask dev gpui -- --library /path/to/Journal.castle
 cargo xtask build gpui
 cargo xtask check-gpui
 cargo xtask package-gpui
@@ -70,3 +70,19 @@ plan.
 ## License
 
 Castle is available under the MIT License. See `LICENSE`.
+
+## Portable project files
+
+A `.castle` file is Castle's only project format. It contains Markdown, canvases, settings, sheets, and original attachments in a local Turso database. In GPUI, choose **New project**, **Open project**, or **Save a copy**. In Electron, the **Project** menu creates projects and saves copies. Use **Add media** to embed an audio or video file and reference its returned path in Markdown. Both desktops stream supported media from the open database.
+
+Convert an existing Markdown folder once with the CLI, then open the resulting project file in Castle:
+
+```sh
+castle project create Journal.castle
+castle project import path/to/markdown-folder Atlas.castle
+castle validate --library Atlas.castle
+castle project copy Atlas.castle Backup.castle
+castle project export Atlas.castle restored-library
+```
+
+Choose a new destination for each command. Import and export are data-transfer operations; Castle opens and edits `.castle` files only. A closed project or a successful **Save a copy** can be moved by itself. Use the application's copy action while editing. Castle allows one active owner per project and uses a private temporary directory for existing file-based editors. Search indexes and machine-local preferences can be rebuilt or recreated on another machine.

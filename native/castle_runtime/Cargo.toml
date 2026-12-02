@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+castle-project = { path = "../castle_project" }
 anyhow.workspace = true
 castle-contracts = { path = "../castle_contracts" }
 castle-core = { path = "../castle_core" }

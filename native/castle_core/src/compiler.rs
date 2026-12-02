@@ -140,6 +140,12 @@ impl CompileOptions {
         }
     }
 
+    pub fn for_library(library: &castle_project::Library, repository: &Path) -> Result<Self> {
+        let mut options = Self::new(library.root(), repository);
+        options.cached_stash_created_at = library.stash_dates()?;
+        Ok(options)
+    }
+
     pub(crate) fn with_cached_stash_created_at(
         mut self,
         stash_created_at: &HashMap<String, String>,
@@ -1035,28 +1041,16 @@ fn system_time_iso(value: SystemTime) -> String {
 }
 
 fn looks_like_asset(value: &str) -> bool {
-    Path::new(value)
-        .extension()
-        .and_then(|value| value.to_str())
-        .is_some_and(|extension| {
-            matches!(
-                extension.to_lowercase().as_str(),
-                "png"
-                    | "apng"
-                    | "jpg"
-                    | "jpeg"
-                    | "gif"
-                    | "svg"
-                    | "webp"
-                    | "avif"
-                    | "pdf"
-                    | "mp3"
-                    | "mp4"
-                    | "wav"
-                    | "m4a"
-                    | "mov"
-            )
-        })
+    castle_project::media_mime(value).is_some()
+        || Path::new(value)
+            .extension()
+            .and_then(|value| value.to_str())
+            .is_some_and(|extension| {
+                matches!(
+                    extension.to_lowercase().as_str(),
+                    "png" | "apng" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "avif" | "pdf"
+                )
+            })
 }
 
 fn add_note_connections(notes: &mut [SourceNote]) {
@@ -1353,7 +1347,10 @@ fn js_string(value: &Value) -> String {
     }
 }
 
-fn load_stash_created_at(library_root: &Path, repository_root: &Path) -> HashMap<String, String> {
+pub fn load_stash_created_at(
+    library_root: &Path,
+    repository_root: &Path,
+) -> HashMap<String, String> {
     let Ok(relative_library_root) = library_root.strip_prefix(repository_root) else {
         return HashMap::new();
     };

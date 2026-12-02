@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "castle_project",
     "castle_contracts",
     "castle_core",
     "castle_index",
@@ -11,6 +12,7 @@ members = [
     "xtask",
 ]
 default-members = [
+    "castle_project",
     "castle_contracts",
     "castle_core",
     "castle_index",
