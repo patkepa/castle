@@ -8,7 +8,8 @@ use castle_runtime::AppSnapshot;
 use chrono::{Datelike, Duration, Local, NaiveDate};
 use gpui::{
     AnimationExt, AnyElement, Context, ElementId, Focusable, FontWeight, Hsla, SharedString,
-    SpringAnimation, SpringConfig, Transformation, Window, div, prelude::*, px, radians, rgb, rgba,
+    SpringAnimation, SpringConfig, Transformation, Window, div, prelude::*, px, radians, relative,
+    rgb, rgba,
 };
 use gpui_kit::component::{
     Disableable,
@@ -39,6 +40,8 @@ pub(super) fn placeholder(index: usize) -> Option<&'static str> {
 }
 
 const SHEET: u32 = 0x1c1c1e;
+/// How far the sheet's color reaches below it, past a keyboard's corners.
+const BACKING: f32 = 120.;
 /// Raises the sheet like a UIKit sheet: quickly, without overshooting.
 const SHEET_RISE: SpringConfig = SpringConfig::new(600.0, 49.0, 1.0);
 /// How far below the screen's edge the sheet starts, enough to hide it.
@@ -264,6 +267,17 @@ impl CastleApp {
             .bg(rgb(SHEET))
             .border_t_1()
             .border_color(rgba(0xffffff14))
+            // Runs on beneath the sheet, behind the keyboard, so the
+            // keyboard's rounded top corners sit on the sheet's color.
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(relative(1.))
+                    .h(px(BACKING))
+                    .bg(rgb(SHEET)),
+            )
             .child(
                 div()
                     .text_lg()
