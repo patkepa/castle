@@ -1,12 +1,13 @@
 //! Touch gestures on the relationship graph, for iPhone and iPad.
 //!
 //! A finger that lands on empty space owns its touch: a tap clears the
-//! selection, and a double tap zooms in around the finger. Touches that land
-//! on a person fall through to the node, so it can still be tapped or held
-//! for its menu. Panning in any direction, with its fling, pinching, and the
-//! two-finger tap that zooms out arrive from UIKit through `canvas::magnify`.
+//! selection, and a double tap zooms in around the finger. Nodes handle their
+//! own taps and long presses. Node drags, pans, pinches, and two-finger taps
+//! arrive from UIKit through `canvas::magnify`.
 
 use super::*;
+#[cfg(all(target_os = "ios", not(test)))]
+use crate::ui::surface_touch::PanKind;
 use crate::ui::surface_touch::SurfaceTouch;
 use gpui::{Bounds, DispatchPhase, HitboxBehavior, TouchDragEvent, TouchPhase};
 use std::{
@@ -23,13 +24,28 @@ const DOUBLE_TAP_SLOP: f32 = 40.;
 const DOUBLE_TAP_ZOOM: f32 = 2.;
 
 /// A node's center within the graph, and how close a touch must land to it.
-pub(super) type NodeTarget = (Point<Pixels>, Pixels);
+pub(super) struct NodeTarget {
+    #[cfg(all(target_os = "ios", not(test)))]
+    pub(super) id: String,
+    pub(super) center: Point<Pixels>,
+    pub(super) reach: Pixels,
+}
+
+impl NodeTarget {
+    fn contains(&self, position: Point<Pixels>) -> bool {
+        distance(position, self.center) <= f32::from(self.reach) + NODE_REACH
+    }
+}
 
 #[derive(Default)]
 pub(super) struct GraphTouch {
     surface: SurfaceTouch,
     tap: Option<Tap>,
     last_tap: Option<(Instant, Point<Pixels>)>,
+    #[cfg(all(target_os = "ios", not(test)))]
+    node: Option<GraphDrag>,
+    #[cfg(all(target_os = "ios", not(test)))]
+    extent: (f32, f32),
 }
 
 /// A touch on empty space that may still turn out to be a tap.
@@ -61,14 +77,49 @@ fn distance(a: Point<Pixels>, b: Point<Pixels>) -> f32 {
 
 #[cfg(all(target_os = "ios", not(test)))]
 impl CastleApp {
-    /// Whether fingers moving from `position` may pan the graph: the touch
-    /// landed on the graph's viewport and was not held for a menu.
-    pub(in crate::ui) fn people_graph_may_pan(&self, position: Point<Pixels>) -> bool {
-        self.people.editor.is_none()
-            && self.people.touch.surface.may_pan()
-            && self
-                .people_graph_bounds()
-                .is_some_and(|bounds| bounds.contains(&position))
+    /// Begins a gesture on the graph or on the node under the original touch.
+    pub(in crate::ui) fn begin_people_graph_pan(
+        &mut self,
+        position: Point<Pixels>,
+        multiple_fingers: bool,
+    ) -> Option<PanKind> {
+        let people = &mut self.people;
+        if people.editor.is_some() || !people.graph_visible() {
+            return None;
+        }
+        let start = people.touch.surface.drag_start()?;
+        if !people
+            .graph_scroll
+            .bounds()
+            .contains(&if multiple_fingers { position } else { start })
+        {
+            return None;
+        }
+        people.touch.tap = None;
+        people.touch.last_tap = None;
+        people.auto_fit = false;
+        let node = people.touch.node.take();
+        people.drag = if multiple_fingers { None } else { node };
+        Some(if people.drag.is_some() {
+            PanKind::Object
+        } else {
+            PanKind::Surface
+        })
+    }
+
+    pub(in crate::ui) fn move_people_graph_node(
+        &mut self,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let (width, height) = self.people.touch.extent;
+        self.people.move_graph_drag(position, width, height);
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn finish_people_graph_node(&mut self, cx: &mut Context<Self>) {
+        self.people.drag = None;
+        cx.notify();
     }
 
     pub(in crate::ui) fn pan_people_graph(&mut self, delta: Point<Pixels>, cx: &mut Context<Self>) {
@@ -94,6 +145,7 @@ impl CastleApp {
     pub(super) fn graph_touch_layer(
         &self,
         nodes: Vec<NodeTarget>,
+        _extent: (f32, f32),
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let owner = cx.entity().downgrade();
@@ -111,7 +163,33 @@ impl CastleApp {
                             let on_graph = hitbox.should_handle_scroll(window);
                             owner
                                 .update(cx, |this, _| {
-                                    this.people.touch.surface.touch_started(on_graph);
+                                    let start = event.start_position;
+                                    this.people
+                                        .touch
+                                        .surface
+                                        .touch_started(on_graph.then_some(start));
+                                    #[cfg(all(target_os = "ios", not(test)))]
+                                    {
+                                        let people = &mut this.people;
+                                        people.touch.extent = _extent;
+                                        let within = start - viewport.origin - people.graph_origin;
+                                        people.touch.node = on_graph
+                                            .then(|| {
+                                                nodes
+                                                    .iter()
+                                                    .rev()
+                                                    .find(|node| node.contains(within))
+                                            })
+                                            .flatten()
+                                            .map(|node| GraphDrag {
+                                                start,
+                                                target: DragTarget::Node {
+                                                    id: node.id.clone(),
+                                                    x: f32::from(node.center.x) / people.zoom,
+                                                    y: f32::from(node.center.y) / people.zoom,
+                                                },
+                                            });
+                                    }
                                 })
                                 .ok();
                         }
@@ -153,9 +231,7 @@ impl CastleApp {
                     return;
                 }
                 let within = start - viewport.origin - self.people.graph_origin;
-                if nodes.iter().any(|(center, reach)| {
-                    distance(within, *center) <= f32::from(*reach) + NODE_REACH
-                }) {
+                if nodes.iter().any(|node| node.contains(within)) {
                     return;
                 }
                 window.prevent_default();

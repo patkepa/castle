@@ -4,6 +4,8 @@ use super::{
     geometry::snap,
     geometry::{Rect, canvas_coordinate},
 };
+#[cfg(all(target_os = "ios", not(test)))]
+use crate::ui::surface_touch::PanKind;
 use castle_runtime::{CanvasNode, CanvasNodeKind};
 use gpui::{
     Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window,
@@ -90,6 +92,66 @@ impl OpenCanvas {
         self.viewport.x += anchor.0 - after.0;
         self.viewport.y += anchor.1 - after.1;
         true
+    }
+}
+
+#[cfg(all(target_os = "ios", not(test)))]
+impl CastleApp {
+    pub(super) fn begin_canvas_pan(
+        &mut self,
+        position: Point<Pixels>,
+        multiple_fingers: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<PanKind> {
+        let active = self.canvas.active.as_ref()?;
+        let start = active.touch.drag_start()?;
+        let bounds = active.scroll.bounds();
+        if active.card_dialog.is_some()
+            || !bounds.contains(&if multiple_fingers { position } else { start })
+        {
+            return None;
+        }
+        if multiple_fingers {
+            return Some(PanKind::Surface);
+        }
+
+        let (x, y) = active.canvas_world_point(Some(start));
+        let card = active
+            .document
+            .data
+            .nodes
+            .iter()
+            .filter(|node| {
+                let rect = active.rect_for(node);
+                x >= rect.x as f64
+                    && x <= (rect.x + rect.width) as f64
+                    && y >= rect.y as f64
+                    && y <= (rect.y + rect.height) as f64
+            })
+            // Groups are painted behind all other cards. Within each layer
+            // the last matching card is on top.
+            .max_by_key(|node| node.kind != CanvasNodeKind::Group);
+        let Some(card) = card else {
+            return Some(PanKind::Surface);
+        };
+        if active.tool.is_some()
+            || active.connection.picking()
+            || (active.inline_text && active.selected.contains(&card.id))
+        {
+            return None;
+        }
+        let id = card.id.clone();
+        self.begin_canvas_drag(&id, start, None, cx);
+        self.canvas.active.as_ref()?.drag.as_ref()?;
+        Some(PanKind::Object)
+    }
+
+    pub(super) fn cancel_canvas_drag(&mut self, cx: &mut Context<Self>) {
+        if let Some(active) = &mut self.canvas.active
+            && active.drag.take().is_some()
+        {
+            cx.notify();
+        }
     }
 }
 
@@ -361,25 +423,37 @@ impl CastleApp {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if event.pressed_button != Some(MouseButton::Left) {
+            if let Some(active) = &mut self.canvas.active
+                && active.drag.take().is_some()
+            {
+                cx.notify();
+            }
+            return;
+        }
+        self.move_canvas_drag(event.position, event.modifiers.shift, cx);
+    }
+
+    pub(super) fn move_canvas_drag(
+        &mut self,
+        position: Point<Pixels>,
+        constrain: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(active) = &mut self.canvas.active else {
             return;
         };
         let Some(drag) = &mut active.drag else { return };
-        if event.pressed_button != Some(MouseButton::Left) {
-            active.drag = None;
-            cx.notify();
-            return;
-        }
-        let offset = event.position - drag.start;
+        let offset = position - drag.start;
         if drag.rect == drag.original && f32::from(offset.x).hypot(f32::from(offset.y)) < 3. {
             return;
         }
         let dx = (f64::from(f32::from(offset.x)) / active.viewport.zoom).round() as i64;
         let dy = (f64::from(f32::from(offset.y)) / active.viewport.zoom).round() as i64;
         let rect = match drag.resize {
-            Some(handle) => drag.original.resized(handle, dx, dy, event.modifiers.shift),
-            None if event.modifiers.shift && dx.abs() >= dy.abs() => drag.original.moved(dx, 0),
-            None if event.modifiers.shift => drag.original.moved(0, dy),
+            Some(handle) => drag.original.resized(handle, dx, dy, constrain),
+            None if constrain && dx.abs() >= dy.abs() => drag.original.moved(dx, 0),
+            None if constrain => drag.original.moved(0, dy),
             None => drag.original.moved(dx, dy),
         };
         if drag.rect != rect {
@@ -388,12 +462,7 @@ impl CastleApp {
         }
     }
 
-    pub(super) fn finish_canvas_drag(
-        &mut self,
-        _: &MouseUpEvent,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn finish_canvas_drag(&mut self, cx: &mut Context<Self>) {
         let Some(active) = &mut self.canvas.active else {
             return;
         };
@@ -449,7 +518,7 @@ pub(super) fn capture_pointer(app: gpui::WeakEntity<CastleApp>, window: &mut Win
                 return;
             };
             if active.drag.is_some() && event.button == MouseButton::Left {
-                this.finish_canvas_drag(event, window, cx);
+                this.finish_canvas_drag(cx);
             } else if active.connection.dragging() && event.button == MouseButton::Left {
                 this.finish_wire(event, window, cx);
             } else if active.gesture.is_some() {

@@ -106,6 +106,25 @@ enum DragTarget {
 }
 
 impl PeopleState {
+    fn move_graph_drag(&mut self, position: Point<Pixels>, width: f32, height: f32) {
+        let Some(drag) = &self.drag else {
+            return;
+        };
+        let distance = position - drag.start;
+        match &drag.target {
+            DragTarget::Background(origin) => {
+                self.graph_origin = *origin + distance;
+                self.auto_fit = false;
+            }
+            DragTarget::Node { id, x, y } => {
+                let next_x = (*x + f32::from(distance.x) / self.zoom).clamp(0., width);
+                let next_y = (*y + f32::from(distance.y) / self.zoom).clamp(0., height);
+                self.pins.insert(id.clone(), (next_x, next_y));
+                self.simulation.reheat();
+            }
+        }
+    }
+
     pub(super) fn new(on_phone: bool, cx: &mut Context<CastleApp>) -> Self {
         let search = cx.new(|cx| {
             let input = TextInput::new(cx, TextInputKind::PeopleSearch, "Search people");
@@ -808,6 +827,7 @@ impl CastleApp {
         }
         let width = px(view.width * scale);
         let height = px(view.height * scale);
+        let extent = (view.width, view.height);
         let touch_targets = view
             .nodes
             .iter()
@@ -815,7 +835,12 @@ impl CastleApp {
             .map(|node| {
                 let (x, y) = self.people.graph_position(node);
                 let radius = simulation::node_radius(node.kind) * scale;
-                (point(px(x * scale), px(y * scale)), px(radius.max(8.)))
+                touch::NodeTarget {
+                    #[cfg(all(target_os = "ios", not(test)))]
+                    id: node.id.clone(),
+                    center: point(px(x * scale), px(y * scale)),
+                    reach: px(radius.max(8.)),
+                }
             })
             .collect();
         #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
@@ -969,7 +994,7 @@ impl CastleApp {
                     .overflow_hidden()
                     .bg(rgb(presentation::BACKGROUND))
                     .child(presentation::grid())
-                    .child(self.graph_touch_layer(touch_targets, cx))
+                    .child(self.graph_touch_layer(touch_targets, extent, cx))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -995,25 +1020,11 @@ impl CastleApp {
                             this.people.drag = None;
                             return;
                         }
-                        let Some(drag) = &this.people.drag else {
-                            return;
-                        };
-                        let distance = event.position - drag.start;
-                        match &drag.target {
-                            DragTarget::Background(origin) => {
-                                this.people.graph_origin = *origin + distance;
-                                this.people.auto_fit = false;
-                            }
-                            DragTarget::Node { id, x, y } => {
-                                let next_x = (*x + f32::from(distance.x) / scale)
-                                    .clamp(0., f32::from(width) / scale);
-                                let next_y = (*y + f32::from(distance.y) / scale)
-                                    .clamp(0., f32::from(height) / scale);
-                                this.people.pins.insert(id.clone(), (next_x, next_y));
-                                this.people.simulation.reheat();
-                            }
+                        if this.people.drag.is_some() {
+                            this.people
+                                .move_graph_drag(event.position, extent.0, extent.1);
+                            cx.notify();
                         }
-                        cx.notify();
                     }))
                     .on_mouse_up(
                         MouseButton::Left,

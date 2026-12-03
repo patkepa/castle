@@ -3,9 +3,8 @@
 #import <objc/runtime.h>
 
 typedef bool (*CanvasMagnify)(void *, double, double, double, bool, bool);
-// Where the fingers are, how far they moved (or, on release, how fast), and
-// the phase: 0 asks whether the pan may begin, 1 moves, 2 releases, 3 cancels.
-typedef bool (*CanvasPan)(void *, double, double, double, double, int);
+// Finger position, movement (or release velocity), finger count and phase.
+typedef bool (*CanvasPan)(void *, double, double, double, double, NSUInteger, int);
 
 @interface CastleCanvasMagnify : NSObject <UIGestureRecognizerDelegate>
 @property(nonatomic, weak) UIView *surface;
@@ -23,7 +22,9 @@ typedef bool (*CanvasPan)(void *, double, double, double, double, int);
     UIView *surface = self.surface;
     if (!surface) return NO;
     CGPoint point = [recognizer locationInView:surface];
-    if (recognizer == self.pan) return self.panned(self.context, point.x, point.y, 0, 0, 0);
+    if (recognizer == self.pan) {
+        return self.panned(self.context, point.x, point.y, 0, 0, recognizer.numberOfTouches, 0);
+    }
     return self.magnify(self.context, point.x, point.y, 0, true, false);
 }
 
@@ -58,16 +59,17 @@ typedef bool (*CanvasPan)(void *, double, double, double, double, int);
             bool steady = recognizer.state == UIGestureRecognizerStateBegan
                 || touches == self.panTouches;
             self.panTouches = touches;
-            if (steady) self.panned(self.context, point.x, point.y, moved.x, moved.y, 1);
+            if (!steady) moved = CGPointZero;
+            self.panned(self.context, point.x, point.y, moved.x, moved.y, touches, 1);
             break;
         }
         case UIGestureRecognizerStateEnded: {
             CGPoint velocity = [recognizer velocityInView:surface];
-            self.panned(self.context, point.x, point.y, velocity.x, velocity.y, 2);
+            self.panned(self.context, point.x, point.y, velocity.x, velocity.y, 0, 2);
             break;
         }
         default:
-            self.panned(self.context, point.x, point.y, 0, 0, 3);
+            self.panned(self.context, point.x, point.y, 0, 0, 0, 3);
             break;
     }
 }

@@ -22,10 +22,17 @@ const FLING_STOP_SPEED: f32 = 12.;
 /// surface out of sight.
 const FLING_MAX_SPEED: f32 = 6000.;
 
+#[cfg(all(target_os = "ios", not(test)))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PanKind {
+    Surface,
+    Object,
+}
+
 #[derive(Default)]
 pub(super) struct SurfaceTouch {
-    /// When the latest touch landed, and whether it landed on the surface.
-    start: Option<(Instant, bool)>,
+    /// Where and when the latest touch landed on the surface.
+    start: Option<(Point<Pixels>, Instant)>,
     fling: Option<Fling>,
 }
 
@@ -36,16 +43,17 @@ struct Fling {
 
 impl SurfaceTouch {
     /// Notes a finger landing; it stops any fling, as on iOS.
-    pub(super) fn touch_started(&mut self, on_surface: bool) {
-        self.start = Some((Instant::now(), on_surface));
+    pub(super) fn touch_started(&mut self, position: Option<Point<Pixels>>) {
+        self.start = position.map(|position| (position, Instant::now()));
         self.fling = None;
     }
 
-    /// Whether the touch now moving may pan the surface: it landed there and
-    /// was not held still long enough to open a menu.
+    /// Where a drag started, provided the finger was not held for a menu.
     #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
-    pub(super) fn may_pan(&self) -> bool {
-        matches!(self.start, Some((at, true)) if at.elapsed() < LONG_PRESS)
+    pub(super) fn drag_start(&self) -> Option<Point<Pixels>> {
+        self.start
+            .filter(|(_, at)| at.elapsed() < LONG_PRESS)
+            .map(|(position, _)| position)
     }
 
     /// Lets the surface coast on after the fingers lift at `velocity`, in
@@ -112,20 +120,21 @@ mod tests {
     #[test]
     fn a_touch_off_the_surface_or_held_for_a_menu_does_not_pan() {
         let mut touch = SurfaceTouch::default();
-        assert!(!touch.may_pan());
-        touch.touch_started(false);
-        assert!(!touch.may_pan());
-        touch.touch_started(true);
-        assert!(touch.may_pan());
-        touch.start = Some((Instant::now() - LONG_PRESS, true));
-        assert!(!touch.may_pan());
+        assert_eq!(touch.drag_start(), None);
+        touch.touch_started(None);
+        assert_eq!(touch.drag_start(), None);
+        let start = point(px(21.), px(32.));
+        touch.touch_started(Some(start));
+        assert_eq!(touch.drag_start(), Some(start));
+        touch.start = Some((start, Instant::now() - LONG_PRESS));
+        assert_eq!(touch.drag_start(), None);
     }
 
     #[test]
     fn a_new_touch_catches_a_fling() {
         let mut touch = SurfaceTouch::default();
         touch.release((900., 0.));
-        touch.touch_started(true);
+        touch.touch_started(Some(point(px(0.), px(0.))));
         assert!(touch.step_fling().is_none());
     }
 }

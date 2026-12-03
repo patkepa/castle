@@ -129,7 +129,9 @@ impl CastleApp {
                             let on_board = hitbox.should_handle_scroll(window);
                             let _ = touch_owner.update(cx, |this, _| {
                                 if let Some(active) = &mut this.canvas.active {
-                                    active.touch.touch_started(on_board);
+                                    active
+                                        .touch
+                                        .touch_started(on_board.then_some(event.start_position));
                                 }
                             });
                         },
