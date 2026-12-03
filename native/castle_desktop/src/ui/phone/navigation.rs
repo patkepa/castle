@@ -13,17 +13,19 @@ pub(in crate::ui) enum PhoneTab {
     Chat,
     People,
     Canvas,
+    Search,
 }
 
 impl PhoneTab {
     /// Every tab, in the order a fresh install shows them.
-    pub(super) const ALL: [Self; 6] = [
+    pub(super) const ALL: [Self; 7] = [
         Self::Todo,
         Self::Calendar,
         Self::Documents,
         Self::People,
         Self::Chat,
         Self::Canvas,
+        Self::Search,
     ];
 
     pub(in crate::ui) fn for_route(route: &Route) -> Self {
@@ -51,6 +53,7 @@ impl PhoneTab {
             Self::Chat => "Agents Chat",
             Self::People => "People",
             Self::Canvas => "Canvas",
+            Self::Search => "Search",
         }
     }
 
@@ -63,6 +66,7 @@ impl PhoneTab {
             Self::Chat => "chat",
             Self::People => "people",
             Self::Canvas => "canvas",
+            Self::Search => "search",
         }
     }
 
@@ -74,6 +78,7 @@ impl PhoneTab {
             Self::Chat => "chat",
             Self::People => "people",
             Self::Canvas => "grid-view",
+            Self::Search => "search",
         }
     }
 
@@ -92,6 +97,8 @@ pub(in crate::ui) struct PhoneNavigation {
     chat: RouteHistory,
     people: RouteHistory,
     canvas: RouteHistory,
+    /// Search has no screens of its own: its results open in other tabs.
+    search: RouteHistory,
     /// Every tab in the user's order. The first [`BAR_TABS`] sit in the bar;
     /// the rest wait behind its "More" button.
     pub(in crate::ui) order: TabOrder,
@@ -323,6 +330,7 @@ impl PhoneNavigation {
             chat: RouteHistory::new(Route::AgentsChat),
             people: RouteHistory::new(Route::RelationshipGraph),
             canvas: RouteHistory::new(Route::Canvas),
+            search: RouteHistory::new(Route::Home),
             order,
             more: None,
             folders: HashMap::new(),
@@ -341,6 +349,7 @@ impl PhoneNavigation {
             PhoneTab::Chat => &self.chat,
             PhoneTab::People => &self.people,
             PhoneTab::Canvas => &self.canvas,
+            PhoneTab::Search => &self.search,
         }
     }
 
@@ -352,6 +361,7 @@ impl PhoneNavigation {
             PhoneTab::Chat => &mut self.chat,
             PhoneTab::People => &mut self.people,
             PhoneTab::Canvas => &mut self.canvas,
+            PhoneTab::Search => &mut self.search,
         }
     }
 
@@ -385,6 +395,7 @@ mod tests {
                 PhoneTab::Todo,
                 PhoneTab::Calendar,
                 PhoneTab::Documents,
+                PhoneTab::Search,
             ]
         );
         assert_eq!(parse_order(&format_order(&order)), order);
@@ -399,8 +410,9 @@ mod tests {
             &order[..3],
             [PhoneTab::Todo, PhoneTab::Canvas, PhoneTab::Calendar]
         );
-        assert!(move_tab(&mut order, PhoneTab::Todo, 5));
-        assert_eq!(order[5], PhoneTab::Todo);
+        let last = order.len() - 1;
+        assert!(move_tab(&mut order, PhoneTab::Todo, last));
+        assert_eq!(order[last], PhoneTab::Todo);
         assert_eq!(order[0], PhoneTab::Canvas);
         assert!(!move_tab(&mut order, PhoneTab::Todo, 9));
     }

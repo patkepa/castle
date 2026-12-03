@@ -102,6 +102,8 @@ pub struct CastleApp {
     folder_removal_error: Option<String>,
     search_input: Entity<TextInput>,
     search_palette: Option<search_palette::SearchPalette>,
+    /// The iPhone Search tab's field and results.
+    phone_search: Option<phone::PhoneSearch>,
     search_diagnostics: search_palette::diagnostics::SearchDiagnostics,
     view_settings: view_settings::ViewSettings,
     ai_chat: ai_chat::AiChat,
@@ -221,6 +223,7 @@ impl CastleApp {
             folder_removal_error: None,
             search_input,
             search_palette: None,
+            phone_search: on_phone.then(|| phone::PhoneSearch::new(cx)),
             search_diagnostics: search_palette::diagnostics::SearchDiagnostics::default(),
             view_settings: view_settings::ViewSettings::new(cx),
             ai_chat: ai_chat::AiChat::new(on_phone, cx),

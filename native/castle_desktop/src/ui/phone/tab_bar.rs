@@ -54,7 +54,12 @@ impl CastleApp {
         } else {
             self.select_phone_tab(tab, cx);
         }
-        self.focus_shell(window, cx);
+        // Opening Search, or tapping it again, raises the keyboard.
+        if tab == PhoneTab::Search {
+            self.focus_phone_search(window, cx);
+        } else {
+            self.focus_shell(window, cx);
+        }
     }
 
     fn tap_phone_slot(&mut self, slot: Slot, window: &mut Window, cx: &mut Context<Self>) {

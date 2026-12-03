@@ -30,7 +30,7 @@ impl CastleApp {
                 .phone
                 .as_ref()
                 .map_or(0, |phone| phone.history(PhoneTab::Documents).index()),
-            PhoneTab::Chat | PhoneTab::Canvas => 0,
+            PhoneTab::Chat | PhoneTab::Canvas | PhoneTab::Search => 0,
             PhoneTab::People => self.phone_people_depth(),
         }
     }
@@ -41,7 +41,7 @@ impl CastleApp {
         match tab {
             PhoneTab::Todo | PhoneTab::Calendar => self.phone_depth(tab) == 1,
             // Folders and notes, and the profile and lists, all do.
-            PhoneTab::Documents | PhoneTab::People => true,
+            PhoneTab::Documents | PhoneTab::People | PhoneTab::Search => true,
             PhoneTab::Chat | PhoneTab::Canvas => false,
         }
     }
@@ -58,6 +58,7 @@ impl CastleApp {
             // The canvas keeps its controls clear of the bar.
             PhoneTab::Chat | PhoneTab::Canvas => false,
             PhoneTab::People => self.phone_people_scrolls_under(),
+            PhoneTab::Search => true,
         }
     }
 
@@ -79,7 +80,7 @@ impl CastleApp {
             PhoneTab::Documents => {
                 self.traverse_route_history(HistoryDirection::Back, window, cx);
             }
-            PhoneTab::Chat | PhoneTab::Canvas => {}
+            PhoneTab::Chat | PhoneTab::Canvas | PhoneTab::Search => {}
             PhoneTab::People => self.phone_people_back(cx),
         }
         self.phone_depth(tab) < before

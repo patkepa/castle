@@ -247,7 +247,7 @@ impl CastleApp {
         true
     }
 
-    pub(super) fn select_task(
+    pub(in crate::ui) fn select_task(
         &mut self,
         id: &str,
         window: &mut Window,
