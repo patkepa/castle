@@ -54,6 +54,8 @@
             </array>
         </dict>
     </dict>
+    <key>CADisableMinimumFrameDurationOnPhone</key>
+    <true/>
     <key>UILaunchScreen</key>
     <dict/>
     <key>UIUserInterfaceStyle</key>

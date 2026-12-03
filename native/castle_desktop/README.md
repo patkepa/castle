@@ -83,6 +83,9 @@ The command builds, signs, installs, and launches Castle. It prefers a USB
 device and accepts `--device NAME_OR_UDID` if several devices match. Use
 `--team TEAM_ID` when Xcode has multiple Apple Developer teams configured.
 The iPhone and iPad builds use separate bundle IDs.
+It installs an optimized build, since an unoptimized one stutters while
+scrolling and animating. Pass `--debug` for a faster compile when frame rate
+does not matter.
 
 On iPhone, the bottom tabs open Todo, Calendar, Documents, People, and
 Agents Chat.

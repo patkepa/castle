@@ -83,7 +83,7 @@ def signing_team(explicit_team):
     return team
 
 
-def prepare_project(directory, device_family, bundle_id, team):
+def prepare_project(directory, device_family, bundle_id, team, profile):
     with Path(__file__).with_name("Info.plist").open("rb") as source:
         info = plistlib.load(source)
     info.pop("UIDeviceFamily")
@@ -97,7 +97,7 @@ def prepare_project(directory, device_family, bundle_id, team):
     (directory / "App").mkdir()
     (directory / "App/main.m").write_text("int main(void) { return 0; }\n")
     shutil.copyfile(ROOT / "examples/Library.castle", directory / "Library.castle")
-    shutil.copyfile(TARGET_DIR / RUST_TARGET / "debug/castle-desktop", directory / "castle-desktop")
+    shutil.copyfile(TARGET_DIR / RUST_TARGET / profile / "castle-desktop", directory / "castle-desktop")
 
     # Xcode provisions and signs the app after this phase installs the Rust binary.
     project = {
@@ -148,16 +148,19 @@ def flash(args):
     if device["connectionProperties"].get("pairingState") != "paired":
         run("xcrun", "devicectl", "manage", "pair", "--device", udid, "--timeout", "40")
 
+    # An unoptimized build lays out and paints each frame several times more
+    # slowly, which shows on the device as stutter while scrolling and sliding.
+    profile = "debug" if args.debug else "release"
     run(
         "cargo", "+stable", "build", "--locked", "--manifest-path", "native/Cargo.toml",
         "--target-dir", TARGET_DIR, "--target", RUST_TARGET, "--package", "castle-desktop",
-        "--bin", "castle-desktop",
+        "--bin", "castle-desktop", *([] if args.debug else ["--release"]),
         env=dict(os.environ, IPHONEOS_DEPLOYMENT_TARGET=MINIMUM_OS,
                  CARGO_PROFILE_DEV_DEBUG="0", CARGO_PROFILE_DEV_INCREMENTAL="false"),
     )
     with tempfile.TemporaryDirectory(prefix="castle-ios-") as workspace:
         directory = Path(workspace)
-        prepare_project(directory, device_family, bundle_id, team)
+        prepare_project(directory, device_family, bundle_id, team, profile)
         run(
             "xcodebuild", "-project", directory / "CastleDevice.xcodeproj",
             "-scheme", "Castle", "-configuration", "Debug", "-destination", f"id={udid}",
@@ -175,6 +178,8 @@ if __name__ == "__main__":
     parser.add_argument("family", choices=FAMILIES)
     parser.add_argument("--device", help="device name or UDID")
     parser.add_argument("--team", help="Apple Developer team ID")
+    parser.add_argument("--debug", action="store_true",
+                        help="install an unoptimized build, which compiles faster")
     try:
         flash(parser.parse_args())
     except (ValueError, OSError, subprocess.CalledProcessError) as error:

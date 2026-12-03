@@ -92,8 +92,11 @@ enum IosDevice {
 
 #[derive(Debug, Subcommand)]
 enum IosCommand {
-    /// Sign, install, and launch the development build.
+    /// Sign, install, and launch an optimized build.
     Flash {
+        /// Install an unoptimized build, which compiles faster but renders slowly.
+        #[arg(long)]
+        debug: bool,
         /// Select a device by name or UDID when multiple devices match.
         #[arg(long)]
         device: Option<String>,
@@ -284,8 +287,15 @@ impl Xtask {
                     IosDevice::Mobile { command } => ("mobile", command),
                     IosDevice::Tablet { command } => ("tablet", command),
                 };
-                let IosCommand::Flash { device, team } = command;
+                let IosCommand::Flash {
+                    debug,
+                    device,
+                    team,
+                } = command;
                 let mut args = vec!["native/castle_desktop/platform/ios/flash.py", family];
+                if debug {
+                    args.push("--debug");
+                }
                 if let Some(device) = device.as_deref() {
                     args.extend(["--device", device]);
                 }
