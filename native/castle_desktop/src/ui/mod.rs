@@ -8,6 +8,7 @@ mod editor;
 mod file_dialog;
 mod focus_regions;
 mod folder_removal;
+mod haptics;
 mod home;
 pub(crate) mod icons;
 mod knowledge_insights;

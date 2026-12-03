@@ -1,11 +1,13 @@
 fn main() {
     match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
         Ok("ios") => {
-            let source = "platform/ios/canvas_magnify.m";
-            println!("cargo:rerun-if-changed={source}");
+            let sources = ["platform/ios/canvas_magnify.m", "platform/ios/haptics.m"];
+            for source in sources {
+                println!("cargo:rerun-if-changed={source}");
+            }
             println!("cargo:rustc-link-lib=framework=UIKit");
             cc::Build::new()
-                .file(source)
+                .files(sources)
                 .flag("-fobjc-arc")
                 .compile("castle_desktop_platform");
             return;

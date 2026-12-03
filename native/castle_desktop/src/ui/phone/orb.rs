@@ -12,7 +12,12 @@ use super::{
 };
 use crate::{
     theme::*,
-    ui::{CastleApp, icons::icon, library_creation::EntryKind},
+    ui::{
+        CastleApp,
+        haptics::{self, Impact},
+        icons::icon,
+        library_creation::EntryKind,
+    },
 };
 use gpui::{
     App, ClickEvent, Context, ElementId, Pixels, SharedString, Transformation, Window, div,
@@ -61,13 +66,17 @@ impl ActionOrb {
         self
     }
 
-    /// An orb that adds an entry, such as "New note".
+    /// An orb that adds an entry, such as "New note". A press gives a light
+    /// tap on the iPhone.
     pub(in crate::ui) fn add(
         id: impl Into<ElementId>,
         label: impl Into<SharedString>,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        Self::new(id, "plus", label, on_click)
+        Self::new(id, "plus", label, move |event, window, cx| {
+            haptics::impact(Impact::Light, 0.7);
+            on_click(event, window, cx);
+        })
     }
 }
 
