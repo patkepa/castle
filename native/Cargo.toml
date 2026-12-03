@@ -1,6 +1,8 @@
 [workspace]
 members = [
     "castle_project",
+    "castle_sync",
+    "castle_server",
     "castle_contracts",
     "castle_core",
     "castle_index",
@@ -13,6 +15,8 @@ members = [
 ]
 default-members = [
     "castle_project",
+    "castle_sync",
+    "castle_server",
     "castle_contracts",
     "castle_core",
     "castle_index",

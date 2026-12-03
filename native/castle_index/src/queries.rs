@@ -1290,10 +1290,8 @@ fn validate_search_request(request: &SearchRequest) -> Result<()> {
     if let Some(note_id) = &request.current_note_id {
         validate_identifier(note_id, "current note ID")?;
     }
-    for (value, label) in [(request.filters.person_id.as_deref(), "person filter")] {
-        if let Some(value) = value {
-            validate_identifier(value, label)?;
-        }
+    if let Some(value) = request.filters.person_id.as_deref() {
+        validate_identifier(value, "person filter")?;
     }
     for value in [
         request.filters.section.as_deref(),

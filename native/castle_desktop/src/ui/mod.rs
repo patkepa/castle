@@ -4,6 +4,7 @@ pub(crate) mod app_menu;
 mod calendar;
 mod canvas;
 pub(crate) use canvas::CanvasTextRaster;
+mod cloud;
 mod editor;
 mod file_dialog;
 mod focus_regions;
@@ -70,7 +71,7 @@ pub(crate) fn bind_keys(cx: &mut gpui::App) {
 #[cfg(test)]
 fn import_test_project(folder: &std::path::Path) -> std::path::PathBuf {
     let project = folder.with_extension("castle");
-    castle_project::Project::import(folder, &project).unwrap();
+    castle_runtime::import_project(folder, &project).unwrap();
     project
 }
 
@@ -82,6 +83,12 @@ pub struct CastleApp {
     recent_libraries: Vec<RecentLibrary>,
     library_notice: Option<String>,
     library_chooser_visible: bool,
+    cloud: Option<cloud::CloudPanel>,
+    cloud_label: String,
+    cloud_tasks: Vec<String>,
+    cloud_reviews: Vec<castle_runtime::CloudConflict>,
+    cloud_endpoint: Option<String>,
+    cloud_project: Option<String>,
     chooser_open: bool,
     switching_library: bool,
     route: Route,
@@ -147,6 +154,7 @@ impl CastleApp {
         on_phone: bool,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::observe_cloud(cx);
         let show_chooser = matches!(runtime, Ok(None));
         let (session, events, library_error) = match runtime {
             Ok(Some((session, events))) => (Some(session), Some(events), None),
@@ -201,6 +209,12 @@ impl CastleApp {
             recent_libraries,
             library_notice,
             library_chooser_visible: show_chooser,
+            cloud: None,
+            cloud_label: String::new(),
+            cloud_tasks: Vec::new(),
+            cloud_reviews: Vec::new(),
+            cloud_endpoint: None,
+            cloud_project: None,
             chooser_open: false,
             switching_library: false,
             route: phone.as_ref().map_or(Route::Home, |phone| {
@@ -1118,6 +1132,7 @@ impl CastleApp {
             .child(div().flex_1())
             .child(self.search_button(cx))
             .child(self.render_ai_chat_trigger(cx))
+            .child(self.cloud_trigger(cx))
             .child(self.render_view_settings_trigger(cx))
     }
 
@@ -1489,6 +1504,15 @@ impl CastleApp {
     }
 
     fn render_library_chooser(&self, message: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
+        if self.cloud.is_some() {
+            return div()
+                .id("cloud-projects")
+                .h_full()
+                .overflow_y_scroll()
+                .p_4()
+                .child(self.cloud_panel(cx))
+                .into_any_element();
+        }
         let has_open_library = self.library_state.snapshot().is_some();
         let message = message.map(str::to_owned).unwrap_or_else(|| {
             "Castle keeps your Markdown and media together in one project file.".into()
@@ -1585,6 +1609,12 @@ impl CastleApp {
                 .label("New project…")
                 .on_click(cx.listener(|this, _, _, cx| this.save_project_as(true, cx))),
         );
+        actions = actions.child(Button::new("open-cloud").label("Cloud projects…").on_click(
+            cx.listener(|app, _, _, cx| {
+                app.show_cloud(cx);
+                cx.notify();
+            }),
+        ));
         if self
             .library_state
             .snapshot()

@@ -220,6 +220,10 @@ const castleIconPaths: Readonly<
     () => import("@blueprintjs/icons/lib/esm/generated/16px/paths/header.js"),
     () => import("@blueprintjs/icons/lib/esm/generated/20px/paths/header.js"),
   ],
+  "heart": [
+    () => import("@blueprintjs/icons/lib/esm/generated/16px/paths/heart.js"),
+    () => import("@blueprintjs/icons/lib/esm/generated/20px/paths/heart.js"),
+  ],
   "help": [
     () => import("@blueprintjs/icons/lib/esm/generated/16px/paths/help.js"),
     () => import("@blueprintjs/icons/lib/esm/generated/20px/paths/help.js"),
@@ -391,6 +395,10 @@ const castleIconPaths: Readonly<
   "reset": [
     () => import("@blueprintjs/icons/lib/esm/generated/16px/paths/reset.js"),
     () => import("@blueprintjs/icons/lib/esm/generated/20px/paths/reset.js"),
+  ],
+  "resolve": [
+    () => import("@blueprintjs/icons/lib/esm/generated/16px/paths/resolve.js"),
+    () => import("@blueprintjs/icons/lib/esm/generated/20px/paths/resolve.js"),
   ],
   "route": [
     () => import("@blueprintjs/icons/lib/esm/generated/16px/paths/route.js"),

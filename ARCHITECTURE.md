@@ -15,9 +15,13 @@ castle-core (compile, validate, normalize, project)
 
 ## Portable project storage
 
-The Rust `castle_project` crate owns the versioned Turso database, incremental writes, media range reads, and import/export. It has no application dependencies. Markdown source, project settings, and binary attachments belong to the project. The existing `castle_index` database is a rebuildable search cache.
+The Rust `castle_project` crate owns the versioned Turso database, incremental writes, media range reads, and import/export. It shares the cloud protocol and reconciliation types with the sync service. Markdown source, project settings, and binary attachments belong to the project. The existing `castle_index` database is a rebuildable search cache.
 
 Each writable project has a single owner. The runtime exposes a private working directory to Castle's existing compiler and editors, then commits changed entries and checkpoints the database before acknowledging a save. Audio and video use lightweight references in that directory. The native player and Electron asset protocol read byte ranges through the owner's session-scoped loopback endpoint. Static desktop snapshots and explicit folder exports materialize the original media. Public snapshots keep their existing publication rules.
+
+## Private cloud projects
+
+Version 2 projects opt into a per-entry sync journal. The Rust project owner commits an edit and its upload together. Castle Server maintains ordered history and authorizes each project operation. A device advances its local cursor when it applies a server page. Electron, GPUI desktop and iOS share the Rust client. The private browser client is served by Castle Server and persists its replica in IndexedDB. See [hosting and recovery](docs/cloud-sync.md).
 
 ## Application boundaries
 

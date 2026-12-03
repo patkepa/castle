@@ -521,6 +521,24 @@ type RuntimeResult<T> = std::result::Result<T, String>;
 type Reply<T> = mpsc::Sender<RuntimeResult<T>>;
 
 enum LibraryCommand {
+    RecoverCloud {
+        destination: PathBuf,
+        reply: Reply<()>,
+    },
+    CloudAttachments {
+        reply: Reply<Vec<String>>,
+    },
+    PinCloud {
+        path: String,
+        reply: Reply<()>,
+    },
+    CloudStatus {
+        reply: Reply<serde_json::Value>,
+    },
+    EnableCloud {
+        endpoint: String,
+        reply: Reply<()>,
+    },
     AddMedia {
         source: PathBuf,
         reply: Reply<String>,
@@ -670,7 +688,46 @@ pub struct LibraryClient {
     commands: SyncSender<LibraryCommand>,
 }
 
+pub use castle_project::is_project;
+pub use castle_project::{
+    CloudClient, CloudConflict, CloudContent, CloudEntry, CloudProjectInfo, CloudRequest,
+};
+pub fn import_project(source: &Path, destination: &Path) -> Result<()> {
+    castle_project::Project::import(source, destination)
+}
+pub fn open_cloud_replica(endpoint: &str, id: &str, destination: &Path) -> Result<()> {
+    // Apple's dispatch workers have a smaller stack than a Rust thread. Initial
+    // Turso schema compilation needs additional stack space in debug builds.
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("castle-cloud-open".into())
+            .stack_size(8 * 1024 * 1024)
+            .spawn_scoped(scope, || {
+                castle_project::Project::download(&CloudClient::saved(endpoint)?, id, destination)
+            })?
+            .join()
+            .map_err(|_| anyhow!("Cloud project opener stopped"))?
+    })
+}
+
 impl LibraryClient {
+    pub fn export_pending(&self, destination: PathBuf) -> Result<()> {
+        self.request(|reply| LibraryCommand::RecoverCloud { destination, reply })
+    }
+    pub fn cloud_attachments(&self) -> Result<Vec<String>> {
+        self.request(|reply| LibraryCommand::CloudAttachments { reply })
+    }
+    pub fn pin_attachment(&self, path: String) -> Result<()> {
+        self.request(|reply| LibraryCommand::PinCloud { path, reply })
+    }
+
+    pub fn cloud_status(&self) -> Result<serde_json::Value> {
+        self.request(|reply| LibraryCommand::CloudStatus { reply })
+    }
+    pub fn enable_cloud(&self, endpoint: String) -> Result<()> {
+        self.request(|reply| LibraryCommand::EnableCloud { endpoint, reply })
+    }
+
     pub fn save_sheet(
         &self,
         path: String,
@@ -926,6 +983,7 @@ impl LibrarySession {
         });
         let worker = thread::Builder::new()
             .name(format!("castle-library-{}", epoch.get()))
+            .stack_size(8 * 1024 * 1024)
             .spawn(move || run_library_session(epoch, options, command_receiver, event_sender))
             .expect("Castle could not start its library worker thread");
         (
@@ -1189,8 +1247,46 @@ fn run_library_session(
         return;
     }
 
-    while let Ok(command) = commands.recv() {
+    let mut cloud = castle_project::CloudPoller::default();
+    loop {
+        if let Err(error) = cloud
+            .tick(&mut service.project_library)
+            .and_then(|changed| {
+                if changed {
+                    service.refresh()?;
+                    publish_current(&mut service, epoch, &events, ContentOperation::Refresh)?;
+                }
+                Ok(())
+            })
+        {
+            cloud.error = Some(format!("{error:#}"));
+        }
+        let command = match commands.recv_timeout(Duration::from_millis(500)) {
+            Ok(command) => command,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
         match command {
+            LibraryCommand::RecoverCloud { destination, reply } => {
+                send_reply(reply, service.project_library.export_pending(&destination))
+            }
+            LibraryCommand::CloudAttachments { reply } => {
+                send_reply(reply, service.project_library.attachment_paths())
+            }
+            LibraryCommand::PinCloud { path, reply } => send_reply(
+                reply,
+                service.project_library.keep_attachment_offline(&path),
+            ),
+            LibraryCommand::CloudStatus { reply } => {
+                let status = service.project_library.sync_status().map(|mut v| {
+                    v["error"] = serde_json::json!(cloud.error);
+                    v
+                });
+                send_reply(reply, status);
+            }
+            LibraryCommand::EnableCloud { endpoint, reply } => {
+                send_reply(reply, service.project_library.enable_cloud(&endpoint))
+            }
             LibraryCommand::AddMedia { source, reply } => {
                 let result = service.project_library.add_media(&source).and_then(|path| {
                     service.refresh()?;

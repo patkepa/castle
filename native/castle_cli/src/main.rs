@@ -1,3 +1,4 @@
+mod cloud;
 use std::{
     collections::BTreeSet,
     io::{BufRead, BufReader, BufWriter, Write},
@@ -65,6 +66,8 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Execute a cloud account or project request supplied as JSON on standard input.
+    Cloud,
     /// Create, export, or copy a portable project.
     Project {
         #[command(subcommand)]
@@ -83,6 +86,13 @@ enum Command {
 
 #[derive(Debug, Subcommand)]
 enum ProjectCommand {
+    /// Save a portable recovery archive of pending edits and their attachment bytes.
+    Recover {
+        project: PathBuf,
+        destination: PathBuf,
+    },
+    /// Cache all chunks of a selected cloud attachment on this device.
+    Pin { project: PathBuf, path: String },
     /// Create an empty project containing a notes directory.
     Create { destination: PathBuf },
     /// Convert a Markdown folder into a portable project file.
@@ -180,7 +190,16 @@ struct IndexLocation {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
+        Command::Cloud => cloud::run(),
         Command::Project { command } => match command {
+            ProjectCommand::Recover {
+                project,
+                destination,
+            } => castle_project::Library::open_for_compilation(&project)?
+                .export_pending(&destination),
+            ProjectCommand::Pin { project, path } => {
+                castle_project::Project::open(&project)?.keep_offline(&path)
+            }
             ProjectCommand::Create { destination } => castle_project::Project::create(&destination),
             ProjectCommand::Import {
                 source,
@@ -686,6 +705,7 @@ fn run_daemon(paths: DaemonPaths) -> Result<()> {
         })?;
         file_watcher.watch(&library_root, RecursiveMode::Recursive)?;
 
+        let mut cloud = castle_project::CloudPoller::default();
         let mut refresh_deadline = None;
         let mut refresh_full_snapshot = false;
         let mut refresh_source_files = BTreeSet::new();
@@ -720,6 +740,16 @@ fn run_daemon(paths: DaemonPaths) -> Result<()> {
             }
 
             let now = Instant::now();
+            let changed =
+                cloud.tick(&mut watcher_service.lock().map_err(lock_error)?.project_library);
+            if changed.unwrap_or(false) {
+                // The project owner atomically exchanged the directory. Follow
+                // the new vnode for direct Electron-side working tree edits.
+                let _ = file_watcher.unwatch(&library_root);
+                file_watcher.watch(&library_root, RecursiveMode::Recursive)?;
+                refresh_deadline = Some(now);
+                refresh_full_snapshot = true;
+            }
             let content_changed = refresh_deadline.is_some_and(|deadline| now >= deadline);
             let fallback_scan_due = now >= fallback_deadline;
             if !content_changed && !fallback_scan_due {
@@ -951,6 +981,28 @@ fn handle_request(
     params: Value,
 ) -> Result<Value> {
     match method {
+        "cloudRecover" => {
+            service.project_library.export_pending(Path::new(
+                params["destination"]
+                    .as_str()
+                    .context("Missing recovery destination")?,
+            ))?;
+            Ok(json!({"ok":true}))
+        }
+        "cloudAttachments" => Ok(json!(service.project_library.attachment_paths()?)),
+        "cloudPin" => {
+            service
+                .project_library
+                .keep_attachment_offline(params["path"].as_str().context("Missing attachment")?)?;
+            Ok(json!({"ok":true}))
+        }
+        "cloudStatus" => service.project_library.sync_status(),
+        "enableCloud" => {
+            service
+                .project_library
+                .enable_cloud(params["endpoint"].as_str().context("Missing server URL")?)?;
+            service.project_library.sync_status()
+        }
         "addProjectMedia" => {
             let source = params
                 .get("source")

@@ -9,5 +9,6 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+castle-project = { path = "../castle_project" }
 castle-core = { path = "../castle_core" }
 clap.workspace = true

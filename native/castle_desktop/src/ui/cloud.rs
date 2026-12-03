@@ -1,0 +1,506 @@
+use super::*;
+use castle_runtime::{CloudClient, CloudProjectInfo};
+use gpui_kit::component::button::{Button, ButtonVariants};
+
+pub(super) struct CloudPanel {
+    endpoint: Entity<TextInput>,
+    ticket: Entity<TextInput>,
+    projects: Vec<CloudProjectInfo>,
+    attachments: Vec<String>,
+    loaded_from: Option<String>,
+    busy: bool,
+    message: String,
+}
+impl CloudPanel {
+    pub fn new(cx: &mut Context<CastleApp>) -> Self {
+        Self {
+            endpoint: cx.new(|cx| {
+                TextInput::new(
+                    cx,
+                    TextInputKind::FormField("cloud-server"),
+                    "https://castle.example.com",
+                )
+            }),
+            ticket: cx.new(|cx| {
+                TextInput::new(
+                    cx,
+                    TextInputKind::FormField("cloud-ticket"),
+                    "One-time sign-in ticket",
+                )
+            }),
+            projects: Vec::new(),
+            attachments: Vec::new(),
+            loaded_from: None,
+            busy: false,
+            message: String::new(),
+        }
+    }
+}
+
+impl CastleApp {
+    pub(super) fn cloud_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(panel) = &self.cloud else {
+            return div().into_any_element();
+        };
+        let mut view = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child("Cloud projects")
+            .child("Server URL")
+            .child(panel.endpoint.clone())
+            .child("Sign-in ticket")
+            .child(panel.ticket.clone())
+            .child(
+                Button::new("cloud-connect")
+                    .primary()
+                    .label("Connect")
+                    .on_click(cx.listener(|app, _, _, cx| app.cloud_connect(cx))),
+            );
+        if panel.loaded_from.is_some() && self.client.is_some() {
+            view = view.child(
+                Button::new("cloud-enable")
+                    .label("Enable sync for this project")
+                    .on_click(cx.listener(|app, _, _, cx| app.cloud_enable(cx))),
+            );
+        }
+        if self.cloud_project.is_some() {
+            view = view.child(
+                Button::new("cloud-conflicts")
+                    .label("Review conflicts")
+                    .on_click(cx.listener(|app, _, _, cx| app.review_conflicts(cx))),
+            );
+        }
+        if self.cloud_project.is_some() {
+            view = view
+                .child(
+                    Button::new("recover-edits")
+                        .label("Export pending edits")
+                        .on_click(cx.listener(|app, _, _, cx| app.cloud_recover(cx))),
+                )
+                .child(
+                    Button::new("offline-files")
+                        .label("Offline attachments")
+                        .on_click(cx.listener(|app, _, _, cx| app.cloud_attachments(cx))),
+                );
+        }
+        for path in &panel.attachments {
+            let name = path.clone();
+            view = view.child(
+                Button::new(SharedString::from(format!("pin-{name}")))
+                    .label(format!("Keep offline · {path}"))
+                    .on_click(cx.listener(move |app, _, _, cx| app.cloud_pin(name.clone(), cx))),
+            );
+        }
+        view = view.child(self.cloud_review_rows(None, cx));
+        for item in &panel.projects {
+            let id = item.id.clone();
+            view = view.child(
+                Button::new(SharedString::from(format!("cloud-open-{id}")))
+                    .label(format!("Open {}", item.name))
+                    .on_click(cx.listener(move |app, _, _, cx| app.cloud_open(id.clone(), cx))),
+            );
+        }
+        view.child(panel.message.clone())
+            .child(
+                Button::new("cloud-back")
+                    .label("Back")
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.cloud = None;
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
+    }
+    pub(super) fn cloud_review_rows(
+        &self,
+        task: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut view = div().flex().flex_col().gap_2();
+        if task.is_some() {
+            view = view.child(
+                Button::new("review-task-conflict")
+                    .label("Review conflicting edits")
+                    .on_click(cx.listener(|app, _, _, cx| app.review_conflicts(cx))),
+            );
+        }
+        for review in self
+            .cloud_reviews
+            .iter()
+            .filter(|r| task.is_none_or(|id| r.revision.task_id().as_deref() == Some(id)))
+        {
+            let incoming = review.clone();
+            let shared = review.clone();
+            let describe = |entry: &Option<castle_runtime::CloudEntry>| match entry {
+                Some(e) => format!(
+                    "{}\n{}",
+                    e.path,
+                    match &e.content {
+                        castle_runtime::CloudContent::Text { source } => source.clone(),
+                        _ => "Attachment or folder".into(),
+                    }
+                ),
+                None => "Deleted".into(),
+            };
+            view = view
+                .child(format!("Shared version\n{}", describe(&review.current)))
+                .child(format!(
+                    "Incoming version\n{}",
+                    describe(&review.revision.change.entry)
+                ))
+                .child(
+                    Button::new(SharedString::from(format!(
+                        "shared-{}",
+                        review.revision.cursor
+                    )))
+                    .label("Keep shared version")
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.resolve_review(shared.clone(), false, cx)
+                    })),
+                )
+                .child(
+                    Button::new(SharedString::from(format!(
+                        "incoming-{}",
+                        review.revision.cursor
+                    )))
+                    .label(
+                        review
+                            .recovery_path
+                            .as_ref()
+                            .map(|path| format!("Save incoming as {path}"))
+                            .unwrap_or_else(|| "Use incoming version".into()),
+                    )
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.resolve_review(incoming.clone(), true, cx)
+                    })),
+                );
+        }
+        view.into_any_element()
+    }
+    fn cloud_connect(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = &mut self.cloud else { return };
+        if panel.busy {
+            return;
+        }
+        let endpoint = panel.endpoint.read(cx).text().trim().to_owned();
+        let ticket = panel.ticket.read(cx).text().trim().to_owned();
+        panel.ticket.update(cx, |field, cx| field.set_text("", cx));
+        panel.busy = true;
+        panel.message = "Connecting…".into();
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let result = bg
+                .spawn(async move {
+                    let client = if ticket.is_empty() {
+                        CloudClient::saved(&endpoint)?
+                    } else {
+                        CloudClient::sign_in(&endpoint, ticket, "Castle".into())?
+                    };
+                    Ok::<_, anyhow::Error>((client.endpoint().to_owned(), client.projects()?))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(panel) = &mut this.cloud {
+                    panel.busy = false;
+                    match result {
+                        Ok((endpoint, items)) => {
+                            panel.loaded_from = Some(endpoint);
+                            panel.projects = items;
+                            panel.message = if panel.projects.is_empty() {
+                                "No cloud projects yet.".into()
+                            } else {
+                                "Signed in".into()
+                            };
+                        }
+                        Err(e) => {
+                            panel.loaded_from = None;
+                            panel.projects.clear();
+                            panel.message = format!("{e:#}");
+                        }
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+    fn cloud_enable(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let Some(panel) = &mut self.cloud else { return };
+        let Some(endpoint) = panel.loaded_from.clone() else {
+            return;
+        };
+        if panel.busy {
+            return;
+        }
+        panel.busy = true;
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let result = bg.spawn(async move { client.enable_cloud(endpoint) }).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(panel) = &mut this.cloud {
+                    panel.busy = false;
+                    panel.message = result
+                        .map(|_| "Sync enabled".into())
+                        .unwrap_or_else(|e| format!("{e:#}"));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    fn cloud_open(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(panel) = &mut self.cloud else { return };
+        let Some(endpoint) = panel.loaded_from.clone() else {
+            return;
+        };
+        if panel.busy {
+            return;
+        }
+        panel.busy = true;
+        panel.message = "Opening project…".into();
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let result = bg
+                .spawn(async move {
+                    let client = CloudClient::saved(&endpoint)?;
+                    let dest = client.replica_path(&id)?;
+                    if !dest.try_exists()? {
+                        castle_runtime::open_cloud_replica(&endpoint, &id, &dest)?;
+                    }
+                    Ok::<_, anyhow::Error>(dest)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(path) => {
+                        this.cloud = None;
+                        this.begin_library_switch(path, cx);
+                    }
+                    Err(e) => {
+                        if let Some(panel) = &mut this.cloud {
+                            panel.busy = false;
+                            panel.message = format!("{e:#}");
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+impl CastleApp {
+    pub(super) fn observe_cloud(cx: &mut Context<Self>) {
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                bg.timer(std::time::Duration::from_secs(2)).await;
+                let Ok(client) = this.update(cx, |app, _| app.client.clone()) else {
+                    break;
+                };
+                let Some(client) = client else { continue };
+                let result = bg.spawn(async move { client.cloud_status() }).await;
+                let Ok(status) = result else { continue };
+                let enabled = status["enabled"].as_bool().unwrap_or(false);
+                let label = if !enabled {
+                    String::new()
+                } else if status["conflicts"].as_u64().unwrap_or(0) > 0 {
+                    "Review sync conflicts".into()
+                } else if status["error"].is_string() {
+                    "Offline · saved on device".into()
+                } else if status["pending"].as_u64().unwrap_or(0) > 0 {
+                    "Saved on this device".into()
+                } else {
+                    "Synced".into()
+                };
+                if this
+                    .update(cx, |app, cx| {
+                        let tasks = status["taskConflicts"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|s| s.as_str().map(str::to_owned))
+                            .collect::<Vec<_>>();
+                        if app.cloud_tasks != tasks {
+                            app.cloud_tasks = tasks;
+                            cx.notify();
+                        }
+                        app.cloud_endpoint = status["endpoint"].as_str().map(str::to_owned);
+                        app.cloud_project = status["project"].as_str().map(str::to_owned);
+                        if app.cloud_label != label {
+                            app.cloud_label = label;
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn show_cloud(&mut self, cx: &mut Context<Self>) {
+        let panel = CloudPanel::new(cx);
+        if let Some(endpoint) = &self.cloud_endpoint {
+            panel
+                .endpoint
+                .update(cx, |field, cx| field.set_text(endpoint, cx));
+        }
+        self.cloud = Some(panel);
+        self.library_chooser_visible = true;
+        if self.cloud_endpoint.is_some() {
+            self.cloud_connect(cx);
+        }
+        cx.notify();
+    }
+
+    fn review_conflicts(&mut self, cx: &mut Context<Self>) {
+        let (Some(endpoint), Some(project)) =
+            (self.cloud_endpoint.clone(), self.cloud_project.clone())
+        else {
+            return;
+        };
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let result = bg
+                .spawn(async move { CloudClient::saved(&endpoint)?.conflicts(&project) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                match result {
+                    Ok(reviews) => {
+                        app.cloud_reviews = reviews;
+                        if let Some(p) = &mut app.cloud {
+                            p.message = format!("{} conflicts", app.cloud_reviews.len());
+                        }
+                    }
+                    Err(e) => {
+                        let message = format!("{e:#}");
+                        if let Some(p) = &mut app.cloud {
+                            p.message = message;
+                        } else {
+                            app.library_notice = Some(message);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn resolve_review(
+        &mut self,
+        review: castle_runtime::CloudConflict,
+        incoming: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(endpoint), Some(project)) =
+            (self.cloud_endpoint.clone(), self.cloud_project.clone())
+        else {
+            return;
+        };
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let result = bg
+                .spawn(async move {
+                    CloudClient::saved(&endpoint)?.resolve(&project, &review, incoming)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match result {
+                Ok(_) => app.review_conflicts(cx),
+                Err(e) => {
+                    if let Some(p) = &mut app.cloud {
+                        p.message = format!("{e:#}");
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn cloud_trigger(&self, cx: &mut Context<Self>) -> AnyElement {
+        Button::new("cloud-status")
+            .label(
+                if self.cloud_label.is_empty() {
+                    "Cloud projects"
+                } else {
+                    self.cloud_label.as_str()
+                }
+                .to_owned(),
+            )
+            .on_click(cx.listener(|app, _, _, cx| app.show_cloud(cx)))
+            .into_any_element()
+    }
+}
+
+impl CastleApp {
+    fn cloud_recover(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let select = cx.prompt_for_new_path(
+            &std::env::home_dir().unwrap_or_default(),
+            Some("Recovered edits.castle"),
+        );
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(path))) = select.await {
+                let result = bg.spawn(async move { client.export_pending(path) }).await;
+                let _ = this.update(cx, |app, cx| {
+                    if let Some(panel) = &mut app.cloud {
+                        panel.message = result
+                            .map(|_| "Recovery archive saved".into())
+                            .unwrap_or_else(|e| format!("{e:#}"));
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+    fn cloud_attachments(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let result = bg.spawn(async move { client.cloud_attachments() }).await;
+            let _ = this.update(cx, |app, cx| {
+                if let Some(panel) = &mut app.cloud {
+                    match result {
+                        Ok(paths) => panel.attachments = paths,
+                        Err(e) => panel.message = format!("{e:#}"),
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+    fn cloud_pin(&mut self, path: String, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let result = bg.spawn(async move { client.pin_attachment(path) }).await;
+            let _ = this.update(cx, |app, cx| {
+                if let Some(panel) = &mut app.cloud {
+                    panel.message = result
+                        .map(|_| "Available offline".into())
+                        .unwrap_or_else(|e| format!("{e:#}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+}

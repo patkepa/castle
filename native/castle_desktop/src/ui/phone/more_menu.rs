@@ -282,6 +282,7 @@ impl CastleApp {
                     .on_click(cx.listener(|this, _, _, cx| this.edit_phone_tabs(true, cx))),
             ))
             .children(rows)
+            .child(self.cloud_trigger(cx))
     }
 
     fn render_phone_tab_editor(

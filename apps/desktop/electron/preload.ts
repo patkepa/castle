@@ -170,6 +170,7 @@ const castleDesktopBridge: CastleDesktopBridge = Object.freeze({
       if (!saved) throw new Error("Castle received invalid interface preferences.");
       return saved;
     }),
+  cloud: (input: import("../src/platform/cloud").CloudAction) => ipcRenderer.invoke("castle:cloud",input),
   chooseLibrary: () =>
     ipcRenderer
       .invoke(chooseLibraryChannel)

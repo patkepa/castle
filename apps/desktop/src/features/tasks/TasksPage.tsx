@@ -1,3 +1,4 @@
+import {TaskCloudConflict} from "../../components/CloudConflictReview";
 import { WorkspacePortal } from "@patkepa/kantzen-ui/app-shell";
 import { Icon } from "@patkepa/kantzen-ui/primitives";
 import { InspectorWorkspace } from "@patkepa/kantzen-ui";
@@ -225,6 +226,7 @@ export function TasksPage({
           />
         )}
 
+        {platform.desktopServices && selectedTask && <TaskCloudConflict key={selectedTask.id} services={platform.desktopServices} task={selectedTask.id}/>}
         <TaskInspector
           key={selectedTask?.id ?? "empty-task"}
           task={selectedTask}

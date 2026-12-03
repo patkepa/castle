@@ -23,6 +23,7 @@ pub fn compare_task_order(left: &Task, right: &Task) -> Ordering {
     rank(left.sort_order)
         .total_cmp(&rank(right.sort_order))
         .then_with(|| locale_compare(&left.title, &right.title))
+        .then_with(|| left.id.cmp(&right.id))
 }
 
 pub(super) fn resolve_move(

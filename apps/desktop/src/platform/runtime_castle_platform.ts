@@ -68,6 +68,7 @@ export function createDesktopCastlePlatform(
     onContentDelta: (listener) => bridge.onContentDelta(listener),
     loadUserPreferences: () => bridge.loadUserPreferences(),
     saveUserPreferences: (preferences) => bridge.saveUserPreferences(preferences),
+    cloud: (input) => bridge.cloud(input),
     chooseLibrary: () => bridge.chooseLibrary(),
     openLibrary: (libraryPath) => bridge.openLibrary(libraryPath),
     restartApp: () => bridge.restartApp(),
