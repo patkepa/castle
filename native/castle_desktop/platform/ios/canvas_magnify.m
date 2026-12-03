@@ -1,4 +1,6 @@
 #import <UIKit/UIKit.h>
+#import <objc/message.h>
+#import <objc/runtime.h>
 
 typedef bool (*CanvasMagnify)(void *, double, double, double, bool, bool);
 
@@ -44,9 +46,32 @@ typedef bool (*CanvasMagnify)(void *, double, double, double, bool, bool);
 }
 @end
 
+static IMP castle_metal_view_should_begin;
+
+// UIKit asks every view under the touches, not only the recognizer's own
+// view, whether a recognizer may begin. GPUI's Metal view answers with its
+// back-swipe hook, which refuses anything no element claims as a back swipe,
+// so it would veto the pinch. Castle's own recognizers skip that hook; their
+// delegate still decides.
+static BOOL castle_metal_view_gesture_should_begin(id self, SEL command,
+    UIGestureRecognizer *recognizer) {
+    if ([recognizer.delegate isKindOfClass:CastleCanvasMagnify.class]) return YES;
+    return ((BOOL (*)(id, SEL, UIGestureRecognizer *))castle_metal_view_should_begin)(
+        self, command, recognizer);
+}
+
+static void castle_let_magnify_begin(UIView *view) {
+    if (castle_metal_view_should_begin) return;
+    Method method = class_getInstanceMethod(object_getClass(view),
+        @selector(gestureRecognizerShouldBegin:));
+    castle_metal_view_should_begin = method_setImplementation(method,
+        (IMP)castle_metal_view_gesture_should_begin);
+}
+
 void *castle_canvas_magnify_start(UIView *view, void *context, CanvasMagnify magnify) {
     UIWindow *window = view.window;
     if (!window) return NULL;
+    castle_let_magnify_begin(view);
 
     CastleCanvasMagnify *monitor = [CastleCanvasMagnify new];
     monitor.surface = view;
@@ -55,8 +80,6 @@ void *castle_canvas_magnify_start(UIView *view, void *context, CanvasMagnify mag
     monitor.pinch = [[UIPinchGestureRecognizer alloc] initWithTarget:monitor
         action:@selector(handlePinch:)];
     monitor.pinch.delegate = monitor;
-    // GPUI's Metal view uses gestureRecognizerShouldBegin: for its edge swipe.
-    // Attach to the window so that view hook does not reject the pinch.
     [window addGestureRecognizer:monitor.pinch];
     monitor.zoomOut = [[UITapGestureRecognizer alloc] initWithTarget:monitor
         action:@selector(handleZoomOut:)];
@@ -91,9 +114,6 @@ int castle_tab_bar_edge(void) {
     }
     return 0;
 }
-
-#import <objc/message.h>
-#import <objc/runtime.h>
 
 static Class castle_rotating_controller;
 
