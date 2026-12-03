@@ -604,7 +604,9 @@ impl Library {
                 .to_string_lossy()
                 .into_owned(),
         })?;
-        p.enable_sync(client.endpoint())
+        p.enable_sync(client.endpoint())?;
+        self.upload_requested = true;
+        Ok(())
     }
     pub fn transfer(&self) -> Result<Option<Transfer>> {
         let p = self.owner()?;
@@ -689,7 +691,9 @@ impl CloudPoller {
                     let more = !page.is_empty();
                     self.next =
                         std::time::Instant::now() + Duration::from_secs(if more { 0 } else { 3 });
-                    return library.accept_page(&page);
+                    if more {
+                        return library.accept_page(&page);
+                    }
                 }
                 Err(reason) => {
                     self.error = Some(format!("{reason:#}"));
@@ -698,7 +702,8 @@ impl CloudPoller {
                 }
             }
         }
-        if self.worker.is_none() && std::time::Instant::now() >= self.next {
+        let upload_due = library.upload_requested && self.error.is_none();
+        if self.worker.is_none() && (upload_due || std::time::Instant::now() >= self.next) {
             self.next = std::time::Instant::now() + Duration::from_secs(3);
             if let Some(transfer) = library.transfer()? {
                 self.worker = Some(
@@ -707,6 +712,7 @@ impl CloudPoller {
                         .stack_size(8 * 1024 * 1024)
                         .spawn(move || transfer.fetch())?,
                 );
+                library.upload_requested = false;
             }
         }
         Ok(false)

@@ -392,9 +392,10 @@ impl Project {
         root: &Path,
         old: &BTreeMap<String, Stamp>,
         new: &BTreeMap<String, Stamp>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         if old == new {
-            return self.checkpoint();
+            self.checkpoint()?;
+            return Ok(false);
         }
         self.rt.block_on(async {
             // Immutable chunks can be staged in bounded batches before publishing the entry tree.
@@ -551,7 +552,8 @@ impl Project {
             }
             result
         })?;
-        self.checkpoint()
+        self.checkpoint()?;
+        Ok(true)
     }
 
     async fn stage_payload(&self, path: &Path, size: u64) -> Result<String> {
@@ -753,6 +755,7 @@ fn destination_parent(path: &Path) -> Result<PathBuf> {
 
 /// Private working tree for legacy path-based Castle consumers.
 pub struct Library {
+    upload_requested: bool,
     cloud_error: Option<String>,
     server: Option<media::MediaServer>,
     root: PathBuf,
@@ -770,6 +773,7 @@ impl Library {
                 server: None,
                 project: None,
                 cloud_error: None,
+                upload_requested: false,
             });
         }
         Self::open_mode(path, true, true)
@@ -798,6 +802,7 @@ impl Library {
         Ok(Self {
             server,
             cloud_error: None,
+            upload_requested: false,
             root,
             project: Some((project, dir, known)),
         })
@@ -878,7 +883,9 @@ impl Library {
     pub fn commit(&mut self) -> Result<()> {
         if let Some((project, _, known)) = &mut self.project {
             let current = scan(&self.root)?;
-            project.apply(&self.root, known, &current)?;
+            if project.apply(&self.root, known, &current)? && project.sync_enabled {
+                self.upload_requested = true;
+            }
             *known = current;
         }
         Ok(())

@@ -191,6 +191,7 @@ fn failed_journal_write_rolls_back_content_and_can_be_retried() -> Result<()> {
     let p = &lib.project.as_ref().unwrap().0;
     p.rt.block_on(p.db.execute("ALTER TABLE sync_change RENAME TO unavailable", ()))?;
     assert!(lib.commit().is_err());
+    assert!(!lib.upload_requested);
     let p = &lib.project.as_ref().unwrap().0;
     p.rt.block_on(async {
         assert!(
@@ -205,6 +206,10 @@ fn failed_journal_write_rolls_back_content_and_can_be_retried() -> Result<()> {
         Ok::<_, anyhow::Error>(())
     })?;
     lib.commit()?;
+    assert!(lib.upload_requested);
+    lib.upload_requested = false;
+    lib.commit()?;
+    assert!(!lib.upload_requested);
     drop(lib);
     let lib = Library::open(&file)?;
     assert_eq!(
