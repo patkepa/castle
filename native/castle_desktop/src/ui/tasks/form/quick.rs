@@ -1,0 +1,611 @@
+//! The iPhone's quick task entry: a sheet that rises with the keyboard,
+//! holding the title and a row of chips for the due date, group and tags. "More" opens the full form with what was typed; the arrow
+//! saves the task and returns to the list.
+
+use std::{cell::Cell, collections::BTreeMap, f32::consts::FRAC_PI_2, rc::Rc};
+
+use castle_runtime::AppSnapshot;
+use chrono::{Datelike, Duration, Local, NaiveDate};
+use gpui::{
+    AnimationExt, AnyElement, Context, ElementId, Focusable, FontWeight, Hsla, SharedString,
+    SpringAnimation, SpringConfig, Transformation, Window, div, prelude::*, px, radians, rgb, rgba,
+};
+use gpui_kit::component::{
+    Disableable,
+    button::{Button, ButtonCustomVariant, ButtonVariants},
+};
+
+use super::{CastleApp, is_reserved};
+use crate::{
+    theme::*,
+    ui::{icons::icon, tasks::presentation::custom_groups},
+};
+
+const TITLE: usize = 0;
+const DATE: usize = 2;
+const TAGS: usize = 6;
+const GROUP: usize = 7;
+/// The inputs the sheet draws as bare text rather than framed fields.
+pub(super) const PLAIN: [usize; 2] = [TITLE, TAGS];
+
+/// The sheet's placeholder for the input at `index`, where it differs from
+/// the full form's.
+pub(super) fn placeholder(index: usize) -> Option<&'static str> {
+    match index {
+        TITLE => Some("What would you like to do?"),
+        TAGS => Some("Add tags, separated by commas"),
+        _ => None,
+    }
+}
+
+const SHEET: u32 = 0x1c1c1e;
+/// Raises the sheet like a UIKit sheet: quickly, without overshooting.
+const SHEET_RISE: SpringConfig = SpringConfig::new(600.0, 49.0, 1.0);
+/// How far below the screen's edge the sheet starts, enough to hide it.
+const SHEET_START: f32 = -160.;
+
+/// Where the sheet's bottom edge sits above the screen's bottom, as it
+/// springs after the keyboard.
+#[derive(Default)]
+pub(super) struct Lift {
+    /// The keyboard height the sheet is heading for.
+    target: Cell<Option<f32>>,
+    /// The height it last drew at, where a new spring starts.
+    current: Rc<Cell<f32>>,
+}
+/// A chip's fill while its choices show, and a choice's resting fill.
+const TINT: u32 = 0xffffff14;
+const ACCENT_TINT: u32 = 0x4f91df33;
+const CHIP: f32 = 40.;
+const CHOICE: f32 = 34.;
+/// How many of the library's tags the tag choices offer.
+const KNOWN_TAGS: usize = 12;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Picker {
+    Date,
+    Group,
+    Tags,
+}
+
+impl CastleApp {
+    /// Opens the quick entry sheet for a new task in the current list.
+    pub(in crate::ui) fn open_quick_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_task_form(None, true, window, cx);
+    }
+
+    fn quick_task_form(&mut self) -> Option<&mut super::TaskForm> {
+        self.tasks
+            .form
+            .as_mut()
+            .filter(|form| form.quick && !form.busy)
+    }
+
+    fn dismiss_quick_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.quick_task_form().is_some() {
+            self.tasks.form = None;
+            self.focus_shell(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Turns the sheet into the full form, keeping what was typed.
+    fn expand_quick_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.quick_task_form() else {
+            return;
+        };
+        form.quick = false;
+        form.picker = None;
+        for index in PLAIN {
+            form.inputs[index].update(cx, |input, cx| {
+                input.set_plain(false);
+                cx.notify();
+            });
+        }
+        let title = form.inputs[TITLE].focus_handle(cx);
+        window.focus(&title, cx);
+        cx.notify();
+    }
+
+    fn toggle_quick_picker(&mut self, picker: Picker, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.quick_task_form() else {
+            return;
+        };
+        form.picker = (form.picker != Some(picker)).then_some(picker);
+        let target = if form.picker == Some(Picker::Tags) {
+            TAGS
+        } else {
+            TITLE
+        };
+        let focus = form.inputs[target].focus_handle(cx);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    /// Fills the field at `index` with a chosen value and closes the choices.
+    fn choose_quick_value(
+        &mut self,
+        index: usize,
+        value: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(form) = self.quick_task_form() else {
+            return;
+        };
+        form.inputs[index].update(cx, |input, cx| input.set_text_at_end(value, cx));
+        form.picker = None;
+        let title = form.inputs[TITLE].focus_handle(cx);
+        window.focus(&title, cx);
+        cx.notify();
+    }
+
+    fn toggle_quick_tag(&mut self, tag: &str, cx: &mut Context<Self>) {
+        let Some(form) = self.quick_task_form() else {
+            return;
+        };
+        let text = toggle_tag(form.inputs[TAGS].read(cx).text(), tag);
+        form.inputs[TAGS].update(cx, |input, cx| input.set_text_at_end(text, cx));
+        cx.notify();
+    }
+
+    /// The quick entry sheet and the dimmed list behind it, while one is open.
+    pub(in crate::ui) fn render_phone_quick_task(
+        &self,
+        library: &AppSnapshot,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let form = self.tasks.form.as_ref().filter(|form| form.quick)?;
+        let today = Local::now().date_naive();
+        let value = |index: usize| form.inputs[index].read(cx).text().trim().to_owned();
+        let (title, date, group, tags) = (value(TITLE), value(DATE), value(GROUP), value(TAGS));
+        let tag_count = split_tags(&tags).count();
+        let ready = !title.is_empty();
+        let insets = window.insets();
+        let keyboard = insets.ime.bottom > insets.safe_area.bottom;
+
+        let toolbar = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(self.quick_chip(
+                Picker::Date,
+                "calendar",
+                "Due date",
+                (!date.is_empty()).then(|| date_label(&date, today)),
+                form.picker,
+                cx,
+            ))
+            .child(self.quick_chip(
+                Picker::Group,
+                "folder-close",
+                "Group",
+                (!group.is_empty()).then(|| group.clone()),
+                form.picker,
+                cx,
+            ))
+            .child(self.quick_chip(
+                Picker::Tags,
+                "tag",
+                "Tags",
+                match tag_count {
+                    0 => None,
+                    1 => Some(tags.trim_matches(',').trim().to_owned()),
+                    count => Some(format!("{count} tags")),
+                },
+                form.picker,
+                cx,
+            ))
+            .child(
+                chip_button("quick-task-more", false, cx)
+                    .accessibility_label("More options")
+                    .w(px(CHIP))
+                    .child(icon("more", 22, MUTED))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.expand_quick_task(window, cx);
+                    })),
+            )
+            .child(div().flex_1())
+            .child(
+                Button::new("quick-task-save")
+                    .custom(if ready {
+                        ButtonCustomVariant::new(cx)
+                            .color(rgb(ACCENT).into())
+                            .foreground(rgb(TEXT).into())
+                            .hover(rgb(ACCENT_HOVER).into())
+                            .active(rgb(ACCENT_HOVER).into())
+                    } else {
+                        ButtonCustomVariant::new(cx)
+                            .color(rgba(TINT).into())
+                            .foreground(rgb(MUTED).into())
+                    })
+                    .accessibility_label("Add task")
+                    .w(px(CHIP))
+                    .h(px(CHIP))
+                    .rounded_full()
+                    .disabled(!ready)
+                    .loading(form.busy)
+                    .child(
+                        icon("arrow-right", 20, if ready { TEXT } else { MUTED })
+                            .with_transformation(Transformation::rotate(radians(-FRAC_PI_2))),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.submit_task_form(window, cx);
+                    })),
+            );
+
+        let choices = form.picker.map(|picker| match picker {
+            Picker::Date => self.quick_date_choices(&date, today, cx),
+            Picker::Group => self.quick_group_choices(&group, library, cx),
+            Picker::Tags => self.quick_tag_choices(form, &tags, library, cx),
+        });
+
+        let sheet = div()
+            .id("quick-task-sheet")
+            .absolute()
+            .left_0()
+            .right_0()
+            // Keep touches on the sheet from reaching the backdrop.
+            .occlude()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .px_5()
+            .pt_5()
+            .pb(px(10.)
+                + if keyboard {
+                    px(0.)
+                } else {
+                    insets.safe_area.bottom
+                })
+            .rounded_tl(px(24.))
+            .rounded_tr(px(24.))
+            .bg(rgb(SHEET))
+            .border_t_1()
+            .border_color(rgba(0xffffff14))
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(form.inputs[TITLE].clone()),
+            )
+            .when_some(form.error.clone(), |sheet, error| {
+                sheet.child(div().text_sm().text_color(rgb(DANGER)).child(error))
+            })
+            .children(choices)
+            .child(toolbar);
+        // Keyed by the form, so each new entry rises again.
+        let serial = form.inputs[TITLE].entity_id();
+        // The shell stops above the keyboard at once, while the keyboard
+        // slides in; the sheet instead follows the keyboard from where it is.
+        let target = if keyboard {
+            f32::from(insets.ime.bottom)
+        } else {
+            0.
+        };
+        let from = match form.lift.target.replace(Some(target)) {
+            None => SHEET_START,
+            Some(_) => form.lift.current.get(),
+        };
+        let current = form.lift.current.clone();
+        let sheet = sheet.with_spring(
+            SharedString::from(format!("quick-task-lift-{serial}-{target}")),
+            SpringAnimation::new(SHEET_RISE)
+                .to(target)
+                .from(from)
+                .with_epsilon(0.5),
+            move |sheet, lift: f32| {
+                current.set(lift);
+                // Measured from the shell's bottom, which sits on the keyboard.
+                sheet.bottom(px(lift - target))
+            },
+        );
+        let rise = || {
+            SpringAnimation::new(SHEET_RISE)
+                .to(1.0_f32)
+                .from(0.0)
+                .with_epsilon(0.001)
+        };
+
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .child(
+                    div()
+                        .id("quick-task-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .bg(rgba(0x00000099))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.dismiss_quick_task(window, cx);
+                        }))
+                        .with_spring(("quick-task-dim", serial), rise(), |dim, shown: f32| {
+                            dim.opacity(shown.clamp(0., 1.))
+                        }),
+                )
+                .child(sheet)
+                .into_any_element(),
+        )
+    }
+
+    /// A toolbar chip: an icon that shows its value beside it once set.
+    fn quick_chip(
+        &self,
+        picker: Picker,
+        icon_name: &'static str,
+        label: &'static str,
+        value: Option<String>,
+        open: Option<Picker>,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        let color = if value.is_some() { ACCENT_HOVER } else { MUTED };
+        let id = match picker {
+            Picker::Date => "quick-task-date",
+            Picker::Group => "quick-task-group",
+            Picker::Tags => "quick-task-tags",
+        };
+        let accessibility = match &value {
+            Some(value) => format!("{label}: {value}"),
+            None => label.to_owned(),
+        };
+        chip_button(id, open == Some(picker), cx)
+            .accessibility_label(accessibility)
+            .aria_expanded(open == Some(picker))
+            .min_w(px(CHIP))
+            .when(value.is_some(), |chip| chip.px_2())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(icon(icon_name, 22, color))
+                    .when_some(value, |row, value| {
+                        row.child(
+                            div()
+                                .max_w(px(110.))
+                                .truncate()
+                                .text_base()
+                                .text_color(rgb(color))
+                                .child(value),
+                        )
+                    }),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.toggle_quick_picker(picker, window, cx);
+            }))
+    }
+
+    fn quick_date_choices(
+        &self,
+        current: &str,
+        today: NaiveDate,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let choices = date_choices(today)
+            .into_iter()
+            .enumerate()
+            .map(|(index, (label, date))| {
+                let value = date.map_or_else(String::new, |date| date.to_string());
+                let selected = value == current;
+                choice_button(("quick-task-date-choice", index), label, selected, cx).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        this.choose_quick_value(DATE, value.clone(), window, cx);
+                    }),
+                )
+            });
+        choice_row("quick-task-date-choices", choices)
+    }
+
+    fn quick_group_choices(
+        &self,
+        current: &str,
+        library: &AppSnapshot,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let saved = self
+            .library_state
+            .preferences()
+            .task_groups
+            .values()
+            .flatten()
+            .cloned()
+            .collect::<Vec<_>>();
+        let tasks = library.tasks.iter().collect::<Vec<_>>();
+        let groups = std::iter::once(String::new()).chain(custom_groups(&saved, &tasks));
+        let choices = groups.enumerate().map(|(index, group)| {
+            let selected = group.eq_ignore_ascii_case(current);
+            let label = if group.is_empty() {
+                "No group".to_owned()
+            } else {
+                group.clone()
+            };
+            choice_button(("quick-task-group-choice", index), label, selected, cx).on_click(
+                cx.listener(move |this, _, window, cx| {
+                    this.choose_quick_value(GROUP, group.clone(), window, cx);
+                }),
+            )
+        });
+        choice_row("quick-task-group-choices", choices)
+    }
+
+    fn quick_tag_choices(
+        &self,
+        form: &super::TaskForm,
+        current: &str,
+        library: &AppSnapshot,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let chosen = split_tags(current)
+            .map(str::to_lowercase)
+            .collect::<Vec<_>>();
+        let known = library
+            .tasks
+            .iter()
+            .flat_map(|task| &task.tags)
+            .map(|tag| tag.trim())
+            .filter(|tag| !tag.is_empty() && !is_reserved(tag))
+            .map(|tag| (tag.to_lowercase(), tag.to_owned()))
+            .collect::<BTreeMap<_, _>>();
+        let choices = known
+            .into_iter()
+            .take(KNOWN_TAGS)
+            .enumerate()
+            .map(|(index, (key, tag))| {
+                let selected = chosen.contains(&key);
+                choice_button(
+                    ("quick-task-tag-choice", index),
+                    format!("#{tag}"),
+                    selected,
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_quick_tag(&tag, cx)))
+            });
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .rounded_lg()
+                    .bg(rgba(TINT))
+                    .text_sm()
+                    .child(form.inputs[TAGS].clone()),
+            )
+            .child(choice_row("quick-task-tag-choices", choices))
+            .into_any_element()
+    }
+}
+
+/// A borderless round button for the sheet's toolbar.
+fn chip_button(id: impl Into<ElementId>, open: bool, cx: &mut gpui::App) -> Button {
+    let clear: Hsla = rgba(0x00000000).into();
+    let tint: Hsla = rgba(TINT).into();
+    Button::new(id)
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .color(if open { tint } else { clear })
+                .foreground(rgb(MUTED).into())
+                .hover(tint)
+                .active(tint),
+        )
+        .h(px(CHIP))
+        .rounded_full()
+}
+
+fn choice_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+    cx: &mut gpui::App,
+) -> Button {
+    let fill: Hsla = rgba(if selected { ACCENT_TINT } else { TINT }).into();
+    Button::new(id)
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .color(fill)
+                .foreground(
+                    rgb(if selected {
+                        ACCENT_HOVER
+                    } else {
+                        TEXT_SECONDARY
+                    })
+                    .into(),
+                )
+                .hover(rgba(ACCENT_TINT).into())
+                .active(rgba(ACCENT_TINT).into()),
+        )
+        .toggled(selected)
+        .label(label)
+        .h(px(CHOICE))
+        .px_3()
+        .rounded_full()
+        .flex_none()
+}
+
+/// Choices in one row that scrolls sideways when they overflow.
+fn choice_row(id: &'static str, choices: impl IntoIterator<Item = Button>) -> AnyElement {
+    div()
+        .id(id)
+        .flex()
+        .gap_2()
+        .overflow_x_scroll()
+        .children(choices)
+        .into_any_element()
+}
+
+fn date_choices(today: NaiveDate) -> [(&'static str, Option<NaiveDate>); 4] {
+    // Next Monday; a week from today when today is Monday.
+    let next_week = today + Duration::days(7 - i64::from(today.weekday().num_days_from_monday()));
+    [
+        ("Today", Some(today)),
+        ("Tomorrow", Some(today + Duration::days(1))),
+        ("Next week", Some(next_week)),
+        ("No date", None),
+    ]
+}
+
+/// "Today", "Tomorrow" or a short date such as "Mon 7 Dec"; text that is
+/// not a date shows as typed.
+fn date_label(text: &str, today: NaiveDate) -> String {
+    let Ok(date) = NaiveDate::parse_from_str(text, "%Y-%m-%d") else {
+        return text.to_owned();
+    };
+    match (date - today).num_days() {
+        0 => "Today".into(),
+        1 => "Tomorrow".into(),
+        -1 => "Yesterday".into(),
+        _ if date.year() == today.year() => date.format("%a %-d %b").to_string(),
+        _ => date.format("%-d %b %Y").to_string(),
+    }
+}
+
+fn split_tags(text: &str) -> impl Iterator<Item = &str> {
+    text.split(',').map(str::trim).filter(|tag| !tag.is_empty())
+}
+
+/// Adds `tag` to a comma-separated list, or removes it, ignoring case.
+fn toggle_tag(text: &str, tag: &str) -> String {
+    let mut tags = split_tags(text).map(str::to_owned).collect::<Vec<_>>();
+    match tags.iter().position(|item| item.eq_ignore_ascii_case(tag)) {
+        Some(index) => {
+            tags.remove(index);
+        }
+        None => tags.push(tag.to_owned()),
+    }
+    tags.join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn date_labels_name_near_days_and_keep_unparsed_text() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
+        assert_eq!(date_label("2026-12-03", today), "Today");
+        assert_eq!(date_label("2026-12-04", today), "Tomorrow");
+        assert_eq!(date_label("2026-12-07", today), "Mon 7 Dec");
+        assert_eq!(date_label("2027-01-15", today), "15 Jan 2027");
+        assert_eq!(date_label("soon", today), "soon");
+        assert_eq!(
+            date_choices(today)[2].1,
+            NaiveDate::from_ymd_opt(2026, 12, 7)
+        );
+        let monday = NaiveDate::from_ymd_opt(2026, 12, 7).unwrap();
+        assert_eq!(
+            date_choices(monday)[2].1,
+            NaiveDate::from_ymd_opt(2026, 12, 14)
+        );
+    }
+
+    #[test]
+    fn toggling_a_tag_adds_it_or_removes_it_ignoring_case() {
+        assert_eq!(toggle_tag("", "home"), "home");
+        assert_eq!(toggle_tag("work, home", "Home"), "work");
+        assert_eq!(toggle_tag(" work ,", "errands"), "work, errands");
+    }
+}

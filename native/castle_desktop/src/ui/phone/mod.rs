@@ -221,11 +221,15 @@ impl CastleApp {
         let orb = self
             .phone_orb(tab, cx)
             .filter(|_| phone.back_progress.is_none());
+        // Rises with the keyboard over the list, hiding the bar beneath it.
+        let quick_task = library
+            .filter(|_| tab == PhoneTab::Todo)
+            .and_then(|library| self.render_phone_quick_task(library, window, cx));
         div()
             .relative()
             .size_full()
             .child(stage)
-            .when(!keyboard, |page| {
+            .when(!keyboard && quick_task.is_none(), |page| {
                 // Beneath the "More" menu, whose backdrop dims it.
                 page.when_some(orb, |page, orb| page.child(orb::place(orb, dock, bottom)))
                     .when_some(phone.more, |page, menu| {
@@ -233,5 +237,6 @@ impl CastleApp {
                     })
                     .child(self.render_phone_tab_bar(phone, dock, bottom, cx))
             })
+            .children(quick_task)
     }
 }

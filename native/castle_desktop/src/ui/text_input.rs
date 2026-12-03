@@ -116,6 +116,8 @@ pub(crate) struct TextInput {
     active_match: Option<usize>,
     /// Stretches a fixed-width input across its container, as on iPhone.
     fill_width: bool,
+    /// Draws a single-line input as bare text, without a field's frame.
+    plain: bool,
 }
 
 impl TextInput {
@@ -131,6 +133,7 @@ impl TextInput {
             selected_range: 0..0,
             selection_reversed: false,
             fill_width: false,
+            plain: false,
             marked_range: None,
             kind,
             line_starts: vec![0],
@@ -152,6 +155,12 @@ impl TextInput {
     pub(crate) fn fill_width(mut self) -> Self {
         self.fill_width = true;
         self
+    }
+
+    /// Draws the input as bare text in its container's font, for sheets
+    /// such as the iPhone's quick task entry.
+    pub(crate) fn set_plain(&mut self, plain: bool) {
+        self.plain = plain;
     }
 
     pub(crate) fn set_text(&mut self, content: impl Into<String>, cx: &mut Context<Self>) {
@@ -879,11 +888,15 @@ impl gpui::Render for TextInput {
                         }))
                     },
                 )
-                .px_3()
-                .border_1()
-                .border_color(rgb(if focused { ACTIVE } else { LINE }))
-                .bg(rgb(PANEL))
-                .text_xs()
+                .when(!self.plain, |element| {
+                    element
+                        .px_3()
+                        .border_1()
+                        .border_color(rgb(if focused { ACTIVE } else { LINE }))
+                        .bg(rgb(PANEL))
+                        .text_xs()
+                })
+                .when(self.plain, |element| element.h_auto().w_full())
                 .text_color(rgb(if self.content.is_empty() { MUTED } else { TEXT }))
                 .on_mouse_down(
                     MouseButton::Left,

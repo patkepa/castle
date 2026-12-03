@@ -6,7 +6,13 @@ use gpui_kit::component::button::ButtonVariants;
 impl CastleApp {
     /// Screens above the task list: a task's details, then its edit form.
     pub(in crate::ui) fn phone_task_depth(&self) -> usize {
-        usize::from(self.tasks.selected.is_some()) + usize::from(self.tasks.form.is_some())
+        usize::from(self.tasks.selected.is_some())
+            + usize::from(
+                self.tasks
+                    .form
+                    .as_ref()
+                    .is_some_and(|form| !form.is_quick()),
+            )
     }
 
     pub(in crate::ui) fn phone_tasks_to_top(&self) {
@@ -32,7 +38,7 @@ impl CastleApp {
 
     fn phone_task_body(&self, library: &AppSnapshot, cx: &mut Context<Self>) -> AnyElement {
         let today = Local::now().date_naive();
-        if let Some(form) = &self.tasks.form {
+        if let Some(form) = self.tasks.form.as_ref().filter(|form| !form.is_quick()) {
             return self
                 .render_task_form(form, library, PanelLayout::FullScreen, cx)
                 .into_any_element();
@@ -91,7 +97,7 @@ impl CastleApp {
             this.close_task_overlays(cx);
             this.focus_shell(window, cx);
         });
-        if let Some(form) = &self.tasks.form {
+        if let Some(form) = self.tasks.form.as_ref().filter(|form| !form.is_quick()) {
             let title = if form.is_editing() {
                 "Edit task"
             } else {

@@ -26,6 +26,8 @@ use crate::{
     },
 };
 
+mod quick;
+
 const FIELDS: [(&str, &str, &str); 8] = [
     ("task-title", "Title", "Task title"),
     ("task-description", "Description", ""),
@@ -63,6 +65,10 @@ pub(super) struct TaskForm {
     people_open: bool,
     pub(super) busy: bool,
     error: Option<String>,
+    /// Shown as the iPhone's quick entry sheet instead of the full form.
+    quick: bool,
+    picker: Option<quick::Picker>,
+    lift: quick::Lift,
 }
 
 impl TaskForm {
@@ -70,9 +76,14 @@ impl TaskForm {
         self.editing.is_some()
     }
 
+    pub(super) fn is_quick(&self) -> bool {
+        self.quick
+    }
+
     fn new(
         fields: TaskFields,
         editing: Option<(String, String)>,
+        quick: bool,
         window: &mut Window,
         cx: &mut Context<CastleApp>,
     ) -> Self {
@@ -104,7 +115,12 @@ impl TaskForm {
                 } else {
                     TextInputKind::FormField(id)
                 };
+                let placeholder = quick
+                    .then(|| quick::placeholder(index))
+                    .flatten()
+                    .unwrap_or(placeholder);
                 let mut input = TextInput::new(cx, kind, placeholder);
+                input.set_plain(quick && quick::PLAIN.contains(&index));
                 input.set_text(&original[index], cx);
                 input
             });
@@ -143,6 +159,9 @@ impl TaskForm {
             people_open: false,
             busy: false,
             error: None,
+            quick,
+            picker: None,
+            lift: quick::Lift::default(),
         }
     }
 
@@ -257,6 +276,16 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.start_task_form(task_id, false, window, cx);
+    }
+
+    fn start_task_form(
+        &mut self,
+        task_id: Option<&str>,
+        quick: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.can_leave_task_form(cx) || self.client.is_none() {
             return;
         }
@@ -306,7 +335,7 @@ impl CastleApp {
                 None,
             )
         };
-        let form = TaskForm::new(fields, editing, window, cx);
+        let form = TaskForm::new(fields, editing, quick && task_id.is_none(), window, cx);
         window.focus(&form.inputs[0].focus_handle(cx), cx);
         self.tasks.form = Some(form);
         cx.notify();
@@ -373,6 +402,7 @@ impl CastleApp {
                 if let Some((id, _)) = &form.editing {
                     this.tasks.busy.remove(id);
                 }
+                let quick = form.quick;
                 match result {
                     Ok(saved) => {
                         this.tasks.form = None;
@@ -386,7 +416,10 @@ impl CastleApp {
                         this.tasks.filter = None;
                         this.task_search_input
                             .update(cx, |input, cx| input.clear(cx));
-                        this.tasks.selected = Some(SelectedTask::new(saved.task.id, cx));
+                        // A quick entry returns to the list it was added to.
+                        if !quick {
+                            this.tasks.selected = Some(SelectedTask::new(saved.task.id, cx));
+                        }
                         this.focus_shell(window, cx);
                     }
                     Err(error) => {
