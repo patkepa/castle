@@ -31,12 +31,16 @@ pub struct Change {
     pub parent: Option<String>,
     pub parent_pending: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stash_date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolves: Option<String>,
     pub entry: Option<Entry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq)]
 pub struct Revision {
+    pub author: String,
+    pub accepted_ns: i64,
     pub cursor: i64,
     pub change: Change,
     pub result: Option<Entry>,
@@ -74,7 +78,7 @@ fn edits<'a>(base: &[&str], changed: &[&'a str]) -> Vec<Edit<'a>> {
         .collect()
 }
 
-fn merge_text(base: &str, local: &str, remote: &str) -> Option<String> {
+fn merge_lines(base: &str, local: &str, remote: &str, prefer_local: bool) -> Option<String> {
     let base: Vec<_> = base.split_inclusive('\n').collect();
     let local: Vec<_> = local.split_inclusive('\n').collect();
     let remote: Vec<_> = remote.split_inclusive('\n').collect();
@@ -87,6 +91,9 @@ fn merge_text(base: &str, local: &str, remote: &str) -> Option<String> {
             e.range.start == incoming.range.start
                 || (e.range.start < incoming.range.end && incoming.range.start < e.range.end)
         }) {
+            if prefer_local {
+                continue;
+            }
             return None;
         }
         changes.push(incoming);
@@ -122,12 +129,37 @@ pub fn reconcile(
         Content::Text { source: r },
     ) = (&b.content, &l.content, &r.content)
     {
-        let source = frontmatter::merge(b, l, r)?;
+        let source = frontmatter::merge(b, l, r, false)?;
         Content::Text { source }
     } else {
         return None;
     };
     Some(Some(Entry { path, content }))
+}
+
+/// Apply the user's choice to overlapping edits, retaining independent edits
+/// from the other version when both versions still describe a text entry.
+pub fn resolve_overlap(
+    base: &Option<Entry>,
+    preferred: Option<Entry>,
+    other: Option<Entry>,
+) -> Option<Entry> {
+    let (Some(b), Some(p), Some(o)) = (base, preferred.as_ref(), other.as_ref()) else {
+        return preferred;
+    };
+    if let (
+        Content::Text { source: btext },
+        Content::Text { source: ptext },
+        Content::Text { source: otext },
+    ) = (&b.content, &p.content, &o.content)
+        && let Some(source) = frontmatter::merge(btext, ptext, otext, true)
+    {
+        return Some(Entry {
+            path: field(&b.path, &p.path, &o.path).unwrap_or_else(|| p.path.clone()),
+            content: Content::Text { source },
+        });
+    }
+    preferred
 }
 
 #[cfg(test)]
@@ -139,10 +171,13 @@ mod tests {
         let a = base.replace("todo", "done");
         let b = base.replace("first", "revised");
         assert_eq!(
-            merge_text(base, &a, &b),
+            merge_lines(base, &a, &b, false),
             Some(a.replace("first", "revised"))
         );
-        assert_eq!(merge_text(base, &a, &base.replace("todo", "blocked")), None);
+        assert_eq!(
+            merge_lines(base, &a, &base.replace("todo", "blocked"), false),
+            None
+        );
     }
 }
 
@@ -163,6 +198,16 @@ pub enum Request {
         head: String,
         operation: String,
         use_incoming: bool,
+        #[serde(default)]
+        rename_to: Option<String>,
+    },
+    Members {
+        project: String,
+    },
+    SetRole {
+        project: String,
+        account: String,
+        role: String,
     },
     RemoveMember {
         project: String,
@@ -178,6 +223,11 @@ pub enum Request {
     },
     Pull {
         project: String,
+        after: i64,
+    },
+    SnapshotPage {
+        project: String,
+        through: Option<i64>,
         after: i64,
     },
     Snapshot {
@@ -349,6 +399,9 @@ impl Client {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConflictReview {
+    #[serde(default)]
+    pub recovery_path: Option<String>,
+    pub current: Option<Entry>,
     pub head: String,
     pub revision: Revision,
 }
@@ -364,12 +417,55 @@ impl Client {
         review: &ConflictReview,
         use_incoming: bool,
     ) -> anyhow::Result<Revision> {
+        self.resolve_as(
+            project,
+            review,
+            use_incoming,
+            if use_incoming {
+                review.recovery_path.clone()
+            } else {
+                None
+            },
+        )
+    }
+    pub fn resolve_as(
+        &self,
+        project: &str,
+        review: &ConflictReview,
+        use_incoming: bool,
+        rename_to: Option<String>,
+    ) -> anyhow::Result<Revision> {
         self.call(&Request::Resolve {
             project: project.into(),
             conflict: review.revision.change.operation.clone(),
             head: review.head.clone(),
             operation: uuid::Uuid::new_v4().simple().to_string(),
             use_incoming,
+            rename_to,
         })
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SnapshotPage {
+    pub through: i64,
+    pub revisions: Vec<Revision>,
+}
+
+impl Entry {
+    pub fn task_id(&self) -> Option<String> {
+        let Content::Text { source } = &self.content else {
+            return None;
+        };
+        frontmatter::task_id(source)
+    }
+}
+impl Revision {
+    pub fn task_id(&self) -> Option<String> {
+        self.change
+            .entry
+            .as_ref()
+            .and_then(Entry::task_id)
+            .or_else(|| self.result.as_ref().and_then(Entry::task_id))
     }
 }

@@ -1,4 +1,5 @@
 //! Versioned Castle project files. Each acknowledged write includes a WAL checkpoint.
+mod file_identity;
 mod media;
 mod reconcile_worktree;
 mod sync;
@@ -45,8 +46,7 @@ fn validate_path(path: &str) -> Result<()> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Stamp {
-    #[cfg(unix)]
-    inode: (u64, u64),
+    identity: Option<file_identity::Identity>,
     directory: bool,
     size: u64,
     modified_ns: i64,
@@ -78,11 +78,7 @@ fn scan(root: &Path) -> Result<BTreeMap<String, Stamp>> {
         list.insert(
             path,
             Stamp {
-                #[cfg(unix)]
-                inode: {
-                    use std::os::unix::fs::MetadataExt;
-                    (m.dev(), m.ino())
-                },
+                identity: file_identity::read(item.path(), &m)?,
                 directory: ty.is_dir(),
                 size: if ty.is_dir() { 0 } else { m.len() },
                 modified_ns: ns,
@@ -278,7 +274,7 @@ impl Project {
                 .next().await?.context("Missing cleanup state")?;
             if row.get::<i64>(0)? != 0 {
                 let retain_pending = if self.sync_enabled {
-                    "AND NOT EXISTS (SELECT 1 FROM sync_change WHERE sync_change.digest=piece.payload)"
+                    "AND NOT EXISTS (SELECT 1 FROM sync_change WHERE sync_change.digest=piece.payload) AND NOT EXISTS (SELECT 1 FROM sync_deferred)"
                 } else { "" };
                 self.db.execute_batch(&format!(
                     "BEGIN;
@@ -363,6 +359,7 @@ impl Project {
         if copy.sync_enabled {
             copy.rt.block_on(copy.db.execute_batch(
                 "BEGIN IMMEDIATE;
+                 DROP TABLE sync_deferred;
                  DROP TABLE sync_pin;
                  DROP TABLE sync_conflict;
                  DROP TABLE sync_change;
@@ -377,6 +374,11 @@ impl Project {
             copy.reclaim()?;
             copy.checkpoint()?;
         } else {
+            copy.rt.block_on(
+                copy.db
+                    .execute("UPDATE project SET uuid=lower(hex(randomblob(16)))", ()),
+            )?;
+            copy.checkpoint()?;
             drop(copy);
         }
         output.persist_noclobber(dest)?;
@@ -455,18 +457,28 @@ impl Project {
             self.db.execute("BEGIN IMMEDIATE", ()).await?;
             let result = async {
                 let mut renames = HashMap::<&String, &String>::new();
-                #[cfg(unix)]
                 if self.sync_enabled {
                     let mut removed = HashMap::new();
                     for (name, stamp) in old.iter().filter(|(name, _)| !new.contains_key(*name)) {
-                        removed
-                            .entry(stamp.inode)
-                            .and_modify(|v| *v = None)
-                            .or_insert(Some(name));
+                        if let Some(identity) = stamp.identity {
+                            removed
+                                .entry(identity)
+                                .and_modify(|v| *v = None)
+                                .or_insert(Some(name));
+                        }
                     }
+                    let mut added = HashMap::new();
                     for (name, stamp) in new.iter().filter(|(name, _)| !old.contains_key(*name)) {
-                        if let Some(Some(previous)) = removed.remove(&stamp.inode) {
-                            renames.insert(name, previous);
+                        if let Some(identity) = stamp.identity {
+                            added
+                                .entry(identity)
+                                .and_modify(|v| *v = None)
+                                .or_insert(Some(name));
+                        }
+                    }
+                    for (identity, name) in added {
+                        if let (Some(name), Some(Some(previous))) = (name, removed.get(&identity)) {
+                            renames.insert(name, *previous);
                         }
                     }
                 }
@@ -741,6 +753,7 @@ fn destination_parent(path: &Path) -> Result<PathBuf> {
 
 /// Private working tree for legacy path-based Castle consumers.
 pub struct Library {
+    cloud_error: Option<String>,
     server: Option<media::MediaServer>,
     root: PathBuf,
     project: Option<(Project, tempfile::TempDir, BTreeMap<String, Stamp>)>,
@@ -750,6 +763,15 @@ impl Library {
         Self::open_mode(path, false, false)
     }
     pub fn open_live(path: &Path) -> Result<Self> {
+        #[cfg(feature = "directory-test-fixtures")]
+        if path.is_dir() {
+            return Ok(Self {
+                root: path.canonicalize()?,
+                server: None,
+                project: None,
+                cloud_error: None,
+            });
+        }
         Self::open_mode(path, true, true)
     }
     pub fn open_for_compilation(path: &Path) -> Result<Self> {
@@ -775,6 +797,7 @@ impl Library {
         let known = scan(&root)?;
         Ok(Self {
             server,
+            cloud_error: None,
             root,
             project: Some((project, dir, known)),
         })

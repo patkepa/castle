@@ -86,3 +86,5 @@ castle project export Atlas.castle restored-library
 ```
 
 Choose a new destination for each command. Import and export are data-transfer operations; Castle opens and edits `.castle` files only. A closed project or a successful **Save a copy** can be moved by itself. Use the application's copy action while editing. Castle allows one active owner per project and uses a private temporary directory for existing file-based editors. Search indexes and machine-local preferences can be rebuilt or recreated on another machine.
+
+For private multi-device projects, see [Host a Castle workspace](docs/cloud-sync.md).

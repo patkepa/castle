@@ -7,7 +7,8 @@ import { readCastleConfiguration } from "./read-configuration.mjs";
 
 const castleRoot = path.resolve(import.meta.dirname, "..");
 const configuration = readCastleConfiguration({ castleRoot });
-const peopleRoot = path.join(configuration.libraryPath, "people");
+const libraryArgument = process.argv.indexOf("--library");
+const peopleRoot = path.join(libraryArgument < 0 ? configuration.libraryPath : process.argv[libraryArgument + 1], "people");
 const envPath = path.join(castleRoot, ".env");
 
 export function isKnownLocation(value) {

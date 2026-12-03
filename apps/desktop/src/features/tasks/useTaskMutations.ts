@@ -427,7 +427,7 @@ function toTaskPerson(person: Note) {
 function compareTaskOrder(left: Task, right: Task) {
   const leftOrder = left.sortOrder > 0 ? left.sortOrder : Number.MAX_SAFE_INTEGER;
   const rightOrder = right.sortOrder > 0 ? right.sortOrder : Number.MAX_SAFE_INTEGER;
-  return leftOrder - rightOrder || left.title.localeCompare(right.title);
+  return leftOrder - rightOrder || left.title.localeCompare(right.title) || (left.id < right.id ? -1 : Number(left.id > right.id));
 }
 
 function taskMutationError(reason: unknown) {

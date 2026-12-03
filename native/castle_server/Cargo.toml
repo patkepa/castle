@@ -24,3 +24,4 @@ tempfile.workspace = true
 castle-project = { path = "../castle_project" }
 tokio-util = {version="0.7",features=["io"]}
 futures-util="0.3"
+unicode-normalization.workspace = true

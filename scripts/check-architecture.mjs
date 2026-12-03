@@ -190,8 +190,18 @@ const nativeCrateRules = [
     allowGpui: false,
   },
   {
-    crate: "castle_project",
+    crate: "castle_sync",
     allowedCastleDependencies: [],
+    allowGpui: false,
+  },
+  {
+    crate: "castle_server",
+    allowedCastleDependencies: ["castle-sync", "castle-project"],
+    allowGpui: false,
+  },
+  {
+    crate: "castle_project",
+    allowedCastleDependencies: ["castle-sync"],
     allowGpui: false,
   },
   {

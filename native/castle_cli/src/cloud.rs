@@ -24,6 +24,24 @@ enum Command {
         endpoint: String,
         ticket: String,
     },
+    Conflicts {
+        endpoint: String,
+        project: String,
+    },
+    Resolve {
+        endpoint: String,
+        project: String,
+        conflict: String,
+        head: String,
+        operation: String,
+        use_incoming: bool,
+        rename_to: Option<String>,
+    },
+    RemoveMember {
+        endpoint: String,
+        project: String,
+        account: String,
+    },
     Devices {
         endpoint: String,
     },
@@ -63,6 +81,33 @@ pub(super) fn run() -> Result<()> {
         }
         cmd => {
             let (endpoint, request) = match cmd {
+                Command::Conflicts { endpoint, project } => {
+                    (endpoint, CloudRequest::Conflicts { project })
+                }
+                Command::Resolve {
+                    endpoint,
+                    project,
+                    conflict,
+                    head,
+                    operation,
+                    use_incoming,
+                    rename_to,
+                } => (
+                    endpoint,
+                    CloudRequest::Resolve {
+                        project,
+                        conflict,
+                        head,
+                        operation,
+                        use_incoming,
+                        rename_to,
+                    },
+                ),
+                Command::RemoveMember {
+                    endpoint,
+                    project,
+                    account,
+                } => (endpoint, CloudRequest::RemoveMember { project, account }),
                 Command::Invite {
                     endpoint,
                     project,

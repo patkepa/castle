@@ -33,8 +33,8 @@ impl Project {
                 self.db.execute_batch(include_str!("sync.sql")).await?;
                 self.db.execute("INSERT INTO sync_state(singleton,endpoint) VALUES(1,?)", [endpoint]).await?;
                 self.db.execute("INSERT INTO sync_entry SELECT path,lower(hex(randomblob(16))),lower(hex(randomblob(16))) FROM entry", ()).await?;
-                self.db.execute("INSERT INTO sync_change(operation,identity,path,kind,size,digest,source)
-                    SELECT s.head,s.identity,e.path,e.kind,e.size,e.digest,e.source FROM entry e JOIN sync_entry s ON s.path=e.path ORDER BY e.path", ()).await?;
+                self.db.execute("INSERT INTO sync_change(operation,identity,path,kind,size,digest,source,stash_date)
+                    SELECT s.head,s.identity,e.path,e.kind,e.size,e.digest,e.source,(SELECT created_at FROM stash_date WHERE path=e.path) FROM entry e JOIN sync_entry s ON s.path=e.path ORDER BY e.path", ()).await?;
                 self.db.execute("UPDATE project SET version=2", ()).await?;
                 self.db.execute("COMMIT", ()).await?;
                 Ok::<_, anyhow::Error>(())
@@ -93,8 +93,8 @@ impl Project {
             self.db.execute("INSERT INTO sync_change(operation,identity,parent,parent_pending,path,kind,size) VALUES(?,?,?,?,?,'deleted',0)",
                 params![operation,identity,parent,parent_pending,path]).await?;
         } else {
-            self.db.execute("INSERT INTO sync_change(operation,identity,parent,parent_pending,path,kind,size,digest,source)
-                SELECT ?,?,?,?,path,kind,size,digest,source FROM entry WHERE path=?",
+            self.db.execute("INSERT INTO sync_change(operation,identity,parent,parent_pending,path,kind,size,digest,source,stash_date)
+                SELECT ?,?,?,?,path,kind,size,digest,source,(SELECT created_at FROM stash_date WHERE path=entry.path) FROM entry WHERE path=?",
                 params![operation.as_str(),identity.as_str(),parent,parent_pending,path]).await?;
             self.db
                 .execute(
@@ -124,15 +124,41 @@ impl Project {
         let mut p = Self::connect(file.path(), true)?;
         p.rt.block_on(p.db.execute("UPDATE project SET uuid=?", [id]))?;
         p.enable_sync(client.endpoint())?;
-        let snapshot: Vec<Revision> = client.call(&Request::Snapshot {
-            project: id.to_owned(),
-        })?;
-        p.receive(client, id, &snapshot)?;
+        let mut after = 0;
+        let mut boundary = None;
+        loop {
+            let page: castle_sync::SnapshotPage = client.call(&Request::SnapshotPage {
+                project: id.to_owned(),
+                through: boundary,
+                after,
+            })?;
+            ensure!(
+                boundary.is_none_or(|b| b == page.through),
+                "Snapshot changed during download"
+            );
+            boundary = Some(page.through);
+            if page.revisions.is_empty() {
+                p.rt.block_on(p.db.execute("UPDATE sync_state SET cursor=?", [page.through]))?;
+                break;
+            }
+            ensure!(
+                page.revisions[0].cursor > after
+                    && page.revisions.windows(2).all(|p| p[1].cursor > p[0].cursor)
+                    && page.revisions.last().unwrap().cursor <= page.through,
+                "Invalid snapshot page"
+            );
+            after = page.revisions.last().unwrap().cursor;
+            p.receive(client, id, &page.revisions)?;
+        }
         for review in client.conflicts(id)? {
             let rev = review.revision;
             p.rt.block_on(p.db.execute(
-                "INSERT OR IGNORE INTO sync_conflict VALUES(?,?)",
-                params![rev.change.operation.as_str(), serde_json::to_string(&rev)?],
+                "INSERT OR IGNORE INTO sync_conflict VALUES(?,?,?)",
+                params![
+                    rev.change.operation.as_str(),
+                    serde_json::to_string(&rev)?,
+                    rev.task_id()
+                ],
             ))?;
         }
         p.exchange(client)?;
@@ -160,13 +186,17 @@ impl Project {
         self.exchange(client)
     }
 
-    pub fn exchange(&self, client: &Client) -> Result<()> {
+    pub fn upload_pending(&self, client: &Client) -> Result<()> {
         ensure!(
             self.sync_endpoint()?.as_deref() == Some(client.endpoint()),
             "Choose the project's sync server"
         );
         let id = self.project_id()?;
-        upload(&self.rt, &self.db, client, &id)?;
+        upload(&self.rt, &self.db, client, &id)
+    }
+    pub fn exchange(&self, client: &Client) -> Result<()> {
+        self.upload_pending(client)?;
+        let id = self.project_id()?;
         loop {
             let after = self.rt.block_on(async {
                 self.db
@@ -208,40 +238,63 @@ impl Project {
     async fn apply_page(&self, page: &[Revision], worktree: Option<(&Path, &Path)>) -> Result<()> {
         let mut swapped = false;
         self.db.execute("BEGIN IMMEDIATE", ()).await?;
-        let result=async {
-                for rev in page {
-                    self.db.execute("DELETE FROM sync_change WHERE operation=?",[rev.change.operation.as_str()]).await?;
-                    if let Some(resolved)=&rev.change.resolves { self.db.execute("DELETE FROM sync_conflict WHERE operation=?",[resolved.as_str()]).await?; }
-                    if rev.conflict{
-                        self.db.execute("INSERT OR IGNORE INTO sync_conflict VALUES(?,?)",params![rev.change.operation.as_str(),serde_json::to_string(rev)?]).await?;
-                    }
-                    if self.db.query("SELECT 1 FROM sync_change WHERE identity=?",[rev.change.identity.as_str()]).await?.next().await?.is_some(){continue;}
-                    self.db.execute("DELETE FROM entry WHERE path IN (SELECT path FROM sync_entry WHERE identity=?)",[rev.change.identity.as_str()]).await?;
-                    self.db.execute("DELETE FROM sync_entry WHERE identity=?",[rev.change.identity.as_str()]).await?;
-                    if let Some(entry)=&rev.result {
-                        let (kind,size,hash,source)=match &entry.content{
-                            Content::Directory=>("directory",0,None,None),
-                            Content::Text{source}=>("text",source.len() as i64,Some(castle_sync::digest(source.as_bytes())),Some(source.as_str())),
-                            Content::Binary{size,digest,chunks}=>{
-                                for (i,c) in chunks.iter().enumerate(){self.db.execute("INSERT OR IGNORE INTO piece VALUES(?,?,?)",params![digest.as_str(),i as i64,c.as_str()]).await?;}
-                                ("binary",i64::try_from(*size)?,Some(digest.clone()),None)
-                            }
-                        };
-                        self.db.execute("INSERT OR REPLACE INTO entry VALUES(?,?,?,?,?,?)",params![entry.path.as_str(),kind,rev.cursor,size,hash,source]).await?;
-                        self.db.execute("INSERT OR REPLACE INTO sync_entry VALUES(?,?,?)",params![entry.path.as_str(),rev.change.identity.as_str(),rev.change.operation.as_str()]).await?;
-                    }
+        let result = async {
+            for revision in page {
+                let change = &revision.change;
+                self.db
+                    .execute(
+                        "DELETE FROM sync_change WHERE operation=?",
+                        [change.operation.as_str()],
+                    )
+                    .await?;
+                if let Some(resolved) = &change.resolves {
+                    self.db
+                        .execute(
+                            "DELETE FROM sync_conflict WHERE operation=?",
+                            [resolved.as_str()],
+                        )
+                        .await?;
                 }
-                self.db.execute("UPDATE sync_state SET cursor=?",[page.last().unwrap().cursor]).await?;
-                self.db.execute("UPDATE project SET revision=revision+1",()).await?;
-                self.db.execute("UPDATE cleanup SET pending=1",()).await?;
-                if let Some((current,staging))=worktree{
-                    self.extract_entries(staging,self.marker.is_some()).await?;
-                    reconcile_worktree::exchange(current,staging)?;
-                    swapped=true;
+                let encoded = serde_json::to_string(revision)?;
+                if revision.conflict {
+                    self.db
+                        .execute(
+                            "INSERT OR IGNORE INTO sync_conflict VALUES(?,?,?)",
+                            params![
+                                change.operation.as_str(),
+                                encoded.as_str(),
+                                revision.task_id()
+                            ],
+                        )
+                        .await?;
                 }
-                self.db.execute("COMMIT",()).await?;
-                Ok::<_,anyhow::Error>(())
-            }.await;
+                self.db
+                    .execute(
+                        "INSERT OR REPLACE INTO sync_deferred VALUES(?,?,?)",
+                        params![change.identity.as_str(), revision.cursor, encoded],
+                    )
+                    .await?;
+            }
+            self.materialize_confirmed().await?;
+            self.db
+                .execute(
+                    "UPDATE sync_state SET cursor=?",
+                    [page.last().unwrap().cursor],
+                )
+                .await?;
+            self.db
+                .execute("UPDATE project SET revision=revision+1", ())
+                .await?;
+            self.db.execute("UPDATE cleanup SET pending=1", ()).await?;
+            if let Some((current, staging)) = worktree {
+                self.extract_entries(staging, self.marker.is_some()).await?;
+                reconcile_worktree::exchange(current, staging)?;
+                swapped = true;
+            }
+            self.db.execute("COMMIT", ()).await?;
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
         if result.is_err() {
             if swapped && let Some((current, staging)) = worktree {
                 reconcile_worktree::exchange(current, staging)?;
@@ -250,10 +303,103 @@ impl Project {
         }
         result
     }
+    async fn materialize_confirmed(&self) -> Result<()> {
+        // A remote rename can arrive while a different local entry still owns
+        // its destination. Keep the remote head until that local write settles.
+        let mut rows=self.db.query("SELECT revision FROM sync_deferred d WHERE NOT EXISTS(SELECT 1 FROM sync_change c WHERE c.identity=d.identity) ORDER BY cursor",()).await?;
+        let mut ready = Vec::new();
+        while let Some(row) = rows.next().await? {
+            let revision: Revision = serde_json::from_str(&row.get::<String>(0)?)?;
+            if let Some(entry) = &revision.result {
+                let occupied=self.db.query("SELECT 1 FROM sync_entry e JOIN sync_change c ON c.identity=e.identity WHERE e.path=? AND e.identity<>? LIMIT 1",params![entry.path.as_str(),revision.change.identity.as_str()]).await?.next().await?;
+                if occupied.is_some() {
+                    continue;
+                }
+            }
+            ready.push(revision);
+        }
+        drop(rows);
+        for revision in &ready {
+            let id = revision.change.identity.as_str();
+            for statement in [
+                "DELETE FROM stash_date WHERE path IN (SELECT path FROM sync_entry WHERE identity=?)",
+                "DELETE FROM entry WHERE path IN (SELECT path FROM sync_entry WHERE identity=?)",
+                "DELETE FROM sync_entry WHERE identity=?",
+            ] {
+                self.db.execute(statement, [id]).await?;
+            }
+        }
+        for revision in ready {
+            if let Some(entry) = &revision.result {
+                let (kind, size, hash, source) = match &entry.content {
+                    Content::Directory => ("directory", 0, None, None),
+                    Content::Text { source } => (
+                        "text",
+                        source.len() as i64,
+                        Some(castle_sync::digest(source.as_bytes())),
+                        Some(source.as_str()),
+                    ),
+                    Content::Binary {
+                        size,
+                        digest,
+                        chunks,
+                    } => {
+                        for (ordinal, chunk) in chunks.iter().enumerate() {
+                            self.db
+                                .execute(
+                                    "INSERT OR IGNORE INTO piece VALUES(?,?,?)",
+                                    params![digest.as_str(), ordinal as i64, chunk.as_str()],
+                                )
+                                .await?;
+                        }
+                        ("binary", i64::try_from(*size)?, Some(digest.clone()), None)
+                    }
+                };
+                self.db
+                    .execute(
+                        "INSERT INTO entry VALUES(?,?,?,?,?,?)",
+                        params![
+                            entry.path.as_str(),
+                            kind,
+                            revision.accepted_ns,
+                            size,
+                            hash,
+                            source
+                        ],
+                    )
+                    .await?;
+                self.db
+                    .execute(
+                        "INSERT INTO sync_entry VALUES(?,?,?)",
+                        params![
+                            entry.path.as_str(),
+                            revision.change.identity.as_str(),
+                            revision.change.operation.as_str()
+                        ],
+                    )
+                    .await?;
+                if let Some(date) = &revision.change.stash_date {
+                    self.db
+                        .execute(
+                            "INSERT OR REPLACE INTO stash_date VALUES(?,?)",
+                            params![entry.path.as_str(), date.as_str()],
+                        )
+                        .await?;
+                }
+            }
+            self.db
+                .execute(
+                    "DELETE FROM sync_deferred WHERE identity=?",
+                    [revision.change.identity.as_str()],
+                )
+                .await?;
+        }
+        Ok(())
+    }
 }
 
 async fn pending(db: &Connection, after: i64) -> Result<Option<(i64, Change)>> {
-    let Some(row)=db.query("SELECT sequence,operation,identity,parent,path,kind,size,digest,source,parent_pending FROM sync_change WHERE sequence>? ORDER BY sequence LIMIT 1",[after]).await?.next().await? else{return Ok(None)};
+    let Some(row)=db.query("SELECT sequence,operation,identity,parent,path,kind,size,digest,source,parent_pending,stash_date FROM sync_change WHERE sequence>? ORDER BY sequence LIMIT 1",[after]).await?.next().await? else{return Ok(None)};
     let kind = row.get::<String>(5)?;
     let content = match kind.as_str() {
         "deleted" => None,
@@ -289,6 +435,7 @@ async fn pending(db: &Connection, after: i64) -> Result<Option<(i64, Change)>> {
             identity: row.get(2)?,
             parent: row.get(3)?,
             parent_pending: row.get::<i64>(9)? != 0,
+            stash_date: row.get(10)?,
             resolves: None,
             entry: content.map(|content| Entry { path, content }),
         },
@@ -431,8 +578,11 @@ impl Library {
             return Ok(serde_json::json!({"enabled":false}));
         };
         p.rt.block_on(async{
+            let mut rows=p.db.query("SELECT DISTINCT task FROM sync_conflict WHERE task IS NOT NULL",()).await?;
+            let mut task_ids=Vec::new();
+            while let Some(row)=rows.next().await? {task_ids.push(row.get::<String>(0)?);}
             let row=p.db.query("SELECT cursor,(SELECT count(*) FROM sync_change),(SELECT count(*) FROM sync_conflict) FROM sync_state",()).await?.next().await?.context("Missing sync state")?;
-            Ok(serde_json::json!({"enabled":true,"endpoint":endpoint,"project":p.header_id().await?,"cursor":row.get::<i64>(0)?,"pending":row.get::<i64>(1)?,"conflicts":row.get::<i64>(2)?}))
+            Ok(serde_json::json!({"enabled":true,"error":self.cloud_error,"taskConflicts":task_ids,"endpoint":endpoint,"project":p.header_id().await?,"cursor":row.get::<i64>(0)?,"pending":row.get::<i64>(1)?,"conflicts":row.get::<i64>(2)?}))
         })
     }
     pub fn enable_cloud(&mut self, endpoint: &str) -> Result<()> {
@@ -535,6 +685,7 @@ impl CloudPoller {
             match result {
                 Ok(page) => {
                     self.error = None;
+                    library.cloud_error = None;
                     let more = !page.is_empty();
                     self.next =
                         std::time::Instant::now() + Duration::from_secs(if more { 0 } else { 3 });
@@ -542,6 +693,7 @@ impl CloudPoller {
                 }
                 Err(reason) => {
                     self.error = Some(format!("{reason:#}"));
+                    library.cloud_error = self.error.clone();
                     self.next = std::time::Instant::now() + Duration::from_secs(8);
                 }
             }
@@ -552,6 +704,7 @@ impl CloudPoller {
                 self.worker = Some(
                     std::thread::Builder::new()
                         .name("castle-cloud-transfer".into())
+                        .stack_size(8 * 1024 * 1024)
                         .spawn(move || transfer.fetch())?,
                 );
             }
@@ -568,9 +721,17 @@ pub(super) async fn fetch_chunk(db: &Connection, hash: &str) -> Result<Vec<u8>> 
         .await?
         .context("Missing attachment bytes")?;
     let client = Client::saved(&config.get::<String>(0)?)?;
+    download_chunk(db, &client, &config.get::<String>(1)?, hash).await
+}
+async fn download_chunk(
+    db: &Connection,
+    client: &Client,
+    project: &str,
+    hash: &str,
+) -> Result<Vec<u8>> {
     let encoded: String = client.call(&Request::GetChunk {
-        project: config.get(1)?,
-        digest: hash.to_owned(),
+        project: project.into(),
+        digest: hash.into(),
     })?;
     let bytes = STANDARD.decode(encoded)?;
     ensure!(
@@ -586,46 +747,109 @@ pub(super) async fn fetch_chunk(db: &Connection, hash: &str) -> Result<Vec<u8>> 
 }
 impl Project {
     pub fn keep_offline(&self, path: &str) -> Result<()> {
-        ensure!(self.sync_enabled, "Enable cloud sync first");
+        let endpoint = self.sync_endpoint()?.context("Enable cloud sync first")?;
+        self.keep_offline_with(&Client::saved(&endpoint)?, path)
+    }
+    pub fn keep_offline_with(&self, client: &Client, path: &str) -> Result<()> {
+        ensure!(
+            self.sync_endpoint()?.as_deref() == Some(client.endpoint()),
+            "Choose the project's sync server"
+        );
+        let project = self.project_id()?;
         self.rt.block_on(async{
             let row=self.db.query("SELECT s.identity,e.digest FROM sync_entry s JOIN entry e ON s.path=e.path WHERE e.path=? AND e.kind='binary'",[path]).await?.next().await?.context("Unknown attachment")?;
             self.db.execute("INSERT OR IGNORE INTO sync_pin VALUES(?)",[row.get::<String>(0)?]).await?;
-            self.hydrate(Some(row.get(1)?)).await
+            self.hydrate(Some(row.get(1)?),Some((client,&project))).await
         })?;
         self.checkpoint()
     }
-    async fn hydrate(&self, payload: Option<String>) -> Result<()> {
+    async fn hydrate(
+        &self,
+        payload: Option<String>,
+        remote: Option<(&Client, &str)>,
+    ) -> Result<()> {
         loop {
             let row=self.db.query("SELECT p.digest FROM piece p LEFT JOIN chunk c ON p.digest=c.digest WHERE c.digest IS NULL AND (? IS NULL OR p.payload=?) LIMIT 1",params![payload.as_deref(),payload.as_deref()]).await?.next().await?;
             let Some(row) = row else { return Ok(()) };
-            fetch_chunk(&self.db, &row.get::<String>(0)?).await?;
+            let hash = row.get::<String>(0)?;
+            match remote {
+                Some((client, id)) => download_chunk(&self.db, client, id, &hash).await?,
+                None => fetch_chunk(&self.db, &hash).await?,
+            };
         }
     }
     pub(super) fn hydrate_all(&self) -> Result<()> {
-        self.rt.block_on(self.hydrate(None))
+        self.rt.block_on(self.hydrate(None, None))
     }
 }
 
 impl Library {
+    pub fn attachment_paths(&self) -> Result<Vec<String>> {
+        let p = self.owner()?;
+        p.rt.block_on(async {
+            let mut rows =
+                p.db.query(
+                    "SELECT path FROM entry WHERE kind='binary' ORDER BY path",
+                    (),
+                )
+                .await?;
+            let mut files = Vec::new();
+            while let Some(r) = rows.next().await? {
+                files.push(r.get(0)?);
+            }
+            Ok(files)
+        })
+    }
     pub fn keep_attachment_offline(&self, path: &str) -> Result<()> {
         self.owner()?.keep_offline(path)
     }
     pub fn export_pending(&self, destination: &Path) -> Result<()> {
         let p = self.owner()?;
         ensure!(p.sync_enabled, "Choose a cloud project");
-        let dir = destination_parent(destination)?;
-        let mut output = tempfile::NamedTempFile::new_in(&dir)?;
-        let mut writer = std::io::BufWriter::new(output.as_file_mut());
+        destination_parent(destination)?;
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let chunks = root.join("recovery/chunks");
+        fs::create_dir_all(&chunks)?;
+        let mut writer =
+            std::io::BufWriter::new(File::create_new(root.join("recovery/changes.ndjson"))?);
         let mut sequence = 0;
         while let Some((next, change)) = p.rt.block_on(pending(&p.db, sequence))? {
             serde_json::to_writer(&mut writer, &change)?;
             writeln!(writer)?;
+            if let Some(Entry {
+                content:
+                    Content::Binary {
+                        chunks: manifest, ..
+                    },
+                ..
+            }) = change.entry
+            {
+                for hash in manifest {
+                    let dest = chunks.join(&hash);
+                    if !dest.try_exists()? {
+                        let bytes = p.rt.block_on(async {
+                            Ok::<_, anyhow::Error>(
+                                p.db.query(
+                                    "SELECT bytes FROM chunk WHERE digest=?",
+                                    [hash.as_str()],
+                                )
+                                .await?
+                                .next()
+                                .await?
+                                .context("Missing pending attachment chunk")?
+                                .get::<Vec<u8>>(0)?,
+                            )
+                        })?;
+                        fs::write(dest, bytes)?;
+                    }
+                }
+            }
             sequence = next;
         }
         writer.flush()?;
         drop(writer);
-        output.as_file().sync_all()?;
-        output.persist_noclobber(destination)?;
+        Project::import(root, destination)?;
         Ok(())
     }
 }

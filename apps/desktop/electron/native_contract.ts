@@ -44,6 +44,9 @@ import {
 type EmptyParams = Record<string, never>;
 
 export interface CastleNativeMethodMap {
+  cloudRecover: {params:{destination:string};result:{ok:boolean}};
+  cloudPin: {params:{path:string};result:{ok:boolean}};
+  cloudAttachments: {params:EmptyParams;result:string[]};
   enableCloud: {params:{endpoint:string};result:CloudStatus};
   cloudStatus: {params:EmptyParams;result:CloudStatus};
   getState: { params: EmptyParams; result: ServiceState };
@@ -142,6 +145,12 @@ const cancellationParser = (value: unknown) => {
 export const nativeMethodSpecs: {
   [Method in CastleNativeMethod]: NativeMethodSpec<Method>;
 } = {
+  cloudRecover: {lane:"write",timeoutMilliseconds:600000,parse:okParser},
+  cloudPin: {lane:"write",timeoutMilliseconds:600000,parse:okParser},
+  cloudAttachments: {lane:"read",timeoutMilliseconds:10000,parse:(value) => {
+    if (!Array.isArray(value) || !value.every((path: unknown) => typeof path === "string")) throw new Error("Invalid attachments");
+    return value as string[];
+  }},
   enableCloud: {lane:"write",timeoutMilliseconds:90000,parse:parseCloudStatus},
   cloudStatus: {lane:"read",timeoutMilliseconds:10000,parse:parseCloudStatus},
   addProjectMedia: {

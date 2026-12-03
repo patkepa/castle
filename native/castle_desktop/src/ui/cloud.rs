@@ -6,7 +6,7 @@ pub(super) struct CloudPanel {
     endpoint: Entity<TextInput>,
     ticket: Entity<TextInput>,
     projects: Vec<CloudProjectInfo>,
-    reviews: Vec<castle_runtime::CloudConflict>,
+    attachments: Vec<String>,
     loaded_from: Option<String>,
     busy: bool,
     message: String,
@@ -29,7 +29,7 @@ impl CloudPanel {
                 )
             }),
             projects: Vec::new(),
-            reviews: Vec::new(),
+            attachments: Vec::new(),
             loaded_from: None,
             busy: false,
             message: String::new(),
@@ -71,7 +71,65 @@ impl CastleApp {
                     .on_click(cx.listener(|app, _, _, cx| app.review_conflicts(cx))),
             );
         }
-        for review in &panel.reviews {
+        if self.cloud_project.is_some() {
+            view = view
+                .child(
+                    Button::new("recover-edits")
+                        .label("Export pending edits")
+                        .on_click(cx.listener(|app, _, _, cx| app.cloud_recover(cx))),
+                )
+                .child(
+                    Button::new("offline-files")
+                        .label("Offline attachments")
+                        .on_click(cx.listener(|app, _, _, cx| app.cloud_attachments(cx))),
+                );
+        }
+        for path in &panel.attachments {
+            let name = path.clone();
+            view = view.child(
+                Button::new(SharedString::from(format!("pin-{name}")))
+                    .label(format!("Keep offline · {path}"))
+                    .on_click(cx.listener(move |app, _, _, cx| app.cloud_pin(name.clone(), cx))),
+            );
+        }
+        view = view.child(self.cloud_review_rows(None, cx));
+        for item in &panel.projects {
+            let id = item.id.clone();
+            view = view.child(
+                Button::new(SharedString::from(format!("cloud-open-{id}")))
+                    .label(format!("Open {}", item.name))
+                    .on_click(cx.listener(move |app, _, _, cx| app.cloud_open(id.clone(), cx))),
+            );
+        }
+        view.child(panel.message.clone())
+            .child(
+                Button::new("cloud-back")
+                    .label("Back")
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.cloud = None;
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
+    }
+    pub(super) fn cloud_review_rows(
+        &self,
+        task: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut view = div().flex().flex_col().gap_2();
+        if task.is_some() {
+            view = view.child(
+                Button::new("review-task-conflict")
+                    .label("Review conflicting edits")
+                    .on_click(cx.listener(|app, _, _, cx| app.review_conflicts(cx))),
+            );
+        }
+        for review in self
+            .cloud_reviews
+            .iter()
+            .filter(|r| task.is_none_or(|id| r.revision.task_id().as_deref() == Some(id)))
+        {
             let incoming = review.clone();
             let shared = review.clone();
             let describe = |entry: &Option<castle_runtime::CloudEntry>| match entry {
@@ -86,10 +144,7 @@ impl CastleApp {
                 None => "Deleted".into(),
             };
             view = view
-                .child(format!(
-                    "Shared version\n{}",
-                    describe(&review.revision.result)
-                ))
+                .child(format!("Shared version\n{}", describe(&review.current)))
                 .child(format!(
                     "Incoming version\n{}",
                     describe(&review.revision.change.entry)
@@ -109,30 +164,19 @@ impl CastleApp {
                         "incoming-{}",
                         review.revision.cursor
                     )))
-                    .label("Use incoming version")
+                    .label(
+                        review
+                            .recovery_path
+                            .as_ref()
+                            .map(|path| format!("Save incoming as {path}"))
+                            .unwrap_or_else(|| "Use incoming version".into()),
+                    )
                     .on_click(cx.listener(move |app, _, _, cx| {
                         app.resolve_review(incoming.clone(), true, cx)
                     })),
                 );
         }
-        for item in &panel.projects {
-            let id = item.id.clone();
-            view = view.child(
-                Button::new(SharedString::from(format!("cloud-open-{id}")))
-                    .label(format!("Open {}", item.name))
-                    .on_click(cx.listener(move |app, _, _, cx| app.cloud_open(id.clone(), cx))),
-            );
-        }
-        view.child(panel.message.clone())
-            .child(
-                Button::new("cloud-back")
-                    .label("Back")
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        app.cloud = None;
-                        cx.notify();
-                    })),
-            )
-            .into_any_element()
+        view.into_any_element()
     }
     fn cloud_connect(&mut self, cx: &mut Context<Self>) {
         let Some(panel) = &mut self.cloud else { return };
@@ -276,6 +320,16 @@ impl CastleApp {
                 };
                 if this
                     .update(cx, |app, cx| {
+                        let tasks = status["taskConflicts"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|s| s.as_str().map(str::to_owned))
+                            .collect::<Vec<_>>();
+                        if app.cloud_tasks != tasks {
+                            app.cloud_tasks = tasks;
+                            cx.notify();
+                        }
                         app.cloud_endpoint = status["endpoint"].as_str().map(str::to_owned);
                         app.cloud_project = status["project"].as_str().map(str::to_owned);
                         if app.cloud_label != label {
@@ -319,16 +373,23 @@ impl CastleApp {
                 .spawn(async move { CloudClient::saved(&endpoint)?.conflicts(&project) })
                 .await;
             let _ = this.update(cx, |app, cx| {
-                if let Some(panel) = &mut app.cloud {
-                    match result {
-                        Ok(reviews) => {
-                            panel.message = format!("{} conflicts", reviews.len());
-                            panel.reviews = reviews;
+                match result {
+                    Ok(reviews) => {
+                        app.cloud_reviews = reviews;
+                        if let Some(p) = &mut app.cloud {
+                            p.message = format!("{} conflicts", app.cloud_reviews.len());
                         }
-                        Err(e) => panel.message = format!("{e:#}"),
                     }
-                    cx.notify();
+                    Err(e) => {
+                        let message = format!("{e:#}");
+                        if let Some(p) = &mut app.cloud {
+                            p.message = message;
+                        } else {
+                            app.library_notice = Some(message);
+                        }
+                    }
                 }
+                cx.notify();
             });
         })
         .detach();
@@ -377,5 +438,69 @@ impl CastleApp {
             )
             .on_click(cx.listener(|app, _, _, cx| app.show_cloud(cx)))
             .into_any_element()
+    }
+}
+
+impl CastleApp {
+    fn cloud_recover(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let select = cx.prompt_for_new_path(
+            &std::env::home_dir().unwrap_or_default(),
+            Some("Recovered edits.castle"),
+        );
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(path))) = select.await {
+                let result = bg.spawn(async move { client.export_pending(path) }).await;
+                let _ = this.update(cx, |app, cx| {
+                    if let Some(panel) = &mut app.cloud {
+                        panel.message = result
+                            .map(|_| "Recovery archive saved".into())
+                            .unwrap_or_else(|e| format!("{e:#}"));
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+    fn cloud_attachments(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let result = bg.spawn(async move { client.cloud_attachments() }).await;
+            let _ = this.update(cx, |app, cx| {
+                if let Some(panel) = &mut app.cloud {
+                    match result {
+                        Ok(paths) => panel.attachments = paths,
+                        Err(e) => panel.message = format!("{e:#}"),
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+    fn cloud_pin(&mut self, path: String, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let result = bg.spawn(async move { client.pin_attachment(path) }).await;
+            let _ = this.update(cx, |app, cx| {
+                if let Some(panel) = &mut app.cloud {
+                    panel.message = result
+                        .map(|_| "Available offline".into())
+                        .unwrap_or_else(|e| format!("{e:#}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 }

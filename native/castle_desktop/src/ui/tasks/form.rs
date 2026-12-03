@@ -583,6 +583,9 @@ impl CastleApp {
         let edit = task.id.clone();
         let busy = self.tasks.busy.contains(&task.id);
         task_panel("task-inspector", layout)
+            .when(self.cloud_tasks.contains(&task.id), |panel| {
+                panel.child(self.cloud_review_rows(Some(&task.id), cx))
+            })
             .child(
                 div()
                     .text_lg()

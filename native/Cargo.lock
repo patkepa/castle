@@ -1217,7 +1217,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel",
- "castle-project",
  "castle-runtime",
  "cc",
  "chrono",
@@ -1286,6 +1285,7 @@ dependencies = [
  "tokio",
  "turso",
  "walkdir",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1323,6 +1323,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "turso",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -11270,6 +11271,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "castle-core",
+ "castle-project",
  "clap",
 ]
 

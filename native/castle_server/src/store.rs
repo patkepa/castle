@@ -30,17 +30,53 @@ pub async fn login_ticket(db: &Connection, account: &str) -> Result<String> {
 }
 fn revision(row: Row) -> Result<Revision> {
     Ok(Revision {
+        author: row.get(4)?,
+        accepted_ns: row.get(5)?,
         cursor: row.get(0)?,
         change: serde_json::from_str(&row.get::<String>(1)?)?,
         result: serde_json::from_str(&row.get::<String>(2)?)?,
         conflict: row.get::<i64>(3)? != 0,
     })
 }
-async fn push(db: &Connection, p: &str, c: Change) -> Result<Value> {
+fn path_key(path: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    path.nfc().collect::<String>().to_lowercase()
+}
+async fn path_collision(
+    db: &Connection,
+    project: &str,
+    identity: &str,
+    entry: &Entry,
+) -> Result<bool> {
+    let key = path_key(&entry.path);
+    let mut rows=db.query("SELECT h.path_key,r.result FROM head h JOIN revision r ON r.project=h.project AND r.operation=h.operation
+        WHERE h.project=? AND h.identity<>? AND (h.path_key=? OR substr(?,1,length(h.path_key)+1)=h.path_key||'/' OR substr(h.path_key,1,length(?)+1)=?||'/')",
+        params![project,identity,key.as_str(),key.as_str(),key.as_str(),key.as_str()]).await?;
+    while let Some(row) = rows.next().await? {
+        let other = row.get::<String>(0)?;
+        if other == key {
+            return Ok(true);
+        }
+        let existing: Entry = serde_json::from_str(&row.get::<String>(1)?)?;
+        if key.starts_with(&(other + "/")) {
+            if !matches!(existing.content, Content::Directory)
+                || !entry.path.starts_with(&(existing.path + "/"))
+            {
+                return Ok(true);
+            }
+        } else if !matches!(entry.content, Content::Directory)
+            || !existing.path.starts_with(&(entry.path.clone() + "/"))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+async fn push(db: &Connection, p: &str, author: &str, c: Change) -> Result<Value> {
     validate_change(&c)?;
     let duplicate = db
         .query(
-            "SELECT cursor,change,result,conflict FROM revision WHERE project=? AND operation=?",
+            "SELECT cursor,change,result,conflict,author,accepted_ns FROM revision WHERE project=? AND operation=?",
             params![p, c.operation.as_str()],
         )
         .await?
@@ -51,9 +87,9 @@ async fn push(db: &Connection, p: &str, c: Change) -> Result<Value> {
         ensure!(rev.change == c, "Operation ID already used");
         return Ok(json!(rev));
     }
-    let latest=db.query("SELECT cursor,change,result,conflict FROM revision WHERE project=? AND identity=? ORDER BY cursor DESC LIMIT 1",params![p,c.identity.as_str()]).await?.next().await?.map(revision).transpose()?;
+    let latest=db.query("SELECT cursor,change,result,conflict,author,accepted_ns FROM revision WHERE project=? AND identity=? ORDER BY cursor DESC LIMIT 1",params![p,c.identity.as_str()]).await?.next().await?.map(revision).transpose()?;
     let base = if let Some(parent) = &c.parent {
-        let row=db.query("SELECT cursor,change,result,conflict FROM revision WHERE project=? AND identity=? AND operation=?",params![p,c.identity.as_str(),parent.as_str()]).await?.next().await?.context("Unknown parent revision")?;
+        let row=db.query("SELECT cursor,change,result,conflict,author,accepted_ns FROM revision WHERE project=? AND identity=? AND operation=?",params![p,c.identity.as_str(),parent.as_str()]).await?.next().await?.context("Unknown parent revision")?;
         Some(revision(row)?)
     } else {
         None
@@ -104,19 +140,10 @@ async fn push(db: &Connection, p: &str, c: Change) -> Result<Value> {
         }
     });
     let mut merged = reconcile(&ancestor, &c.entry, &current);
-    if let Some(Some(e)) = &merged {
-        if db
-            .query(
-                "SELECT identity FROM head WHERE project=? AND path=? AND identity<>?",
-                params![p, e.path.as_str(), c.identity.as_str()],
-            )
-            .await?
-            .next()
-            .await?
-            .is_some()
-        {
-            merged = None;
-        }
+    if let Some(Some(entry)) = &merged
+        && path_collision(db, p, &c.identity, entry).await?
+    {
+        merged = None;
     }
     let conflict = merged.is_none();
     if let Some(resolved) = &c.resolves {
@@ -139,20 +166,28 @@ async fn push(db: &Connection, p: &str, c: Change) -> Result<Value> {
         .await?;
     }
     let result = merged.unwrap_or(current);
-    db.execute("INSERT INTO revision(project,operation,identity,change,result,conflict) VALUES(?,?,?,?,?,?)",
-        params![p,c.operation.as_str(),c.identity.as_str(),serde_json::to_string(&c)?,serde_json::to_string(&result)?,i64::from(conflict)]).await?;
+    let accepted_ns = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos(),
+    )?;
+    db.execute("INSERT INTO revision(project,operation,identity,change,result,conflict,author,accepted_ns) VALUES(?,?,?,?,?,?,?,?)",
+        params![p,c.operation.as_str(),c.identity.as_str(),serde_json::to_string(&c)?,serde_json::to_string(&result)?,i64::from(conflict),author,accepted_ns]).await?;
     let cursor = db.last_insert_rowid();
     db.execute(
-        "INSERT OR REPLACE INTO head VALUES(?,?,?,?)",
+        "INSERT OR REPLACE INTO head VALUES(?,?,?,?,?)",
         params![
             p,
             c.identity.as_str(),
             result.as_ref().map(|e| e.path.as_str()),
+            result.as_ref().map(|e| path_key(&e.path)),
             c.operation.as_str()
         ],
     )
     .await?;
     Ok(json!(Revision {
+        author: author.to_owned(),
+        accepted_ns,
         cursor,
         change: c,
         result,
@@ -206,10 +241,12 @@ async fn run(db: &Connection, credential: &str, request: Request) -> Result<Valu
         | Request::Pull { project, .. }
         | Request::GetChunk { project, .. }
         | Request::MissingChunks { project, .. }
+        | Request::SnapshotPage { project, .. }
         | Request::Snapshot { project } => (Some(project), false, false),
-        Request::RemoveMember { project, .. } | Request::Invite { project, .. } => {
-            (Some(project), true, true)
-        }
+        Request::SetRole { project, .. }
+        | Request::Members { project }
+        | Request::RemoveMember { project, .. }
+        | Request::Invite { project, .. } => (Some(project), true, true),
         _ => (None, false, false),
     };
     if let Some(p) = project {
@@ -270,7 +307,36 @@ async fn run(db: &Connection, credential: &str, request: Request) -> Result<Valu
                 change.resolves.is_none(),
                 "Use conflict resolution for this operation"
             );
-            return push(db, &project, change).await;
+            return push(db, &project, a, change).await;
+        }
+        Request::Members { project } => {
+            let mut rows = db
+                .query(
+                    "SELECT account,role FROM member WHERE project=? ORDER BY account",
+                    [project],
+                )
+                .await?;
+            let mut values = Vec::new();
+            while let Some(row) = rows.next().await? {
+                values.push(json!({"account":row.get::<String>(0)?,"role":row.get::<String>(1)?}));
+            }
+            return Ok(json!(values));
+        }
+        Request::SetRole {
+            project,
+            account,
+            role,
+        } => {
+            ensure!(matches!(role.as_str(), "editor" | "viewer"), "Invalid role");
+            ensure!(
+                db.execute(
+                    "UPDATE member SET role=? WHERE project=? AND account=? AND role<>'owner'",
+                    params![role, project, account]
+                )
+                .await?
+                    == 1,
+                "Unknown member"
+            );
         }
         Request::RemoveMember { project, account } => {
             ensure!(
@@ -284,11 +350,35 @@ async fn run(db: &Connection, credential: &str, request: Request) -> Result<Valu
             );
         }
         Request::Conflicts { project } => {
-            let mut rows=db.query("SELECT r.cursor,r.change,r.result,r.conflict,h.operation FROM conflict c JOIN revision r ON r.project=c.project AND r.operation=c.operation JOIN head h ON h.project=c.project AND h.identity=c.identity WHERE c.project=? ORDER BY r.cursor",[project]).await?;
+            let mut rows=db.query("SELECT r.cursor,r.change,r.result,r.conflict,r.author,r.accepted_ns,h.operation,v.result FROM conflict c JOIN revision r ON r.project=c.project AND r.operation=c.operation JOIN head h ON h.project=c.project AND h.identity=c.identity JOIN revision v ON v.project=h.project AND v.operation=h.operation WHERE c.project=? ORDER BY r.cursor",[project.as_str()]).await?;
             let mut values = Vec::new();
             while let Some(row) = rows.next().await? {
-                let head = row.get::<String>(4)?;
-                values.push(json!({"head":head,"revision":revision(row)?}));
+                let head = row.get::<String>(6)?;
+                let current: Option<Entry> = serde_json::from_str(&row.get::<String>(7)?)?;
+                let revision = revision(row)?;
+                let mut recovery_path = None;
+                if let Some(entry) = &revision.change.entry
+                    && path_collision(db, &project, &revision.change.identity, entry).await?
+                {
+                    let mut candidate = entry.clone();
+                    let extension = std::path::Path::new(&entry.path)
+                        .extension()
+                        .and_then(|e| e.to_str());
+                    loop {
+                        candidate.path = format!("recovered-{}", token(db).await?);
+                        if let Some(extension) = extension {
+                            candidate.path.push('.');
+                            candidate.path.push_str(extension);
+                        }
+                        if !path_collision(db, &project, &revision.change.identity, &candidate)
+                            .await?
+                        {
+                            recovery_path = Some(candidate.path);
+                            break;
+                        }
+                    }
+                }
+                values.push(json!({"head":head,"task":revision.task_id(),"current":current,"revision":revision,"recovery_path":recovery_path}));
             }
             return Ok(json!(values));
         }
@@ -298,29 +388,47 @@ async fn run(db: &Connection, credential: &str, request: Request) -> Result<Valu
             head,
             operation,
             use_incoming,
+            rename_to,
         } => {
-            if let Some(row)=db.query("SELECT cursor,change,result,conflict FROM revision WHERE project=? AND operation=?",params![project.as_str(),operation.as_str()]).await?.next().await? {
+            if let Some(row)=db.query("SELECT cursor,change,result,conflict,author,accepted_ns FROM revision WHERE project=? AND operation=?",params![project.as_str(),operation.as_str()]).await?.next().await? {
                 let prior=revision(row)?;
                 ensure!(prior.change.resolves.as_ref()==Some(&conflict),"Operation ID already used");
                 return Ok(json!(prior));
             }
-            let row=db.query("SELECT r.cursor,r.change,r.result,r.conflict,h.operation,v.result FROM conflict c JOIN revision r ON r.project=c.project AND r.operation=c.operation JOIN head h ON h.project=c.project AND h.identity=c.identity JOIN revision v ON v.project=h.project AND v.operation=h.operation WHERE c.project=? AND c.operation=?",params![project.as_str(),conflict.as_str()]).await?.next().await?.context("Conflict already resolved")?;
-            ensure!(row.get::<String>(4)? == head, "Entry changed during review");
-            let current = serde_json::from_str(&row.get::<String>(5)?)?;
+            let row=db.query("SELECT r.cursor,r.change,r.result,r.conflict,r.author,r.accepted_ns,h.operation,v.result FROM conflict c JOIN revision r ON r.project=c.project AND r.operation=c.operation JOIN head h ON h.project=c.project AND h.identity=c.identity JOIN revision v ON v.project=h.project AND v.operation=h.operation WHERE c.project=? AND c.operation=?",params![project.as_str(),conflict.as_str()]).await?.next().await?.context("Conflict already resolved")?;
+            ensure!(row.get::<String>(6)? == head, "Entry changed during review");
+            let current = serde_json::from_str(&row.get::<String>(7)?)?;
             let rev = revision(row)?;
-            let entry = if use_incoming {
-                rev.change.entry
+            let base = if let Some(parent) = &rev.change.parent {
+                let base_row=db.query("SELECT cursor,change,result,conflict,author,accepted_ns FROM revision WHERE project=? AND operation=?",params![project.as_str(),parent.as_str()]).await?.next().await?.context("Missing conflict base")?;
+                let parent = revision(base_row)?;
+                if rev.change.parent_pending {
+                    parent.change.entry
+                } else {
+                    parent.result
+                }
             } else {
-                current
+                None
             };
+            let (preferred, other) = if use_incoming {
+                (rev.change.entry, current)
+            } else {
+                (current, rev.change.entry)
+            };
+            let mut entry = castle_sync::resolve_overlap(&base, preferred, other);
+            if let Some(path) = rename_to {
+                entry.as_mut().context("Cannot rename a deletion")?.path = path;
+            }
             return push(
                 db,
                 &project,
+                a,
                 Change {
                     identity: rev.change.identity,
                     operation,
                     parent: Some(head),
                     parent_pending: false,
+                    stash_date: rev.change.stash_date,
                     resolves: Some(conflict),
                     entry,
                 },
@@ -328,7 +436,7 @@ async fn run(db: &Connection, credential: &str, request: Request) -> Result<Valu
             .await;
         }
         Request::Pull { project, after } => {
-            let mut rows=db.query("SELECT cursor,change,result,conflict FROM revision WHERE project=? AND cursor>? ORDER BY cursor LIMIT 32",params![project,after]).await?;
+            let mut rows=db.query("SELECT cursor,change,result,conflict,author,accepted_ns FROM revision WHERE project=? AND cursor>? ORDER BY cursor LIMIT 32",params![project,after]).await?;
             let mut items = Vec::new();
             let mut bytes = 0;
             while let Some(row) = rows.next().await? {
@@ -340,8 +448,42 @@ async fn run(db: &Connection, credential: &str, request: Request) -> Result<Valu
             }
             return Ok(json!(items));
         }
+        Request::SnapshotPage {
+            project,
+            through,
+            after,
+        } => {
+            let head = db
+                .query(
+                    "SELECT coalesce(max(cursor),0) FROM revision WHERE project=?",
+                    [project.as_str()],
+                )
+                .await?
+                .next()
+                .await?
+                .context("Missing project cursor")?
+                .get::<i64>(0)?;
+            let through = through.unwrap_or(head);
+            ensure!(
+                0 <= after && after <= through && through <= head,
+                "Invalid snapshot cursor"
+            );
+            let mut rows=db.query("SELECT cursor,change,result,conflict,author,accepted_ns FROM revision r WHERE r.project=? AND cursor>? AND cursor<=?
+                AND NOT EXISTS(SELECT 1 FROM revision n WHERE n.project=r.project AND n.identity=r.identity AND n.cursor>r.cursor AND n.cursor<=?)
+                ORDER BY cursor LIMIT 32",params![project,after,through,through]).await?;
+            let mut revisions = Vec::new();
+            let mut bytes = 0;
+            while let Some(row) = rows.next().await? {
+                bytes += row.get::<String>(1)?.len() + row.get::<String>(2)?.len();
+                revisions.push(revision(row)?);
+                if bytes > 2 * 1024 * 1024 {
+                    break;
+                }
+            }
+            return Ok(json!(castle_sync::SnapshotPage { through, revisions }));
+        }
         Request::Snapshot { project } => {
-            let mut rows=db.query("SELECT cursor,change,result,conflict FROM revision r JOIN head h ON h.project=r.project AND h.operation=r.operation WHERE r.project=? ORDER BY cursor",[project]).await?;
+            let mut rows=db.query("SELECT cursor,change,result,conflict,author,accepted_ns FROM revision r JOIN head h ON h.project=r.project AND h.operation=r.operation WHERE r.project=? ORDER BY cursor",[project]).await?;
             let mut items = Vec::new();
             while let Some(row) = rows.next().await? {
                 items.push(revision(row)?);

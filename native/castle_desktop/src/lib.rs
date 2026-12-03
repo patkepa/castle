@@ -131,7 +131,7 @@ fn is_bundle_executable(executable: &Path) -> bool {
 }
 
 fn resolve_library_selection(selection: &Path) -> Option<PathBuf> {
-    castle_project::is_project(selection)
+    castle_runtime::is_project(selection)
         .then(|| selection.canonicalize().ok())
         .flatten()
 }
@@ -209,6 +209,8 @@ mod tests {
             "# Hello\n\nPackaged launch fixture.",
         )
         .unwrap();
+        let project = checkout.join("Hello.castle");
+        castle_runtime::import_project(&library, &project).unwrap();
         let cache = temporary.path().join("custom app data");
         let executable = Path::new("/Applications/Castle.app/Contents/MacOS/castle-desktop");
         let launch =
@@ -227,7 +229,7 @@ mod tests {
                 .is_err()
         );
         let (session, events) = launcher
-            .launch_at_startup(Some(&checkout), None, &[])
+            .launch_at_startup(Some(&project), None, &[])
             .unwrap()
             .unwrap();
         let snapshot = loop {
@@ -244,10 +246,14 @@ mod tests {
                 _ => {}
             }
         };
-        assert_eq!(snapshot.library_root(), library.canonicalize().unwrap());
+        assert_eq!(
+            snapshot.project_path.as_ref(),
+            Some(&project.canonicalize().unwrap())
+        );
+        assert!(snapshot.library_root().join("notes/hello.md").is_file());
         assert_eq!(snapshot.repository_root(), checkout.canonicalize().unwrap());
         assert!(snapshot.note_by_id("notes/hello").is_some());
-        launcher.remember_library(snapshot.library_root()).unwrap();
+        launcher.remember_library(&project).unwrap();
         session.shutdown();
 
         let relaunched = launch();

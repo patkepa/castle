@@ -20,11 +20,18 @@ pub fn startup() -> Startup {
         Some(app_data.join("castle_data")),
     );
     let recent_libraries = launcher.recent_libraries();
+    let selected = recent_libraries
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .find(|r| r.available && r.path.is_file())
+        .map(|r| r.path.clone())
+        .unwrap_or_else(|| library.clone());
     let runtime = prepare_library(&bundle.join("Library.castle"), &app_data, &library)
-        .and_then(|()| launcher.launch(Some(&library)))
+        .and_then(|()| launcher.launch(Some(&selected)))
         .map(Some)
-        .map_err(|error| SharedString::from(format!("{error:#}")));
-    (launcher, Some(library), recent_libraries, runtime)
+        .map_err(|e| SharedString::from(format!("{e:#}")));
+    (launcher, Some(selected), recent_libraries, runtime)
 }
 
 fn prepare_library(source: &Path, app_data: &Path, library: &Path) -> Result<()> {
@@ -35,7 +42,7 @@ fn prepare_library(source: &Path, app_data: &Path, library: &Path) -> Result<()>
     fs::create_dir_all(app_data)?;
     let legacy = app_data.join("library");
     if legacy.is_dir() {
-        return castle_project::Project::import(&legacy, library)
+        return castle_runtime::import_project(&legacy, library)
             .context("Could not upgrade Castle's existing library");
     }
 

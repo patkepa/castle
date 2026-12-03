@@ -8,6 +8,12 @@ pub fn asset(path: &str) -> Option<Response<HttpBody>> {
         "/castle.css" => ("text/css", include_bytes!("../web/castle.css")),
         "/castle.js" => ("text/javascript", include_bytes!("../web/castle.js")),
         "/replica.js" => ("text/javascript", include_bytes!("../web/replica.js")),
+        "/manifest.webmanifest" => (
+            "application/manifest+json",
+            include_bytes!("../web/manifest.webmanifest"),
+        ),
+        "/castle-192.png" => ("image/png", include_bytes!("../web/castle-192.png")),
+        "/castle-512.png" => ("image/png", include_bytes!("../web/castle-512.png")),
         "/sw.js" => ("text/javascript", include_bytes!("../web/sw.js")),
         _ => return None,
     };

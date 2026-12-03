@@ -153,3 +153,143 @@ fn desktop_and_phone_reconcile_offline_with_revocation_and_restore() -> Result<(
     );
     Ok(())
 }
+
+fn edit(path: &Path, name: &str, text: &str) -> Result<()> {
+    let mut lib = Library::open(path)?;
+    fs::write(lib.root().join(name), text)?;
+    lib.commit()
+}
+fn text(path: &Path, name: &str) -> Result<String> {
+    Ok(fs::read_to_string(Library::open(path)?.root().join(name))?)
+}
+
+#[test]
+fn retry_rename_conflict_and_delete_recovery() -> Result<()> {
+    let work = tempfile::tempdir()?;
+    let db = work.path().join("store");
+    let ticket = ticket(&db, "owner")?;
+    let (_service, endpoint) = launch(&db)?;
+    let (client, _) = signin(&endpoint, ticket)?;
+    let a = work.path().join("a.castle");
+    let b = work.path().join("b.castle");
+    Project::create(&a)?;
+    let original = "First paragraph\nSecond paragraph\n";
+    edit(&a, "notes/one.md", original)?;
+    let mut project = Project::open(&a)?;
+    project.publish(&client, "Test")?;
+    let id = project.project_id()?;
+    drop(project);
+    Project::download(&client, &id, &b)?;
+    {
+        let mut desktop = Library::open(&a)?;
+        fs::rename(
+            desktop.root().join("notes/one.md"),
+            desktop.root().join("notes/renamed.md"),
+        )?;
+        desktop.commit()?;
+    }
+    edit(&b, "notes/one.md", &original.replace("First", "Updated"))?;
+    Project::open(&a)?.upload_pending(&client)?;
+    // Simulate process loss after the service commits and before local acknowledgement.
+    Project::open(&a)?.exchange(&client)?;
+    Project::open(&b)?.exchange(&client)?;
+    Project::open(&a)?.exchange(&client)?;
+    assert_eq!(
+        text(&a, "notes/renamed.md")?,
+        original.replace("First", "Updated")
+    );
+    assert_eq!(text(&a, "notes/renamed.md")?, text(&b, "notes/renamed.md")?);
+    let history: Vec<castle_sync::Revision> = client.call(&Request::Pull {
+        project: id.clone(),
+        after: 0,
+    })?;
+    assert_eq!(
+        history
+            .iter()
+            .filter(|r| r
+                .change
+                .entry
+                .as_ref()
+                .is_some_and(|e| e.path == "notes/renamed.md"))
+            .count(),
+        1
+    );
+    edit(&a, "notes/renamed.md", "Device A\nSecond paragraph\n")?;
+    edit(&b, "notes/renamed.md", "Device B\nSecond paragraph\n")?;
+    Project::open(&b)?.exchange(&client)?;
+    Project::open(&a)?.exchange(&client)?;
+    let reviews = client.conflicts(&id)?;
+    assert_eq!(reviews.len(), 1);
+    client.resolve(&id, &reviews[0], true)?;
+    Project::open(&a)?.exchange(&client)?;
+    Project::open(&b)?.exchange(&client)?;
+    assert!(client.conflicts(&id)?.is_empty());
+    assert_eq!(
+        text(&b, "notes/renamed.md")?,
+        "Device A\nSecond paragraph\n"
+    );
+    {
+        let mut lib = Library::open(&a)?;
+        fs::remove_file(lib.root().join("notes/renamed.md"))?;
+        lib.commit()?;
+    }
+    edit(&b, "notes/renamed.md", "Keep this offline edit")?;
+    Project::open(&a)?.exchange(&client)?;
+    Project::open(&b)?.exchange(&client)?;
+    let reviews = client.conflicts(&id)?;
+    assert!(reviews[0].current.is_none());
+    client.resolve(&id, &reviews[0], true)?;
+    Project::open(&a)?.exchange(&client)?;
+    assert_eq!(text(&a, "notes/renamed.md")?, "Keep this offline edit");
+    Project::open(&b)?.exchange(&client)?;
+    edit(&a, "notes/new.md", "First creation")?;
+    edit(&b, "notes/new.md", "Second creation")?;
+    Project::open(&a)?.exchange(&client)?;
+    Project::open(&b)?.exchange(&client)?;
+    let reviews = client.conflicts(&id)?;
+    let recovery = reviews[0].recovery_path.as_ref().unwrap();
+    client.resolve(&id, &reviews[0], true)?;
+    Project::open(&a)?.exchange(&client)?;
+    assert_eq!(text(&a, "notes/new.md")?, "First creation");
+    assert_eq!(text(&a, recovery)?, "Second creation");
+    Ok(())
+}
+
+#[test]
+fn paged_snapshot_skips_large_media_and_pinning_survives_revocation() -> Result<()> {
+    let work = tempfile::tempdir()?;
+    let db = work.path().join("store");
+    let ticket = ticket(&db, "person")?;
+    let (_service, endpoint) = launch(&db)?;
+    let (client, device) = signin(&endpoint, ticket)?;
+    let source = work.path().join("source");
+    fs::create_dir(&source)?;
+    for index in 0..70 {
+        fs::write(
+            source.join(format!("{index}.md")),
+            format!("Document {index}"),
+        )?;
+    }
+    let media = vec![91u8; 4 * 1024 * 1024 + 57];
+    fs::write(source.join("film.mp4"), &media)?;
+    let a = work.path().join("a.castle");
+    Project::import(&source, &a)?;
+    let mut origin = Project::open(&a)?;
+    origin.publish(&client, "Archive")?;
+    let id = origin.project_id()?;
+    let b = work.path().join("b.castle");
+    Project::download(&client, &id, &b)?;
+    let project = Project::open(&b)?;
+    project.keep_offline_with(&client, "film.mp4")?;
+    client.call::<bool>(&Request::Revoke { device })?;
+    drop(project);
+    let lib = Library::open(&b)?;
+    assert_eq!(fs::read(lib.root().join("film.mp4"))?, media);
+    for index in 0..70 {
+        assert_eq!(
+            fs::read_to_string(lib.root().join(format!("{index}.md")))?,
+            format!("Document {index}")
+        );
+    }
+    Ok(())
+}

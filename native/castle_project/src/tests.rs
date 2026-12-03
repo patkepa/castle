@@ -177,3 +177,40 @@ fn offline_changes_survive_reopen_and_copies_start_independent() -> Result<()> {
     assert_ne!(id, independent.header()?.0);
     Ok(())
 }
+
+#[test]
+fn failed_journal_write_rolls_back_content_and_can_be_retried() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("offline.castle");
+    Project::create(&file)?;
+    let mut p = Project::open(&file)?;
+    p.enable_sync("https://castle.example")?;
+    drop(p);
+    let mut lib = Library::open(&file)?;
+    fs::write(lib.root().join("notes/new.md"), "keep my edit")?;
+    let p = &lib.project.as_ref().unwrap().0;
+    p.rt.block_on(p.db.execute("ALTER TABLE sync_change RENAME TO unavailable", ()))?;
+    assert!(lib.commit().is_err());
+    let p = &lib.project.as_ref().unwrap().0;
+    p.rt.block_on(async {
+        assert!(
+            p.db.query("SELECT path FROM entry WHERE path='notes/new.md'", ())
+                .await?
+                .next()
+                .await?
+                .is_none()
+        );
+        p.db.execute("ALTER TABLE unavailable RENAME TO sync_change", ())
+            .await?;
+        Ok::<_, anyhow::Error>(())
+    })?;
+    lib.commit()?;
+    drop(lib);
+    let lib = Library::open(&file)?;
+    assert_eq!(
+        fs::read_to_string(lib.root().join("notes/new.md"))?,
+        "keep my edit"
+    );
+    assert!(lib.sync_status()?["pending"].as_u64().unwrap() >= 2);
+    Ok(())
+}

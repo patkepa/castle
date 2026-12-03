@@ -572,11 +572,31 @@ impl Xtask {
     }
 
     fn sync_person_locations(&self, check: bool) -> Result<()> {
-        let mut args = vec!["scripts/sync-person-locations.mjs"];
+        let config = castle_core::load_castle_configuration(&self.root)?;
+        let mut opened = if castle_project::is_project(&config.library_path) {
+            Some(castle_project::Library::open_for_compilation(
+                &config.library_path,
+            )?)
+        } else {
+            None
+        };
+        let root = opened
+            .as_ref()
+            .map(|library| library.root())
+            .unwrap_or(&config.library_path);
+        let mut args = vec![
+            OsString::from("scripts/sync-person-locations.mjs"),
+            OsString::from("--library"),
+            root.as_os_str().to_owned(),
+        ];
         if check {
-            args.push("--check");
+            args.push("--check".into());
         }
-        self.node(args)
+        self.node(args)?;
+        if !check && let Some(library) = &mut opened {
+            library.commit()?;
+        }
+        Ok(())
     }
 
     fn test(&self, target: TestTarget) -> Result<()> {
