@@ -91,3 +91,38 @@ int castle_tab_bar_edge(void) {
     }
     return 0;
 }
+
+#import <objc/message.h>
+#import <objc/runtime.h>
+
+static Class castle_rotating_controller;
+
+// Turns the interface without UIKit's animation, so the phone's tab bar and
+// orb, which stay on its physical bottom edge, do not swing as it turns.
+static void castle_turn_without_animation(id self, SEL command, CGSize size,
+    id<UIViewControllerTransitionCoordinator> coordinator) {
+    struct objc_super parent = {self, class_getSuperclass(castle_rotating_controller)};
+    ((void (*)(struct objc_super *, SEL, CGSize, id))objc_msgSendSuper)(
+        &parent, command, size, coordinator);
+    [UIView setAnimationsEnabled:NO];
+    [coordinator animateAlongsideTransition:nil
+        completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
+            [UIView setAnimationsEnabled:YES];
+        }];
+}
+
+void castle_turn_without_animation_start(void) {
+    if (castle_rotating_controller) return;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        UIViewController *root = ((UIWindowScene *)scene).keyWindow.rootViewController;
+        if (!root) continue;
+        Class controller = object_getClass(root);
+        SEL selector = @selector(viewWillTransitionToSize:withTransitionCoordinator:);
+        Method inherited = class_getInstanceMethod(controller, selector);
+        castle_rotating_controller = controller;
+        class_addMethod(controller, selector, (IMP)castle_turn_without_animation,
+            method_getTypeEncoding(inherited));
+        return;
+    }
+}

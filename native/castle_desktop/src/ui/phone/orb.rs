@@ -15,7 +15,8 @@ use crate::{
     ui::{CastleApp, icons::icon, library_creation::EntryKind},
 };
 use gpui::{
-    App, ClickEvent, Context, ElementId, Pixels, SharedString, Window, div, prelude::*, px, rgb,
+    App, ClickEvent, Context, ElementId, Pixels, SharedString, Transformation, Window, div,
+    prelude::*, px, radians, rgb,
 };
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 
@@ -32,6 +33,8 @@ pub(in crate::ui) struct ActionOrb {
     id: ElementId,
     label: SharedString,
     icon: &'static str,
+    /// How far the icon has yet to turn, clockwise, after the phone turned.
+    turn: f32,
     on_click: ClickHandler,
 }
 
@@ -47,8 +50,15 @@ impl ActionOrb {
             id: id.into(),
             label: label.into(),
             icon,
+            turn: 0.,
             on_click: Box::new(on_click),
         }
+    }
+
+    /// Turns the icon `turn` radians clockwise.
+    pub(super) fn turned(mut self, turn: f32) -> Self {
+        self.turn = turn;
+        self
     }
 
     /// An orb that adds an entry, such as "New note".
@@ -75,7 +85,10 @@ impl RenderOnce for ActionOrb {
             .w(px(SIZE))
             .h(px(SIZE))
             .rounded_full()
-            .child(icon(self.icon, ICON, TEXT))
+            .child(
+                icon(self.icon, ICON, TEXT)
+                    .with_transformation(Transformation::rotate(radians(self.turn))),
+            )
             .on_click(self.on_click)
     }
 }

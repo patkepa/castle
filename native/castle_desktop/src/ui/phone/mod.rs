@@ -158,6 +158,9 @@ impl CastleApp {
         // The keyboard covers the tab bar, as it does in UIKit.
         let keyboard = insets.ime.bottom > insets.safe_area.bottom;
         let dock = dock();
+        dock::hold_still_when_turning();
+        // Turns the bar's and the orb's icons upright after the phone turns.
+        let turn = dock::icon_turn(dock, window);
         let depth = self.phone_depth(tab);
         let (serial, from) = phone.screen.borrow_mut().advance((tab, depth));
         // Content runs to the bottom of the screen, under the floating tab
@@ -220,7 +223,8 @@ impl CastleApp {
         // Hidden while a swipe drags the screen it belongs to.
         let orb = self
             .phone_orb(tab, cx)
-            .filter(|_| phone.back_progress.is_none());
+            .filter(|_| phone.back_progress.is_none())
+            .map(|orb| orb.turned(turn));
         // Rises with the keyboard over the list, hiding the bar beneath it.
         let quick_task = library
             .filter(|_| tab == PhoneTab::Todo)
@@ -235,7 +239,7 @@ impl CastleApp {
                     .when_some(phone.more, |page, menu| {
                         page.child(self.render_phone_more_menu(phone, menu, dock, bottom, cx))
                     })
-                    .child(self.render_phone_tab_bar(phone, dock, bottom, cx))
+                    .child(self.render_phone_tab_bar(phone, dock, turn, bottom, cx))
             })
             .children(quick_task)
     }

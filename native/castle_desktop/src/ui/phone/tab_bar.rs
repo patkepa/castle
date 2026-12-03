@@ -22,7 +22,7 @@ use crate::{theme::*, ui::CastleApp};
 use gpui::{
     AnimationExt, AnimationPhase, Bounds, Context, DispatchPhase, Div, Pixels, Point, Rgba,
     SpringAnimation, SpringConfig, TouchDragEvent, TouchPhase, Transformation, Window, canvas, div,
-    prelude::*, px, relative, rgb, rgba, size,
+    prelude::*, px, radians, relative, rgb, rgba, size,
 };
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 
@@ -148,6 +148,7 @@ impl CastleApp {
         &self,
         phone: &PhoneNavigation,
         dock: Dock,
+        turn: f32,
         bottom: Pixels,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -208,8 +209,10 @@ impl CastleApp {
                     SpringAnimation::new(TAB_POP).to(selected),
                     move |icon, phase: AnimationPhase| {
                         let scale = phase.interpolate(1.0_f32, 1.1);
-                        icon.with_transformation(Transformation::scale(size(scale, scale)))
-                            .text_color(phase.interpolate_clamped(muted, accent))
+                        icon.with_transformation(
+                            Transformation::scale(size(scale, scale)).with_rotation(radians(turn)),
+                        )
+                        .text_color(phase.interpolate_clamped(muted, accent))
                     },
                 );
                 // Touches are handled by the bar itself; this click serves
