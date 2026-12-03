@@ -38,6 +38,12 @@ On Android, use the browser’s install action to open Castle as a standalone ap
 
 Share tickets privately. Native clients store their server-specific credential in Keychain, Windows Credential Manager or the Linux Secret Service. Linux desktops require `secret-tool`. The browser uses a secure, HTTP-only cookie and retains its local data in that browser profile.
 
+### Physical iPhone on a private LAN
+
+For a local test with your own certificate authority, set `CASTLE_LOCAL_TLS_ENDPOINT` to the exact HTTPS URL and `CASTLE_LOCAL_TLS_CA_PEM` to the public CA certificate when building the phone app. The server certificate must include the hostname or IP address used in that URL. This build trusts the supplied CA only for that endpoint. Start the server behind a TLS proxy reachable from the phone and allow Castle local network access in iOS.
+
+Connect using **More → Cloud projects** and a one-time ticket. For a development install through Xcode, you can also copy the ticket into the app container as `Documents/castle-local.ticket` and launch with `CASTLE_LOCAL_PROJECT` set to the project ID. Castle consumes the ticket, stores the device credential in Keychain, downloads the replica and opens it. Subsequent launches reopen the local project from recents.
+
 ## Share a project
 
 In the browser's **Project settings**, the owner can issue an editor or viewer invitation. The recipient signs in with a device ticket for their own account and uses **Join project**. Editors can change content and viewers can read it. **Manage devices** revokes a device's future server access. Revocation leaves previously downloaded data on that device.

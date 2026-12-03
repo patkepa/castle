@@ -295,6 +295,52 @@ impl CastleApp {
 }
 
 impl CastleApp {
+    /// Xcode device launches can enroll in the pinned local development server.
+    #[cfg(target_os = "ios")]
+    pub(super) fn open_provisioned_project(cx: &mut Context<Self>) {
+        let (Some(endpoint), Ok(id)) = (
+            option_env!("CASTLE_LOCAL_TLS_ENDPOINT"),
+            std::env::var("CASTLE_LOCAL_PROJECT"),
+        ) else {
+            return;
+        };
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let result = bg
+                .spawn(async move {
+                    let ticket_path = std::env::home_dir()
+                        .ok_or_else(|| anyhow::anyhow!("Missing app container"))?
+                        .join("Documents/castle-local.ticket");
+                    let client = if ticket_path.try_exists()? {
+                        let ticket = std::fs::read_to_string(&ticket_path)?;
+                        let client = CloudClient::sign_in(
+                            endpoint,
+                            ticket.trim().to_owned(),
+                            "Castle iPhone".into(),
+                        )?;
+                        std::fs::remove_file(ticket_path)?;
+                        client
+                    } else {
+                        CloudClient::saved(endpoint)?
+                    };
+                    let dest = client.replica_path(&id)?;
+                    if !dest.try_exists()? {
+                        castle_runtime::open_cloud_replica(endpoint, &id, &dest)?;
+                    }
+                    Ok::<_, anyhow::Error>(dest)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match result {
+                Ok(path) => app.begin_library_switch(path, cx),
+                Err(error) => {
+                    app.library_notice = Some(format!("Local server setup: {error:#}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn observe_cloud(cx: &mut Context<Self>) {
         let bg = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {

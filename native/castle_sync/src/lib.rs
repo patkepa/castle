@@ -321,10 +321,23 @@ impl Client {
                         && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))),
             "Choose an HTTPS server or a local test server"
         );
+        let mut agent = ureq::Agent::config_builder();
+        // Device builds for a private HTTPS development server may pin its own CA.
+        // Scope that trust to the configured endpoint.
+        if option_env!("CASTLE_LOCAL_TLS_ENDPOINT") == Some(url.as_str().trim_end_matches('/'))
+            && let Some(pem) = option_env!("CASTLE_LOCAL_TLS_CA_PEM")
+        {
+            let cert = ureq::tls::Certificate::from_pem(pem.as_bytes())?;
+            agent = agent.tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .root_certs([cert].into())
+                    .build(),
+            );
+        }
         Ok(Self {
             endpoint: url.as_str().trim_end_matches('/').to_owned(),
             credential,
-            agent: ureq::Agent::config_builder()
+            agent: agent
                 .max_redirects(0)
                 .timeout_global(Some(std::time::Duration::from_secs(60)))
                 .build()

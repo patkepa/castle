@@ -154,6 +154,8 @@ impl CastleApp {
         on_phone: bool,
         cx: &mut Context<Self>,
     ) -> Self {
+        #[cfg(target_os = "ios")]
+        Self::open_provisioned_project(cx);
         Self::observe_cloud(cx);
         let show_chooser = matches!(runtime, Ok(None));
         let (session, events, library_error) = match runtime {
