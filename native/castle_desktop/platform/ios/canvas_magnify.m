@@ -76,3 +76,18 @@ void castle_canvas_magnify_stop(void *pointer) {
 bool castle_is_phone(void) {
     return UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone;
 }
+
+// Which edge of the interface the phone's physical bottom edge lies along:
+// 0 the bottom, 1 the left, 2 the right. The tab bar stays on that edge.
+int castle_tab_bar_edge(void) {
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        switch (((UIWindowScene *)scene).effectiveGeometry.interfaceOrientation) {
+            // The home button, or the home indicator, sits on the left.
+            case UIInterfaceOrientationLandscapeLeft: return 1;
+            case UIInterfaceOrientationLandscapeRight: return 2;
+            default: return 0;
+        }
+    }
+    return 0;
+}

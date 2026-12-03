@@ -5,7 +5,11 @@
 //! while screens move. Tabs choose their orb in [`CastleApp::phone_orb`]; a
 //! screen without a primary action, such as a pushed detail screen, has none.
 
-use super::{PhoneTab, tab_bar::TAB_BAR_HEIGHT};
+use super::{
+    PhoneTab,
+    dock::{COLUMN, Dock, EDGE},
+    tab_bar::TAB_BAR_HEIGHT,
+};
 use crate::{
     theme::*,
     ui::{CastleApp, icons::icon, library_creation::EntryKind},
@@ -84,7 +88,7 @@ impl CastleApp {
             PhoneTab::Todo if root && self.client.is_some() => Some(ActionOrb::add(
                 "phone-new-task",
                 "New task",
-                cx.listener(|this, _, window, cx| this.open_task_form(None, window, cx)),
+                cx.listener(|this, _, window, cx| this.open_quick_task(window, cx)),
             )),
             PhoneTab::Calendar if root && !self.calendar.busy => Some(ActionOrb::add(
                 "phone-new-event",
@@ -109,14 +113,17 @@ impl CastleApp {
     }
 }
 
-/// Places `orb` in the trailing corner above a tab bar sitting `bottom`
-/// above the screen's edge.
-pub(super) fn place(orb: ActionOrb, bottom: Pixels) -> impl IntoElement {
-    div()
-        .id("phone-orb")
-        .absolute()
-        .right_4()
-        .bottom(bottom + px(TAB_BAR_HEIGHT + GAP))
+/// Places `orb` just above the "More" end of a tab bar sitting `bottom` above
+/// the screen's edge. In landscape it keeps that place on the phone: beside
+/// the upright bar, toward the screen, at the end where "More" sits.
+pub(super) fn place(orb: ActionOrb, dock: Dock, bottom: Pixels) -> impl IntoElement {
+    let corner = div().id("phone-orb").absolute();
+    let corner = match dock {
+        Dock::Bottom => corner.right_4().bottom(bottom + px(TAB_BAR_HEIGHT + GAP)),
+        Dock::Left => dock.inset(corner, px(EDGE + COLUMN + GAP)).bottom_4(),
+        Dock::Right => dock.inset(corner, px(EDGE + COLUMN + GAP)).top_4(),
+    };
+    corner
         // Keep a touch on the orb from scrolling the list beneath it.
         .occlude()
         .rounded_full()

@@ -1,4 +1,5 @@
 mod canvas_tab;
+mod dock;
 mod documents;
 mod more_menu;
 mod navigation;
@@ -6,6 +7,7 @@ mod orb;
 mod stack;
 mod tab_bar;
 mod top_bar;
+pub(in crate::ui) use dock::{Dock, dock};
 pub(super) use more_menu::load_phone_navigation;
 pub(super) use navigation::{PhoneNavigation, PhoneTab};
 pub(in crate::ui) use top_bar::{TopBar, icon_action, text_action};
@@ -31,9 +33,14 @@ const SCREEN_SLIDE: SpringConfig = SpringConfig::new(300.0, 34.6, 1.0);
 const BACKDROP: u32 = 0x050505;
 
 /// The bottom padding that keeps a phone scroll view's last row clear of the
-/// tab bar; zero on desktop and iPad.
+/// tab bar; zero on desktop and iPad, and in landscape, where the bar stands
+/// at the side.
 pub(in crate::ui) fn scroll_clearance(on_phone: bool) -> Pixels {
-    px(if on_phone { TAB_BAR_CLEARANCE } else { 0. })
+    px(if on_phone && !dock().is_side() {
+        TAB_BAR_CLEARANCE
+    } else {
+        0.
+    })
 }
 
 pub(super) fn is_phone() -> bool {
@@ -150,6 +157,7 @@ impl CastleApp {
         let insets = window.insets();
         // The keyboard covers the tab bar, as it does in UIKit.
         let keyboard = insets.ime.bottom > insets.safe_area.bottom;
+        let dock = dock();
         let depth = self.phone_depth(tab);
         let (serial, from) = phone.screen.borrow_mut().advance((tab, depth));
         // Content runs to the bottom of the screen, under the floating tab
@@ -162,9 +170,10 @@ impl CastleApp {
             .flex()
             .flex_col()
             .bg(rgb(CANVAS))
-            .when(!keyboard && !self.phone_scrolls_under_tabs(tab), |screen| {
-                screen.pb(px(TAB_BAR_CLEARANCE))
-            })
+            .when(
+                !keyboard && !dock.is_side() && !self.phone_scrolls_under_tabs(tab),
+                |screen| screen.pb(px(TAB_BAR_CLEARANCE)),
+            )
             .child(content);
         let screen = match phone.back_progress {
             Some(progress) => screen
@@ -190,10 +199,16 @@ impl CastleApp {
                 )
                 .into_any_element(),
         };
+        // In landscape the bar's column keeps its strip of the screen's width
+        // clear, and the screen keeps its full height.
+        let gutter = |edge: Dock| px(if dock == edge { dock::GUTTER } else { 0. });
         let stage = div()
             .id("phone-stage")
-            .relative()
-            .size_full()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(gutter(Dock::Left))
+            .right(gutter(Dock::Right))
             .overflow_hidden()
             .bg(rgb(BACKDROP))
             .child(screen)
@@ -212,11 +227,11 @@ impl CastleApp {
             .child(stage)
             .when(!keyboard, |page| {
                 // Beneath the "More" menu, whose backdrop dims it.
-                page.when_some(orb, |page, orb| page.child(orb::place(orb, bottom)))
+                page.when_some(orb, |page, orb| page.child(orb::place(orb, dock, bottom)))
                     .when_some(phone.more, |page, menu| {
-                        page.child(self.render_phone_more_menu(phone, menu, bottom, cx))
+                        page.child(self.render_phone_more_menu(phone, menu, dock, bottom, cx))
                     })
-                    .child(self.render_phone_tab_bar(phone, bottom, cx))
+                    .child(self.render_phone_tab_bar(phone, dock, bottom, cx))
             })
     }
 }

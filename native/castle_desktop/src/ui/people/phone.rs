@@ -2,7 +2,7 @@
 //! relationship graph sized for touch.
 
 use super::*;
-use crate::ui::phone::{PhoneTab, TAB_BAR_CLEARANCE, TopBar, scroll_clearance, text_action};
+use crate::ui::phone::{PhoneTab, TopBar, scroll_clearance, text_action};
 use gpui_kit::component::button::{Button, ButtonVariants};
 
 const ROW_HEIGHT: f32 = 60.;
@@ -445,7 +445,7 @@ impl CastleApp {
             div()
                 .absolute()
                 // Above the tab bar floating over the graph.
-                .bottom(px(TAB_BAR_CLEARANCE))
+                .bottom(scroll_clearance(true).max(px(12.)))
                 .left_3()
                 .occlude()
                 .right_3()

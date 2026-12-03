@@ -9,14 +9,18 @@
 //! The bar holds the first four tabs of the user's order. Its fifth place,
 //! "More", opens a menu of the remaining tabs; while one of those shows, or
 //! while the menu is open, "More" holds the highlight.
+//!
+//! In landscape the bar stands upright on the phone's physical bottom edge;
+//! see [`super::dock`].
 
 use super::{
     PhoneNavigation, PhoneTab,
+    dock::{self, COLUMN, Dock, EDGE, END},
     navigation::{Slot, TabScrub},
 };
 use crate::{theme::*, ui::CastleApp};
 use gpui::{
-    AnimationExt, AnimationPhase, Bounds, Context, DispatchPhase, Div, Pixels, Rgba,
+    AnimationExt, AnimationPhase, Bounds, Context, DispatchPhase, Div, Pixels, Point, Rgba,
     SpringAnimation, SpringConfig, TouchDragEvent, TouchPhase, Transformation, Window, canvas, div,
     prelude::*, px, relative, rgb, rgba, size,
 };
@@ -71,9 +75,19 @@ impl CastleApp {
             return;
         };
         let order = phone.order;
-        let slot_at = |x: Pixels| {
-            let fraction = ((x - bounds.left()) / bounds.size.width).clamp(0., 1.);
-            let count = Slot::COUNT;
+        let dock = dock::dock();
+        let count = Slot::COUNT;
+        // How far along the bar a point lies, in slot order.
+        let slot_at = |point: Point<Pixels>| {
+            let along = match dock {
+                Dock::Bottom => (point.x - bounds.left()) / bounds.size.width,
+                Dock::Left | Dock::Right => (point.y - bounds.top()) / bounds.size.height,
+            }
+            .clamp(0., 1.);
+            let fraction = match dock {
+                Dock::Right => 1. - along,
+                Dock::Bottom | Dock::Left => along,
+            };
             let index = ((fraction * count as f32) as usize).min(count - 1);
             (fraction, Slot::at(&order, index))
         };
@@ -102,7 +116,7 @@ impl CastleApp {
                 {
                     return;
                 }
-                let (fraction, slot) = slot_at(event.position.x);
+                let (fraction, slot) = slot_at(event.position);
                 scrub.sliding = Some(fraction);
                 // Sliding onto "More" leaves the tab showing until a tap.
                 if let Slot::Tab(tab) = slot
@@ -116,7 +130,7 @@ impl CastleApp {
                     return;
                 };
                 if scrub.sliding.is_none() {
-                    self.tap_phone_slot(slot_at(event.position.x).1, window, cx);
+                    self.tap_phone_slot(slot_at(event.position).1, window, cx);
                 } else {
                     self.focus_shell(window, cx);
                 }
@@ -133,6 +147,7 @@ impl CastleApp {
     pub(super) fn render_phone_tab_bar(
         &self,
         phone: &PhoneNavigation,
+        dock: Dock,
         bottom: Pixels,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -151,11 +166,12 @@ impl CastleApp {
             Some(fraction) => (TAB_FOLLOW, (fraction * count - 0.5).clamp(0., count - 1.)),
             None => (TAB_SLIDE, selected_slot as f32),
         };
-        let highlight = div()
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .w(relative(1.0 / count))
+        let highlight = div().absolute();
+        let highlight = match dock {
+            Dock::Bottom => highlight.top_0().bottom_0().w(relative(1.0 / count)),
+            Dock::Left | Dock::Right => highlight.left_0().right_0().h(relative(1.0 / count)),
+        };
+        let highlight = highlight
             .p(px(if pressed { 0. } else { 1. }))
             .child(
                 div()
@@ -168,42 +184,55 @@ impl CastleApp {
             .with_spring(
                 "phone-tab-highlight",
                 SpringAnimation::new(spring).to(target).with_epsilon(0.002),
-                move |this, index| this.left(relative(index / count)),
-            );
-        let tabs = (0..Slot::COUNT).map(|place| {
-            let slot = Slot::at(&order, place);
-            let selected = place == selected_slot;
-            let muted: Rgba = rgb(MUTED);
-            let accent: Rgba = rgb(ACCENT_HOVER);
-            // Keyed by tab, so a tab's icon keeps its state when it moves.
-            let (index, icon_name, label) = match slot {
-                Slot::Tab(tab) => (tab.index(), tab.icon(), tab.label()),
-                Slot::More => (PhoneTab::ALL.len(), "more", "More"),
-            };
-            let glyph = super::super::icons::icon(icon_name, 24, MUTED).with_spring(
-                ("phone-tab-icon", index),
-                SpringAnimation::new(TAB_POP).to(selected),
-                move |icon, phase: AnimationPhase| {
-                    let scale = phase.interpolate(1.0_f32, 1.1);
-                    icon.with_transformation(Transformation::scale(size(scale, scale)))
-                        .text_color(phase.interpolate_clamped(muted, accent))
+                move |this, index| {
+                    let start = relative(dock.place(index, count) / count);
+                    match dock {
+                        Dock::Bottom => this.left(start),
+                        Dock::Left | Dock::Right => this.top(start),
+                    }
                 },
             );
-            // Touches are handled by the bar itself; this click serves
-            // VoiceOver, keyboards and pointers.
-            Button::new(("phone-tab", index))
-                .custom(ButtonCustomVariant::new(cx))
-                .accessibility_label(label)
-                .toggled(selected)
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .rounded_full()
-                .child(glyph)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.tap_phone_slot(slot, window, cx);
-                }))
-        });
+        let mut tabs: Vec<_> = (0..Slot::COUNT)
+            .map(|place| {
+                let slot = Slot::at(&order, place);
+                let selected = place == selected_slot;
+                let muted: Rgba = rgb(MUTED);
+                let accent: Rgba = rgb(ACCENT_HOVER);
+                // Keyed by tab, so a tab's icon keeps its state when it moves.
+                let (index, icon_name, label) = match slot {
+                    Slot::Tab(tab) => (tab.index(), tab.icon(), tab.label()),
+                    Slot::More => (PhoneTab::ALL.len(), "more", "More"),
+                };
+                let glyph = super::super::icons::icon(icon_name, 24, MUTED).with_spring(
+                    ("phone-tab-icon", index),
+                    SpringAnimation::new(TAB_POP).to(selected),
+                    move |icon, phase: AnimationPhase| {
+                        let scale = phase.interpolate(1.0_f32, 1.1);
+                        icon.with_transformation(Transformation::scale(size(scale, scale)))
+                            .text_color(phase.interpolate_clamped(muted, accent))
+                    },
+                );
+                // Touches are handled by the bar itself; this click serves
+                // VoiceOver, keyboards and pointers.
+                let button = Button::new(("phone-tab", index))
+                    .custom(ButtonCustomVariant::new(cx))
+                    .accessibility_label(label)
+                    .toggled(selected)
+                    .flex_1()
+                    .rounded_full()
+                    .child(glyph)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.tap_phone_slot(slot, window, cx);
+                    }));
+                match dock {
+                    Dock::Bottom => button.min_w_0().h_full(),
+                    Dock::Left | Dock::Right => button.min_h_0().w_full(),
+                }
+            })
+            .collect();
+        if dock == Dock::Right {
+            tabs.reverse();
+        }
         let owner = cx.entity().downgrade();
         let touches = canvas(
             |_, _, _| {},
@@ -225,33 +254,41 @@ impl CastleApp {
         .top_0()
         .left_0()
         .size_full();
-        div()
-            .absolute()
-            .left_0()
-            .right_0()
-            .bottom(bottom)
-            .px_4()
-            .child(
-                div()
-                    .id("phone-tab-bar")
-                    .occlude()
-                    .h(px(TAB_BAR_HEIGHT))
-                    .p(px(TAB_BAR_INSET))
-                    .rounded_full()
-                    // Translucent, so content scrolling beneath shows through.
-                    .bg(rgba(0x1c1c1ed0))
-                    .border_1()
-                    .border_color(rgba(if pressed { 0xffffff2e } else { 0xffffff1a }))
-                    .shadow_lg()
-                    .child(
-                        div()
-                            .relative()
-                            .size_full()
-                            .flex()
-                            .child(highlight)
-                            .children(tabs)
-                            .child(touches),
-                    ),
-            )
+        let capsule = div().id("phone-tab-bar").occlude();
+        let (place, capsule) = match dock {
+            Dock::Bottom => (
+                div().absolute().left_0().right_0().bottom(bottom).px_4(),
+                capsule.h(px(TAB_BAR_HEIGHT)),
+            ),
+            Dock::Left | Dock::Right => (
+                dock.inset(div().absolute(), px(EDGE))
+                    .top(px(END))
+                    .bottom(px(END))
+                    .w(px(COLUMN))
+                    .flex()
+                    .justify_center(),
+                capsule.w(px(TAB_BAR_HEIGHT)).h_full(),
+            ),
+        };
+        place.child(
+            capsule
+                .p(px(TAB_BAR_INSET))
+                .rounded_full()
+                // Translucent, so content scrolling beneath shows through.
+                .bg(rgba(0x1c1c1ed0))
+                .border_1()
+                .border_color(rgba(if pressed { 0xffffff2e } else { 0xffffff1a }))
+                .shadow_lg()
+                .child(
+                    div()
+                        .relative()
+                        .size_full()
+                        .flex()
+                        .when(dock.is_side(), |slots| slots.flex_col())
+                        .child(highlight)
+                        .children(tabs)
+                        .child(touches),
+                ),
+        )
     }
 }

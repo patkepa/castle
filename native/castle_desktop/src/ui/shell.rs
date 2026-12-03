@@ -143,18 +143,25 @@ impl Render for CastleApp {
             let insets = window.insets();
             let effective = insets.effective();
             // The phone's tab bar floats in the home indicator's area, and
-            // content scrolls beneath it to the bottom of the screen.
-            let bottom = if self.phone_shows_tabs() && insets.ime.bottom <= insets.safe_area.bottom
+            // content scrolls beneath it to the bottom of the screen. In
+            // landscape the bar stands on the side the phone's bottom faces,
+            // inside that side's safe area.
+            let tabs = self.phone_shows_tabs();
+            let dock = super::phone::dock();
+            let docked = |edge| tabs && dock == edge;
+            let bottom = if docked(super::phone::Dock::Bottom)
+                && insets.ime.bottom <= insets.safe_area.bottom
             {
                 gpui::px(0.)
             } else {
                 effective.bottom
             };
+            let side = |edge, inset| if docked(edge) { gpui::px(0.) } else { inset };
             shell
                 .pt(effective.top)
-                .pr(effective.right)
+                .pr(side(super::phone::Dock::Right, effective.right))
                 .pb(bottom)
-                .pl(effective.left)
+                .pl(side(super::phone::Dock::Left, effective.left))
         };
         match fullscreen {
             Some(player) => shell.child(player),

@@ -7,6 +7,7 @@
 
 use super::{
     PhoneNavigation, PhoneTab,
+    dock::{COLUMN, Dock, EDGE, END},
     navigation::{BAR_TABS, MoreMenu, RowDrag, format_order, move_tab, parse_order},
     tab_bar::TAB_BAR_HEIGHT,
     text_action,
@@ -168,14 +169,19 @@ impl CastleApp {
         &self,
         phone: &PhoneNavigation,
         menu: MoreMenu,
+        dock: Dock,
         bottom: Pixels,
         cx: &mut Context<Self>,
     ) -> Div {
-        let card = div()
-            .id("phone-more-menu")
-            .occlude()
-            .absolute()
-            .bottom(bottom + px(TAB_BAR_HEIGHT + GAP))
+        // Opens from the "More" end of the bar, toward the screen: above it
+        // in portrait, and beside it in landscape, over the orb either way.
+        let card = div().id("phone-more-menu").occlude();
+        let card = match dock {
+            Dock::Bottom => card.absolute().bottom(bottom + px(TAB_BAR_HEIGHT + GAP)),
+            // Kept within the screen's height, which may not fit the editor.
+            Dock::Left | Dock::Right => card.max_h_full(),
+        };
+        let card = card
             .flex()
             .flex_col()
             .rounded(px(22.))
@@ -186,14 +192,41 @@ impl CastleApp {
             .overflow_hidden()
             // Keep a tap inside the menu from closing it.
             .on_click(|_, _, cx| cx.stop_propagation());
-        let card = if menu.editing {
-            card.left_4()
-                .right_4()
-                .child(self.render_phone_tab_editor(phone, menu, cx))
+        let card = match (menu.editing, dock) {
+            (true, Dock::Bottom) => card.left_4().right_4(),
+            (true, Dock::Left | Dock::Right) => card.w(px(360.)),
+            (false, Dock::Bottom) => card.right_4().w(px(240.)),
+            (false, Dock::Left | Dock::Right) => card.w(px(240.)),
+        };
+        let body = if menu.editing {
+            self.render_phone_tab_editor(phone, menu, cx)
         } else {
-            card.right_4()
-                .w(px(240.))
-                .child(self.render_phone_more_list(phone, cx))
+            self.render_phone_more_list(phone, cx)
+        };
+        let card = card.child(
+            div()
+                .id("phone-more-scroll")
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(body),
+        );
+        let beside = px(EDGE + COLUMN + GAP);
+        let span = || div().absolute().flex().flex_col();
+        let card = match dock {
+            Dock::Bottom => card.into_any_element(),
+            Dock::Left => span()
+                .left(beside)
+                .top(px(END))
+                .bottom(px(END))
+                .justify_end()
+                .child(card)
+                .into_any_element(),
+            Dock::Right => span()
+                .right(beside)
+                .top(px(END))
+                .bottom(px(END))
+                .child(card)
+                .into_any_element(),
         };
         // A dimmed backdrop: tapping it closes the menu. The tab bar stays
         // above it, so "More" closes the menu too.
