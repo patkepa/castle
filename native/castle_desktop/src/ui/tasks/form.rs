@@ -251,7 +251,7 @@ impl CastleApp {
         true
     }
 
-    pub(super) fn open_task_form(
+    pub(in crate::ui) fn open_task_form(
         &mut self,
         task_id: Option<&str>,
         window: &mut Window,

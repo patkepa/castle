@@ -2,6 +2,7 @@ mod canvas_tab;
 mod documents;
 mod more_menu;
 mod navigation;
+mod orb;
 mod stack;
 mod tab_bar;
 mod top_bar;
@@ -201,15 +202,21 @@ impl CastleApp {
             });
         // Sit low, inside the home indicator's safe area, like iOS 26.
         let bottom = (insets.safe_area.bottom - px(12.)).max(px(10.));
+        // Hidden while a swipe drags the screen it belongs to.
+        let orb = self
+            .phone_orb(tab, cx)
+            .filter(|_| phone.back_progress.is_none());
         div()
             .relative()
             .size_full()
             .child(stage)
             .when(!keyboard, |page| {
-                page.when_some(phone.more, |page, menu| {
-                    page.child(self.render_phone_more_menu(phone, menu, bottom, cx))
-                })
-                .child(self.render_phone_tab_bar(phone, bottom, cx))
+                // Beneath the "More" menu, whose backdrop dims it.
+                page.when_some(orb, |page, orb| page.child(orb::place(orb, bottom)))
+                    .when_some(phone.more, |page, menu| {
+                        page.child(self.render_phone_more_menu(phone, menu, bottom, cx))
+                    })
+                    .child(self.render_phone_tab_bar(phone, bottom, cx))
             })
     }
 }

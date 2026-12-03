@@ -286,7 +286,7 @@ impl CastleApp {
         cx.notify();
     }
 
-    pub(super) fn open_person_editor(
+    pub(in crate::ui) fn open_person_editor(
         &mut self,
         note_id: String,
         title: String,

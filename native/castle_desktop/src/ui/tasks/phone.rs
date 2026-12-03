@@ -112,20 +112,14 @@ impl CastleApp {
         {
             return TopBar::new("Task").back(tab, close);
         }
-        TopBar::new(tab)
-            .action(
-                icon_action("phone-task-filter", "filter", "Filters")
-                    .toggled(self.tasks.phone_filters_open)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.tasks.phone_filters_open = !this.tasks.phone_filters_open;
-                        cx.notify();
-                    })),
-            )
-            .add(
-                "phone-new-task",
-                "New task",
-                cx.listener(|this, _, window, cx| this.open_task_form(None, window, cx)),
-            )
+        TopBar::new(tab).action(
+            icon_action("phone-task-filter", "filter", "Filters")
+                .toggled(self.tasks.phone_filters_open)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.tasks.phone_filters_open = !this.tasks.phone_filters_open;
+                    cx.notify();
+                })),
+        )
     }
 
     fn phone_task_filters(&self, cx: &mut Context<Self>) -> gpui::Div {

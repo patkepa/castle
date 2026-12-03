@@ -456,7 +456,11 @@ impl CastleApp {
 
     /// Starts a new event on the shown day: at the next quarter hour today,
     /// or at 9:00 on any other day.
-    fn new_calendar_event_at_anchor(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn new_calendar_event_at_anchor(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
         let date = self.calendar.anchor;
         let now = Local::now();
         let minute = if date == now.date_naive() {

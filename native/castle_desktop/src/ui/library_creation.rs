@@ -74,7 +74,7 @@ impl CastleApp {
     }
 
     pub(super) fn library_creation_buttons(&self, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
-        // The iPhone top bar offers "New note" instead.
+        // The iPhone offers "New note" as a floating orb instead.
         if self.phone.is_some() || !self.can_create_library_entry() {
             return Vec::new();
         }

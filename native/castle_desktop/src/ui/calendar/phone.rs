@@ -54,11 +54,7 @@ impl CastleApp {
                 date,
                 items: scheduled_items(&library.calendar_events, &library.tasks, date),
             };
-            let bar = TopBar::new(tab).add(
-                "phone-new-event",
-                "New event",
-                cx.listener(|this, _, window, cx| this.new_calendar_event_at_anchor(window, cx)),
-            );
+            let bar = TopBar::new(tab);
             let page = page
                 .child(
                     calendar_toolbar()

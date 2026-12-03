@@ -10,8 +10,10 @@ use crate::{
     theme::*,
     ui::{
         CastleApp,
+        actions::ToggleSearchPalette,
         library::{note_directory, title_case},
         library_creation::button,
+        phone::PhoneTab,
         text_input::{TextInput, TextInputKind},
     },
 };
@@ -84,36 +86,51 @@ impl PaletteAction {
         }
     }
 
-    fn run(self, value: String, client: &LibraryClient) -> Result<Option<Route>> {
+    fn run(self, value: String, client: &LibraryClient) -> Result<Outcome> {
         let destination = match self {
             Self::CaptureStash => (CastleCreation::CaptureStash(value), None),
             Self::CreateTask => (CastleCreation::CreateTask(value), Some(Route::Tasks)),
             Self::CreateEvent => {
                 let result = client.run_creation_action(CastleCreation::CreateEvent(value))?;
-                return Ok(Some(Route::Calendar {
+                return Ok(Outcome::Open(Route::Calendar {
                     date: result.event_date,
                     event: None,
                 }));
             }
-            Self::CreatePerson => (
-                CastleCreation::CreatePerson(value),
-                Some(Route::from_path("/browse/people", |_| None)),
-            ),
+            Self::CreatePerson => {
+                let result =
+                    client.run_creation_action(CastleCreation::CreatePerson(value.clone()))?;
+                return Ok(Outcome::Person {
+                    id: result.note_id,
+                    name: value,
+                });
+            }
             Self::NewFolderNote { parent, .. } => {
                 client.create_titled_note(parent, value)?;
-                return Ok(None);
+                return Ok(Outcome::Stay);
             }
             Self::TodayJournal => {
                 let result = client.run_creation_action(CastleCreation::OpenTodayJournal)?;
-                return Ok(Some(Route::Note(result.note_id)));
+                return Ok(Outcome::Open(Route::Note(result.note_id)));
             }
             Self::ToggleSidebar | Self::ToggleOutline => {
                 unreachable!("view settings run on the UI thread")
             }
         };
         client.run_creation_action(destination.0)?;
-        Ok(destination.1)
+        Ok(destination.1.map_or(Outcome::Stay, Outcome::Open))
     }
+}
+
+/// Where a finished action leaves the user.
+enum Outcome {
+    Stay,
+    Open(Route),
+    /// A new person record, whose id is also its note's.
+    Person {
+        id: String,
+        name: String,
+    },
 }
 
 pub(super) struct ActiveAction {
@@ -200,6 +217,19 @@ impl CastleApp {
             .collect::<Vec<_>>()
             .join(" / ");
         Some(PaletteAction::NewFolderNote { parent, label })
+    }
+
+    /// Opens the palette straight to "Create person", as the iPhone People
+    /// tab's orb does.
+    pub(in crate::ui) fn start_creating_person(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.search_palette.is_none() {
+            self.toggle_search_palette(&ToggleSearchPalette, window, cx);
+        }
+        self.select_palette_action(PaletteAction::CreatePerson, window, cx);
     }
 
     pub(super) fn select_palette_action(
@@ -293,8 +323,22 @@ impl CastleApp {
                 };
                 active.busy = false;
                 match result {
-                    Ok(route) => {
+                    Ok(outcome) => {
                         this.close_search_palette(window, cx);
+                        let route = match outcome {
+                            Outcome::Stay => None,
+                            Outcome::Open(route) => Some(route),
+                            // The iPhone stays in People, filling in the
+                            // new profile.
+                            Outcome::Person { id, name } if this.phone.is_some() => {
+                                this.select_phone_tab(PhoneTab::People, cx);
+                                this.open_person_editor(id, name, window, cx);
+                                None
+                            }
+                            Outcome::Person { .. } => {
+                                Some(Route::from_path("/browse/people", |_| None))
+                            }
+                        };
                         if let Some(route) = route {
                             let previous = this.route.clone();
                             this.navigate(route, cx);

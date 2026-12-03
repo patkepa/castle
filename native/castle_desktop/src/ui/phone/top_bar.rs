@@ -1,5 +1,7 @@
 //! The top bar every iPhone screen shares: an optional back button on the
-//! leading edge, the screen title, and trailing actions such as "add".
+//! leading edge, the screen title, and trailing actions such as "Edit".
+//! A screen's "add" action floats above the tab bar instead, as an
+//! [`super::orb::ActionOrb`].
 //!
 //! A root screen shows a large leading title. A pushed screen (one with a
 //! back button) centers a smaller title between the back button and its
@@ -50,16 +52,6 @@ impl TopBar {
     pub(in crate::ui) fn action(mut self, action: impl IntoElement) -> Self {
         self.actions.push(action.into_any_element());
         self
-    }
-
-    /// Appends the screen's primary "+" action, such as "New task".
-    pub(in crate::ui) fn add(
-        self,
-        id: impl Into<ElementId>,
-        label: impl Into<SharedString>,
-        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.action(icon_action(id, "plus", label).on_click(on_click))
     }
 }
 

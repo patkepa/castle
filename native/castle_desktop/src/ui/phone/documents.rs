@@ -5,10 +5,7 @@ use super::{PhoneTab, TopBar, text_action};
 use crate::{
     route::Route,
     theme::*,
-    ui::{
-        CastleApp, icons::icon, library::title_case, library_creation::EntryKind,
-        route_history::HistoryDirection,
-    },
+    ui::{CastleApp, icons::icon, library::title_case, route_history::HistoryDirection},
 };
 use castle_runtime::AppSnapshot;
 use gpui::{AnyElement, Context, Div, SharedString, Window, div, prelude::*, px, rgb};
@@ -47,15 +44,6 @@ impl CastleApp {
                     bar.action(text_action("phone-edit", "Edit").on_click(
                         cx.listener(|this, _, window, cx| this.start_editing(window, cx)),
                     ))
-                })
-                .when(self.can_create_library_entry(), |bar| {
-                    bar.add(
-                        "phone-new-note",
-                        "New note",
-                        cx.listener(|this, _, window, cx| {
-                            this.open_library_creation(EntryKind::Note, window, cx);
-                        }),
-                    )
                 });
         div()
             .min_h_0()
