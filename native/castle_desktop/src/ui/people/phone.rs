@@ -43,10 +43,14 @@ impl CastleApp {
     pub(in crate::ui) fn render_phone_people(
         &self,
         library: &AppSnapshot,
+        beneath: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let page = div().min_h_0().flex_1().flex().flex_col().bg(rgb(CANVAS));
-        if let Some(editor) = &self.people.editor {
+        // Beneath the editor lies the profile it edits, if any; beneath the
+        // profile, the contact book or graph.
+        let editing = self.people.editor.is_some();
+        if let Some(editor) = self.people.editor.as_ref().filter(|_| !beneath) {
             return page.child(self.render_person_editor(editor, cx));
         }
         let Some(view) = library
@@ -64,6 +68,7 @@ impl CastleApp {
             .as_deref()
             .and_then(|id| index.nodes.get(id).copied());
         if self.people.phone_profile
+            && (!beneath || editing)
             && let Some(node) = selected
         {
             return page.child(self.phone_person_profile(library, &index, node, cx));
@@ -280,8 +285,8 @@ impl CastleApp {
             .back(
                 back,
                 cx.listener(|this, _, window, cx| {
-                    this.close_phone_profile(cx);
                     this.focus_shell(window, cx);
+                    this.phone_pop(window, cx);
                 }),
             )
             .when_some(note.filter(|_| editable), |bar, note| {

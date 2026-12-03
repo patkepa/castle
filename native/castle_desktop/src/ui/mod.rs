@@ -1724,8 +1724,8 @@ impl CastleApp {
         };
         match &self.route {
             Route::Home => self.render_home(library, window, cx).into_any_element(),
-            Route::Library { section, directory } => self
-                .render_library(library, section.as_deref(), directory, cx)
+            Route::Library { .. } => self
+                .render_library(library, &self.route, &self.library_scroll, cx)
                 .into_any_element(),
             Route::Note(note_id) => self.render_note(library, note_id, heading, window, cx),
             Route::AgentsChat => self
@@ -1760,13 +1760,20 @@ impl CastleApp {
         }
     }
 
+    /// Lists `route`, a section or folder of the library, scrolled by
+    /// `scroll`. The phone also draws the folder a note was opened from,
+    /// beneath the note as it slides in or out.
     fn render_library(
         &self,
         library: &AppSnapshot,
-        section_id: Option<&str>,
-        directory: &[String],
+        route: &Route,
+        scroll: &UniformListScrollHandle,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> gpui::Stateful<gpui::Div> {
+        let Route::Library { section, directory } = route else {
+            return div().id("library-page");
+        };
+        let section_id = section.as_deref();
         let mut page = div()
             .id("library-page")
             .min_h_0()
@@ -1780,8 +1787,8 @@ impl CastleApp {
         let query = self.search_input.read(cx).text().trim().to_lowercase();
 
         if let Some(section_id) = section_id {
-            if !self.route.is_stash() {
-                page = self.library_context_target(page, self.route.clone(), true, cx);
+            if !route.is_stash() {
+                page = self.library_context_target(page, route.clone(), true, cx);
             }
             let section = library.section(section_id);
             let current_label = directory
@@ -1822,7 +1829,7 @@ impl CastleApp {
                 ));
             }
             if let Some((controls, body)) =
-                self.render_library_playlists(library, &self.route, &notes, cx)
+                self.render_library_playlists(library, route, &notes, cx)
             {
                 page = page.child(
                     div()
@@ -1848,7 +1855,8 @@ impl CastleApp {
             } else if folders.is_empty() && notes.is_empty() {
                 page = page.child(self.empty_library());
             } else {
-                page = page.child(self.render_entries(library, section_id, &folders, &notes, cx));
+                page = page
+                    .child(self.render_entries(library, section_id, &folders, &notes, scroll, cx));
             }
         } else {
             let sections = library
@@ -1865,7 +1873,7 @@ impl CastleApp {
             page = if sections.is_empty() {
                 page.child(self.empty_search())
             } else {
-                page.child(self.render_sections(&sections, cx))
+                page.child(self.render_sections(&sections, scroll, cx))
             };
         }
         page
@@ -1904,6 +1912,7 @@ impl CastleApp {
     fn render_sections(
         &self,
         sections: &[SectionSummary],
+        scroll: &UniformListScrollHandle,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let sections = sections.to_vec();
@@ -1948,7 +1957,7 @@ impl CastleApp {
         .when(self.phone.is_none(), |list| {
             list.border_t_1().border_l_1().border_color(rgb(LINE))
         })
-        .track_scroll(&self.library_scroll)
+        .track_scroll(scroll)
         .pb(phone::scroll_clearance(self.phone.is_some()))
     }
 
@@ -2031,6 +2040,7 @@ impl CastleApp {
         section_id: &str,
         folders: &[usize],
         notes: &[usize],
+        scroll: &UniformListScrollHandle,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let mut entries = folders
@@ -2090,7 +2100,7 @@ impl CastleApp {
                 .border_l_1()
                 .border_color(rgb(LINE))
         })
-        .track_scroll(&self.library_scroll)
+        .track_scroll(scroll)
         .pb(phone::scroll_clearance(self.phone.is_some()))
     }
 

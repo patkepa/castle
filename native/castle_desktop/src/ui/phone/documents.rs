@@ -1,11 +1,16 @@
 //! The iPhone Documents tab: the library as full-screen lists, one screen per
 //! section or folder, named in the top bar.
 
-use super::{PhoneTab, TopBar, text_action};
+use super::{PhoneNavigation, PhoneTab, TopBar, text_action};
 use crate::{
     route::Route,
     theme::*,
-    ui::{CastleApp, icons::icon, library::title_case, route_history::HistoryDirection},
+    ui::{
+        CastleApp,
+        icons::icon,
+        library::title_case,
+        route_history::{HistoryDirection, Navigation},
+    },
 };
 use castle_runtime::AppSnapshot;
 use gpui::{AnyElement, Context, Div, SharedString, Window, div, prelude::*, px, rgb};
@@ -34,9 +39,7 @@ impl CastleApp {
                     |bar| {
                         bar.back(
                             back,
-                            cx.listener(|this, _, window, cx| {
-                                this.traverse_route_history(HistoryDirection::Back, window, cx);
-                            }),
+                            cx.listener(|this, _, window, cx| this.phone_pop(window, cx)),
                         )
                     },
                 )
@@ -52,6 +55,45 @@ impl CastleApp {
             .flex_col()
             .child(bar)
             .child(self.render_content(heading, window, cx))
+    }
+
+    /// The screen a back step returns to: the section or folder the
+    /// current screen was opened from, drawn as it was left. Other screens,
+    /// such as a note that linked here, show only their top bar.
+    pub(super) fn render_phone_documents_beneath(
+        &self,
+        library: &AppSnapshot,
+        phone: &PhoneNavigation,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let history = self.history();
+        let Some(previous) = history.previous() else {
+            return div().flex_1();
+        };
+        let before = history
+            .index()
+            .checked_sub(2)
+            .and_then(|index| {
+                history
+                    .destination(&Navigation::Traverse(index))
+                    .map(|destination| phone_documents_title(library, &destination.route))
+            })
+            .map(|label| {
+                if label.is_empty() {
+                    "Back".to_owned()
+                } else {
+                    label
+                }
+            });
+        let route = &previous.route;
+        let bar = TopBar::new(phone_documents_title(library, route))
+            .when_some(before, |bar, label| bar.back(label, |_, _, _| {}));
+        let page = div().min_h_0().flex_1().flex().flex_col().child(bar);
+        if !route.is_library() {
+            return page;
+        }
+        let scroll = phone.folders.get(route).cloned().unwrap_or_default();
+        page.child(self.render_library(library, route, &scroll, cx))
     }
 
     /// The height of one row in the library's lists.

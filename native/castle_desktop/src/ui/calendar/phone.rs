@@ -21,14 +21,21 @@ impl CastleApp {
     pub(in crate::ui) fn render_phone_calendar(
         &self,
         library: &AppSnapshot,
+        beneath: bool,
         cx: &mut Context<Self>,
     ) -> Div {
+        // Beneath the form lies the event it edits, if any; beneath the
+        // event, the day.
+        let form = self.calendar.form.as_ref().filter(|_| !beneath);
+        let event = self
+            .selected_calendar_event(library)
+            .filter(|_| !beneath || self.calendar.form.is_some());
         let page = div().min_h_0().flex_1().flex().flex_col().bg(rgb(CANVAS));
         let tab = PhoneTab::Calendar.label();
         let close = cx.listener(|this, _, window, cx| {
-            this.close_calendar_details(window, cx);
+            this.phone_pop(window, cx);
         });
-        let (bar, page) = if let Some(form) = &self.calendar.form {
+        let (bar, page) = if let Some(form) = form {
             let title = if form.is_editing() {
                 "Edit event"
             } else {
@@ -42,7 +49,7 @@ impl CastleApp {
                         .flex_1(),
                 ),
             )
-        } else if let Some(event) = self.selected_calendar_event(library) {
+        } else if let Some(event) = event {
             (
                 TopBar::new("Event").back(tab, close),
                 page.child(self.render_event_details(event, cx).w_full().flex_1()),

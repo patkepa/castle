@@ -4,7 +4,7 @@
 
 use super::{
     PhoneTab,
-    navigation::{Arrival, POP_FROM},
+    navigation::{Arrival, PUSH_FROM},
 };
 use crate::{
     route::Route,
@@ -14,6 +14,11 @@ use crate::{
     },
 };
 use gpui::{BackGestureEvent, BackGesturePhase, Context, Window};
+use std::time::Duration;
+
+/// How long a popped screen takes to leave, near enough for the eye; the
+/// tab goes back once it has.
+const POP_DURATION: Duration = Duration::from_millis(400);
 
 impl CastleApp {
     /// How many screens `tab` has pushed above its root.
@@ -27,6 +32,17 @@ impl CastleApp {
                 .map_or(0, |phone| phone.history(PhoneTab::Documents).index()),
             PhoneTab::Chat | PhoneTab::Canvas => 0,
             PhoneTab::People => self.phone_people_depth(),
+        }
+    }
+
+    /// Whether the screen beneath the active one, the one a back step
+    /// returns to, scrolls beneath the tab bar.
+    pub(super) fn phone_scrolls_under_tabs_beneath(&self, tab: PhoneTab) -> bool {
+        match tab {
+            PhoneTab::Todo | PhoneTab::Calendar => self.phone_depth(tab) == 1,
+            // Folders and notes, and the profile and lists, all do.
+            PhoneTab::Documents | PhoneTab::People => true,
+            PhoneTab::Chat | PhoneTab::Canvas => false,
         }
     }
 
@@ -77,6 +93,7 @@ impl CastleApp {
         };
         let tab = phone.active;
         phone.back_progress = None;
+        phone.popping = None;
         let depth = self.phone_depth(tab);
         if depth == 0 {
             match tab {
@@ -103,6 +120,52 @@ impl CastleApp {
         cx.notify();
     }
 
+    /// Goes back one screen the way a back button does: the top screen
+    /// slides off over the one beneath, then the tab goes back.
+    pub(in crate::ui) fn phone_pop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_phone_pop(0., window, cx);
+    }
+
+    fn start_phone_pop(&mut self, from: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(phone) = self.phone.as_ref() else {
+            return;
+        };
+        if phone.popping.is_some() || self.phone_depth(phone.active) == 0 {
+            return;
+        }
+        let Some(phone) = self.phone.as_mut() else {
+            return;
+        };
+        let tab = phone.active;
+        let pop = phone.screen.get_mut().pop(from);
+        phone.popping = Some(pop);
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(POP_DURATION).await;
+            this.update_in(cx, |this, window, cx| {
+                // Switching tabs or returning to the root drops the pop.
+                let Some(phone) = this.phone.as_mut() else {
+                    return;
+                };
+                if phone.popping != Some(pop) || phone.active != tab {
+                    return;
+                }
+                phone.popping = None;
+                // The screen beneath is already in place.
+                phone.screen.get_mut().arrive(Arrival::Snap);
+                if !this.phone_back(window, cx)
+                    && let Some(phone) = this.phone.as_mut()
+                {
+                    // A guard kept the screen: it slides back in.
+                    phone.screen.get_mut().arrive(Arrival::From(PUSH_FROM));
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Drives the leading-edge back swipe: the screen follows the finger,
     /// then either leaves to reveal the one beneath or springs back.
     pub(super) fn phone_back_gesture(
@@ -122,16 +185,9 @@ impl CastleApp {
                 }
             }
             BackGesturePhase::Committed => {
+                // The screen slides on from where the finger let it go.
                 let progress = phone.back_progress.take().unwrap_or(0.);
-                let went_back = self.phone_back(window, cx);
-                if let Some(phone) = self.phone.as_mut() {
-                    // The revealed screen picks up where the swipe left it.
-                    phone.screen.get_mut().arrive(Arrival::From(if went_back {
-                        POP_FROM * (1. - progress)
-                    } else {
-                        progress
-                    }));
-                }
+                self.start_phone_pop(progress, window, cx);
             }
             BackGesturePhase::Cancelled => {
                 let progress = phone.back_progress.take().unwrap_or(0.);

@@ -3,6 +3,7 @@ use crate::ui::route_history::RouteHistory;
 use gpui::{Pixels, Point, UniformListScrollHandle};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(in crate::ui) enum PhoneTab {
@@ -99,6 +100,8 @@ pub(in crate::ui) struct PhoneNavigation {
     pub(in crate::ui) folders: HashMap<Route, UniformListScrollHandle>,
     /// How far an interactive back swipe has dragged the screen, from 0 to 1.
     pub(super) back_progress: Option<f32>,
+    /// A screen sliding off the trailing edge before its tab goes back.
+    pub(super) popping: Option<Pop>,
     /// A finger pressing or sliding along the tab bar.
     pub(super) scrub: Option<TabScrub>,
     /// Which screen was drawn last, to animate the move to the next one.
@@ -204,6 +207,16 @@ pub(super) struct TabScrub {
     pub(super) sliding: Option<f32>,
 }
 
+/// A back step in flight: the top screen slides away over the one beneath,
+/// and the tab goes back once it has left.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct Pop {
+    /// Restarts the slide's spring.
+    pub(super) serial: u64,
+    /// Where the top screen starts, as a fraction of the width.
+    pub(super) from: f32,
+}
+
 /// The screen a tab shows: the tab, and how many screens are pushed above
 /// its root.
 pub(super) type ScreenKey = (PhoneTab, usize);
@@ -211,7 +224,8 @@ pub(super) type ScreenKey = (PhoneTab, usize);
 /// How the next screen should arrive.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Arrival {
-    /// Appear in place, as when a double tap returns to a tab's root.
+    /// Appear in place, as when a double tap returns to a tab's root, or a
+    /// popped screen has slid away to show the one beneath.
     Snap,
     /// Spring to rest from this horizontal offset, as a fraction of the width.
     From(f32),
@@ -223,6 +237,9 @@ pub(super) struct ScreenMemo {
     serial: u64,
     from: f32,
     pending: Option<Arrival>,
+    /// When the last slide began, to draw the screen beneath only while
+    /// it can still be seen.
+    started: Option<Instant>,
 }
 
 /// Where a pushed screen starts: off the trailing edge.
@@ -248,11 +265,37 @@ impl ScreenMemo {
                 POP_FROM
             }))
         });
-        if let Some(Arrival::From(from)) = arrival {
-            self.serial += 1;
-            self.from = from;
+        match arrival {
+            Some(Arrival::From(from)) => {
+                self.serial += 1;
+                self.from = from;
+                self.started = Some(Instant::now());
+            }
+            // A fresh spring already at rest, so no earlier slide replays.
+            Some(Arrival::Snap) => {
+                self.serial += 1;
+                self.from = 0.;
+                self.started = None;
+            }
+            None => {}
         }
         (self.serial, self.from)
+    }
+
+    /// Starts sliding the top screen away from `from`.
+    pub(super) fn pop(&mut self, from: f32) -> Pop {
+        self.serial += 1;
+        Pop {
+            serial: self.serial,
+            from,
+        }
+    }
+
+    /// Whether the last slide is young enough that the screen beneath may
+    /// still show past the edge of the one arriving.
+    pub(super) fn sliding(&self, within: Duration) -> bool {
+        self.started
+            .is_some_and(|started| started.elapsed() < within)
     }
 }
 
@@ -284,6 +327,7 @@ impl PhoneNavigation {
             more: None,
             folders: HashMap::new(),
             back_progress: None,
+            popping: None,
             scrub: None,
             screen: RefCell::default(),
         }
@@ -317,6 +361,7 @@ impl PhoneNavigation {
         }
         if tab != self.active {
             self.back_progress = None;
+            self.popping = None;
         }
         self.more = None;
         self.active = tab;
@@ -379,13 +424,29 @@ mod tests {
     }
 
     #[test]
+    fn a_pop_restarts_the_spring_and_keeps_its_serial_ahead_of_screens() {
+        let mut memo = ScreenMemo::default();
+        memo.advance((PhoneTab::People, 1));
+        let pop = memo.pop(0.25);
+        assert_eq!(
+            pop,
+            Pop {
+                serial: 1,
+                from: 0.25
+            }
+        );
+        memo.advance((PhoneTab::People, 2));
+        assert_eq!(memo.advance((PhoneTab::People, 1)).0, 3);
+    }
+
+    #[test]
     fn switching_tabs_and_snapping_to_the_root_do_not_slide() {
         let mut memo = ScreenMemo::default();
         memo.advance((PhoneTab::Todo, 1));
         assert_eq!(memo.advance((PhoneTab::People, 0)).0, 0);
         memo.advance((PhoneTab::People, 2));
         memo.arrive(Arrival::Snap);
-        assert_eq!(memo.advance((PhoneTab::People, 0)).0, 1);
+        assert_eq!(memo.advance((PhoneTab::People, 0)), (2, 0.));
     }
 
     #[test]
