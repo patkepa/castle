@@ -1,13 +1,13 @@
 //! Touch gestures on the relationship graph, for iPhone and iPad.
 //!
-//! A finger that lands on empty space owns its touch: it pans the graph
-//! freely in both directions and flings it on release, a tap clears the
+//! A finger that lands on empty space owns its touch: a tap clears the
 //! selection, and a double tap zooms in around the finger. Touches that land
 //! on a person fall through to the node, so it can still be tapped or held
-//! for its menu. Pinching, and the two-finger tap that zooms out, arrive from
-//! UIKit through `canvas::magnify`.
+//! for its menu. Panning in any direction, with its fling, pinching, and the
+//! two-finger tap that zooms out arrive from UIKit through `canvas::magnify`.
 
 use super::*;
+use crate::ui::surface_touch::SurfaceTouch;
 use gpui::{Bounds, DispatchPhase, HitboxBehavior, TouchDragEvent, TouchPhase};
 use std::{
     rc::Rc,
@@ -21,69 +21,72 @@ const NODE_REACH: f32 = 6.;
 const DOUBLE_TAP_INTERVAL: Duration = Duration::from_millis(300);
 const DOUBLE_TAP_SLOP: f32 = 40.;
 const DOUBLE_TAP_ZOOM: f32 = 2.;
-/// How quickly a fling slows, as an exponential rate per second.
-const FLING_FRICTION: f32 = 4.5;
-/// Release speeds below this, in points per second, do not fling.
-const FLING_MIN_SPEED: f32 = 120.;
-const FLING_STOP_SPEED: f32 = 12.;
-/// A finger resting this long before it lifts had stopped moving.
-const FLING_RESTED: Duration = Duration::from_millis(80);
 
 /// A node's center within the graph, and how close a touch must land to it.
 pub(super) type NodeTarget = (Point<Pixels>, Pixels);
 
 #[derive(Default)]
 pub(super) struct GraphTouch {
-    pan: Option<Pan>,
-    fling: Option<Fling>,
+    surface: SurfaceTouch,
+    tap: Option<Tap>,
     last_tap: Option<(Instant, Point<Pixels>)>,
 }
 
-struct Pan {
+/// A touch on empty space that may still turn out to be a tap.
+struct Tap {
     start: Point<Pixels>,
-    last: Point<Pixels>,
-    at: Instant,
     moved: bool,
-    /// Smoothed finger speed, in points per second.
-    velocity: (f32, f32),
-}
-
-struct Fling {
-    velocity: (f32, f32),
-    at: Instant,
 }
 
 impl GraphTouch {
     /// Moves `origin` along a fling for the time since the last frame,
     /// returning whether the fling continues.
     pub(super) fn step_fling(&mut self, origin: &mut Point<Pixels>) -> bool {
-        let Some(fling) = &mut self.fling else {
+        let Some(step) = self.surface.step_fling() else {
             return false;
         };
-        let now = Instant::now();
-        // A stalled frame resumes the fling instead of jumping across it.
-        let elapsed = now.duration_since(fling.at).as_secs_f32().min(0.05);
-        fling.at = now;
-        *origin += point(
-            px(fling.velocity.0 * elapsed),
-            px(fling.velocity.1 * elapsed),
-        );
-        let decay = (-FLING_FRICTION * elapsed).exp();
-        fling.velocity = (fling.velocity.0 * decay, fling.velocity.1 * decay);
-        if fling.velocity.0.hypot(fling.velocity.1) < FLING_STOP_SPEED {
-            self.fling = None;
-        }
-        self.fling.is_some()
+        *origin += step;
+        true
     }
 
     pub(super) fn stop_fling(&mut self) {
-        self.fling = None;
+        self.surface.stop_fling();
     }
 }
 
 fn distance(a: Point<Pixels>, b: Point<Pixels>) -> f32 {
     let delta = a - b;
     f32::from(delta.x).hypot(f32::from(delta.y))
+}
+
+#[cfg(all(target_os = "ios", not(test)))]
+impl CastleApp {
+    /// Whether fingers moving from `position` may pan the graph: the touch
+    /// landed on the graph's viewport and was not held for a menu.
+    pub(in crate::ui) fn people_graph_may_pan(&self, position: Point<Pixels>) -> bool {
+        self.people.editor.is_none()
+            && self.people.touch.surface.may_pan()
+            && self
+                .people_graph_bounds()
+                .is_some_and(|bounds| bounds.contains(&position))
+    }
+
+    pub(in crate::ui) fn pan_people_graph(&mut self, delta: Point<Pixels>, cx: &mut Context<Self>) {
+        self.people.graph_origin += delta;
+        self.people.auto_fit = false;
+        cx.notify();
+    }
+
+    /// Lets the graph coast on after the fingers lift at `velocity`, in
+    /// points per second.
+    pub(in crate::ui) fn fling_people_graph(
+        &mut self,
+        velocity: (f32, f32),
+        cx: &mut Context<Self>,
+    ) {
+        self.people.touch.surface.release(velocity);
+        cx.notify();
+    }
 }
 
 impl CastleApp {
@@ -101,7 +104,17 @@ impl CastleApp {
                 let owner = owner.clone();
                 let nodes = nodes.clone();
                 window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
-                    if phase != DispatchPhase::Bubble {
+                    // Every touch passes here first, even one a control over
+                    // the graph claims, so a pan never starts from a control.
+                    if phase == DispatchPhase::Capture {
+                        if event.phase == TouchPhase::Started {
+                            let on_graph = hitbox.should_handle_scroll(window);
+                            owner
+                                .update(cx, |this, _| {
+                                    this.people.touch.surface.touch_started(on_graph);
+                                })
+                                .ok();
+                        }
                         return;
                     }
                     // Controls floating over the graph occlude it, so a
@@ -148,51 +161,28 @@ impl CastleApp {
                 window.prevent_default();
                 cx.stop_propagation();
                 self.people.drag = None;
-                touch.fling = None;
-                touch.pan = Some(Pan {
+                touch.tap = Some(Tap {
                     start,
-                    last: start,
-                    at: now,
                     moved: false,
-                    velocity: (0., 0.),
                 });
                 return;
             }
             TouchPhase::Moved => {
-                let Some(pan) = &mut touch.pan else {
-                    return;
-                };
-                if !pan.moved && distance(event.position, pan.start) < SLOP {
-                    return;
+                if let Some(tap) = &mut touch.tap
+                    && distance(event.position, tap.start) >= SLOP
+                {
+                    tap.moved = true;
                 }
-                pan.moved = true;
-                let delta = event.position - pan.last;
-                let elapsed = now.duration_since(pan.at).as_secs_f32();
-                if elapsed > 0. {
-                    let sample = (f32::from(delta.x) / elapsed, f32::from(delta.y) / elapsed);
-                    pan.velocity = (
-                        sample.0 * 0.7 + pan.velocity.0 * 0.3,
-                        sample.1 * 0.7 + pan.velocity.1 * 0.3,
-                    );
-                }
-                pan.last = event.position;
-                pan.at = now;
-                self.people.graph_origin += delta;
-                self.people.auto_fit = false;
+                return;
             }
             TouchPhase::Ended => {
-                let Some(pan) = touch.pan.take() else {
+                let Some(tap) = touch.tap.take() else {
                     return;
                 };
-                if pan.moved {
-                    let (x, y) = pan.velocity;
-                    if now.duration_since(pan.at) < FLING_RESTED && x.hypot(y) > FLING_MIN_SPEED {
-                        touch.fling = Some(Fling {
-                            velocity: pan.velocity,
-                            at: now,
-                        });
-                    }
-                } else if let Some((at, position)) = touch.last_tap.take()
+                if tap.moved {
+                    return;
+                }
+                if let Some((at, position)) = touch.last_tap.take()
                     && now.duration_since(at) <= DOUBLE_TAP_INTERVAL
                     && distance(position, event.position) <= DOUBLE_TAP_SLOP
                 {
@@ -207,9 +197,8 @@ impl CastleApp {
                 }
             }
             TouchPhase::Cancelled => {
-                if touch.pan.take().is_none() {
-                    return;
-                }
+                touch.tap = None;
+                return;
             }
         }
         cx.notify();

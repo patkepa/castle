@@ -140,6 +140,7 @@ impl CastleApp {
         let tab = phone.active;
         let pop = phone.screen.get_mut().pop(from);
         phone.popping = Some(pop);
+        phone.back_progress = None;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(POP_DURATION).await;

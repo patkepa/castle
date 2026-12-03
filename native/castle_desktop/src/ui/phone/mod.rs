@@ -187,7 +187,8 @@ impl CastleApp {
             };
             // Content runs to the bottom of the screen, under the floating
             // tab bar. Screens that do not scroll stop above it instead. The
-            // screen beneath is a picture: it takes no touches.
+            // screen beneath must not occlude: the stage hears the back
+            // swipe only while the finger is over its own hitbox.
             div()
                 .id(("phone-layer", layer))
                 .absolute()
@@ -208,9 +209,6 @@ impl CastleApp {
                     |screen| screen.pb(px(TAB_BAR_CLEARANCE)),
                 )
                 .child(content)
-                .when(beneath, |screen| {
-                    screen.child(div().absolute().inset_0().occlude())
-                })
         };
         // The screen beneath shifts aside and darkens as the top one covers
         // it, and comes back as the top one leaves, like UIKit's.
@@ -222,20 +220,24 @@ impl CastleApp {
                     .bg(gpui::black().opacity(BENEATH_SHADE * offset / POP_FROM)),
             )
         };
-        let (beneath, top) = match (phone.back_progress, phone.popping) {
-            (Some(progress), _) => (
+        // A swipe or a pop needs a screen beneath; at the root, any left
+        // over from a gesture that never finished is ignored.
+        let below = depth.checked_sub(1);
+        let swipe = phone.back_progress.zip(below);
+        let pop = phone.popping.zip(below);
+        let (beneath, top) = match (swipe, pop) {
+            (Some((progress, below)), _) => (
                 Some(
-                    shade(screen(depth - 1, window, cx), POP_FROM * (1. - progress))
-                        .into_any_element(),
+                    shade(screen(below, window, cx), POP_FROM * (1. - progress)).into_any_element(),
                 ),
                 screen(depth, window, cx)
                     .left(relative(progress))
                     .shadow_lg()
                     .into_any_element(),
             ),
-            (None, Some(pop)) => (
+            (None, Some((pop, below))) => (
                 Some(
-                    screen(depth - 1, window, cx)
+                    screen(below, window, cx)
                         .with_spring(
                             ("phone-beneath", pop.serial),
                             SpringAnimation::new(SCREEN_SLIDE)
@@ -263,21 +265,20 @@ impl CastleApp {
             (None, None) => {
                 // A pushed screen, or one a cancelled swipe let go of,
                 // slides over the screen beneath while it can still be seen.
-                let beneath = (from > 0.
-                    && depth > 0
-                    && phone.screen.borrow().sliding(SLIDE_DURATION))
-                .then(|| {
-                    screen(depth - 1, window, cx)
-                        .with_spring(
-                            ("phone-beneath", serial),
-                            SpringAnimation::new(SCREEN_SLIDE)
-                                .to(POP_FROM)
-                                .from(POP_FROM * (1. - from))
-                                .with_epsilon(0.0005),
-                            shade,
-                        )
-                        .into_any_element()
-                });
+                let beneath = below
+                    .filter(|_| from > 0. && phone.screen.borrow().sliding(SLIDE_DURATION))
+                    .map(|below| {
+                        screen(below, window, cx)
+                            .with_spring(
+                                ("phone-beneath", serial),
+                                SpringAnimation::new(SCREEN_SLIDE)
+                                    .to(POP_FROM)
+                                    .from(POP_FROM * (1. - from))
+                                    .with_epsilon(0.0005),
+                                shade,
+                            )
+                            .into_any_element()
+                    });
                 let top = screen(depth, window, cx)
                     .with_spring(
                         ("phone-screen", serial),

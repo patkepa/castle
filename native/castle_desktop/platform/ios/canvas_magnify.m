@@ -3,13 +3,19 @@
 #import <objc/runtime.h>
 
 typedef bool (*CanvasMagnify)(void *, double, double, double, bool, bool);
+// Where the fingers are, how far they moved (or, on release, how fast), and
+// the phase: 0 asks whether the pan may begin, 1 moves, 2 releases, 3 cancels.
+typedef bool (*CanvasPan)(void *, double, double, double, double, int);
 
 @interface CastleCanvasMagnify : NSObject <UIGestureRecognizerDelegate>
 @property(nonatomic, weak) UIView *surface;
 @property(nonatomic, strong) UIPinchGestureRecognizer *pinch;
 @property(nonatomic, strong) UITapGestureRecognizer *zoomOut;
+@property(nonatomic, strong) UIPanGestureRecognizer *pan;
+@property(nonatomic) NSUInteger panTouches;
 @property(nonatomic) void *context;
 @property(nonatomic) CanvasMagnify magnify;
+@property(nonatomic) CanvasPan panned;
 @end
 
 @implementation CastleCanvasMagnify
@@ -17,6 +23,7 @@ typedef bool (*CanvasMagnify)(void *, double, double, double, bool, bool);
     UIView *surface = self.surface;
     if (!surface) return NO;
     CGPoint point = [recognizer locationInView:surface];
+    if (recognizer == self.pan) return self.panned(self.context, point.x, point.y, 0, 0, 0);
     return self.magnify(self.context, point.x, point.y, 0, true, false);
 }
 
@@ -32,6 +39,37 @@ typedef bool (*CanvasMagnify)(void *, double, double, double, bool, bool);
     if (!surface || recognizer.state != UIGestureRecognizerStateEnded) return;
     CGPoint point = [recognizer locationInView:surface];
     self.magnify(self.context, point.x, point.y, -1.0 / 3.0, true, true);
+}
+
+// Fingers pan in any direction, and with a pinch the pan follows their
+// midpoint. Each step reports only the movement since the last, and a step
+// where a finger lands or lifts moves nothing, so the midpoint jumping to the
+// new set of fingers does not jump the surface.
+- (void)handlePan:(UIPanGestureRecognizer *)recognizer {
+    UIView *surface = self.surface;
+    if (!surface) return;
+    CGPoint point = [recognizer locationInView:surface];
+    switch (recognizer.state) {
+        case UIGestureRecognizerStateBegan:
+        case UIGestureRecognizerStateChanged: {
+            CGPoint moved = [recognizer translationInView:surface];
+            [recognizer setTranslation:CGPointZero inView:surface];
+            NSUInteger touches = recognizer.numberOfTouches;
+            bool steady = recognizer.state == UIGestureRecognizerStateBegan
+                || touches == self.panTouches;
+            self.panTouches = touches;
+            if (steady) self.panned(self.context, point.x, point.y, moved.x, moved.y, 1);
+            break;
+        }
+        case UIGestureRecognizerStateEnded: {
+            CGPoint velocity = [recognizer velocityInView:surface];
+            self.panned(self.context, point.x, point.y, velocity.x, velocity.y, 2);
+            break;
+        }
+        default:
+            self.panned(self.context, point.x, point.y, 0, 0, 3);
+            break;
+    }
 }
 
 - (void)handlePinch:(UIPinchGestureRecognizer *)recognizer {
@@ -68,7 +106,8 @@ static void castle_let_magnify_begin(UIView *view) {
         (IMP)castle_metal_view_gesture_should_begin);
 }
 
-void *castle_canvas_magnify_start(UIView *view, void *context, CanvasMagnify magnify) {
+void *castle_canvas_magnify_start(UIView *view, void *context, CanvasMagnify magnify,
+    CanvasPan pan) {
     UIWindow *window = view.window;
     if (!window) return NULL;
     castle_let_magnify_begin(view);
@@ -77,6 +116,7 @@ void *castle_canvas_magnify_start(UIView *view, void *context, CanvasMagnify mag
     monitor.surface = view;
     monitor.context = context;
     monitor.magnify = magnify;
+    monitor.panned = pan;
     monitor.pinch = [[UIPinchGestureRecognizer alloc] initWithTarget:monitor
         action:@selector(handlePinch:)];
     monitor.pinch.delegate = monitor;
@@ -86,6 +126,13 @@ void *castle_canvas_magnify_start(UIView *view, void *context, CanvasMagnify mag
     monitor.zoomOut.numberOfTouchesRequired = 2;
     monitor.zoomOut.delegate = monitor;
     [window addGestureRecognizer:monitor.zoomOut];
+    monitor.pan = [[UIPanGestureRecognizer alloc] initWithTarget:monitor
+        action:@selector(handlePan:)];
+    monitor.pan.maximumNumberOfTouches = 2;
+    // Fingers only: a pointer on iPad keeps dragging cards and selections.
+    monitor.pan.allowedTouchTypes = @[ @(UITouchTypeDirect) ];
+    monitor.pan.delegate = monitor;
+    [window addGestureRecognizer:monitor.pan];
     return (__bridge_retained void *)monitor;
 }
 
@@ -94,6 +141,7 @@ void castle_canvas_magnify_stop(void *pointer) {
     CastleCanvasMagnify *monitor = (__bridge_transfer CastleCanvasMagnify *)pointer;
     [monitor.pinch.view removeGestureRecognizer:monitor.pinch];
     [monitor.zoomOut.view removeGestureRecognizer:monitor.zoomOut];
+    [monitor.pan.view removeGestureRecognizer:monitor.pan];
 }
 
 bool castle_is_phone(void) {

@@ -93,7 +93,29 @@ impl OpenCanvas {
     }
 }
 
+impl OpenCanvas {
+    /// Moves the board with a finger, by `delta` on screen.
+    pub(super) fn pan_canvas(&mut self, delta: Point<Pixels>) {
+        self.viewport.x -= f64::from(f32::from(delta.x)) / self.viewport.zoom;
+        self.viewport.y -= f64::from(f32::from(delta.y)) / self.viewport.zoom;
+    }
+}
+
 impl CastleApp {
+    /// Carries a finger's fling on across the board, frame by frame.
+    pub(in crate::ui) fn animate_canvas(&mut self, window: &mut Window) {
+        if self.route != crate::route::Route::Canvas {
+            return;
+        }
+        let Some(active) = &mut self.canvas.active else {
+            return;
+        };
+        if let Some(step) = active.touch.step_fling() {
+            active.pan_canvas(step);
+            window.request_animation_frame();
+        }
+    }
+
     pub(super) fn fit_canvas(&mut self, selection: bool, cx: &mut Context<Self>) {
         let Some(active) = &mut self.canvas.active else {
             return;

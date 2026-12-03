@@ -113,6 +113,28 @@ impl CastleApp {
                 window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal)
             },
             move |bounds, hitbox, window, _| {
+                // Every touch passes here first, even one a control over the
+                // board claims, so a pan never starts from a control.
+                #[cfg(target_os = "ios")]
+                {
+                    let touch_owner = zoom_owner.clone();
+                    let hitbox = hitbox.clone();
+                    window.on_mouse_event(
+                        move |event: &gpui::TouchDragEvent, phase, window, cx| {
+                            if phase != gpui::DispatchPhase::Capture
+                                || event.phase != gpui::TouchPhase::Started
+                            {
+                                return;
+                            }
+                            let on_board = hitbox.should_handle_scroll(window);
+                            let _ = touch_owner.update(cx, |this, _| {
+                                if let Some(active) = &mut this.canvas.active {
+                                    active.touch.touch_started(on_board);
+                                }
+                            });
+                        },
+                    );
+                }
                 // Wheel zoom owns this gesture, including over scrollable card content.
                 window.on_mouse_event(move |event: &gpui::ScrollEvent, phase, window, cx| {
                     if phase != gpui::DispatchPhase::Capture || !hitbox.should_handle_scroll(window)
@@ -121,14 +143,11 @@ impl CastleApp {
                     }
                     let _ = zoom_owner.update(cx, |this, cx| {
                         if let Some(active) = &mut this.canvas.active {
+                            // GPUI locks a finger's scroll to one axis, so
+                            // fingers pan and pinch the board through UIKit,
+                            // in `magnify`, instead.
                             #[cfg(target_os = "ios")]
                             if event.source == gpui::ScrollSource::Touch {
-                                let delta = event.delta.pixel_delta(px(16.));
-                                active.viewport.x -=
-                                    f64::from(f32::from(delta.x)) / active.viewport.zoom;
-                                active.viewport.y -=
-                                    f64::from(f32::from(delta.y)) / active.viewport.zoom;
-                                cx.notify();
                                 cx.stop_propagation();
                                 return;
                             }

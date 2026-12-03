@@ -1043,11 +1043,10 @@ impl CastleApp {
                     )
                     .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                         if event.source == ScrollSource::Touch {
-                            // A finger pans the graph; pinching zooms it.
-                            this.people.auto_fit = false;
-                            this.people.graph_origin += event.delta.pixel_delta(px(24.));
+                            // GPUI locks a finger's scroll to one axis, so
+                            // fingers pan and pinch the graph through UIKit,
+                            // in `canvas::magnify`, instead.
                             cx.stop_propagation();
-                            cx.notify();
                             return;
                         }
                         let amount = f32::from(event.delta.pixel_delta(px(24.)).y);

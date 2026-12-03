@@ -91,6 +91,8 @@ struct OpenCanvas {
     inline_text: bool,
     initial_fit: bool,
     space_pan: bool,
+    /// Finger panning and its fling, on iPhone and iPad.
+    touch: super::surface_touch::SurfaceTouch,
     focus: gpui::FocusHandle,
     blur: Option<gpui::Subscription>,
     activation: Option<gpui::Subscription>,
@@ -180,6 +182,7 @@ impl OpenCanvas {
             inline_text: false,
             initial_fit: true,
             space_pan: false,
+            touch: Default::default(),
             next_id: 1,
             autosave: None,
             undo: VecDeque::new(),

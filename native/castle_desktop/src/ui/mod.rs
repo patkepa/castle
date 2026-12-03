@@ -32,6 +32,7 @@ mod search_palette;
 mod sheets;
 mod shell;
 mod stash;
+mod surface_touch;
 mod tasks;
 mod text_input;
 mod view_settings;
