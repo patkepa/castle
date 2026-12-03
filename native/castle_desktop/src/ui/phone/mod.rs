@@ -5,6 +5,7 @@ mod more_menu;
 mod navigation;
 mod orb;
 mod search;
+mod settings;
 mod stack;
 mod tab_bar;
 mod top_bar;
@@ -184,6 +185,7 @@ impl CastleApp {
                 PhoneTab::Search => self
                     .render_phone_search(library, window, cx)
                     .into_any_element(),
+                PhoneTab::Settings => self.render_phone_settings(library, cx).into_any_element(),
             };
             // Content runs to the bottom of the screen, under the floating
             // tab bar. Screens that do not scroll stop above it instead. The
