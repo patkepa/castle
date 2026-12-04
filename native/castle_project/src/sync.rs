@@ -661,57 +661,115 @@ impl Project {
     }
 }
 
+type Completion<T> = std::sync::mpsc::Receiver<Result<T>>;
+type Wake = std::sync::Arc<dyn Fn() + Send + Sync>;
+
+fn background<T: Send + 'static>(
+    name: &str,
+    wake: Wake,
+    run: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<Completion<T>> {
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name(name.into())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || {
+            let _ = send.send(run());
+            wake();
+        })?;
+    Ok(receive)
+}
+
+fn completed<T>(job: &mut Option<Completion<T>>) -> Option<Result<T>> {
+    use std::sync::mpsc::TryRecvError;
+    let result = match job.as_ref()?.try_recv() {
+        Ok(value) => value,
+        Err(TryRecvError::Empty) => return None,
+        Err(TryRecvError::Disconnected) => Err(anyhow::anyhow!("Cloud worker stopped")),
+    };
+    *job = None;
+    Some(result)
+}
+
 pub struct CloudPoller {
-    worker: Option<std::thread::JoinHandle<Result<Vec<Revision>>>>,
+    worker: Option<Completion<Vec<Revision>>>,
+    watch: Option<Completion<i64>>,
+    wake: Wake,
     next: std::time::Instant,
+    watch_retry: std::time::Instant,
     pub error: Option<String>,
 }
 impl Default for CloudPoller {
     fn default() -> Self {
-        Self {
-            worker: None,
-            next: std::time::Instant::now(),
-            error: None,
-        }
+        Self::new(|| {})
     }
 }
 impl CloudPoller {
+    pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Self {
+        let now = std::time::Instant::now();
+        Self {
+            worker: None,
+            watch: None,
+            wake: std::sync::Arc::new(wake),
+            next: now,
+            watch_retry: now,
+            error: None,
+        }
+    }
+
     pub fn tick(&mut self, library: &mut Library) -> Result<bool> {
-        if self.worker.as_ref().is_some_and(|w| w.is_finished()) {
-            let result = self
-                .worker
-                .take()
-                .unwrap()
-                .join()
-                .map_err(|_| anyhow::anyhow!("Cloud worker stopped"))?;
+        let now = std::time::Instant::now();
+        if let Some(result) = completed(&mut self.watch) {
+            if result.is_err() {
+                self.watch_retry = now + Duration::from_secs(60);
+            }
+            if self.error.is_none() {
+                self.next = now;
+            }
+        }
+        if let Some(result) = completed(&mut self.worker) {
             match result {
                 Ok(page) => {
                     self.error = None;
                     library.cloud_error = None;
-                    let more = !page.is_empty();
-                    self.next =
-                        std::time::Instant::now() + Duration::from_secs(if more { 0 } else { 3 });
-                    if more {
+                    self.next = now;
+                    if !page.is_empty() {
                         return library.accept_page(&page);
                     }
+                    if self.watch.is_none()
+                        && now >= self.watch_retry
+                        && let Some(t) = library.transfer()?
+                    {
+                        // Only the project owner applies revisions. The independent watcher can
+                        // sleep on the server while another worker uploads new local edits.
+                        let (endpoint, project, after) = (t.endpoint, t.project, t.cursor);
+                        self.watch = Some(background(
+                            "castle-cloud-watch",
+                            self.wake.clone(),
+                            move || {
+                                Client::saved(&endpoint)?.call(&Request::Watch { project, after })
+                            },
+                        )?);
+                    }
+                    self.next =
+                        now + Duration::from_secs(if self.watch.is_some() { 65 } else { 3 });
                 }
                 Err(reason) => {
                     self.error = Some(format!("{reason:#}"));
                     library.cloud_error = self.error.clone();
-                    self.next = std::time::Instant::now() + Duration::from_secs(8);
+                    self.next = now + Duration::from_secs(8);
                 }
             }
         }
         let upload_due = library.upload_requested && self.error.is_none();
-        if self.worker.is_none() && (upload_due || std::time::Instant::now() >= self.next) {
-            self.next = std::time::Instant::now() + Duration::from_secs(3);
+        if self.worker.is_none() && (upload_due || now >= self.next) {
+            self.next = now + Duration::from_secs(3);
             if let Some(transfer) = library.transfer()? {
-                self.worker = Some(
-                    std::thread::Builder::new()
-                        .name("castle-cloud-transfer".into())
-                        .stack_size(8 * 1024 * 1024)
-                        .spawn(move || transfer.fetch())?,
-                );
+                self.worker = Some(background(
+                    "castle-cloud-transfer",
+                    self.wake.clone(),
+                    move || transfer.fetch(),
+                )?);
                 library.upload_requested = false;
             }
         }

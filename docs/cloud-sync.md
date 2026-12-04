@@ -68,6 +68,7 @@ native/target/release/castle-server --database "$HOME/castle-cloud/backup.db" se
 - `native/castle_project` upgrades a project to version 2 on opt-in. Entry identities, parent versions, the outbox and the last confirmed cursor live in the project database. Local content and pending operations share a transaction. Attachment chunks are retained while a queued change references them.
 - `native/castle_sync` defines the protocol, credential handling and three-way merge. The server uses per-entry ancestry for reconciliation and a separate ordered cursor for catch-up. A repeated operation ID returns its original acknowledgement.
 - `native/castle_server` owns the authenticated HTTP API, ordered revision history, object storage, project snapshots and the install-free browser client. Native clients transfer missing chunks by SHA-256 digest.
+- Open native clients and visible browser tabs keep an authenticated change request pending for up to 25 seconds. A committed edit wakes clients watching that project. They fetch revisions after their last saved cursor, including any missed while offline. Older servers and interrupted notification connections fall back to periodic sync.
 - The project owner applies incoming changes and refreshes the compiler and editor working directory. Background network transfers let local saves continue while the server is unreachable.
 - `apps/web` continues to publish static read-only snapshots. The authenticated browser client ships with Castle Server.
 

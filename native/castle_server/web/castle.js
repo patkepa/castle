@@ -16,7 +16,10 @@ let project;
 let state;
 let tab = "tasks";
 let editing;
-let transferring = false;
+let transferring;
+let refreshAgain = false;
+let watchController;
+let watchRetry = 0;
 const key = () => JSON.stringify([account, project]);
 const cacheKey = () => "castle-cloud-projects:" + account;
 const notice = (message) => {
@@ -215,13 +218,29 @@ function render() {
   );
 }
 async function refresh() {
-  if (!project || transferring) return;
+  if (!project) return;
+  if (transferring) {
+    refreshAgain = true;
+    return transferring;
+  }
+  transferring = (async () => {
+    do {
+      refreshAgain = false;
+      await refreshOnce();
+    } while (refreshAgain);
+  })();
+  try {
+    await transferring;
+  } finally {
+    transferring = undefined;
+  }
+}
+async function refreshOnce() {
   if (projectList.find((p) => p.id === project)?.role === "removed") {
     notice("Access removed · local changes available");
     return;
   }
   const target = key();
-  transferring = true;
   try {
     const synced = await sync(target, project);
     if (target === key()) {
@@ -233,8 +252,43 @@ async function refresh() {
       notice("Offline · saved on device");
       if (navigator.onLine) fail(error);
     }
+  }
+}
+function stopWatch() {
+  watchController?.abort();
+  watchController = undefined;
+}
+async function watchProject() {
+  if (
+    watchController ||
+    document.hidden ||
+    !state ||
+    !project ||
+    !navigator.onLine ||
+    projectList.find((p) => p.id === project)?.role === "removed" ||
+    Date.now() < watchRetry
+  )
+    return;
+  const controller = new AbortController();
+  watchController = controller;
+  const target = key();
+  try {
+    while (!controller.signal.aborted && target === key()) {
+      const cursor = await rpc(
+        { action: "watch", project, after: state.cursor },
+        "/v1/sync",
+        controller.signal,
+      );
+      if (target !== key() || controller.signal.aborted) break;
+      if (cursor > state.cursor) {
+        await refresh();
+        if (state.cursor < cursor) throw new Error("Sync delayed");
+      }
+    }
+  } catch {
+    if (!controller.signal.aborted) watchRetry = Date.now() + 60000;
   } finally {
-    transferring = false;
+    if (watchController === controller) watchController = undefined;
   }
 }
 async function save(identity, entry, head) {
@@ -258,6 +312,8 @@ async function selectProject() {
     el("projects").value = project;
     return;
   }
+  stopWatch();
+  if (transferring) await transferring.catch(() => {});
   editing = null;
   el("editor").hidden = true;
   project = el("projects").value;
@@ -271,6 +327,7 @@ async function selectProject() {
   state = await update(key(), () => {});
   render();
   await refresh();
+  void watchProject();
 }
 async function load() {
   el("workspace").hidden = !account;
@@ -457,12 +514,20 @@ el("recover").onclick = () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 };
 el("sync").onclick = action(refresh);
-addEventListener("online", refresh);
+async function resumeSync() {
+  if (!document.hidden && navigator.onLine) {
+    await refresh();
+    void watchProject();
+  }
+}
+addEventListener("online", resumeSync);
+addEventListener("offline", stopWatch);
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) void refresh();
+  if (document.hidden) stopWatch();
+  else void resumeSync();
 });
 setInterval(() => {
-  if (!document.hidden) void refresh();
+  if (!watchController || state?.pending.length) void resumeSync();
 }, 5000);
 if ("serviceWorker" in navigator)
   navigator.serviceWorker.register("/sw.js").catch(fail);

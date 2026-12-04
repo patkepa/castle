@@ -49,8 +49,46 @@ fn response(status: StatusCode, body: serde_json::Value) -> Response<HttpBody> {
         .body(full(Bytes::from(body.to_string())))
         .unwrap()
 }
+type Changes = tokio::sync::broadcast::Sender<String>;
+
+async fn sync_request(
+    db: &Mutex<Connection>,
+    changes: &Changes,
+    credential: &str,
+    request: castle_sync::Request,
+) -> Result<serde_json::Value> {
+    use castle_sync::Request as Rpc;
+    if let Rpc::Watch { project, after } = &request {
+        // Subscribe before checking the durable cursor so a concurrent commit cannot be missed.
+        let mut events = changes.subscribe();
+        let cursor = store::handle(&*db.lock().await, credential, request.clone()).await?;
+        if cursor.as_i64().context("Invalid cursor")? > *after {
+            return Ok(cursor);
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(25), async {
+            while let Ok(changed) = events.recv().await {
+                if changed == *project {
+                    break;
+                }
+            }
+        })
+        .await;
+        // Recheck both membership and the durable cursor after waking or timing out.
+        return store::handle(&*db.lock().await, credential, request).await;
+    }
+    let project = match &request {
+        Rpc::Push { project, .. } | Rpc::Resolve { project, .. } => Some(project.clone()),
+        _ => None,
+    };
+    let value = store::handle(&*db.lock().await, credential, request).await?;
+    if let Some(project) = project {
+        let _ = changes.send(project);
+    }
+    Ok(value)
+}
 async fn route(
     db: Rc<Mutex<Connection>>,
+    changes: Changes,
     request: Request<Incoming>,
 ) -> Result<Response<HttpBody>, Infallible> {
     let path = request.uri().path().to_owned();
@@ -185,30 +223,31 @@ async fn route(
             json!({"error":"Expected a sign-in ticket"}),
         ));
     }
-    let db = db.lock().await;
-    Ok(match store::handle(&db, &credential, request).await {
-        Ok(value) if path == "/v1/session" => {
-            let mut reply = response(StatusCode::OK, json!({"account":value["account"]}));
-            let cookie = format!(
-                "__Host-castle={}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=31536000",
-                value["token"].as_str().unwrap()
-            );
-            reply
-                .headers_mut()
-                .insert("set-cookie", cookie.parse().unwrap());
-            reply
-        }
-        Ok(value) => response(StatusCode::OK, value),
-        Err(error) => {
-            let message = error.to_string();
-            let status = match message.as_str() {
-                "Sign in required" | "Invalid sign-in ticket" => StatusCode::UNAUTHORIZED,
-                "Project access denied" => StatusCode::FORBIDDEN,
-                _ => StatusCode::BAD_REQUEST,
-            };
-            response(status, json!({"error":message}))
-        }
-    })
+    Ok(
+        match sync_request(&db, &changes, &credential, request).await {
+            Ok(value) if path == "/v1/session" => {
+                let mut reply = response(StatusCode::OK, json!({"account":value["account"]}));
+                let cookie = format!(
+                    "__Host-castle={}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=31536000",
+                    value["token"].as_str().unwrap()
+                );
+                reply
+                    .headers_mut()
+                    .insert("set-cookie", cookie.parse().unwrap());
+                reply
+            }
+            Ok(value) => response(StatusCode::OK, value),
+            Err(error) => {
+                let message = error.to_string();
+                let status = match message.as_str() {
+                    "Sign in required" | "Invalid sign-in ticket" => StatusCode::UNAUTHORIZED,
+                    "Project access denied" => StatusCode::FORBIDDEN,
+                    _ => StatusCode::BAD_REQUEST,
+                };
+                response(status, json!({"error":message}))
+            }
+        },
+    )
 }
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
@@ -248,6 +287,7 @@ async fn main() -> Result<()> {
             let listener = TcpListener::bind(listen).await?;
             eprintln!("Castle sync listening on {}", listener.local_addr()?);
             let db = Rc::new(Mutex::new(db));
+            let (changes, _) = tokio::sync::broadcast::channel(256);
             #[cfg(unix)]
             let control = admin::listener(&args.database)?;
             tokio::task::LocalSet::new()
@@ -257,10 +297,11 @@ async fn main() -> Result<()> {
                     loop {
                         let (stream, _) = listener.accept().await?;
                         let db = db.clone();
+                        let changes = changes.clone();
                         tokio::task::spawn_local(async move {
                             let connection = http1::Builder::new().serve_connection(
                                 TokioIo::new(stream),
-                                service_fn(move |req| route(db.clone(), req)),
+                                service_fn(move |req| route(db.clone(), changes.clone(), req)),
                             );
                             let _ =
                                 tokio::time::timeout(Duration::from_secs(120), connection).await;

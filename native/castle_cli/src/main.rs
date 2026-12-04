@@ -700,12 +700,15 @@ fn run_daemon(paths: DaemonPaths) -> Result<()> {
     let watcher_generation = Arc::clone(&source_generation);
     let watcher = thread::spawn(move || -> Result<()> {
         let (event_sender, event_receiver) = mpsc::channel();
+        let wake = event_sender.clone();
         let mut file_watcher = notify::recommended_watcher(move |result| {
-            let _ = event_sender.send(result);
+            let _ = event_sender.send(Some(result));
         })?;
         file_watcher.watch(&library_root, RecursiveMode::Recursive)?;
 
-        let mut cloud = castle_project::CloudPoller::default();
+        let mut cloud = castle_project::CloudPoller::new(move || {
+            let _ = wake.send(None);
+        });
         let mut refresh_deadline = None;
         let mut refresh_full_snapshot = false;
         let mut refresh_source_files = BTreeSet::new();
@@ -717,13 +720,13 @@ fn run_daemon(paths: DaemonPaths) -> Result<()> {
                 .unwrap_or(WATCH_IDLE_TICK)
                 .min(WATCH_IDLE_TICK);
             match event_receiver.recv_timeout(wait) {
-                Ok(Ok(event)) if is_library_content_event(&event, &library_root) => {
+                Ok(Some(Ok(event))) if is_library_content_event(&event, &library_root) => {
                     refresh_full_snapshot |= event_requires_full_snapshot(&event, &library_root);
                     refresh_source_files.extend(event_markdown_source_files(&event, &library_root));
                     refresh_deadline = Some(Instant::now() + WATCH_DEBOUNCE);
                 }
-                Ok(Ok(_)) => {}
-                Ok(Err(reason)) => {
+                Ok(None | Some(Ok(_))) => {}
+                Ok(Some(Err(reason))) => {
                     let reason = anyhow!(reason);
                     let _ = emit(
                         &watcher_writer,

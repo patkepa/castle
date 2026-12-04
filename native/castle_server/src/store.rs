@@ -238,6 +238,7 @@ async fn run(db: &Connection, credential: &str, request: Request) -> Result<Valu
         | Request::Push { project, .. }
         | Request::PutChunk { project, .. } => (Some(project), true, false),
         Request::Conflicts { project }
+        | Request::Watch { project, .. }
         | Request::Pull { project, .. }
         | Request::GetChunk { project, .. }
         | Request::MissingChunks { project, .. }
@@ -434,6 +435,18 @@ async fn run(db: &Connection, credential: &str, request: Request) -> Result<Valu
                 },
             )
             .await;
+        }
+        Request::Watch { project, .. } => {
+            let row = db
+                .query(
+                    "SELECT coalesce(max(cursor),0) FROM revision WHERE project=?",
+                    [project],
+                )
+                .await?
+                .next()
+                .await?
+                .context("Missing project cursor")?;
+            return Ok(json!(row.get::<i64>(0)?));
         }
         Request::Pull { project, after } => {
             let mut rows=db.query("SELECT cursor,change,result,conflict,author,accepted_ns FROM revision WHERE project=? AND cursor>? ORDER BY cursor LIMIT 32",params![project,after]).await?;

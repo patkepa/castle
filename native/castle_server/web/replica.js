@@ -44,8 +44,9 @@ export async function read(key) {
     req.onerror = () => reject(req.error);
   });
 }
-export async function rpc(request, path = "/v1/sync") {
+export async function rpc(request, path = "/v1/sync", signal) {
   const response = await fetch(path, {
+    signal,
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(request),

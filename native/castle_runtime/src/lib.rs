@@ -669,13 +669,14 @@ enum LibraryCommand {
     RefreshExternalChanges {
         reply: Option<Reply<bool>>,
     },
+    CloudWake,
     Shutdown,
 }
 
 pub struct LibrarySession {
     epoch: SessionEpoch,
     search: Arc<search::LibrarySearch>,
-    commands: SyncSender<LibraryCommand>,
+    commands: Arc<SyncSender<LibraryCommand>>,
     worker: Option<thread::JoinHandle<()>>,
     watcher_stop: Sender<()>,
     watcher: Option<thread::JoinHandle<()>>,
@@ -981,10 +982,19 @@ impl LibrarySession {
             let _ = watcher_ready_receiver.recv();
             thread
         });
+        let command_sender = Arc::new(command_sender);
+        let wake = Arc::downgrade(&command_sender);
+        let cloud = castle_project::CloudPoller::new(move || {
+            if let Some(commands) = wake.upgrade() {
+                let _ = commands.try_send(LibraryCommand::CloudWake);
+            }
+        });
         let worker = thread::Builder::new()
             .name(format!("castle-library-{}", epoch.get()))
             .stack_size(8 * 1024 * 1024)
-            .spawn(move || run_library_session(epoch, options, command_receiver, event_sender))
+            .spawn(move || {
+                run_library_session(epoch, options, command_receiver, event_sender, cloud)
+            })
             .expect("Castle could not start its library worker thread");
         (
             Self {
@@ -1007,7 +1017,7 @@ impl LibrarySession {
         LibraryClient {
             epoch: self.epoch,
             search: Arc::clone(&self.search),
-            commands: self.commands.clone(),
+            commands: self.commands.as_ref().clone(),
         }
     }
 
@@ -1210,6 +1220,7 @@ fn run_library_session(
     options: LibrarySessionOptions,
     commands: Receiver<LibraryCommand>,
     events: SyncSender<RuntimeEvent>,
+    mut cloud: castle_project::CloudPoller,
 ) {
     if send_status(&events, epoch, RuntimeServiceStatus::opening()).is_err() {
         return;
@@ -1247,7 +1258,6 @@ fn run_library_session(
         return;
     }
 
-    let mut cloud = castle_project::CloudPoller::default();
     loop {
         if let Err(error) = cloud
             .tick(&mut service.project_library)
@@ -1660,6 +1670,7 @@ fn run_library_session(
                     }
                 }
             }
+            LibraryCommand::CloudWake => {}
             LibraryCommand::Shutdown => break,
         }
     }

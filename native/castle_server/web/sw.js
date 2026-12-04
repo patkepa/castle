@@ -1,4 +1,4 @@
-const cache = "castle-cloud-shell-v2";
+const cache = "castle-cloud-shell-v3";
 const shell = [
   "/",
   "/castle.css",

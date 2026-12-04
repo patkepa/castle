@@ -221,6 +221,10 @@ pub enum Request {
         project: String,
         change: Change,
     },
+    Watch {
+        project: String,
+        after: i64,
+    },
     Pull {
         project: String,
         after: i64,

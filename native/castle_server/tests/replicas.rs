@@ -293,3 +293,65 @@ fn paged_snapshot_skips_large_media_and_pinning_survives_revocation() -> Result<
     }
     Ok(())
 }
+
+#[test]
+fn watch_wakes_for_project_commits_and_catches_up_after_disconnect() -> Result<()> {
+    use std::{sync::mpsc, thread, time::Duration};
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("watch.db");
+    let writer_ticket = ticket(&db, "owner")?;
+    let reader_ticket = ticket(&db, "owner")?;
+    let guest_ticket = ticket(&db, "guest")?;
+    let (_server, endpoint) = launch(&db)?;
+    let (writer, _) = signin(&endpoint, writer_ticket)?;
+    let (reader, _) = signin(&endpoint, reader_ticket)?;
+    let (guest, _) = signin(&endpoint, guest_ticket)?;
+    let a = dir.path().join("shared.castle");
+    let b = dir.path().join("other.castle");
+    Project::create(&a)?;
+    Project::create(&b)?;
+    let mut shared = Project::open(&a)?;
+    shared.publish(&writer, "Shared")?;
+    let id = shared.project_id()?;
+    drop(shared);
+    Project::open(&b)?.publish(&writer, "Other")?;
+    let cursor: i64 = writer.call(&Request::Watch {
+        project: id.clone(),
+        after: -1,
+    })?;
+    let watch = Request::Watch {
+        project: id.clone(),
+        after: cursor,
+    };
+    assert!(guest.call::<i64>(&watch).is_err());
+    let (send, receive) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = send.send(reader.call::<i64>(&watch));
+    });
+    edit(&b, "notes/unrelated.md", "other")?;
+    Project::open(&b)?.exchange(&writer)?;
+    assert!(matches!(
+        receive.recv_timeout(Duration::from_millis(150)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+    edit(&a, "notes/edit.md", "ready")?;
+    Project::open(&a)?.exchange(&writer)?;
+    let notified = receive.recv_timeout(Duration::from_secs(2))??;
+    assert!(notified > cursor);
+    let reconnect: i64 = writer.call(&Request::Watch {
+        project: id.clone(),
+        after: cursor,
+    })?;
+    assert!(reconnect >= notified);
+    let revisions: Vec<castle_sync::Revision> = writer.call(&Request::Pull {
+        project: id,
+        after: cursor,
+    })?;
+    assert_eq!(revisions.last().unwrap().cursor, reconnect);
+    assert!(revisions.iter().any(|r| {
+        r.result
+            .as_ref()
+            .is_some_and(|entry| entry.path == "notes/edit.md")
+    }));
+    Ok(())
+}
