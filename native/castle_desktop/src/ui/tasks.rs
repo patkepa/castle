@@ -33,6 +33,9 @@ pub(super) struct TasksState {
     phone_search_open: bool,
     toast: Option<phone::TaskToast>,
     toast_serial: u64,
+    /// The phone row being swiped, or the last one, while it settles.
+    swipe: Option<phone::RowSwipe>,
+    swipe_serial: u64,
     form: Option<form::TaskForm>,
     selected: Option<form::SelectedTask>,
     notice: Option<String>,

@@ -132,7 +132,10 @@ impl CastleApp {
             .cursor_pointer()
             .active(|row| row.bg(rgb(HOVER)))
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.select_task(&id, window, cx);
+                // A tap while a row shows its actions only puts them away.
+                if !this.close_phone_swipe(cx) {
+                    this.select_task(&id, window, cx);
+                }
             }))
             .child(self.phone_task_check(task, cx))
             .child(
@@ -179,7 +182,8 @@ impl CastleApp {
                         )
                     }),
             );
-        self.task_context_menu(row, task, cx).into_any_element()
+        let track = self.phone_swipeable(task, row, cx);
+        self.task_context_menu(track, task, cx).into_any_element()
     }
 
     /// The checkbox: a ring for a task to do, a ring around a dot while in
@@ -261,7 +265,11 @@ impl CastleApp {
     }
 
     /// Completes a task, or reopens a completed one.
-    fn toggle_phone_task_done(&mut self, task_id: String, cx: &mut Context<Self>) {
+    pub(in crate::ui::tasks) fn toggle_phone_task_done(
+        &mut self,
+        task_id: String,
+        cx: &mut Context<Self>,
+    ) {
         let Some(task) = self
             .library_state
             .snapshot()

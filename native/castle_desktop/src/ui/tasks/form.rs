@@ -26,7 +26,7 @@ use crate::{
     },
 };
 
-mod quick;
+pub(super) mod quick;
 
 const FIELDS: [(&str, &str, &str); 8] = [
     ("task-title", "Title", "Task title"),
@@ -822,7 +822,7 @@ fn inspector_metadata(task: &Task) -> [(&'static str, String); 6] {
     ]
 }
 
-fn fields_from_task(task: &Task) -> TaskFields {
+pub(super) fn fields_from_task(task: &Task) -> TaskFields {
     TaskFields {
         title: task.title.clone(),
         description: task.description.clone(),

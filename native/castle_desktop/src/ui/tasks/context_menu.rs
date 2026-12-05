@@ -1,16 +1,27 @@
 use castle_runtime::{Task, TaskStatus};
-use gpui::{ClipboardItem, Context, Div, IntoElement, Stateful, Window};
-use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
+use chrono::{Local, NaiveDate};
+use gpui::{ClipboardItem, Context, Div, IntoElement, SharedString, Stateful, Window};
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 
-use super::{CastleApp, TASK_STATUSES, status_label};
+use super::{
+    CastleApp, TASK_STATUSES,
+    form::{quick::date_choices, readable_status},
+    presentation::{GROUP_TAG, custom_groups, tag_value},
+    status_label,
+};
 use crate::{
     route::Route,
     ui::library_context::{castle_link, obsidian_link},
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum TaskMenuAction {
     Open,
+    ToggleDone,
+    /// Moves the task to a day, named for the toast, or leaves it undated.
+    SetDate(Option<NaiveDate>, &'static str),
+    /// Moves the task into a group, or into the Inbox.
+    SetGroup(Option<String>),
     CopyCastleLink,
     CopyObsidianLink,
     CopyId,
@@ -20,6 +31,22 @@ enum TaskMenuAction {
 }
 
 impl CastleApp {
+    /// The custom groups: those saved, and any a task names.
+    pub(super) fn task_group_names(&self) -> Vec<String> {
+        let saved = self
+            .library_state
+            .preferences()
+            .task_groups
+            .values()
+            .flatten()
+            .cloned()
+            .collect::<Vec<_>>();
+        self.library_state
+            .snapshot()
+            .map(|library| custom_groups(&saved, &library.tasks.iter().collect::<Vec<_>>()))
+            .unwrap_or_default()
+    }
+
     pub(super) fn task_context_menu(
         &self,
         target: Stateful<Div>,
@@ -48,25 +75,31 @@ impl CastleApp {
             let item = {
                 let app = app.clone();
                 let id = id.clone();
-                move |label: &'static str, action| {
+                move |label: &str, action: TaskMenuAction| {
                     let app = app.clone();
                     let id = id.clone();
-                    PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                        let _ = app.update(cx, |view, cx| {
-                            if view.route.is_tasks() && view.library_state.active_epoch() == epoch {
-                                view.run_task_menu_action(&id, action, window, cx);
-                            }
-                        });
-                    })
+                    PopupMenuItem::new(SharedString::from(label.to_owned())).on_click(
+                        move |_, window, cx| {
+                            let _ = app.update(cx, |view, cx| {
+                                if view.route.is_tasks()
+                                    && view.library_state.active_epoch() == epoch
+                                {
+                                    view.run_task_menu_action(&id, action.clone(), window, cx);
+                                }
+                            });
+                        },
+                    )
                 }
             };
             let can_edit = view.client.is_some()
                 && !view.tasks.busy.contains(&id)
                 && !view.task_form_edits(&id);
-            let delete_label = if view.phone.is_some() {
-                // The phone deletes at once and offers Undo.
-                "Move to Trash"
-            } else if view.tasks.pending_delete.as_deref() == Some(&id) {
+            if view.phone.is_some() {
+                let groups = view.task_group_names();
+                let task = task.clone();
+                return phone_menu(menu, &task, groups, can_edit, item, window, cx);
+            }
+            let delete_label = if view.tasks.pending_delete.as_deref() == Some(&id) {
                 "Confirm move to Trash"
             } else {
                 "Move to Trash…"
@@ -119,6 +152,18 @@ impl CastleApp {
                 self.open_task_form(Some(id), window, cx);
                 return;
             }
+            TaskMenuAction::ToggleDone => {
+                self.toggle_phone_task_done(id.to_owned(), cx);
+                return;
+            }
+            TaskMenuAction::SetDate(date, label) => {
+                self.set_phone_task_date(id, date, label, cx);
+                return;
+            }
+            TaskMenuAction::SetGroup(group) => {
+                self.set_phone_task_group(id, group, cx);
+                return;
+            }
             TaskMenuAction::SetStatus(status) => {
                 if task.status != status {
                     self.change_task_status(id.to_owned(), status, cx);
@@ -149,4 +194,70 @@ impl CastleApp {
         self.tasks.notice = Some(message.into());
         cx.notify();
     }
+}
+
+/// The long-press menu on the phone: the changes a thumb makes most first,
+/// then editing and opening, and the copy actions tucked into a submenu.
+fn phone_menu(
+    menu: PopupMenu,
+    task: &Task,
+    groups: Vec<String>,
+    can_edit: bool,
+    item: impl Fn(&str, TaskMenuAction) -> PopupMenuItem + Clone + 'static,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let copy = item.clone();
+    let copy_menu = move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
+        menu.item(copy("Castle link", TaskMenuAction::CopyCastleLink))
+            .item(copy("Obsidian link", TaskMenuAction::CopyObsidianLink))
+            .item(copy("Record ID", TaskMenuAction::CopyId))
+    };
+    if !can_edit {
+        return menu
+            .item(item("Open note", TaskMenuAction::Open))
+            .submenu("Copy", window, cx, copy_menu);
+    }
+    let done = task.status == TaskStatus::Done;
+    let status = task.status;
+    let group = tag_value(&task.tags, GROUP_TAG).to_owned();
+    let (dates, places, statuses) = (item.clone(), item.clone(), item.clone());
+    menu.item(item(
+        if done { "Mark as not done" } else { "Complete" },
+        TaskMenuAction::ToggleDone,
+    ))
+    .submenu("Set date", window, cx, move |menu, _, _| {
+        date_choices(Local::now().date_naive())
+            .into_iter()
+            .fold(menu, |menu, (label, date)| {
+                menu.item(dates(label, TaskMenuAction::SetDate(date, label)))
+            })
+            .separator()
+            .item(dates("Pick a date…", TaskMenuAction::Edit))
+    })
+    .submenu("Move to group", window, cx, move |menu, _, _| {
+        let menu =
+            menu.item(places("Inbox", TaskMenuAction::SetGroup(None)).checked(group.is_empty()));
+        groups.iter().fold(menu, |menu, name| {
+            menu.item(
+                places(name, TaskMenuAction::SetGroup(Some(name.clone())))
+                    .checked(group.eq_ignore_ascii_case(name)),
+            )
+        })
+    })
+    .submenu("Status", window, cx, move |menu, _, _| {
+        TASK_STATUSES.into_iter().fold(menu, |menu, next| {
+            menu.item(
+                statuses(readable_status(next), TaskMenuAction::SetStatus(next))
+                    .checked(next == status),
+            )
+        })
+    })
+    .separator()
+    .item(item("Edit…", TaskMenuAction::Edit))
+    .item(item("Open note", TaskMenuAction::Open))
+    .submenu("Copy", window, cx, copy_menu)
+    .separator()
+    // The phone deletes at once and offers Undo.
+    .item(item("Move to Trash", TaskMenuAction::Delete).danger())
 }

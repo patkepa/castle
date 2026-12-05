@@ -1,10 +1,13 @@
 //! The iPhone's Todo tab: the task list, and above it the screens a task
 //! pushes, its details and then its edit form.
 
+mod edits;
 mod list;
 mod row;
+mod swipe;
 mod toast;
 
+pub(super) use swipe::RowSwipe;
 pub(super) use toast::{TaskToast, TaskUndo};
 
 use super::*;

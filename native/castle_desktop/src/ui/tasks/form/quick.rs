@@ -551,7 +551,9 @@ fn choice_row(id: &'static str, choices: impl IntoIterator<Item = Button>) -> An
         .into_any_element()
 }
 
-fn date_choices(today: NaiveDate) -> [(&'static str, Option<NaiveDate>); 4] {
+pub(in crate::ui::tasks) fn date_choices(
+    today: NaiveDate,
+) -> [(&'static str, Option<NaiveDate>); 4] {
     // Next Monday; a week from today when today is Monday.
     let next_week = today + Duration::days(7 - i64::from(today.weekday().num_days_from_monday()));
     [

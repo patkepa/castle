@@ -12,7 +12,7 @@ use gpui_kit::component::{
     button::{Button, ButtonCustomVariant, ButtonVariants},
 };
 
-use super::super::presentation::{DateGroup, TaskGroup, custom_groups, task_matches};
+use super::super::presentation::{DateGroup, TaskGroup, task_matches};
 use crate::{
     theme::*,
     ui::{CastleApp, icons::icon, phone::scroll_clearance},
@@ -204,14 +204,6 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> Stateful<gpui::Div> {
         let tasks = library.tasks.iter().collect::<Vec<_>>();
-        let saved = self
-            .library_state
-            .preferences()
-            .task_groups
-            .values()
-            .flatten()
-            .cloned()
-            .collect::<Vec<_>>();
         let lists = [
             TaskGroup::Today,
             TaskGroup::Upcoming,
@@ -219,11 +211,7 @@ impl CastleApp {
             TaskGroup::All,
         ]
         .into_iter()
-        .chain(
-            custom_groups(&saved, &tasks)
-                .into_iter()
-                .map(TaskGroup::Custom),
-        );
+        .chain(self.task_group_names().into_iter().map(TaskGroup::Custom));
         let chips = lists
             .enumerate()
             .map(|(index, group)| {

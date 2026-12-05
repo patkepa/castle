@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use castle_runtime::TaskStatus;
+use castle_runtime::{TaskCommand, TaskFields, TaskStatus};
 use gpui::{
     AnimationExt, AnyElement, Context, SharedString, SpringAnimation, SpringConfig, div,
     prelude::*, px, rgb,
@@ -37,6 +37,11 @@ pub(in crate::ui) struct TaskToast {
 pub(in crate::ui) enum TaskUndo {
     /// Puts a task back in the status it had.
     Status { task_id: String, status: TaskStatus },
+    /// Puts back a task's fields from before a one-step change.
+    Fields {
+        task_id: String,
+        fields: Box<TaskFields>,
+    },
     /// Restores the task last moved to the Trash.
     Restore,
 }
@@ -89,6 +94,9 @@ impl CastleApp {
             TaskUndo::Status { task_id, status } => {
                 self.tasks.lingering.remove(&task_id);
                 self.change_task_status(task_id, status, cx);
+            }
+            TaskUndo::Fields { task_id, fields } => {
+                self.mutate_task(task_id, TaskCommand::Update { fields: *fields }, cx)
             }
             TaskUndo::Restore => self.restore_last_task(cx),
         }
