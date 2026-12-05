@@ -18,7 +18,10 @@ use gpui_kit::component::{
     button::{Button, ButtonCustomVariant, ButtonVariants},
 };
 
-use super::{CastleApp, is_reserved};
+use super::{
+    CastleApp, is_reserved,
+    parse::{Parsed, parse_quick},
+};
 use crate::{
     theme::*,
     ui::{icons::icon, tasks::presentation::custom_groups},
@@ -225,6 +228,11 @@ impl CastleApp {
             value(GROUP),
             value(TAGS),
         );
+        // What the title says about the date, time and tags shows on the
+        // chips as it is typed, and is taken from the title on saving.
+        let typed = parse_quick(&title, today);
+        let (date, time) = typed_when(&typed, date, time, today);
+        let tags = typed_tags(&typed, &tags);
         let tag_count = split_tags(&tags).count();
         let ready = !title.is_empty();
         let insets = window.insets();
@@ -656,6 +664,54 @@ fn choice_button(
 }
 
 /// Choices in one row that scrolls sideways when they overflow.
+/// The date and time a task gets, with what the title names taking the
+/// place of the chips'. A time names today when no date is set.
+fn typed_when(typed: &Parsed, date: String, time: String, today: NaiveDate) -> (String, String) {
+    let time = typed.time.clone().unwrap_or(time);
+    let date = match typed.date {
+        Some(date) => date.to_string(),
+        None if date.is_empty() && !time.is_empty() => today.to_string(),
+        None => date,
+    };
+    (date, time)
+}
+
+/// The tags field with the title's tags added.
+fn typed_tags(typed: &Parsed, tags: &str) -> String {
+    typed.tags.iter().fold(tags.trim().to_owned(), |all, tag| {
+        if split_tags(&all).any(|known| known.eq_ignore_ascii_case(tag)) {
+            all
+        } else if all.trim_matches(',').trim().is_empty() {
+            tag.clone()
+        } else {
+            format!("{}, {tag}", all.trim_end_matches([',', ' ']))
+        }
+    })
+}
+
+/// Moves what the title names into the date, time and tags fields, leaving
+/// the title without it.
+pub(super) fn apply_typed_details(form: &super::TaskForm, cx: &mut Context<CastleApp>) {
+    let today = Local::now().date_naive();
+    let read = |index: usize, cx: &Context<CastleApp>| {
+        form.inputs[index].read(cx).text().trim().to_owned()
+    };
+    let typed = parse_quick(&read(TITLE, cx), today);
+    if !typed.found() {
+        return;
+    }
+    let (date, time) = typed_when(&typed, read(DATE, cx), read(TIME, cx), today);
+    let tags = typed_tags(&typed, &read(TAGS, cx));
+    for (index, text) in [
+        (TITLE, typed.title.clone()),
+        (DATE, date),
+        (TIME, time),
+        (TAGS, tags),
+    ] {
+        form.inputs[index].update(cx, |input, cx| input.set_text(text, cx));
+    }
+}
+
 /// What choosing `value` for the field at `index` does to its partner: a
 /// time needs a day, so it sets an undated task's to today, and a task with
 /// no day keeps no time.
@@ -729,6 +785,23 @@ fn toggle_tag(text: &str, tag: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_details_take_the_place_of_the_chips() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
+        let typed = parse_quick("Buy milk tomorrow #errands #Home", today);
+        assert_eq!(
+            typed_when(&typed, "2026-12-05".into(), "18:00".into(), today),
+            ("2026-12-06".into(), "18:00".into())
+        );
+        assert_eq!(typed_tags(&typed, "home, "), "home, errands");
+        assert_eq!(typed_tags(&typed, ""), "errands, Home");
+        let typed = parse_quick("Buy milk 9am", today);
+        assert_eq!(
+            typed_when(&typed, String::new(), String::new(), today),
+            ("2026-12-05".into(), "09:00".into())
+        );
+    }
 
     #[test]
     fn a_time_dates_an_undated_task_and_no_date_clears_the_time() {

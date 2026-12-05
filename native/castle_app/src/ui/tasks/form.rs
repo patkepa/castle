@@ -27,6 +27,7 @@ use crate::{
     },
 };
 
+mod parse;
 pub(super) mod quick;
 
 const FIELDS: [(&str, &str, &str); 8] = [
@@ -368,6 +369,9 @@ impl CastleApp {
         // Return on an emptied quick entry, as after adding a task, does nothing.
         if form.quick && form.inputs[0].read(cx).text().trim().is_empty() {
             return;
+        }
+        if form.quick {
+            quick::apply_typed_details(form, cx);
         }
         let Some(client) = self.client.clone() else {
             return;
