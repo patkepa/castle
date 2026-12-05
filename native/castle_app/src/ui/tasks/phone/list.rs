@@ -145,6 +145,21 @@ impl CastleApp {
         );
         let nothing_open = !rows.iter().any(|row| matches!(row, PhoneRow::Header(..)));
         let query = self.task_search_input.read(cx).text().trim().to_owned();
+        // The rows follow the heading, the chips, and any filter chip and
+        // empty state.
+        if let Some(fresh) = self
+            .tasks
+            .fresh
+            .as_ref()
+            .filter(|fresh| !fresh.scrolled.get())
+            && let Some(position) = rows
+                .iter()
+                .position(|row| matches!(row, PhoneRow::Task(task) if task.id == fresh.id))
+        {
+            let before = 2 + usize::from(self.tasks.filter.is_some()) + usize::from(nothing_open);
+            self.tasks.list_scroll.scroll_to_item(before + position);
+            fresh.scrolled.set(true);
+        }
         div()
             .id("phone-task-list")
             .track_scroll(&self.tasks.list_scroll)

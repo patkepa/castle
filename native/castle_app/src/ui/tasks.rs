@@ -35,6 +35,9 @@ pub(super) struct TasksState {
     phone_search_open: bool,
     toast: Option<phone::TaskToast>,
     toast_serial: u64,
+    /// A task just added on the phone, which its list scrolls to and lights.
+    fresh: Option<phone::FreshTask>,
+    fresh_serial: u64,
     /// The phone's task screen, edited in place.
     detail: Option<phone::TaskDetail>,
     /// The phone row being swiped, or the last one, while it settles.

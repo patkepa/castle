@@ -11,6 +11,7 @@ mod swipe;
 mod toast;
 
 pub(super) use detail::{DetailRow, TaskDetail};
+pub(super) use row::FreshTask;
 pub(super) use swipe::RowSwipe;
 pub(super) use toast::{TaskToast, TaskUndo};
 

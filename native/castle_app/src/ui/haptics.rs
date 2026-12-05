@@ -23,3 +23,15 @@ pub(crate) fn impact(impact: Impact, intensity: f64) {
 
 #[cfg(not(target_os = "ios"))]
 pub(crate) fn impact(_: Impact, _: f64) {}
+
+/// Plays the success notification, as after something is saved.
+#[cfg(target_os = "ios")]
+pub(crate) fn success() {
+    unsafe extern "C" {
+        fn castle_haptic_success();
+    }
+    unsafe { castle_haptic_success() };
+}
+
+#[cfg(not(target_os = "ios"))]
+pub(crate) fn success() {}

@@ -21,6 +21,7 @@ use crate::{
     route::Route,
     theme::*,
     ui::{
+        haptics,
         library_creation::button,
         text_input::{TextInput, TextInputKind},
     },
@@ -364,6 +365,10 @@ impl CastleApp {
         if form.busy {
             return;
         }
+        // Return on an emptied quick entry, as after adding a task, does nothing.
+        if form.quick && form.inputs[0].read(cx).text().trim().is_empty() {
+            return;
+        }
         let Some(client) = self.client.clone() else {
             return;
         };
@@ -411,7 +416,9 @@ impl CastleApp {
                 let quick = form.quick;
                 match result {
                     Ok(saved) => {
-                        this.tasks.form = None;
+                        if !quick {
+                            this.tasks.form = None;
+                        }
                         if !this
                             .tasks
                             .group
@@ -422,11 +429,16 @@ impl CastleApp {
                         this.tasks.filter = None;
                         this.task_search_input
                             .update(cx, |input, cx| input.clear(cx));
-                        // A quick entry returns to the list it was added to.
-                        if !quick {
+                        // A quick entry stays open for the next task, and
+                        // shows where this one went in the list behind it.
+                        if quick {
+                            haptics::success();
+                            this.show_fresh_phone_task(saved.task.id, cx);
+                            this.ready_next_quick_task(window, cx);
+                        } else {
                             this.tasks.selected = Some(SelectedTask::new(saved.task.id, cx));
+                            this.focus_shell(window, cx);
                         }
-                        this.focus_shell(window, cx);
                     }
                     Err(error) => {
                         form.busy = false;

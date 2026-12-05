@@ -5,13 +5,13 @@
 //! task stays where it was, crossed out, for a moment before it moves to
 //! Completed, so a mistaken tap is easy to see and undo.
 
-use std::time::Duration;
+use std::{cell::Cell, time::Duration};
 
 use castle_runtime::{Task, TaskStatus};
 use chrono::{Local, NaiveDate};
 use gpui::{
-    AnimationExt, AnyElement, Context, SharedString, SpringAnimation, SpringConfig, div,
-    prelude::*, px, rgb,
+    Animation, AnimationExt, AnyElement, Context, SharedString, SpringAnimation, SpringConfig, div,
+    ease_in_out, prelude::*, px, rgb, rgba,
 };
 use gpui_kit::component::{
     Disableable,
@@ -43,6 +43,18 @@ const RING: u32 = 0x6e6e73;
 const BLOCKED: u32 = 0xd28c55;
 /// Fills the checkbox with a little bounce.
 const FILL: SpringConfig = SpringConfig::new(520.0, 20.0, 1.0);
+/// How long a task just added stays lit.
+const FRESH: Duration = Duration::from_millis(2400);
+const FRESH_TINT: u32 = 0x4f91df40;
+
+/// A task just added from the quick entry sheet.
+pub(in crate::ui::tasks) struct FreshTask {
+    pub(super) id: String,
+    serial: u64,
+    /// Whether the list has scrolled to it yet. It may arrive in the library
+    /// a moment after the save returns.
+    pub(super) scrolled: Cell<bool>,
+}
 
 /// One fact in the line beneath a task's title.
 #[derive(Debug, PartialEq)]
@@ -127,6 +139,7 @@ impl CastleApp {
             .w_full()
             .flex()
             .items_start()
+            .relative()
             .pl_1()
             .bg(rgb(CANVAS))
             .cursor_pointer()
@@ -137,6 +150,26 @@ impl CastleApp {
                     this.select_task(&id, window, cx);
                 }
             }))
+            .when_some(
+                self.tasks
+                    .fresh
+                    .as_ref()
+                    .filter(|fresh| fresh.id == task.id),
+                |row, fresh| {
+                    // Lights the row, then lets the light fade.
+                    row.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .bg(rgba(FRESH_TINT))
+                            .with_animation(
+                                SharedString::from(format!("phone-task-fresh-{}", fresh.serial)),
+                                Animation::new(FRESH).with_easing(ease_in_out),
+                                |light, shown| light.opacity(1. - shown),
+                            ),
+                    )
+                },
+            )
             .child(self.phone_task_check(task, cx))
             .child(
                 div()
@@ -262,6 +295,38 @@ impl CastleApp {
             });
         })
         .detach();
+    }
+
+    /// Lights a task just added and has the list scroll to it.
+    pub(in crate::ui::tasks) fn show_fresh_phone_task(
+        &mut self,
+        id: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.tasks.fresh_serial += 1;
+        let serial = self.tasks.fresh_serial;
+        self.tasks.fresh = Some(FreshTask {
+            id,
+            serial,
+            scrolled: Cell::new(false),
+        });
+        let timer = cx.background_executor().timer(FRESH);
+        cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(&mut *cx, |this, cx| {
+                if this
+                    .tasks
+                    .fresh
+                    .as_ref()
+                    .is_some_and(|fresh| fresh.serial == serial)
+                {
+                    this.tasks.fresh = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
     }
 }
 

@@ -15,3 +15,11 @@ void castle_haptic_impact(long style, double intensity) {
     [generator impactOccurredWithIntensity:intensity];
     [generator prepare];
 }
+
+// Plays UIKit's success notification, as after something is saved.
+void castle_haptic_success(void) {
+    static UINotificationFeedbackGenerator *generator;
+    if (!generator) generator = [[UINotificationFeedbackGenerator alloc] init];
+    [generator notificationOccurred:UINotificationFeedbackTypeSuccess];
+    [generator prepare];
+}

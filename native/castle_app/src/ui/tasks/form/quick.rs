@@ -1,15 +1,17 @@
 //! The iPhone's quick task entry: a sheet that rises with the keyboard,
-//! holding the title and a row of chips for the due date, group and tags. "More" opens the full form with what was typed; the arrow
-//! saves the task and returns to the list.
+//! holding the title and a row of chips for the due date, time, group and
+//! tags. "More" opens the full form with what was typed. The arrow, or
+//! Return, saves the task and clears the title for the next one; a tap
+//! above the sheet or a swipe down closes it.
 
 use std::{cell::Cell, collections::BTreeMap, f32::consts::FRAC_PI_2, rc::Rc};
 
 use castle_runtime::AppSnapshot;
 use chrono::{Datelike, Duration, Local, NaiveDate};
 use gpui::{
-    AnimationExt, AnyElement, Context, ElementId, Focusable, FontWeight, Hsla, SharedString,
-    SpringAnimation, SpringConfig, Transformation, Window, div, prelude::*, px, radians, relative,
-    rgb, rgba,
+    AnimationExt, AnyElement, Context, ElementId, Focusable, FontWeight, Hsla, ScrollDelta,
+    ScrollEvent, ScrollSource, SharedString, SpringAnimation, SpringConfig, TouchPhase,
+    Transformation, Window, div, prelude::*, px, radians, relative, rgb, rgba,
 };
 use gpui_kit::component::{
     Disableable,
@@ -24,6 +26,7 @@ use crate::{
 
 const TITLE: usize = 0;
 const DATE: usize = 2;
+const TIME: usize = 3;
 const TAGS: usize = 6;
 const GROUP: usize = 7;
 /// The inputs the sheet draws as bare text rather than framed fields.
@@ -46,6 +49,10 @@ const BACKING: f32 = 120.;
 const SHEET_RISE: SpringConfig = SpringConfig::new(600.0, 49.0, 1.0);
 /// How far below the screen's edge the sheet starts, enough to hide it.
 const SHEET_START: f32 = -160.;
+/// How far a swipe down must carry the sheet to close it.
+const DISMISS_AT: f32 = 70.;
+/// Times a task is most often due at.
+const TIMES: [&str; 5] = ["09:00", "12:00", "15:00", "18:00", "21:00"];
 
 /// Where the sheet's bottom edge sits above the screen's bottom, as it
 /// springs after the keyboard.
@@ -55,6 +62,8 @@ pub(super) struct Lift {
     target: Cell<Option<f32>>,
     /// The height it last drew at, where a new spring starts.
     current: Rc<Cell<f32>>,
+    /// How far a finger has pulled the sheet down, while it does.
+    drag: Option<f32>,
 }
 /// A chip's fill while its choices show, and a choice's resting fill.
 const TINT: u32 = 0xffffff14;
@@ -67,6 +76,7 @@ const KNOWN_TAGS: usize = 12;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Picker {
     Date,
+    Time,
     Group,
     Tags,
 }
@@ -136,6 +146,12 @@ impl CastleApp {
         let Some(form) = self.quick_task_form() else {
             return;
         };
+        let date_empty = form.inputs[DATE].read(cx).text().trim().is_empty();
+        if let Some((other, text)) =
+            paired_value(index, &value, date_empty, Local::now().date_naive())
+        {
+            form.inputs[other].update(cx, |input, cx| input.set_text_at_end(text, cx));
+        }
         form.inputs[index].update(cx, |input, cx| input.set_text_at_end(value, cx));
         form.picker = None;
         let title = form.inputs[TITLE].focus_handle(cx);
@@ -152,6 +168,46 @@ impl CastleApp {
         cx.notify();
     }
 
+    /// Follows a finger pulling the sheet down, and closes it once let go
+    /// far enough. Pulled up, it stays where it is.
+    fn drag_quick_sheet(
+        &mut self,
+        event: &ScrollEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (ScrollSource::Touch, ScrollDelta::Pixels(delta)) = (event.source, event.delta) else {
+            return;
+        };
+        let Some(form) = self.quick_task_form() else {
+            return;
+        };
+        let dy = f32::from(delta.y);
+        match event.touch_phase {
+            TouchPhase::Started if dy != 0. && delta.x == px(0.) => {
+                form.lift.drag = Some(dy.max(0.));
+            }
+            TouchPhase::Moved => {
+                let Some(drag) = form.lift.drag.as_mut() else {
+                    return;
+                };
+                *drag = (*drag + dy).max(0.);
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                let Some(drag) = form.lift.drag.take() else {
+                    return;
+                };
+                if event.touch_phase == TouchPhase::Ended && drag + dy >= DISMISS_AT {
+                    self.dismiss_quick_task(window, cx);
+                    return;
+                }
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     /// The quick entry sheet and the dimmed list behind it, while one is open.
     pub(in crate::ui) fn render_phone_quick_task(
         &self,
@@ -162,7 +218,13 @@ impl CastleApp {
         let form = self.tasks.form.as_ref().filter(|form| form.quick)?;
         let today = Local::now().date_naive();
         let value = |index: usize| form.inputs[index].read(cx).text().trim().to_owned();
-        let (title, date, group, tags) = (value(TITLE), value(DATE), value(GROUP), value(TAGS));
+        let (title, date, time, group, tags) = (
+            value(TITLE),
+            value(DATE),
+            value(TIME),
+            value(GROUP),
+            value(TAGS),
+        );
         let tag_count = split_tags(&tags).count();
         let ready = !title.is_empty();
         let insets = window.insets();
@@ -177,6 +239,14 @@ impl CastleApp {
                 "calendar",
                 "Due date",
                 (!date.is_empty()).then(|| date_label(&date, today)),
+                form.picker,
+                cx,
+            ))
+            .child(self.quick_chip(
+                Picker::Time,
+                "time",
+                "Time",
+                (!time.is_empty()).then(|| time.clone()),
                 form.picker,
                 cx,
             ))
@@ -240,6 +310,7 @@ impl CastleApp {
 
         let choices = form.picker.map(|picker| match picker {
             Picker::Date => self.quick_date_choices(&date, today, cx),
+            Picker::Time => self.quick_time_choices(&time, cx),
             Picker::Group => self.quick_group_choices(&group, library, cx),
             Picker::Tags => self.quick_tag_choices(form, &tags, library, cx),
         });
@@ -251,6 +322,9 @@ impl CastleApp {
             .right_0()
             // Keep touches on the sheet from reaching the backdrop.
             .occlude()
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
+                this.drag_quick_sheet(event, window, cx);
+            }))
             .flex()
             .flex_col()
             .gap_3()
@@ -303,6 +377,7 @@ impl CastleApp {
             Some(_) => form.lift.current.get(),
         };
         let current = form.lift.current.clone();
+        let drag = form.lift.drag.unwrap_or(0.);
         let sheet = sheet.with_spring(
             SharedString::from(format!("quick-task-lift-{serial}-{target}")),
             SpringAnimation::new(SHEET_RISE)
@@ -312,7 +387,7 @@ impl CastleApp {
             move |sheet, lift: f32| {
                 current.set(lift);
                 // Measured from the shell's bottom, which sits on the keyboard.
-                sheet.bottom(px(lift - target))
+                sheet.bottom(px(lift - target - drag))
             },
         );
         let rise = || {
@@ -357,6 +432,7 @@ impl CastleApp {
         let color = if value.is_some() { ACCENT_HOVER } else { MUTED };
         let id = match picker {
             Picker::Date => "quick-task-date",
+            Picker::Time => "quick-task-time",
             Picker::Group => "quick-task-group",
             Picker::Tags => "quick-task-tags",
         };
@@ -378,7 +454,7 @@ impl CastleApp {
                     .when_some(value, |row, value| {
                         row.child(
                             div()
-                                .max_w(px(110.))
+                                .max_w(px(84.))
                                 .truncate()
                                 .text_base()
                                 .text_color(rgb(color))
@@ -410,6 +486,45 @@ impl CastleApp {
                 )
             });
         choice_row("quick-task-date-choices", choices)
+    }
+
+    fn quick_time_choices(&self, current: &str, cx: &mut Context<Self>) -> AnyElement {
+        let choices = TIMES
+            .into_iter()
+            .map(str::to_owned)
+            .chain([String::new()])
+            .enumerate()
+            .map(|(index, time)| {
+                let label = if time.is_empty() {
+                    "No time".to_owned()
+                } else {
+                    time.clone()
+                };
+                choice_button(
+                    ("quick-task-time-choice", index),
+                    label,
+                    time == current,
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.choose_quick_value(TIME, time.clone(), window, cx);
+                }))
+            });
+        choice_row("quick-task-time-choices", choices)
+    }
+
+    /// After a quick entry saves, empties the title for the next task and
+    /// keeps the chips, so a run of tasks can share a day or group.
+    pub(super) fn ready_next_quick_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.tasks.form.as_mut().filter(|form| form.quick) else {
+            return;
+        };
+        form.busy = false;
+        form.error = None;
+        form.picker = None;
+        form.inputs[TITLE].update(cx, |input, cx| input.set_text("", cx));
+        let title = form.inputs[TITLE].focus_handle(cx);
+        window.focus(&title, cx);
     }
 
     fn quick_group_choices(
@@ -541,6 +656,22 @@ fn choice_button(
 }
 
 /// Choices in one row that scrolls sideways when they overflow.
+/// What choosing `value` for the field at `index` does to its partner: a
+/// time needs a day, so it sets an undated task's to today, and a task with
+/// no day keeps no time.
+fn paired_value(
+    index: usize,
+    value: &str,
+    date_empty: bool,
+    today: NaiveDate,
+) -> Option<(usize, String)> {
+    match index {
+        TIME if !value.is_empty() && date_empty => Some((DATE, today.to_string())),
+        DATE if value.is_empty() => Some((TIME, String::new())),
+        _ => None,
+    }
+}
+
 fn choice_row(id: &'static str, choices: impl IntoIterator<Item = Button>) -> AnyElement {
     div()
         .id(id)
@@ -598,6 +729,22 @@ fn toggle_tag(text: &str, tag: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_time_dates_an_undated_task_and_no_date_clears_the_time() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
+        assert_eq!(
+            paired_value(TIME, "09:00", true, today),
+            Some((DATE, "2026-12-05".to_owned()))
+        );
+        assert_eq!(paired_value(TIME, "09:00", false, today), None);
+        assert_eq!(paired_value(TIME, "", true, today), None);
+        assert_eq!(
+            paired_value(DATE, "", false, today),
+            Some((TIME, String::new()))
+        );
+        assert_eq!(paired_value(DATE, "2026-12-06", false, today), None);
+    }
 
     #[test]
     fn date_labels_name_near_days_and_keep_unparsed_text() {
