@@ -65,12 +65,19 @@ impl CastleApp {
         let selected =
             selected.filter(|selection| library.tasks.iter().any(|task| task.id == selection.id));
         let listing = form.is_none() && selected.is_none();
+        let bar = self.phone_task_top_bar(form, selected, cx);
+        if listing && !self.tasks.phone_search_open && self.tasks.notice.is_none() {
+            return bar.over(
+                self.render_phone_task_list(library, cx)
+                    .pt(px(crate::ui::phone::TOP_BAR_HEIGHT)),
+            );
+        }
         div()
             .min_h_0()
             .flex_1()
             .flex()
             .flex_col()
-            .child(self.phone_task_top_bar(form, selected, cx))
+            .child(bar)
             .when(listing && self.tasks.phone_search_open, |page| {
                 page.child(self.phone_task_search(cx))
             })

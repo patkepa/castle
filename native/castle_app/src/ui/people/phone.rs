@@ -395,13 +395,14 @@ impl CastleApp {
                     .gap_3()
                     .children(actions),
             );
-        div().min_h_0().flex_1().flex().flex_col().child(bar).child(
+        bar.over(
             div()
                 .id("phone-person-profile")
                 .min_h_0()
                 .flex_1()
                 .overflow_y_scroll()
                 .track_scroll(&self.people.profile_scroll)
+                .pt(px(crate::ui::phone::TOP_BAR_HEIGHT))
                 .px_4()
                 .pb(tab_bar_clearance())
                 .child(hero)

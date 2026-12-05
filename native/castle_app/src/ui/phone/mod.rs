@@ -13,7 +13,7 @@ pub(in crate::ui) use dock::{Dock, dock};
 pub(super) use more_menu::load_phone_navigation;
 pub(super) use navigation::{PhoneNavigation, PhoneTab};
 pub(super) use search::PhoneSearch;
-pub(in crate::ui) use top_bar::{TopBar, icon_action, text_action};
+pub(in crate::ui) use top_bar::{TOP_BAR_HEIGHT, TopBar, icon_action, text_action};
 
 use navigation::POP_FROM;
 use std::time::Duration;

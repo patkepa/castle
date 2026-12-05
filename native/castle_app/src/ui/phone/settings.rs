@@ -160,26 +160,20 @@ impl CastleApp {
         library: &AppSnapshot,
         cx: &mut Context<Self>,
     ) -> Div {
-        div()
-            .min_h_0()
-            .flex_1()
-            .flex()
-            .flex_col()
-            .child(TopBar::new())
-            .child(
-                div()
-                    .id("phone-settings")
-                    .min_h_0()
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .pt_2()
-                    .pb(tab_bar_clearance())
-                    .children(
-                        self.phone_settings_sections(library, cx)
-                            .into_iter()
-                            .map(render_section),
-                    ),
-            )
+        TopBar::new().over(
+            div()
+                .id("phone-settings")
+                .min_h_0()
+                .flex_1()
+                .overflow_y_scroll()
+                .pt(px(super::TOP_BAR_HEIGHT + 8.))
+                .pb(tab_bar_clearance())
+                .children(
+                    self.phone_settings_sections(library, cx)
+                        .into_iter()
+                        .map(render_section),
+                ),
+        )
     }
 
     fn phone_settings_sections(

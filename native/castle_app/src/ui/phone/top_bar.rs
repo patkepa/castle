@@ -10,11 +10,11 @@
 use crate::{theme::*, ui::actions::ToggleSidebar, ui::icons::icon};
 use gpui::{
     Action, AnyElement, App, ClickEvent, Div, ElementId, SharedString, Window, div, prelude::*, px,
-    rgb, rgba,
+    rgba,
 };
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 
-pub(super) const TOP_BAR_HEIGHT: f32 = 56.;
+pub(in crate::ui) const TOP_BAR_HEIGHT: f32 = 56.;
 /// Apple's minimum comfortable touch target.
 const TARGET: f32 = 44.;
 const ICON: u32 = 20;
@@ -33,6 +33,18 @@ pub(in crate::ui) struct TopBar {
 impl TopBar {
     pub(in crate::ui) fn new() -> Self {
         Self::default()
+    }
+
+    /// Paint the controls above a scroll view whose initial inset clears them.
+    pub(in crate::ui) fn over(self, content: impl IntoElement) -> Div {
+        div()
+            .relative()
+            .min_h_0()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .child(content)
+            .child(div().absolute().top_0().left_0().right_0().child(self))
     }
 
     /// Replaces the menu orb with a back orb. `label` names the screen it
@@ -151,7 +163,6 @@ impl RenderOnce for TopBar {
             .items_center()
             .justify_between()
             .gap_2()
-            .bg(rgb(CANVAS))
             .child(leading)
             .children(trailing)
     }
