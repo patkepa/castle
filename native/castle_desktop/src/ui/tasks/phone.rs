@@ -1,12 +1,16 @@
 //! The iPhone's Todo tab: the task list, and above it the screens a task
 //! pushes, its details and then its edit form.
 
+mod detail;
+mod detail_view;
 mod edits;
 mod list;
+mod pickers;
 mod row;
 mod swipe;
 mod toast;
 
+pub(super) use detail::{DetailRow, TaskDetail};
 pub(super) use swipe::RowSwipe;
 pub(super) use toast::{TaskToast, TaskUndo};
 
@@ -90,6 +94,16 @@ impl CastleApp {
         if let Some(selection) = selected
             && let Some(task) = library.tasks.iter().find(|t| t.id == selection.id)
         {
+            if let Some(detail) = self
+                .tasks
+                .detail
+                .as_ref()
+                .filter(|detail| detail.id == task.id)
+            {
+                return self
+                    .render_phone_task_detail(task, detail, selection, library, cx)
+                    .into_any_element();
+            }
             return self
                 .render_task_inspector(task, selection, PanelLayout::FullScreen, cx)
                 .into_any_element();

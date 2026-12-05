@@ -1,5 +1,6 @@
 mod form;
 mod model;
+pub(in crate::ui) use model::month_days;
 mod phone;
 
 use std::{collections::HashSet, time::Duration};
@@ -18,9 +19,7 @@ use super::{
     library_context::{castle_link, popup_copy, popup_item},
 };
 use crate::{route::Route, theme::*};
-use model::{
-    DAY_END, Item, ItemKind, View, minutes_label, month_days, place, scheduled_items, week_days,
-};
+use model::{DAY_END, Item, ItemKind, View, minutes_label, place, scheduled_items, week_days};
 
 const HOUR_HEIGHT: f32 = 56.0;
 const TIME_LABEL_WIDTH: f32 = 56.0;

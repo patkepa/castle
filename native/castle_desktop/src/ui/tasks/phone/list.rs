@@ -370,7 +370,11 @@ fn section_heading(label: &'static str, count: usize) -> AnyElement {
         .into_any_element()
 }
 
-fn list_chip(id: impl Into<gpui::ElementId>, selected: bool, cx: &mut gpui::App) -> Button {
+pub(super) fn list_chip(
+    id: impl Into<gpui::ElementId>,
+    selected: bool,
+    cx: &mut gpui::App,
+) -> Button {
     // The Kit draws a custom fill faintly, and a selected button in its
     // full "active" color, which is how the chosen list stands out.
     let pressed: Hsla = if selected {

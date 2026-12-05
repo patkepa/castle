@@ -33,6 +33,8 @@ pub(super) struct TasksState {
     phone_search_open: bool,
     toast: Option<phone::TaskToast>,
     toast_serial: u64,
+    /// The phone's task screen, edited in place.
+    detail: Option<phone::TaskDetail>,
     /// The phone row being swiped, or the last one, while it settles.
     swipe: Option<phone::RowSwipe>,
     swipe_serial: u64,
@@ -596,9 +598,13 @@ impl CastleApp {
                 {
                     selection.clear_checklist_title(title, cx);
                 }
+                if result.is_err() {
+                    this.drop_phone_detail_edits(&task_id);
+                }
                 this.tasks.notice = result
                     .err()
                     .map(|reason| format!("Task update failed: {reason:#}"));
+                this.flush_phone_detail(cx);
                 cx.notify();
             });
         })
@@ -734,6 +740,7 @@ impl CastleApp {
             return;
         }
         if self.tasks.form.take().is_none() {
+            self.close_phone_task_detail(cx);
             self.tasks.selected = None;
         }
         self.tasks.pending_delete = None;

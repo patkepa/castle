@@ -193,55 +193,7 @@ impl CastleApp {
         let id = task.id.clone();
         let done = task.status == TaskStatus::Done;
         let just_done = done && self.tasks.lingering.contains_key(&task.id);
-        let ring = match task.status {
-            TaskStatus::InProgress => ACCENT_HOVER,
-            TaskStatus::Blocked => BLOCKED,
-            TaskStatus::Todo | TaskStatus::Done => RING,
-        };
-        let mark = div()
-            .size(px(CHECK))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full();
-        let mark = match task.status {
-            TaskStatus::Done => {
-                let fill = div()
-                    .size(px(CHECK))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .bg(rgb(ACCENT))
-                    .child(icon("small-tick", 18, TEXT));
-                if just_done {
-                    mark.child(
-                        fill.with_spring(
-                            SharedString::from(format!("phone-task-fill-{id}")),
-                            SpringAnimation::new(FILL)
-                                .to(1.0_f32)
-                                .from(0.4)
-                                .with_epsilon(0.001),
-                            |fill, scale: f32| fill.size(px(CHECK * scale)),
-                        ),
-                    )
-                    .into_any_element()
-                } else {
-                    mark.child(fill).into_any_element()
-                }
-            }
-            TaskStatus::InProgress => mark
-                .border_2()
-                .border_color(rgb(ring))
-                .child(div().size(px(10.)).rounded_full().bg(rgb(ring)))
-                .into_any_element(),
-            TaskStatus::Blocked => mark
-                .border_2()
-                .border_color(rgb(ring))
-                .child(div().w(px(10.)).h(px(2.)).rounded_full().bg(rgb(ring)))
-                .into_any_element(),
-            TaskStatus::Todo => mark.border_2().border_color(rgb(ring)).into_any_element(),
-        };
+        let mark = status_mark(task.status, just_done.then_some(id.as_str()), CHECK);
         let busy = self.tasks.busy.contains(&task.id) || self.task_form_edits(&task.id);
         Button::new(SharedString::from(format!("phone-task-check-{id}")))
             .ghost()
@@ -310,6 +262,62 @@ impl CastleApp {
             });
         })
         .detach();
+    }
+}
+
+/// The checkbox's face for `status`, `size` across: a ring to do, a ring
+/// around a dot in progress, an orange ring with a bar when blocked, and
+/// filled with a tick once done. Given the id of a task just completed, the
+/// fill springs in.
+pub(super) fn status_mark(status: TaskStatus, animate: Option<&str>, size: f32) -> AnyElement {
+    let ring = match status {
+        TaskStatus::InProgress => ACCENT_HOVER,
+        TaskStatus::Blocked => BLOCKED,
+        TaskStatus::Todo | TaskStatus::Done => RING,
+    };
+    let mark = div()
+        .size(px(size))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full();
+    match status {
+        TaskStatus::Done => {
+            let fill = div()
+                .size(px(size))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(rgb(ACCENT))
+                .child(icon("small-tick", 18, TEXT));
+            if let Some(id) = animate {
+                mark.child(
+                    fill.with_spring(
+                        SharedString::from(format!("phone-task-fill-{id}")),
+                        SpringAnimation::new(FILL)
+                            .to(1.0_f32)
+                            .from(0.4)
+                            .with_epsilon(0.001),
+                        move |fill, scale: f32| fill.size(px(size * scale)),
+                    ),
+                )
+                .into_any_element()
+            } else {
+                mark.child(fill).into_any_element()
+            }
+        }
+        TaskStatus::InProgress => mark
+            .border_2()
+            .border_color(rgb(ring))
+            .child(div().size(px(10.)).rounded_full().bg(rgb(ring)))
+            .into_any_element(),
+        TaskStatus::Blocked => mark
+            .border_2()
+            .border_color(rgb(ring))
+            .child(div().w(px(10.)).h(px(2.)).rounded_full().bg(rgb(ring)))
+            .into_any_element(),
+        TaskStatus::Todo => mark.border_2().border_color(rgb(ring)).into_any_element(),
     }
 }
 

@@ -340,7 +340,12 @@ impl CastleApp {
                         PopupMenuItem::new("Pick a date…").on_click(move |_, window, cx| {
                             let _ = app.update(cx, |view, cx| {
                                 view.close_phone_swipe(cx);
-                                view.open_task_form(Some(&id), window, cx);
+                                view.open_phone_task_detail(
+                                    &id,
+                                    Some(super::DetailRow::Due),
+                                    window,
+                                    cx,
+                                );
                             });
                         }),
                     )

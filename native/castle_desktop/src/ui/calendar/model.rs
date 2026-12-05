@@ -83,7 +83,7 @@ pub(super) fn week_days(date: NaiveDate) -> Vec<NaiveDate> {
         .collect()
 }
 
-pub(super) fn month_days(date: NaiveDate, fixed_weeks: bool) -> Vec<NaiveDate> {
+pub(in crate::ui) fn month_days(date: NaiveDate, fixed_weeks: bool) -> Vec<NaiveDate> {
     let first = date.with_day(1).unwrap_or(date);
     let first_visible = week_start(first);
     let last = first

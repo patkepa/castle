@@ -566,7 +566,7 @@ pub(in crate::ui::tasks) fn date_choices(
 
 /// "Today", "Tomorrow" or a short date such as "Mon 7 Dec"; text that is
 /// not a date shows as typed.
-fn date_label(text: &str, today: NaiveDate) -> String {
+pub(in crate::ui::tasks) fn date_label(text: &str, today: NaiveDate) -> String {
     let Ok(date) = NaiveDate::parse_from_str(text, "%Y-%m-%d") else {
         return text.to_owned();
     };

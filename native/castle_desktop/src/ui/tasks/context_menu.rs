@@ -22,6 +22,8 @@ enum TaskMenuAction {
     SetDate(Option<NaiveDate>, &'static str),
     /// Moves the task into a group, or into the Inbox.
     SetGroup(Option<String>),
+    /// Opens the phone's task screen on its date.
+    PickDate,
     CopyCastleLink,
     CopyObsidianLink,
     CopyId,
@@ -160,6 +162,10 @@ impl CastleApp {
                 self.set_phone_task_date(id, date, label, cx);
                 return;
             }
+            TaskMenuAction::PickDate => {
+                self.open_phone_task_detail(id, Some(super::phone::DetailRow::Due), window, cx);
+                return;
+            }
             TaskMenuAction::SetGroup(group) => {
                 self.set_phone_task_group(id, group, cx);
                 return;
@@ -233,7 +239,7 @@ fn phone_menu(
                 menu.item(dates(label, TaskMenuAction::SetDate(date, label)))
             })
             .separator()
-            .item(dates("Pick a date…", TaskMenuAction::Edit))
+            .item(dates("Pick a date…", TaskMenuAction::PickDate))
     })
     .submenu("Move to group", window, cx, move |menu, _, _| {
         let menu =
@@ -254,7 +260,6 @@ fn phone_menu(
         })
     })
     .separator()
-    .item(item("Edit…", TaskMenuAction::Edit))
     .item(item("Open note", TaskMenuAction::Open))
     .submenu("Copy", window, cx, copy_menu)
     .separator()

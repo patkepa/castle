@@ -75,6 +75,21 @@ impl CastleApp {
     }
 
     pub(in crate::ui) fn reconcile_task_selection(&mut self, cx: &mut Context<Self>) {
+        // The phone's task screen stays on its task whatever list it leaves,
+        // until the task itself is gone.
+        if self.phone.is_some() {
+            let gone = self.tasks.selected.as_ref().is_some_and(|selection| {
+                self.library_state.snapshot().is_some_and(|library| {
+                    !library.tasks.iter().any(|task| task.id == selection.id)
+                })
+            });
+            if gone {
+                self.tasks.selected = None;
+                self.tasks.detail = None;
+            }
+            self.flush_phone_detail(cx);
+            return;
+        }
         if !self.route.is_tasks() {
             return;
         }

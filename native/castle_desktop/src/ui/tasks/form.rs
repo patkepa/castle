@@ -185,7 +185,7 @@ impl TaskForm {
 
 pub(super) struct SelectedTask {
     pub(super) id: String,
-    checklist: Entity<TextInput>,
+    pub(super) checklist: Entity<TextInput>,
 }
 
 impl SelectedTask {
@@ -261,6 +261,9 @@ impl CastleApp {
         {
             self.tasks.selected = Some(SelectedTask::new(id.to_owned(), cx));
         }
+        if self.phone.is_some() {
+            self.prepare_phone_task_detail(window, cx);
+        }
         self.focus_shell(window, cx);
         cx.notify();
         true
@@ -272,6 +275,13 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The phone edits a task in place on its screen.
+        if self.phone.is_some()
+            && let Some(id) = task_id
+        {
+            self.open_phone_task_detail(id, None, window, cx);
+            return;
+        }
         self.start_task_form(task_id, false, window, cx);
     }
 
