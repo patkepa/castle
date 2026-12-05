@@ -114,6 +114,8 @@ pub(in crate::ui) struct PhoneNavigation {
     pub(in crate::ui) folders: HashMap<Route, UniformListScrollHandle>,
     /// How far an interactive back swipe has dragged the screen, from 0 to 1.
     pub(super) back_progress: Option<f32>,
+    pub(super) back_sample: Option<(Instant, f32)>,
+    pub(super) back_velocity: f32,
     /// A screen sliding off the trailing edge before its tab goes back.
     pub(super) popping: Option<Pop>,
     /// A finger pressing or sliding along the tab bar.
@@ -232,6 +234,24 @@ pub(super) struct Pop {
     pub(super) serial: u64,
     /// Where the top screen starts, as a fraction of the width.
     pub(super) from: f32,
+    pub(super) velocity: f32,
+    pub(super) started: Instant,
+}
+
+impl Pop {
+    /// Position until the trailing edge clears the viewport or the spring settles.
+    pub(super) fn position(self, elapsed: Duration) -> Option<f32> {
+        let state = super::SCREEN_SLIDE.step(
+            gpui::SpringState {
+                position: self.from,
+                velocity: self.velocity,
+            },
+            1.,
+            elapsed.as_secs_f32(),
+        );
+        (state.position < 1. && !super::SCREEN_SLIDE.is_settled(state, 1., 0.001))
+            .then_some(state.position)
+    }
 }
 
 /// The screen a tab shows: the tab, and how many screens are pushed above
@@ -300,11 +320,13 @@ impl ScreenMemo {
     }
 
     /// Starts sliding the top screen away from `from`.
-    pub(super) fn pop(&mut self, from: f32) -> Pop {
+    pub(super) fn pop(&mut self, from: f32, velocity: f32) -> Pop {
         self.serial += 1;
         Pop {
             serial: self.serial,
             from,
+            velocity,
+            started: Instant::now(),
         }
     }
 
@@ -346,6 +368,8 @@ impl PhoneNavigation {
             more: None,
             folders: HashMap::new(),
             back_progress: None,
+            back_sample: None,
+            back_velocity: 0.,
             popping: None,
             scrub: None,
             screen: RefCell::default(),
@@ -465,14 +489,8 @@ mod tests {
     fn a_pop_restarts_the_spring_and_keeps_its_serial_ahead_of_screens() {
         let mut memo = ScreenMemo::default();
         memo.advance((PhoneTab::People, 1));
-        let pop = memo.pop(0.25);
-        assert_eq!(
-            pop,
-            Pop {
-                serial: 1,
-                from: 0.25
-            }
-        );
+        let pop = memo.pop(0.25, 2.);
+        assert_eq!((pop.serial, pop.from, pop.velocity), (1, 0.25, 2.));
         memo.advance((PhoneTab::People, 2));
         assert_eq!(memo.advance((PhoneTab::People, 1)).0, 3);
     }

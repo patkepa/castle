@@ -23,13 +23,32 @@ pub(super) struct SearchPalette {
     return_focus: Option<FocusHandle>,
     query: String,
     revision: u64,
+    snapshot: Option<u64>,
     comparison_recorded: bool,
     pending: bool,
     rows: Vec<ResultRow>,
     backend: Option<&'static str>,
     selection: usize,
+    preferred: Option<PaletteTarget>,
     scroll: ScrollHandle,
     active_action: Option<ActiveAction>,
+}
+
+impl SearchPalette {
+    fn replace_rows(&mut self, rows: Vec<ResultRow>, selected: Option<PaletteTarget>) {
+        let selection = selected
+            .and_then(|target| rows.iter().position(|row| row.target == target))
+            .unwrap_or(0);
+        if selection != self.selection {
+            self.scroll.scroll_to_item(selection);
+        }
+        self.selection = selection;
+        self.rows = rows;
+    }
+
+    fn selected_target(&self) -> Option<PaletteTarget> {
+        self.rows.get(self.selection).map(|row| row.target.clone())
+    }
 }
 
 impl CastleApp {
@@ -94,11 +113,13 @@ impl CastleApp {
             return_focus,
             query: String::new(),
             revision: 0,
+            snapshot: None,
             comparison_recorded: false,
             pending: true,
             rows: Vec::new(),
             backend: None,
             selection: 0,
+            preferred: None,
             scroll: ScrollHandle::new(),
             active_action: None,
         });
@@ -138,22 +159,40 @@ impl CastleApp {
             return;
         };
         let query = palette.input.read(cx).text().trim();
+        let same_snapshot =
+            palette.snapshot.replace(library.sequence()) == Some(library.sequence());
+        let refinement = same_snapshot && query.starts_with(&palette.query) && !query.is_empty();
         if palette.query != query {
             palette.comparison_recorded = false;
             palette.query = query.to_owned();
         }
         palette.revision += 1;
         palette.pending = true;
-        palette.backend = None;
-        palette.rows.clear();
-        palette.selection = 0;
-        palette.scroll = ScrollHandle::new();
+
+        let selected = palette
+            .preferred
+            .clone()
+            .or_else(|| palette.selected_target());
+        palette.preferred = if refinement { selected.clone() } else { None };
         let input_id = palette.input.entity_id();
         let revision = palette.revision;
         let query = palette.query.clone();
-        let actions = self.palette_action_rows(&library, &query);
+        let mut actions = self.palette_action_rows(&library, &query);
         if let Some(palette) = &mut self.search_palette {
-            palette.rows = actions;
+            if refinement {
+                let normalized = castle_runtime::normalize_search_text(&query);
+                actions.extend(palette.rows.drain(..).filter(|row| {
+                    let text = castle_runtime::normalize_search_text(&format!(
+                        "{} {}",
+                        row.label, row.detail
+                    ));
+                    matches!(row.target, PaletteTarget::Route(_))
+                        && normalized
+                            .split_whitespace()
+                            .all(|word| text.contains(word))
+                }));
+            }
+            palette.replace_rows(actions, selected);
         }
         let background = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
@@ -180,7 +219,18 @@ impl CastleApp {
                     return;
                 };
                 palette.pending = false;
-                palette.rows.extend(results.rows);
+                let selected = palette
+                    .preferred
+                    .take()
+                    .or_else(|| palette.selected_target());
+                let mut rows = std::mem::take(&mut palette.rows);
+                rows.retain(|row| matches!(row.target, PaletteTarget::Action(_)));
+                for row in results.rows {
+                    if !rows.iter().any(|known| known.target == row.target) {
+                        rows.push(row);
+                    }
+                }
+                palette.replace_rows(rows, selected);
                 palette.backend = results.backend;
                 if !palette.comparison_recorded
                     && let Some(comparison) = results.comparison
@@ -208,6 +258,7 @@ impl CastleApp {
         }
         palette.selection =
             (palette.selection as isize + offset).rem_euclid(count as isize) as usize;
+        palette.preferred = palette.selected_target();
         palette.scroll.scroll_to_item(palette.selection);
         cx.notify();
     }
@@ -244,24 +295,21 @@ impl CastleApp {
             self.execute_palette_action(window, cx);
             return;
         }
-        if let Some(selection) = self
+        if let Some(target) = self
             .search_palette
             .as_ref()
-            .map(|palette| palette.selection)
+            .and_then(SearchPalette::selected_target)
         {
-            self.choose_search_result(selection, window, cx);
+            self.choose_search_result(target, window, cx);
         }
     }
 
-    fn choose_search_result(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self
-            .search_palette
-            .as_ref()
-            .and_then(|palette| palette.rows.get(index))
-            .map(|row| row.target.clone())
-        else {
-            return;
-        };
+    fn choose_search_result(
+        &mut self,
+        target: PaletteTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let route = match target {
             PaletteTarget::Route(route) => route,
             PaletteTarget::Action(action) => {
@@ -320,17 +368,7 @@ impl CastleApp {
                     })
                     .when(palette.active_action.is_none(), |menu| {
                         menu.child(palette.input.clone())
-                            .when_some(palette.backend, |menu, label| {
-                                menu.child(
-                                    div()
-                                        .px_4()
-                                        .pt_2()
-                                        .text_xs()
-                                        .text_color(rgb(MUTED))
-                                        .child(label),
-                                )
-                            })
-                            .when(palette.pending, |menu| {
+                            .when(palette.pending && palette.rows.is_empty(), |menu| {
                                 menu.child(
                                     div()
                                         .p_4()
@@ -358,6 +396,7 @@ impl CastleApp {
                                     .track_scroll(&palette.scroll)
                                     .children(palette.rows.iter().enumerate().map(
                                         |(index, row)| {
+                                            let target = row.target.clone();
                                             div()
                                                 .id(("search-result", index))
                                                 .min_h(px(44.))
@@ -378,7 +417,11 @@ impl CastleApp {
                                                 .hover(|style| style.bg(rgb(HOVER)))
                                                 .on_click(cx.listener(
                                                     move |this, _, window, cx| {
-                                                        this.choose_search_result(index, window, cx)
+                                                        this.choose_search_result(
+                                                            target.clone(),
+                                                            window,
+                                                            cx,
+                                                        )
                                                     },
                                                 ))
                                                 .child(
@@ -398,7 +441,91 @@ impl CastleApp {
                                         },
                                     )),
                             )
+                            .when_some(palette.backend, |menu, label| {
+                                menu.child(
+                                    div()
+                                        .px_4()
+                                        .pt_2()
+                                        .text_xs()
+                                        .text_color(rgb(MUTED))
+                                        .child(label),
+                                )
+                            })
                     }),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use castle_app::SessionLauncher;
+    use castle_runtime::{LibrarySession, LibrarySessionOptions, RuntimeEvent};
+    use std::{fs, path::Path};
+
+    #[gpui::test]
+    fn refining_search_keeps_the_highlight_and_return_opens_it(cx: &mut gpui::TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("library");
+        let cache = temp.path().join("cache");
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        fs::create_dir_all(library.join("notes")).unwrap();
+        for title in ["Cobalt blue", "Cobalt green", "Copper wire"] {
+            fs::write(
+                library.join(format!("notes/{title}.md")),
+                format!("# {title}\n"),
+            )
+            .unwrap();
+        }
+        let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
+            crate::ui::import_test_project(&library),
+            &repo,
+            &cache,
+        ));
+        let ready = loop {
+            let event = events.recv_timeout(Duration::from_secs(30)).unwrap();
+            if matches!(event, RuntimeEvent::LibraryReady { .. }) {
+                break event;
+            }
+        };
+        cx.update(crate::theme::init_kit);
+        cx.update(crate::ui::bind_keys);
+        let clock = cx.background_executor.clone();
+        let (app, cx) = cx.add_window_view(|window, cx| {
+            let mut app =
+                CastleApp::new(SessionLauncher::new(&repo, cache), Ok(vec![]), Ok(None), cx);
+            app.library_state.activate(session.epoch());
+            app.library_state.apply(ready);
+            app.library_chooser_visible = false;
+            app.client = Some(session.client());
+            app.toggle_search_palette(&ToggleSearchPalette, window, cx);
+            app
+        });
+        let set_query = |query: &str, cx: &mut gpui::VisualTestContext| {
+            let input = cx.read(|cx| app.read(cx).search_palette.as_ref().unwrap().input.clone());
+            input.update(cx, |input, cx| input.set_text_at_end(query, cx));
+            cx.run_until_parked();
+        };
+        set_query("cob", cx);
+        clock.advance_clock(Duration::from_millis(150));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        let highlighted = |cx: &gpui::VisualTestContext| {
+            cx.read(|cx| {
+                let palette = app.read(cx).search_palette.as_ref().unwrap();
+                palette.selected_target().unwrap()
+            })
+        };
+        let PaletteTarget::Route(expected) = highlighted(cx) else {
+            panic!("expected a note");
+        };
+        set_query("coba", cx);
+        set_query("cobalt", cx);
+        assert!(matches!(highlighted(cx), PaletteTarget::Route(route) if route == expected));
+        clock.advance_clock(Duration::from_millis(150));
+        cx.run_until_parked();
+        assert!(matches!(highlighted(cx), PaletteTarget::Route(route) if route == expected));
+        cx.simulate_keystrokes("enter");
+        cx.read(|cx| assert_eq!(app.read(cx).route, expected));
     }
 }

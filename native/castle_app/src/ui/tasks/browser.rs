@@ -71,6 +71,7 @@ impl CastleApp {
             .filter(|_| self.policy().selects_first_task)
             .map(|id| SelectedTask::new(id, cx));
         self.tasks.list_scroll = gpui::ScrollHandle::new();
+        self.tasks.phone_list.to_top();
         cx.notify();
     }
 

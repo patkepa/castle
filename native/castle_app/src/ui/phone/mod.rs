@@ -234,31 +234,20 @@ impl CastleApp {
                     .shadow_lg()
                     .into_any_element(),
             ),
-            (None, Some((pop, below))) => (
-                Some(
-                    screen(below, window, cx)
-                        .with_spring(
-                            ("phone-beneath", pop.serial),
-                            SpringAnimation::new(SCREEN_SLIDE)
-                                .to(0.0_f32)
-                                .from(POP_FROM * (1. - pop.from))
-                                .with_epsilon(0.0005),
-                            shade,
-                        )
+            (None, Some((pop, below))) => {
+                let progress = pop.position(pop.started.elapsed()).unwrap_or(1.);
+                (
+                    Some(
+                        shade(screen(below, window, cx), POP_FROM * (1. - progress))
+                            .into_any_element(),
+                    ),
+                    screen(depth, window, cx)
+                        .left(relative(progress))
+                        .shadow_lg()
                         .into_any_element(),
-                ),
-                screen(depth, window, cx)
-                    .with_spring(
-                        ("phone-pop", pop.serial),
-                        SpringAnimation::new(SCREEN_SLIDE)
-                            .to(1.0_f32)
-                            .from(pop.from)
-                            .with_epsilon(0.0005),
-                        |screen, offset: f32| screen.left(relative(offset)).shadow_lg(),
-                    )
-                    .into_any_element(),
-            ),
-            (None, None) if serial == 0 => {
+                )
+            }
+            (None, None) if serial == 0 || cx.reduce_motion() => {
                 (None, screen(depth, window, cx).left_0().into_any_element())
             }
             (None, None) => {

@@ -277,7 +277,10 @@ impl CastleApp {
         let section = DateGroup::for_task(task, Local::now().date_naive());
         let title = task.title.clone();
         haptics::impact(Impact::Medium, 0.8);
-        self.tasks.lingering.insert(task_id.clone(), section);
+        let linger = !cx.reduce_motion();
+        if linger {
+            self.tasks.lingering.insert(task_id.clone(), section);
+        }
         self.change_task_status(task_id.clone(), TaskStatus::Done, cx);
         self.show_task_toast(
             format!("Completed ‘{title}’"),
@@ -287,6 +290,9 @@ impl CastleApp {
             }),
             cx,
         );
+        if !linger {
+            return;
+        }
         let timer = cx.background_executor().timer(LINGER);
         cx.spawn(async move |this, cx| {
             timer.await;

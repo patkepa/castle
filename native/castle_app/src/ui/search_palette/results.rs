@@ -66,7 +66,7 @@ pub(super) struct ResultRow {
     pub(super) target: PaletteTarget,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) enum PaletteTarget {
     Route(Route),
     Action(PaletteAction),

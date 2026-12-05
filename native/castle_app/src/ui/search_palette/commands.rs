@@ -18,7 +18,7 @@ use crate::{
     },
 };
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) enum PaletteAction {
     CaptureStash,
     CreateTask,

@@ -547,21 +547,23 @@ fn canvas_zoom_draw_times(cx: &mut TestAppContext) {
         image,
     )
     .unwrap();
-    for scene in ["empty", "cards", "long-notes", "edges"] {
+    for scene in ["empty", "cards", "long-notes", "edges", "dense-pan"] {
         app.update(cx, |this, cx| {
             let active = this.canvas.active.as_mut().unwrap();
             active.initial_fit = false;
             active.viewport = CanvasViewport { x: 0., y: 0., zoom: 1. };
+            active.change += 1;
             let data = &mut active.document.data;
             data.nodes.clear();
             data.edges.clear();
             let count = match scene {
                 "cards" | "long-notes" => 36,
                 "edges" => 1000,
+                "dense-pan" => 5000,
                 _ => 0,
             };
             for index in 0..count {
-                let (x, y) = if scene == "edges" {
+                let (x, y) = if scene == "dense-pan" { ((index % 150) * 260, (index / 150) * 180) } else if scene == "edges" {
                     (index * 260, 100)
                 } else {
                     ((index % 6) * 180, (index / 6) * 120)
@@ -575,7 +577,7 @@ fn canvas_zoom_draw_times(cx: &mut TestAppContext) {
                     height: 110,
                     properties: Default::default(),
                 };
-                if scene != "edges" && index % 4 == 0 {
+                if !matches!(scene, "edges" | "dense-pan") && index % 4 == 0 {
                     node.kind = CanvasNodeKind::File;
                     node.set_text("file", "perf.png");
                 } else {
@@ -583,7 +585,7 @@ fn canvas_zoom_draw_times(cx: &mut TestAppContext) {
                     node.set_text("text", section.repeat(if scene == "long-notes" { 6 } else { 1 }));
                 }
                 data.nodes.push(node);
-                if scene == "edges" && index > 0 {
+                if matches!(scene, "edges" | "dense-pan") && index > 0 {
                     data.edges.push(CanvasEdge {
                         id: format!("edge-{index}"),
                         from_node: (index - 1).to_string(),
@@ -606,6 +608,10 @@ fn canvas_zoom_draw_times(cx: &mut TestAppContext) {
                     } else {
                         0.6 + phase * 0.5
                     };
+                    if scene == "dense-pan" {
+                        viewport.x = i as f64 * 24.;
+                        viewport.y = i as f64 * 12.;
+                    }
                     cx.notify();
                 });
                 window.refresh();
@@ -618,6 +624,46 @@ fn canvas_zoom_draw_times(cx: &mut TestAppContext) {
             }
         }
         times.sort_unstable();
-        println!("CANVAS_BENCH {scene} p95={} us", times[94]);
+        println!(
+            "CANVAS_BENCH {scene} p95={} max={} us",
+            times[94], times[99]
+        );
     }
+}
+
+#[gpui::test]
+fn canvas_candidates_include_crossing_edges_and_invalidate_after_edits(cx: &mut TestAppContext) {
+    let (app, cx, _fixture) = canvas_window(cx);
+    app.update(cx, |this, _| {
+        let active = this.canvas.active.as_mut().unwrap();
+        active.initial_fit = false;
+        active.viewport = CanvasViewport {
+            x: 0.,
+            y: 0.,
+            zoom: 1.,
+        };
+        let room = active.scroll.bounds().size;
+        assert!(room.width > px(0.) && room.height > px(0.));
+        let data = &mut active.document.data;
+        data.nodes[0].x = -20_000;
+        data.nodes[1].x = 20_000;
+        let mut distant = data.nodes[1].clone();
+        for index in 0..1000 {
+            distant.id = format!("remote-{index}");
+            distant.x += 300;
+            data.nodes.push(distant.clone());
+        }
+        active.change += 1;
+        let (nodes, edges) = active.spatial.borrow_mut().candidates(active);
+        assert!(nodes.is_empty());
+        assert_eq!(edges, vec![0]);
+        active.document.data.nodes[1].x = 35;
+        active.change += 1;
+        let (nodes, edges) = active.spatial.borrow_mut().candidates(active);
+        assert_eq!(nodes, vec![1]);
+        assert_eq!(edges, vec![0]);
+        active.inline_text = true;
+        active.selected.insert("a".into());
+        assert_eq!(active.spatial.borrow_mut().candidates(active).0, vec![0, 1]);
+    });
 }

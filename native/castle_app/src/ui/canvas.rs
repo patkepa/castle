@@ -23,6 +23,7 @@ mod media;
 #[cfg(test)]
 mod render_tests;
 mod selection;
+mod spatial;
 mod standalone;
 mod surface;
 mod view;
@@ -77,6 +78,7 @@ struct OpenCanvas {
     selected_edge: Option<String>,
     value: Option<Entity<TextInput>>,
     viewport: CanvasViewport,
+    spatial: std::cell::RefCell<spatial::SpatialIndex>,
     min_zoom: f64,
     web_previews: WebPreviews,
     markdown: std::cell::RefCell<markdown::MarkdownCache>,
@@ -168,6 +170,7 @@ impl OpenCanvas {
             selected_edge: None,
             value: None,
             viewport,
+            spatial: Default::default(),
             min_zoom: viewport.zoom.min(0.25),
             web_previews: WebPreviews::default(),
             markdown: Default::default(),

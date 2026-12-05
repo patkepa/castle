@@ -33,6 +33,110 @@ pub(super) enum PhoneRow<'a> {
     },
 }
 
+#[derive(Clone, PartialEq, Eq)]
+enum ListRow {
+    Title,
+    Lists,
+    Filter(TaskStatus),
+    Empty,
+    Section(DateGroup, usize),
+    Task(String, DateGroup),
+    Completed(usize, bool),
+    Footer,
+}
+
+#[derive(PartialEq, Eq)]
+struct ListKey {
+    snapshot: u64,
+    today: NaiveDate,
+    group: TaskGroup,
+    filter: Option<TaskStatus>,
+    query: String,
+    lingering: HashMap<String, DateGroup>,
+    hide_completed: bool,
+    completed_open: bool,
+    saved_groups: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+struct RowModel {
+    key: ListKey,
+    rows: Vec<ListRow>,
+    task_indices: HashMap<String, usize>,
+    groups: Vec<(TaskGroup, usize)>,
+    open: usize,
+}
+
+pub(in crate::ui::tasks) struct PhoneList {
+    pub(super) state: gpui::ListState,
+    /// The list's rubber band past its ends.
+    stretch: crate::ui::elastic::Elastic,
+    badge: std::cell::Cell<Option<(u64, NaiveDate, usize)>>,
+    model: std::cell::RefCell<Option<std::rc::Rc<RowModel>>>,
+}
+
+impl Default for PhoneList {
+    fn default() -> Self {
+        Self {
+            state: gpui::ListState::new(0, gpui::ListAlignment::Top, px(180.)),
+            stretch: Default::default(),
+            badge: Default::default(),
+            model: Default::default(),
+        }
+    }
+}
+
+impl PhoneList {
+    pub(in crate::ui::tasks) fn to_top(&self) {
+        self.state.scroll_to(Default::default());
+    }
+
+    fn install(&self, model: RowModel) -> std::rc::Rc<RowModel> {
+        let model = std::rc::Rc::new(model);
+        let mut cached = self.model.borrow_mut();
+        let top = self.state.logical_scroll_top();
+        let anchor = cached.as_ref().and_then(|old| {
+            if old.key.group != model.key.group
+                || old.key.query != model.key.query
+                || old.key.filter != model.key.filter
+            {
+                return None;
+            }
+            // If completion moves the top row, keep the next surviving neighbor at the top.
+            surviving_anchor(old.rows.get(top.item_ix..)?, &model.rows)
+        });
+        self.state.reset(model.rows.len());
+        if let Some(item_ix) = anchor {
+            self.state.scroll_to(gpui::ListOffset { item_ix, ..top });
+        }
+        *cached = Some(model.clone());
+        model
+    }
+}
+
+fn surviving_anchor(previous: &[ListRow], current: &[ListRow]) -> Option<usize> {
+    let positions: HashMap<_, _> = current
+        .iter()
+        .enumerate()
+        .filter_map(|(index, row)| match row {
+            ListRow::Task(id, group) => Some((id, (index, group))),
+            _ => None,
+        })
+        .collect();
+    previous.iter().find_map(|row| match row {
+        ListRow::Task(id, group) => positions
+            .get(id)
+            .filter(|(_, now)| *now == group)
+            .map(|(index, _)| *index),
+        ListRow::Section(group, _) => current
+            .iter()
+            .position(|row| matches!(row,ListRow::Section(now,_) if now == group)),
+        ListRow::Completed(..) => current
+            .iter()
+            .position(|row| matches!(row, ListRow::Completed(..))),
+        row => current.iter().position(|new| new == row),
+    })
+}
+
 /// The section `task` shows in: where it was a moment ago while it lingers
 /// after being completed, otherwise where its date and status put it.
 fn section(task: &Task, today: NaiveDate, lingering: &HashMap<String, DateGroup>) -> DateGroup {
@@ -124,73 +228,162 @@ impl CastleApp {
     /// The Todo tab's badge: tasks late or due today, none without a library.
     pub(in crate::ui) fn phone_todo_badge(&self) -> usize {
         self.library_state.snapshot().map_or(0, |library| {
-            super::super::presentation::due_count(&library.tasks, Local::now().date_naive())
+            let today = Local::now().date_naive();
+            let cache = &self.tasks.phone_list.badge;
+            if let Some((revision, date, count)) = cache.get()
+                && revision == library.sequence()
+                && date == today
+            {
+                return count;
+            }
+            let count = super::super::presentation::due_count(&library.tasks, today);
+            cache.set(Some((library.sequence(), today, count)));
+            count
         })
     }
 
     pub(super) fn render_phone_task_list(
         &self,
         library: &AppSnapshot,
+        overlay_bar: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<gpui::Div> {
         let today = Local::now().date_naive();
-        let visible = self.phone_visible_tasks(library, today, cx);
-        let open = visible
-            .iter()
-            .filter(|task| {
-                task.status != TaskStatus::Done && !self.tasks.lingering.contains_key(&task.id)
-            })
-            .count();
-        let only_done = self.tasks.filter == Some(TaskStatus::Done);
-        let rows = phone_rows(
-            visible,
+        let key = ListKey {
+            snapshot: library.sequence(),
             today,
-            &self.tasks.lingering,
-            // Narrowed to Done, the list is nothing but completed tasks.
-            !self.tasks.hide_completed || only_done,
-            self.tasks.completed_open || only_done,
-        );
-        let nothing_open = !rows.iter().any(|row| matches!(row, PhoneRow::Header(..)));
-        let query = self.task_search_input.read(cx).text().trim().to_owned();
-        // The rows follow the heading, the chips, and any filter chip and
-        // empty state.
+            group: self.tasks.group.clone(),
+            filter: self.tasks.filter,
+            query: self.task_search_input.read(cx).text().trim().to_owned(),
+            lingering: self.tasks.lingering.clone(),
+            hide_completed: self.tasks.hide_completed,
+            completed_open: self.tasks.completed_open,
+            saved_groups: self.library_state.preferences().task_groups.clone(),
+        };
+        let list = &self.tasks.phone_list;
+        let cached = list
+            .model
+            .borrow()
+            .as_ref()
+            .filter(|model| model.key == key)
+            .cloned();
+        let model = cached.unwrap_or_else(|| {
+            let visible = self.phone_visible_tasks(library, today, cx);
+            let open = visible
+                .iter()
+                .filter(|task| {
+                    task.status != TaskStatus::Done && !key.lingering.contains_key(&task.id)
+                })
+                .count();
+            let only_done = key.filter == Some(TaskStatus::Done);
+            let tasks = phone_rows(
+                visible,
+                today,
+                &key.lingering,
+                !key.hide_completed || only_done,
+                key.completed_open || only_done,
+            );
+            let mut rows = vec![ListRow::Title, ListRow::Lists];
+            rows.extend(key.filter.map(ListRow::Filter));
+            if !tasks.iter().any(|row| matches!(row, PhoneRow::Header(..))) {
+                rows.push(ListRow::Empty);
+            }
+            rows.extend(tasks.into_iter().map(|row| match row {
+                PhoneRow::Header(group, count) => ListRow::Section(group, count),
+                PhoneRow::Task(task) => {
+                    ListRow::Task(task.id.clone(), section(task, today, &key.lingering))
+                }
+                PhoneRow::Completed { count, open } => ListRow::Completed(count, open),
+            }));
+            rows.push(ListRow::Footer);
+            let task_indices = library
+                .tasks
+                .iter()
+                .enumerate()
+                .map(|(index, task)| (task.id.clone(), index))
+                .collect();
+            let groups = [
+                TaskGroup::Today,
+                TaskGroup::Upcoming,
+                TaskGroup::Inbox,
+                TaskGroup::All,
+            ]
+            .into_iter()
+            .chain(self.task_group_names().into_iter().map(TaskGroup::Custom))
+            .map(|group| {
+                let count = library
+                    .tasks
+                    .iter()
+                    .filter(|task| task.status != TaskStatus::Done && group.matches(task, today))
+                    .count();
+                (group, count)
+            })
+            .collect();
+            list.install(RowModel {
+                key,
+                rows,
+                task_indices,
+                open,
+                groups,
+            })
+        });
         if let Some(fresh) = self
             .tasks
             .fresh
             .as_ref()
             .filter(|fresh| !fresh.scrolled.get())
-            && let Some(position) = rows
+            && let Some(index) = model
+                .rows
                 .iter()
-                .position(|row| matches!(row, PhoneRow::Task(task) if task.id == fresh.id))
+                .position(|row| matches!(row, ListRow::Task(id, _) if *id == fresh.id))
         {
-            let before = 2 + usize::from(self.tasks.filter.is_some()) + usize::from(nothing_open);
-            self.tasks.list_scroll.scroll_to_item(before + position);
+            // A fresh snapshot can have unmeasured rows before the new task.
+            list.state.scroll_to(gpui::ListOffset {
+                item_ix: index,
+                offset_in_item: px(0.),
+            });
             fresh.scrolled.set(true);
         }
+        let library = self
+            .library_state
+            .snapshot()
+            .expect("task list has a library")
+            .clone();
+        let items = gpui::list(
+            list.state.clone(),
+            cx.processor(move |this, index: usize, _, cx| match &model.rows[index] {
+                ListRow::Title => this
+                    .phone_task_heading(today, model.open)
+                    .when(overlay_bar, |heading| {
+                        heading.pt(px(crate::ui::phone::TOP_BAR_HEIGHT + 4.))
+                    })
+                    .into_any_element(),
+                ListRow::Lists => this
+                    .phone_task_list_chips(&model.groups, cx)
+                    .into_any_element(),
+                ListRow::Filter(status) => this
+                    .phone_status_filter_chip(*status, cx)
+                    .into_any_element(),
+                ListRow::Empty => this.phone_task_empty(&model.key.query).into_any_element(),
+                ListRow::Section(group, count) => section_heading(group.label(), *count),
+                ListRow::Task(id, _) => {
+                    this.phone_task_row(&library.tasks[model.task_indices[id]], today, cx)
+                }
+                ListRow::Completed(count, open) => this.phone_completed_heading(*count, *open, cx),
+                ListRow::Footer => div().h(tab_bar_clearance()).into_any_element(),
+            }),
+        );
         div()
             .id("phone-task-list")
-            .track_scroll(&self.tasks.list_scroll)
-            .overflow_y_scroll()
             .min_h_0()
             .flex_1()
             .flex()
             .flex_col()
-            .child(self.phone_task_heading(today, open))
-            .child(self.phone_task_list_chips(library, today, cx))
-            .when_some(self.tasks.filter, |list, status| {
-                list.child(self.phone_status_filter_chip(status, cx))
-            })
-            .when(nothing_open, |list| {
-                list.child(self.phone_task_empty(&query))
-            })
-            .children(rows.into_iter().map(|row| match row {
-                PhoneRow::Header(group, count) => section_heading(group.label(), count),
-                PhoneRow::Task(task) => self.phone_task_row(task, today, cx),
-                PhoneRow::Completed { count, open } => {
-                    self.phone_completed_heading(count, open, cx)
-                }
-            }))
-            .child(div().flex_none().h(tab_bar_clearance()))
+            .child(crate::ui::elastic::elastic(
+                items.flex_1().min_h_0().w_full(),
+                &list.state,
+                &list.stretch,
+            ))
     }
 
     fn phone_task_heading(&self, today: NaiveDate, open: usize) -> gpui::Div {
@@ -221,26 +414,14 @@ impl CastleApp {
     /// The lists to switch between, each with how many tasks it has to do.
     fn phone_task_list_chips(
         &self,
-        library: &AppSnapshot,
-        today: NaiveDate,
+        groups: &[(TaskGroup, usize)],
         cx: &mut Context<Self>,
     ) -> Stateful<gpui::Div> {
-        let tasks = library.tasks.iter().collect::<Vec<_>>();
-        let lists = [
-            TaskGroup::Today,
-            TaskGroup::Upcoming,
-            TaskGroup::Inbox,
-            TaskGroup::All,
-        ]
-        .into_iter()
-        .chain(self.task_group_names().into_iter().map(TaskGroup::Custom));
-        let chips = lists
+        let chips = groups
+            .iter()
+            .cloned()
             .enumerate()
-            .map(|(index, group)| {
-                let count = tasks
-                    .iter()
-                    .filter(|task| task.status != TaskStatus::Done && group.matches(task, today))
-                    .count();
+            .map(|(index, (group, count))| {
                 let selected = group.same_filter(&self.tasks.group);
                 let label = group.label().to_owned();
                 list_chip(("phone-task-list-chip", index), selected, cx)
@@ -442,6 +623,98 @@ mod tests {
             people: Vec::new(),
             subtasks: Vec::new(),
         }
+    }
+
+    #[gpui::test]
+    #[ignore = "release-mode phone task scrolling timing probe"]
+    fn phone_scroll_draw_times(cx: &mut gpui::TestAppContext) {
+        use castle_app::SessionLauncher;
+        use castle_runtime::{LibrarySession, LibrarySessionOptions, RuntimeEvent};
+        use std::{
+            fs,
+            path::Path,
+            time::{Duration, Instant},
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let library = directory.path().join("library");
+        let cache = directory.path().join("cache");
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        fs::create_dir_all(library.join("tasks")).unwrap();
+        for index in 0..1000 {
+            let text = format!(
+                "---\ntype: task\nschema_version: 1\nid: task_{index}\ntitle: Follow up on item {index}\nstatus: todo\nsort_order: {index}\n---\n\n# Follow up\n"
+            );
+            fs::write(library.join(format!("tasks/{index}.md")), text).unwrap();
+        }
+        let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
+            crate::ui::import_test_project(&library),
+            &repo,
+            &cache,
+        ));
+        let ready = loop {
+            let event = events.recv_timeout(Duration::from_secs(60)).unwrap();
+            if let RuntimeEvent::LibraryReady { snapshot, .. } = &event {
+                assert_eq!(snapshot.tasks.len(), 1000);
+                break event;
+            }
+        };
+        cx.update(crate::theme::init_kit);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let app = cx.new(|cx| {
+                let mut app = CastleApp::with_layout(
+                    SessionLauncher::new(repo, &cache),
+                    Ok(vec![]),
+                    Ok(None),
+                    crate::ui::form_factor::FormFactor::Phone,
+                    cx,
+                );
+                app.library_chooser_visible = false;
+                app.library_state.activate(session.epoch());
+                app.library_state.apply(ready);
+                app.tasks.group = TaskGroup::All;
+                app
+            });
+            gpui_kit::base::Root::new(app, window, cx)
+        });
+        cx.update(|window, cx| {
+            window.resize(gpui::size(px(390.), px(844.)));
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let mut times = Vec::new();
+        for i in 0..110 {
+            let start = Instant::now();
+            cx.simulate_event(gpui::ScrollEvent {
+                position: gpui::point(px(180.), px(440.)),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-60.))),
+                ..Default::default()
+            });
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            if i >= 10 {
+                times.push(start.elapsed().as_micros());
+            }
+        }
+        times.sort_unstable();
+        println!("TASK_BENCH p95={} max={} us", times[94], times[99]);
+    }
+
+    #[test]
+    fn completion_anchors_the_next_task_in_the_original_section() {
+        let task = |id: &str, group| ListRow::Task(id.into(), group);
+        let before = [
+            task("first", DateGroup::Today),
+            task("second", DateGroup::Today),
+        ];
+        let after = [
+            ListRow::Title,
+            task("second", DateGroup::Today),
+            ListRow::Completed(1, true),
+            task("first", DateGroup::Completed),
+        ];
+        assert_eq!(surviving_anchor(&before, &after), Some(1));
     }
 
     fn shape(rows: &[PhoneRow<'_>]) -> Vec<String> {

@@ -11,6 +11,7 @@ mod swipe;
 mod toast;
 
 pub(super) use detail::{DetailRow, TaskDetail};
+pub(super) use list::PhoneList;
 pub(super) use row::FreshTask;
 pub(super) use swipe::RowSwipe;
 pub(super) use toast::{TaskToast, TaskUndo};
@@ -52,7 +53,7 @@ impl CastleApp {
     }
 
     pub(in crate::ui) fn phone_tasks_to_top(&self) {
-        self.tasks.list_scroll.set_offset(gpui::Point::default());
+        self.tasks.phone_list.to_top();
     }
 
     pub(in crate::ui) fn render_phone_todo(
@@ -67,10 +68,7 @@ impl CastleApp {
         let listing = form.is_none() && selected.is_none();
         let bar = self.phone_task_top_bar(form, selected, cx);
         if listing && !self.tasks.phone_search_open && self.tasks.notice.is_none() {
-            return bar.over(
-                self.render_phone_task_list(library, cx)
-                    .pt(px(crate::ui::phone::TOP_BAR_HEIGHT)),
-            );
+            return bar.over(self.render_phone_task_list(library, true, cx));
         }
         div()
             .min_h_0()
@@ -116,7 +114,8 @@ impl CastleApp {
                 .render_task_inspector(task, selection, PanelLayout::FullScreen, cx)
                 .into_any_element();
         }
-        self.render_phone_task_list(library, cx).into_any_element()
+        self.render_phone_task_list(library, false, cx)
+            .into_any_element()
     }
 
     fn phone_task_top_bar(

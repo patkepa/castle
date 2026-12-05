@@ -10,10 +10,7 @@ use gpui::{
     AnyElement, Bounds, Context, ExternalPaths, MouseButton, MouseDownEvent, PathBuilder,
     RenderImage, SharedString, canvas, div, point, prelude::*, px, rgb, rgba, size,
 };
-use std::{
-    collections::HashMap,
-    sync::{Arc, OnceLock},
-};
+use std::sync::{Arc, OnceLock};
 impl CastleApp {
     pub(super) fn render_canvas_surface(
         &self,
@@ -27,19 +24,20 @@ impl CastleApp {
 
         let placing = active.tool.is_some();
         let data = &active.document.data;
-        let nodes = data
-            .nodes
-            .iter()
-            .map(|node| (node.id.as_str(), active.rect_for(node)))
-            .collect::<HashMap<_, _>>();
+        let mut spatial = active.spatial.borrow_mut();
+        let (nodes, edge_indices) = spatial.candidates(active);
         let room = active.scroll.bounds().size;
-        let connections = data
-            .edges
-            .iter()
-            .filter_map(|edge| {
-                let from = nodes.get(edge.from_node.as_str())?;
-                let to = nodes.get(edge.to_node.as_str())?;
-                let curve = EdgeCurve::new(*from, *to, edge, viewport);
+        let connections = edge_indices
+            .into_iter()
+            .filter_map(|i| {
+                let edge = &data.edges[i];
+                let (from, to) = spatial.endpoints(i)?;
+                let curve = EdgeCurve::new(
+                    active.rect_for(&data.nodes[from]),
+                    active.rect_for(&data.nodes[to]),
+                    edge,
+                    viewport,
+                );
                 let labeled = edge
                     .properties
                     .get("label")
@@ -73,7 +71,7 @@ impl CastleApp {
             lines.push((curve, ACCENT, true, false, true));
         }
         let initial_fit = active.initial_fit;
-        let previews_changed = active.previews_changed();
+        let previews_changed = active.previews_changed(&nodes);
         let weak = cx.entity().downgrade();
         let pointer_owner = weak.clone();
         let zoom_owner = weak.clone();
@@ -208,8 +206,9 @@ impl CastleApp {
                 (-viewport.y * viewport.zoom) as f32,
             ))
             .children(
-                data.nodes
+                nodes
                     .iter()
+                    .map(|&i| &data.nodes[i])
                     .filter(|node| {
                         node.kind == CanvasNodeKind::Group
                             && active.visible_rect(active.rect_for(node))
@@ -312,8 +311,9 @@ impl CastleApp {
                 )
             }))
             .children(
-                data.nodes
+                nodes
                     .iter()
+                    .map(|&i| &data.nodes[i])
                     .filter(|node| {
                         node.kind != CanvasNodeKind::Group
                             && (active.visible_rect(active.rect_for(node))

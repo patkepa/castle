@@ -53,6 +53,7 @@ pub(super) struct TasksState {
     group_draft: Option<Entity<TextInput>>,
     hide_completed: bool,
     list_scroll: ScrollHandle,
+    phone_list: phone::PhoneList,
 }
 
 impl TasksState {

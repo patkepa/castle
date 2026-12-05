@@ -104,22 +104,24 @@ impl WebPreviews {
 }
 
 impl super::OpenCanvas {
-    fn visible_web_previews(&self) -> impl Iterator<Item = PreviewKey> + '_ {
-        self.document
-            .data
-            .nodes
+    fn visible_web_previews<'a>(
+        &'a self,
+        nodes: &'a [usize],
+    ) -> impl Iterator<Item = PreviewKey> + 'a {
+        nodes
             .iter()
+            .map(|&i| &self.document.data.nodes[i])
             .filter(|node| {
                 node.kind == CanvasNodeKind::Link && self.visible_rect(self.rect_for(node))
             })
             .filter_map(PreviewKey::for_card)
     }
 
-    pub(super) fn previews_changed(&self) -> bool {
+    pub(super) fn previews_changed(&self, nodes: &[usize]) -> bool {
         if !cfg!(all(target_os = "macos", not(test))) {
             return false;
         }
-        let keys: HashSet<_> = self.visible_web_previews().collect();
+        let keys: HashSet<_> = self.visible_web_previews(nodes).collect();
         keys.len() != self.web_previews.entries.len()
             || keys
                 .iter()
@@ -132,7 +134,8 @@ impl CastleApp {
             return;
         };
         if self.route == Route::Canvas && cfg!(all(target_os = "macos", not(test))) {
-            let keys = active.visible_web_previews().collect::<Vec<_>>();
+            let (nodes, _) = active.spatial.borrow_mut().candidates(active);
+            let keys = active.visible_web_previews(&nodes).collect::<Vec<_>>();
             active.web_previews.reconcile(keys.into_iter());
             self.load_canvas_web_previews(cx);
         } else {

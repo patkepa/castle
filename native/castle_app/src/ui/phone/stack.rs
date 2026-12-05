@@ -14,11 +14,7 @@ use crate::{
     },
 };
 use gpui::{BackGestureEvent, BackGesturePhase, Context, Window};
-use std::time::Duration;
-
-/// How long a popped screen takes to leave, near enough for the eye; the
-/// tab goes back once it has.
-const POP_DURATION: Duration = Duration::from_millis(400);
+use std::time::Instant;
 
 impl CastleApp {
     /// How many screens `tab` has pushed above its root.
@@ -124,48 +120,87 @@ impl CastleApp {
     /// Goes back one screen the way a back button does: the top screen
     /// slides off over the one beneath, then the tab goes back.
     pub(in crate::ui) fn phone_pop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.start_phone_pop(0., window, cx);
+        self.start_phone_pop(0., 0., window, cx);
     }
 
-    fn start_phone_pop(&mut self, from: f32, window: &mut Window, cx: &mut Context<Self>) {
+    fn start_phone_pop(
+        &mut self,
+        from: f32,
+        velocity: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(phone) = self.phone.as_ref() else {
             return;
         };
-        if phone.popping.is_some() || self.phone_depth(phone.active) == 0 {
+        let depth = self.phone_depth(phone.active);
+        if phone.popping.is_some() || depth == 0 {
             return;
         }
         let Some(phone) = self.phone.as_mut() else {
             return;
         };
-        let tab = phone.active;
-        let pop = phone.screen.get_mut().pop(from);
+        let pop = phone.screen.get_mut().pop(from, velocity);
         phone.popping = Some(pop);
         phone.back_progress = None;
+        if cx.reduce_motion() {
+            self.finish_phone_pop(pop, window, cx);
+        } else {
+            Self::advance_phone_pop(pop, depth, window, cx);
+        }
         cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(POP_DURATION).await;
-            this.update_in(cx, |this, window, cx| {
-                // Switching tabs or returning to the root drops the pop.
-                let Some(phone) = this.phone.as_mut() else {
+    }
+
+    fn advance_phone_pop(
+        pop: super::navigation::Pop,
+        depth: usize,
+        window: &Window,
+        cx: &Context<Self>,
+    ) {
+        let owner = cx.weak_entity();
+        window.on_next_frame(move |window, cx| {
+            let _ = owner.update(cx, |this, cx| {
+                let Some(phone) = this
+                    .phone
+                    .as_ref()
+                    .filter(|phone| phone.popping == Some(pop))
+                else {
                     return;
                 };
-                if phone.popping != Some(pop) || phone.active != tab {
+                if this.phone_depth(phone.active) != depth {
+                    this.phone.as_mut().unwrap().popping = None;
+                } else if cx.reduce_motion() || pop.position(pop.started.elapsed()).is_none() {
+                    this.finish_phone_pop(pop, window, cx);
                     return;
-                }
-                phone.popping = None;
-                // The screen beneath is already in place.
-                phone.screen.get_mut().arrive(Arrival::Snap);
-                if !this.phone_back(window, cx)
-                    && let Some(phone) = this.phone.as_mut()
-                {
-                    // A guard kept the screen: it slides back in.
-                    phone.screen.get_mut().arrive(Arrival::From(PUSH_FROM));
+                } else {
+                    Self::advance_phone_pop(pop, depth, window, cx);
                 }
                 cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+            });
+        });
+    }
+
+    fn finish_phone_pop(
+        &mut self,
+        pop: super::navigation::Pop,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(phone) = self
+            .phone
+            .as_mut()
+            .filter(|phone| phone.popping == Some(pop))
+        else {
+            return;
+        };
+        phone.popping = None;
+        phone.screen.get_mut().arrive(Arrival::Snap);
+        if !self.phone_back(window, cx)
+            && let Some(phone) = self.phone.as_mut()
+        {
+            phone.screen.get_mut().arrive(Arrival::From(PUSH_FROM));
+        }
+        cx.notify();
     }
 
     /// Drives the leading-edge back swipe: the screen follows the finger,
@@ -180,16 +215,35 @@ impl CastleApp {
             return;
         };
         match event.phase {
-            BackGesturePhase::Started => phone.back_progress = Some(0.),
+            BackGesturePhase::Started => {
+                phone.back_progress = Some(0.);
+                phone.back_velocity = 0.;
+                phone.back_sample = Some((Instant::now(), 0.));
+            }
             BackGesturePhase::Progressed => {
                 if phone.back_progress.is_some() {
+                    let now = Instant::now();
+                    if let Some((last, previous)) = phone.back_sample.replace((now, event.progress))
+                    {
+                        let elapsed = now.duration_since(last).as_secs_f32().max(0.001);
+                        phone.back_velocity = ((event.progress - previous) / elapsed).clamp(0., 8.);
+                    }
                     phone.back_progress = Some(event.progress);
                 }
             }
             BackGesturePhase::Committed => {
                 // The screen slides on from where the finger let it go.
                 let progress = phone.back_progress.take().unwrap_or(0.);
-                self.start_phone_pop(progress, window, cx);
+                let velocity = if phone
+                    .back_sample
+                    .take()
+                    .is_some_and(|(last, _)| last.elapsed().as_millis() < 80)
+                {
+                    phone.back_velocity
+                } else {
+                    0.
+                };
+                self.start_phone_pop(progress, velocity, window, cx);
             }
             BackGesturePhase::Cancelled => {
                 let progress = phone.back_progress.take().unwrap_or(0.);
@@ -197,5 +251,48 @@ impl CastleApp {
             }
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use castle_app::SessionLauncher;
+
+    #[gpui::test]
+    fn back_release_uses_velocity_and_reduced_motion_commits_immediately(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ui::{form_factor::FormFactor, phone::navigation::ScreenMemo};
+        use std::time::Duration;
+        let mut memo = ScreenMemo::default();
+        let slow = memo.pop(0.35, 0.);
+        let flick = memo.pop(0.35, 4.);
+        assert!(
+            flick.position(Duration::from_millis(40)) > slow.position(Duration::from_millis(40))
+        );
+        assert!(memo.pop(0.9999, 0.).position(Duration::ZERO).is_none());
+        let temp = tempfile::tempdir().unwrap();
+        cx.update(crate::theme::init_kit);
+        let (app, cx) = cx.add_window_view(|_, cx| {
+            CastleApp::with_layout(
+                SessionLauncher::new(temp.path(), temp.path().join("cache")),
+                Ok(vec![]),
+                Ok(None),
+                FormFactor::Phone,
+                cx,
+            )
+        });
+        cx.update(|window, cx| {
+            cx.set_reduce_motion(true);
+            app.update(cx, |this, cx| {
+                this.library_chooser_visible = false;
+                this.navigate(Route::Note("example".into()), cx);
+                assert_eq!(this.phone_depth(PhoneTab::Documents), 1);
+                this.phone_pop(window, cx);
+                assert_eq!(this.phone_depth(PhoneTab::Documents), 0);
+                assert!(this.phone.as_ref().unwrap().popping.is_none());
+            });
+        });
     }
 }
