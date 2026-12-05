@@ -27,7 +27,7 @@ pub use castle_contracts::{
     DeleteSourceInput, DeleteSourceResult, DeleteTaskInput, DeleteTaskResult, KnowledgeBase,
     LibraryFolder, MoveSourceInput, MoveSourceResult, MutateTaskInput, RestoreSourceInput,
     RestoreTaskInput, SaveSourceInput, SaveSourceResult, SectionSummary, Shortcut, SourceDocument,
-    Task, TaskCommand, TaskFields, TaskMutationResult, TaskStatus,
+    Task, TaskCommand, TaskFields, TaskMutationResult, TaskPerson, TaskStatus, TaskSubtask,
 };
 use castle_contracts::{CompilationDelta, CreateFolderInput, CreateFolderResult, ServiceState};
 pub use castle_contracts::{

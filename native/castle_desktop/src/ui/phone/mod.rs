@@ -331,17 +331,24 @@ impl CastleApp {
         let quick_task = (tab == PhoneTab::Todo)
             .then(|| self.render_phone_quick_task(library, window, cx))
             .flatten();
+        let toast = (tab == PhoneTab::Todo)
+            .then(|| self.render_phone_task_toast(cx))
+            .flatten()
+            .filter(|_| phone.back_progress.is_none() && phone.popping.is_none());
         div()
             .relative()
             .size_full()
             .child(stage)
             .when(!keyboard && quick_task.is_none(), |page| {
                 // Beneath the "More" menu, whose backdrop dims it.
-                page.when_some(orb, |page, orb| page.child(orb::place(orb, dock, bottom)))
-                    .when_some(phone.more, |page, menu| {
-                        page.child(self.render_phone_more_menu(phone, menu, dock, bottom, cx))
-                    })
-                    .child(self.render_phone_tab_bar(phone, dock, turn, bottom, cx))
+                page.when_some(toast, |page, toast| {
+                    page.child(orb::place_beside(toast, dock, bottom))
+                })
+                .when_some(orb, |page, orb| page.child(orb::place(orb, dock, bottom)))
+                .when_some(phone.more, |page, menu| {
+                    page.child(self.render_phone_more_menu(phone, menu, dock, bottom, cx))
+                })
+                .child(self.render_phone_tab_bar(phone, dock, turn, bottom, cx))
             })
             .children(quick_task)
     }

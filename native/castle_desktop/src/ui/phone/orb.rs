@@ -151,3 +151,30 @@ pub(super) fn place(orb: ActionOrb, dock: Dock, bottom: Pixels) -> impl IntoElem
         .rounded_full()
         .child(orb)
 }
+
+/// Places `toast` on the orb's line, beside it and clear of the tab bar, so
+/// neither covers the other.
+pub(super) fn place_beside(
+    toast: impl IntoElement,
+    dock: Dock,
+    bottom: Pixels,
+) -> impl IntoElement {
+    let side = px(EDGE + COLUMN + GAP);
+    let past_orb = px(SIZE + 12.);
+    let slot = div()
+        .id("phone-toast")
+        .absolute()
+        .h(px(SIZE))
+        .flex()
+        .items_center();
+    let slot = match dock {
+        Dock::Bottom => slot
+            .left_4()
+            .right(px(16.) + past_orb)
+            .bottom(bottom + px(TAB_BAR_HEIGHT + GAP)),
+        Dock::Left => slot.left(side + past_orb).right_4().bottom_4(),
+        Dock::Right => slot.left_4().right(side).bottom_4(),
+    };
+    // Keep a touch on the toast from scrolling the list beneath it.
+    slot.occlude().child(toast)
+}

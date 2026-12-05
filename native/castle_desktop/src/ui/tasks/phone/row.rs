@@ -1,0 +1,389 @@
+//! One task in the iPhone list: a round checkbox that shows the task's
+//! status, a title of up to two lines, and a line of details beneath it.
+//!
+//! Completing a task fills its checkbox with a tap of the Taptic Engine. The
+//! task stays where it was, crossed out, for a moment before it moves to
+//! Completed, so a mistaken tap is easy to see and undo.
+
+use std::time::Duration;
+
+use castle_runtime::{Task, TaskStatus};
+use chrono::{Local, NaiveDate};
+use gpui::{
+    AnimationExt, AnyElement, Context, SharedString, SpringAnimation, SpringConfig, div,
+    prelude::*, px, rgb,
+};
+use gpui_kit::component::{
+    Disableable,
+    button::{Button, ButtonVariants},
+};
+
+use super::{
+    super::{
+        form::is_reserved,
+        presentation::{DateGroup, GROUP_TAG, TaskGroup, due_label, tag_value},
+    },
+    TaskUndo,
+};
+use crate::{
+    theme::*,
+    ui::{
+        CastleApp,
+        haptics::{self, Impact},
+        icons::icon,
+    },
+};
+
+/// How long a completed task stays in its section before it moves.
+const LINGER: Duration = Duration::from_millis(1500);
+const CHECK: f32 = 24.;
+/// Apple's minimum comfortable touch target.
+const TARGET: f32 = 44.;
+const RING: u32 = 0x6e6e73;
+const BLOCKED: u32 = 0xd28c55;
+/// Fills the checkbox with a little bounce.
+const FILL: SpringConfig = SpringConfig::new(520.0, 20.0, 1.0);
+
+/// One fact in the line beneath a task's title.
+#[derive(Debug, PartialEq)]
+pub(super) struct Detail {
+    pub(super) icon: Option<&'static str>,
+    pub(super) text: String,
+    pub(super) color: u32,
+}
+
+impl Detail {
+    fn new(icon: Option<&'static str>, text: impl Into<String>, color: u32) -> Self {
+        Self {
+            icon,
+            text: text.into(),
+            color,
+        }
+    }
+}
+
+/// The details a row shows beneath `task`'s title in `list`: when it is due,
+/// a status other than To do, its group unless the list is that group, its
+/// checklist's progress, its people and its first tags.
+pub(super) fn row_details(task: &Task, today: NaiveDate, list: &TaskGroup) -> Vec<Detail> {
+    let done = task.status == TaskStatus::Done;
+    let mut details = Vec::new();
+    if !task.target_date.is_empty() {
+        let color = match DateGroup::for_task(task, today) {
+            _ if done => MUTED,
+            DateGroup::Overdue => DANGER,
+            DateGroup::Today => ACCENT_HOVER,
+            _ => MUTED,
+        };
+        details.push(Detail::new(None, due_label(task, today), color));
+    }
+    match task.status {
+        TaskStatus::InProgress => details.push(Detail::new(None, "In progress", ACCENT_HOVER)),
+        TaskStatus::Blocked => details.push(Detail::new(None, "Blocked", BLOCKED)),
+        TaskStatus::Todo | TaskStatus::Done => {}
+    }
+    let group = tag_value(&task.tags, GROUP_TAG);
+    if !group.is_empty() && !list.same_filter(&TaskGroup::Custom(group.to_owned())) {
+        details.push(Detail::new(Some("folder-close"), group, MUTED));
+    }
+    if !task.subtasks.is_empty() {
+        let complete = task.subtasks.iter().filter(|item| item.completed).count();
+        details.push(Detail::new(
+            Some("small-tick"),
+            format!("{complete}/{}", task.subtasks.len()),
+            MUTED,
+        ));
+    }
+    if let Some(first) = task.people.first() {
+        let text = match task.people.len() {
+            1 => first.name.clone(),
+            count => format!("{} +{}", first.name, count - 1),
+        };
+        details.push(Detail::new(Some("person"), text, MUTED));
+    }
+    details.extend(
+        task.tags
+            .iter()
+            .filter(|tag| !is_reserved(tag))
+            .take(2)
+            .map(|tag| Detail::new(None, format!("#{tag}"), MUTED)),
+    );
+    details
+}
+
+impl CastleApp {
+    pub(super) fn phone_task_row(
+        &self,
+        task: &Task,
+        today: NaiveDate,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = task.id.clone();
+        let done = task.status == TaskStatus::Done;
+        let details = row_details(task, today, &self.tasks.group);
+        let row = div()
+            .id(SharedString::from(format!("phone-task-{id}")))
+            .flex_none()
+            .w_full()
+            .flex()
+            .items_start()
+            .pl_1()
+            .bg(rgb(CANVAS))
+            .cursor_pointer()
+            .active(|row| row.bg(rgb(HOVER)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.select_task(&id, window, cx);
+            }))
+            .child(self.phone_task_check(task, cx))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .min_h(px(TARGET + 12.))
+                    .pt(px(11.))
+                    .pb(px(10.))
+                    .pr_4()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .border_b_1()
+                    .border_color(rgb(LINE_SOFT))
+                    .child(
+                        div()
+                            .line_clamp(2)
+                            .text_base()
+                            .line_height(px(22.))
+                            .text_color(rgb(if done { MUTED } else { TEXT }))
+                            .when(done, |title| title.line_through())
+                            .child(task.title.clone()),
+                    )
+                    .when(!details.is_empty(), |text| {
+                        text.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_x_3()
+                                .text_sm()
+                                .children(details.into_iter().map(|detail| {
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .text_color(rgb(detail.color))
+                                        .when_some(detail.icon, |item, name| {
+                                            item.child(icon(name, 14, detail.color))
+                                        })
+                                        .child(detail.text)
+                                })),
+                        )
+                    }),
+            );
+        self.task_context_menu(row, task, cx).into_any_element()
+    }
+
+    /// The checkbox: a ring for a task to do, a ring around a dot while in
+    /// progress, an orange ring with a bar while blocked, and filled with a
+    /// tick once done.
+    fn phone_task_check(&self, task: &Task, cx: &mut Context<Self>) -> Button {
+        let id = task.id.clone();
+        let done = task.status == TaskStatus::Done;
+        let just_done = done && self.tasks.lingering.contains_key(&task.id);
+        let ring = match task.status {
+            TaskStatus::InProgress => ACCENT_HOVER,
+            TaskStatus::Blocked => BLOCKED,
+            TaskStatus::Todo | TaskStatus::Done => RING,
+        };
+        let mark = div()
+            .size(px(CHECK))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full();
+        let mark = match task.status {
+            TaskStatus::Done => {
+                let fill = div()
+                    .size(px(CHECK))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(rgb(ACCENT))
+                    .child(icon("small-tick", 18, TEXT));
+                if just_done {
+                    mark.child(
+                        fill.with_spring(
+                            SharedString::from(format!("phone-task-fill-{id}")),
+                            SpringAnimation::new(FILL)
+                                .to(1.0_f32)
+                                .from(0.4)
+                                .with_epsilon(0.001),
+                            |fill, scale: f32| fill.size(px(CHECK * scale)),
+                        ),
+                    )
+                    .into_any_element()
+                } else {
+                    mark.child(fill).into_any_element()
+                }
+            }
+            TaskStatus::InProgress => mark
+                .border_2()
+                .border_color(rgb(ring))
+                .child(div().size(px(10.)).rounded_full().bg(rgb(ring)))
+                .into_any_element(),
+            TaskStatus::Blocked => mark
+                .border_2()
+                .border_color(rgb(ring))
+                .child(div().w(px(10.)).h(px(2.)).rounded_full().bg(rgb(ring)))
+                .into_any_element(),
+            TaskStatus::Todo => mark.border_2().border_color(rgb(ring)).into_any_element(),
+        };
+        let busy = self.tasks.busy.contains(&task.id) || self.task_form_edits(&task.id);
+        Button::new(SharedString::from(format!("phone-task-check-{id}")))
+            .ghost()
+            .rounded_full()
+            .w(px(TARGET))
+            .h(px(TARGET))
+            .mt(px(6.))
+            .flex_none()
+            .toggled(done)
+            .disabled(self.client.is_none() || busy)
+            .accessibility_label(if done {
+                format!("Mark {} as not done", task.title)
+            } else {
+                format!("Complete {}", task.title)
+            })
+            .child(mark)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.toggle_phone_task_done(id.clone(), cx);
+            }))
+    }
+
+    /// Completes a task, or reopens a completed one.
+    fn toggle_phone_task_done(&mut self, task_id: String, cx: &mut Context<Self>) {
+        let Some(task) = self
+            .library_state
+            .snapshot()
+            .and_then(|library| library.tasks.iter().find(|task| task.id == task_id))
+        else {
+            return;
+        };
+        if self.tasks.busy.contains(&task_id) {
+            return;
+        }
+        let status = task.status;
+        if status == TaskStatus::Done {
+            haptics::impact(Impact::Light, 0.6);
+            self.tasks.lingering.remove(&task_id);
+            self.change_task_status(task_id, TaskStatus::Todo, cx);
+            return;
+        }
+        let section = DateGroup::for_task(task, Local::now().date_naive());
+        let title = task.title.clone();
+        haptics::impact(Impact::Medium, 0.8);
+        self.tasks.lingering.insert(task_id.clone(), section);
+        self.change_task_status(task_id.clone(), TaskStatus::Done, cx);
+        self.show_task_toast(
+            format!("Completed ‘{title}’"),
+            Some(TaskUndo::Status {
+                task_id: task_id.clone(),
+                status,
+            }),
+            cx,
+        );
+        let timer = cx.background_executor().timer(LINGER);
+        cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(&mut *cx, |this, cx| {
+                if this.tasks.lingering.remove(&task_id).is_some() {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use castle_runtime::{TaskPerson, TaskSubtask};
+
+    fn task() -> Task {
+        Task {
+            id: "task".into(),
+            note_id: "tasks/task".into(),
+            route: "/note/tasks/task".into(),
+            title: "Call the landlord".into(),
+            description: String::new(),
+            status: TaskStatus::Blocked,
+            target_date: "2026-12-04".into(),
+            target_time: "14:00".into(),
+            estimate_minutes: 0,
+            created_at: String::new(),
+            completed_at: String::new(),
+            sort_order: 0.,
+            modified_at: String::new(),
+            tags: vec![
+                "group:Home".into(),
+                "deadline:2026-12-10".into(),
+                "urgent".into(),
+            ],
+            people: ["Anna", "Ben"]
+                .map(|name| TaskPerson {
+                    note_id: String::new(),
+                    name: name.into(),
+                    route: String::new(),
+                    avatar_url: String::new(),
+                })
+                .into(),
+            subtasks: [true, false]
+                .map(|completed| TaskSubtask {
+                    id: String::new(),
+                    title: String::new(),
+                    completed,
+                })
+                .into(),
+        }
+    }
+
+    #[test]
+    fn details_flag_late_tasks_and_skip_reserved_tags() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
+        let details = row_details(&task(), today, &TaskGroup::Today);
+        let texts = details
+            .iter()
+            .map(|detail| detail.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            texts,
+            [
+                "4 Dec · 14:00",
+                "Blocked",
+                "Home",
+                "1/2",
+                "Anna +1",
+                "#urgent"
+            ]
+        );
+        assert_eq!(details[0].color, DANGER);
+    }
+
+    #[test]
+    fn details_leave_out_the_group_the_list_already_names() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
+        let details = row_details(&task(), today, &TaskGroup::Custom("home".into()));
+        assert!(details.iter().all(|detail| detail.text != "Home"));
+    }
+
+    #[test]
+    fn completed_tasks_show_their_date_quietly() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
+        let mut done = task();
+        done.status = TaskStatus::Done;
+        let details = row_details(&done, today, &TaskGroup::All);
+        assert_eq!(details[0].color, MUTED);
+        assert!(details.iter().all(|detail| detail.text != "Blocked"));
+    }
+}

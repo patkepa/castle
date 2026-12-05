@@ -63,7 +63,10 @@ impl CastleApp {
             let can_edit = view.client.is_some()
                 && !view.tasks.busy.contains(&id)
                 && !view.task_form_edits(&id);
-            let delete_label = if view.tasks.pending_delete.as_deref() == Some(&id) {
+            let delete_label = if view.phone.is_some() {
+                // The phone deletes at once and offers Undo.
+                "Move to Trash"
+            } else if view.tasks.pending_delete.as_deref() == Some(&id) {
                 "Confirm move to Trash"
             } else {
                 "Move to Trash…"
@@ -139,6 +142,10 @@ impl CastleApp {
             TaskMenuAction::CopyId => (id.to_owned(), "Task ID copied"),
         };
         cx.write_to_clipboard(ClipboardItem::new_string(value));
+        if self.phone.is_some() {
+            self.show_task_toast(message, None, cx);
+            return;
+        }
         self.tasks.notice = Some(message.into());
         cx.notify();
     }

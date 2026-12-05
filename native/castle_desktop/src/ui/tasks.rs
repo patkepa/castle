@@ -5,7 +5,7 @@ mod ordering;
 mod phone;
 mod presentation;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use castle_runtime::{
     DeleteTaskInput, DeleteTaskResult, MutateTaskInput, RestoreTaskInput, Task, TaskCommand,
@@ -23,7 +23,16 @@ use presentation::TaskGroup;
 #[derive(Default)]
 pub(super) struct TasksState {
     filter: Option<TaskStatus>,
-    phone_filters_open: bool,
+    /// Tasks just completed on the phone, kept crossed out in the section
+    /// they were in until they settle into Completed.
+    lingering: HashMap<String, presentation::DateGroup>,
+    /// Whether the phone list shows its completed tasks, or only a row
+    /// counting them.
+    completed_open: bool,
+    /// Whether the phone list shows its search field.
+    phone_search_open: bool,
+    toast: Option<phone::TaskToast>,
+    toast_serial: u64,
     form: Option<form::TaskForm>,
     selected: Option<form::SelectedTask>,
     notice: Option<String>,
@@ -34,6 +43,20 @@ pub(super) struct TasksState {
     group_draft: Option<Entity<TextInput>>,
     hide_completed: bool,
     list_scroll: ScrollHandle,
+}
+
+impl TasksState {
+    /// A fresh state. The phone opens on Today, the desktop on all tasks.
+    pub(super) fn new(on_phone: bool) -> Self {
+        Self {
+            group: if on_phone {
+                TaskGroup::Today
+            } else {
+                TaskGroup::All
+            },
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -584,7 +607,8 @@ impl CastleApp {
         if self.task_form_edits(&task_id) {
             return;
         }
-        if self.tasks.pending_delete.as_deref() == Some(&task_id) {
+        // The phone deletes at once and offers Undo instead of a second tap.
+        if self.phone.is_some() || self.tasks.pending_delete.as_deref() == Some(&task_id) {
             self.delete_task(task_id, cx);
         } else {
             self.tasks.pending_delete = Some(task_id);
@@ -627,10 +651,19 @@ impl CastleApp {
                         {
                             this.tasks.selected = None;
                         }
-                        this.tasks.notice = Some(format!(
-                            "Deleted ‘{}’. The source can be restored.",
-                            deleted.task.title
-                        ));
+                        if this.phone.is_some() {
+                            this.tasks.notice = None;
+                            this.show_task_toast(
+                                format!("Moved ‘{}’ to Trash", deleted.task.title),
+                                Some(phone::TaskUndo::Restore),
+                                cx,
+                            );
+                        } else {
+                            this.tasks.notice = Some(format!(
+                                "Deleted ‘{}’. The source can be restored.",
+                                deleted.task.title
+                            ));
+                        }
                         this.tasks.last_deleted = Some(deleted);
                     }
                     Err(reason) => {
@@ -670,6 +703,11 @@ impl CastleApp {
                     return;
                 }
                 match result {
+                    Ok(restored) if this.phone.is_some() => this.show_task_toast(
+                        format!("Restored ‘{}’", restored.task.title),
+                        None,
+                        cx,
+                    ),
                     Ok(restored) => {
                         this.tasks.notice = Some(format!("Restored ‘{}’.", restored.task.title))
                     }

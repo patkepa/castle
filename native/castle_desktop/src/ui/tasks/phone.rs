@@ -1,7 +1,20 @@
+//! The iPhone's Todo tab: the task list, and above it the screens a task
+//! pushes, its details and then its edit form.
+
+mod list;
+mod row;
+mod toast;
+
+pub(super) use toast::{TaskToast, TaskUndo};
+
 use super::*;
-use crate::ui::phone::{PhoneTab, TopBar, icon_action, scroll_clearance, text_action};
+use crate::ui::phone::{TopBar, icon_action, text_action};
 use castle_runtime::AppSnapshot;
-use gpui_kit::component::button::ButtonVariants;
+use gpui::{Anchor, Focusable, Window};
+use gpui_kit::component::{
+    button::ButtonVariants,
+    menu::{DropdownMenu, PopupMenuItem},
+};
 
 impl CastleApp {
     /// Screens above the task list: a task's details, then its edit form.
@@ -41,14 +54,20 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let (form, selected) = self.phone_task_layers(beneath);
+        let selected =
+            selected.filter(|selection| library.tasks.iter().any(|task| task.id == selection.id));
+        let listing = form.is_none() && selected.is_none();
         div()
             .min_h_0()
             .flex_1()
             .flex()
             .flex_col()
-            .child(self.phone_task_top_bar(library, form, selected, cx))
-            .when(self.tasks.phone_filters_open, |page| {
-                page.child(self.phone_task_filters(cx))
+            .child(self.phone_task_top_bar(form, selected, cx))
+            .when(listing && self.tasks.phone_search_open, |page| {
+                page.child(self.phone_task_search(cx))
+            })
+            .when_some(self.tasks.notice.clone(), |page, notice| {
+                page.child(self.phone_task_notice(notice, cx))
             })
             .child(self.phone_task_body(library, form, selected, cx))
     }
@@ -60,7 +79,6 @@ impl CastleApp {
         selected: Option<&form::SelectedTask>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let today = Local::now().date_naive();
         if let Some(form) = form {
             return self
                 .render_task_form(form, library, PanelLayout::FullScreen, cx)
@@ -73,55 +91,16 @@ impl CastleApp {
                 .render_task_inspector(task, selection, PanelLayout::FullScreen, cx)
                 .into_any_element();
         }
-        let visible = self.visible_tasks(library, today, cx);
-        div()
-            .min_h_0()
-            .flex_1()
-            .flex()
-            .flex_col()
-            .when_some(self.tasks.notice.clone(), |page, text| {
-                page.child(div().p_2().child(text))
-            })
-            .child(
-                self.render_task_list(visible, today, Self::phone_task_completion, cx)
-                    .pb(scroll_clearance(true)),
-            )
-            .into_any_element()
+        self.render_phone_task_list(library, cx).into_any_element()
     }
 
-    fn phone_task_completion(&self, task: &Task, cx: &mut Context<Self>) -> AnyElement {
-        use gpui_kit::component::button::{Button, ButtonVariants};
-        let done = task.status == castle_runtime::TaskStatus::Done;
-        let id = task.id.clone();
-        Button::new(SharedString::from(format!("complete-{id}")))
-            .ghost()
-            .label(if done { "☑" } else { "☐" })
-            .toggled(done)
-            .accessibility_label(format!("Complete {}", task.title))
-            .w(px(44.))
-            .h(px(44.))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.change_task_status(
-                    id.clone(),
-                    if done {
-                        castle_runtime::TaskStatus::Todo
-                    } else {
-                        castle_runtime::TaskStatus::Done
-                    },
-                    cx,
-                );
-            }))
-            .into_any_element()
-    }
     fn phone_task_top_bar(
         &self,
-        library: &AppSnapshot,
         form: Option<&form::TaskForm>,
         selected: Option<&form::SelectedTask>,
         cx: &mut Context<Self>,
     ) -> TopBar {
-        let tab = PhoneTab::Todo.label();
+        let tab = crate::ui::phone::PhoneTab::Todo.label();
         let close = cx.listener(|this, _, window, cx| {
             this.focus_shell(window, cx);
             this.phone_pop(window, cx);
@@ -134,29 +113,141 @@ impl CastleApp {
                     .on_click(cx.listener(|this, _, window, cx| this.submit_task_form(window, cx))),
             );
         }
-        if selected.is_some_and(|selection| library.tasks.iter().any(|t| t.id == selection.id)) {
+        if selected.is_some() {
             return TopBar::new().back(tab, close);
         }
-        TopBar::new().action(
-            icon_action("phone-task-filter", "filter", "Filters")
-                .toggled(self.tasks.phone_filters_open)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.tasks.phone_filters_open = !this.tasks.phone_filters_open;
-                    cx.notify();
-                })),
-        )
+        TopBar::new()
+            .action(
+                icon_action("phone-task-search", "search", "Search tasks")
+                    .toggled(self.tasks.phone_search_open)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_phone_task_search(window, cx);
+                    })),
+            )
+            .action(self.phone_task_options(cx))
     }
 
-    fn phone_task_filters(&self, cx: &mut Context<Self>) -> gpui::Div {
+    /// The "⋯" menu: whether completed tasks show, and which status the
+    /// list is narrowed to.
+    fn phone_task_options(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let app = cx.weak_entity();
+        icon_action("phone-task-options", "more", "List options")
+            .toggled(self.tasks.filter.is_some())
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                let Some(view) = app.upgrade() else {
+                    return menu;
+                };
+                let tasks = &view.read(cx).tasks;
+                let (hidden, filter) = (tasks.hide_completed, tasks.filter);
+                let toggle = app.clone();
+                let menu = menu
+                    .accessibility_label("List options")
+                    .min_w(px(220.))
+                    .item(
+                        PopupMenuItem::new("Show completed")
+                            .checked(!hidden)
+                            .on_click(move |_, _, cx| {
+                                let _ = toggle.update(cx, |view, cx| {
+                                    view.tasks.hide_completed = !view.tasks.hide_completed;
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                    .separator()
+                    .label("Status");
+                [None]
+                    .into_iter()
+                    .chain(TASK_STATUSES.map(Some))
+                    .fold(menu, |menu, status| {
+                        let app = app.clone();
+                        let label = status.map_or("Any status", form::readable_status);
+                        menu.item(
+                            PopupMenuItem::new(label)
+                                .checked(filter == status)
+                                .on_click(move |_, _, cx| {
+                                    let _ = app.update(cx, |view, cx| {
+                                        view.tasks.filter = status;
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                    })
+            })
+    }
+
+    fn toggle_phone_task_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tasks.phone_search_open = !self.tasks.phone_search_open;
+        if self.tasks.phone_search_open {
+            window.focus(&self.task_search_input.focus_handle(cx), cx);
+        } else {
+            self.task_search_input
+                .update(cx, |input, cx| input.clear(cx));
+            self.focus_shell(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn phone_task_search(&self, cx: &mut Context<Self>) -> gpui::Div {
         div()
+            .flex_none()
+            .px_4()
+            .pb_2()
             .flex()
-            .flex_wrap()
-            .px_3()
-            .py_2()
-            .child(self.task_filter_button("All", None, cx))
-            .children(TASK_STATUSES.map(|status| {
-                self.task_filter_button(status_label(status), Some(status), cx)
-                    .into_any_element()
-            }))
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .h(px(40.))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .rounded(px(12.))
+                    .bg(rgb(0x1c1c1e))
+                    .child(icon("search", 16, MUTED))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .child(self.task_search_input.clone()),
+                    ),
+            )
+            .child(text_action("phone-task-search-cancel", "Cancel").on_click(
+                cx.listener(|this, _, window, cx| this.toggle_phone_task_search(window, cx)),
+            ))
+    }
+
+    /// A failure that stays until dismissed, unlike a toast.
+    fn phone_task_notice(&self, notice: String, cx: &mut Context<Self>) -> gpui::Div {
+        div().flex_none().px_4().pb_2().child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .pl_3()
+                .rounded(px(12.))
+                .bg(rgb(0x2a1517))
+                .child(icon("warning-sign", 16, DANGER))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .py_2()
+                        .text_sm()
+                        .text_color(rgb(TEXT_SECONDARY))
+                        .child(notice),
+                )
+                .child(
+                    icon_action("phone-task-notice-close", "cross", "Dismiss").on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.tasks.notice = None;
+                            this.tasks.pending_delete = None;
+                            cx.notify();
+                        }),
+                    ),
+                ),
+        )
     }
 }

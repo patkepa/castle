@@ -777,7 +777,7 @@ fn task_panel(id: &'static str, layout: super::PanelLayout) -> Stateful<Div> {
         .p_4()
 }
 
-fn readable_status(status: TaskStatus) -> &'static str {
+pub(super) fn readable_status(status: TaskStatus) -> &'static str {
     match status {
         TaskStatus::Todo => "To do",
         TaskStatus::InProgress => "In progress",
@@ -843,7 +843,7 @@ fn reserved_value(tags: &[String], prefix: &str) -> String {
     tag_value(tags, prefix).to_owned()
 }
 
-fn is_reserved(tag: &str) -> bool {
+pub(super) fn is_reserved(tag: &str) -> bool {
     let tag = tag.to_ascii_lowercase();
     tag.starts_with(GROUP) || tag.starts_with(DEADLINE)
 }

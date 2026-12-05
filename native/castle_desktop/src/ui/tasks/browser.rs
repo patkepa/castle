@@ -218,10 +218,11 @@ impl CastleApp {
             )
     }
 
-    fn select_task_group(&mut self, group: TaskGroup, cx: &mut Context<Self>) {
+    pub(super) fn select_task_group(&mut self, group: TaskGroup, cx: &mut Context<Self>) {
         if self.tasks.group.same_filter(&group) || !self.can_leave_task_form(cx) {
             return;
         }
+        self.tasks.lingering.clear();
         self.tasks.form = None;
         self.tasks.group_draft = None;
         self.tasks.group = group;

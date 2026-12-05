@@ -255,7 +255,7 @@ impl CastleApp {
             library_scroll: UniformListScrollHandle::new(),
             task_search_input,
             task_list_focus: cx.focus_handle(),
-            tasks: tasks::TasksState::default(),
+            tasks: tasks::TasksState::new(on_phone),
             calendar,
             canvas: canvas::CanvasState::new(cx),
             sheets: sheets::SheetsState::default(),
@@ -630,7 +630,7 @@ impl CastleApp {
                 self.library_state.activate(session.epoch());
                 self.client = Some(session.client());
                 self.session = Some(session);
-                self.tasks = tasks::TasksState::default();
+                self.tasks = tasks::TasksState::new(self.phone.is_some());
                 self.task_search_input
                     .update(cx, |input, cx| input.clear(cx));
                 Self::subscribe_to_runtime(events, cx);

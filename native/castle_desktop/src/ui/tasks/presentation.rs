@@ -55,11 +55,13 @@ impl TaskGroup {
             Self::Custom(name) => {
                 tag_value(&task.tags, GROUP_TAG).to_lowercase() == name.to_lowercase()
             }
+            // Today also gathers what is overdue, so nothing late hides
+            // between lists.
             Self::Today | Self::Upcoming => {
                 task.status != TaskStatus::Done
                     && task_date(task).is_some_and(|date| {
                         if *self == Self::Today {
-                            date == today
+                            date <= today
                         } else {
                             date > today
                         }
@@ -228,6 +230,8 @@ mod tests {
         assert!(DateGroup::for_task(&completed, today) == DateGroup::Completed);
         assert!(DateGroup::for_task(&undated, today) == DateGroup::Undated);
         assert!(TaskGroup::Today.matches(&due, today));
+        assert!(TaskGroup::Today.matches(&overdue, today));
+        assert!(!TaskGroup::Today.matches(&tomorrow, today));
         assert!(TaskGroup::Upcoming.matches(&tomorrow, today));
         assert!(!TaskGroup::Upcoming.matches(&completed, today));
         assert!(TaskGroup::Inbox.matches(&completed, today));
