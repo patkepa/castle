@@ -121,6 +121,13 @@ impl CastleApp {
         visible
     }
 
+    /// The Todo tab's badge: tasks late or due today, none without a library.
+    pub(in crate::ui) fn phone_todo_badge(&self) -> usize {
+        self.library_state.snapshot().map_or(0, |library| {
+            super::super::presentation::due_count(&library.tasks, Local::now().date_naive())
+        })
+    }
+
     pub(super) fn render_phone_task_list(
         &self,
         library: &AppSnapshot,

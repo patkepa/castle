@@ -188,6 +188,19 @@ pub(super) fn due_label(task: &Task, today: NaiveDate) -> String {
     label
 }
 
+/// How many tasks are late or due today: what the Todo tab's badge shows.
+pub(super) fn due_count<'a>(tasks: impl IntoIterator<Item = &'a Task>, today: NaiveDate) -> usize {
+    tasks
+        .into_iter()
+        .filter(|task| {
+            matches!(
+                DateGroup::for_task(task, today),
+                DateGroup::Overdue | DateGroup::Today
+            )
+        })
+        .count()
+}
+
 fn task_date(task: &Task) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(&task.target_date, "%Y-%m-%d").ok()
 }
@@ -195,6 +208,19 @@ fn task_date(task: &Task) -> Option<NaiveDate> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_badge_counts_late_and_today_tasks_still_to_do() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
+        let tasks = [
+            task("2026-12-01", TaskStatus::Todo, &[]),
+            task("2026-12-05", TaskStatus::InProgress, &[]),
+            task("2026-12-05", TaskStatus::Done, &[]),
+            task("2026-12-06", TaskStatus::Todo, &[]),
+            task("", TaskStatus::Todo, &[]),
+        ];
+        assert_eq!(due_count(&tasks, today), 2);
+    }
 
     fn task(date: &str, status: TaskStatus, tags: &[&str]) -> Task {
         Task {

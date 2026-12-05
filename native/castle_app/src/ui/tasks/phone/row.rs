@@ -10,8 +10,8 @@ use std::{cell::Cell, time::Duration};
 use castle_runtime::{Task, TaskStatus};
 use chrono::{Local, NaiveDate};
 use gpui::{
-    Animation, AnimationExt, AnyElement, Context, SharedString, SpringAnimation, SpringConfig, div,
-    ease_in_out, prelude::*, px, rgb, rgba,
+    Animation, AnimationExt, AnyElement, Context, Role, SharedString, SpringAnimation,
+    SpringConfig, div, ease_in_out, prelude::*, px, rgb, rgba,
 };
 use gpui_kit::component::{
     Disableable,
@@ -139,6 +139,8 @@ impl CastleApp {
             .w_full()
             .flex()
             .items_start()
+            .role(Role::Button)
+            .aria_label(row_label(task, today))
             .relative()
             .pl_1()
             .bg(rgb(CANVAS))
@@ -330,6 +332,38 @@ impl CastleApp {
     }
 }
 
+/// What VoiceOver reads for a row, such as "Buy milk, due today at 09:00,
+/// 2 of 5 checklist items".
+pub(super) fn row_label(task: &Task, today: NaiveDate) -> String {
+    let mut parts = vec![task.title.clone()];
+    match task.status {
+        TaskStatus::Done => parts.push("completed".into()),
+        TaskStatus::InProgress => parts.push("in progress".into()),
+        TaskStatus::Blocked => parts.push("blocked".into()),
+        TaskStatus::Todo => {}
+    }
+    if !task.target_date.is_empty() {
+        let due = due_label(task, today).replace(" · ", " at ");
+        let due = match due.as_str() {
+            "Today" | "Tomorrow" => due.to_lowercase(),
+            _ if due.starts_with("Today ") || due.starts_with("Tomorrow ") => {
+                let (day, rest) = due.split_once(' ').unwrap_or((&due, ""));
+                format!("{} {rest}", day.to_lowercase())
+            }
+            _ => due,
+        };
+        parts.push(match DateGroup::for_task(task, today) {
+            DateGroup::Overdue => format!("overdue, was due {due}"),
+            _ => format!("due {due}"),
+        });
+    }
+    if !task.subtasks.is_empty() {
+        let done = task.subtasks.iter().filter(|item| item.completed).count();
+        parts.push(format!("{done} of {} checklist items", task.subtasks.len()));
+    }
+    parts.join(", ")
+}
+
 /// The checkbox's face for `status`, `size` across: a ring to do, a ring
 /// around a dot in progress, an orange ring with a bar when blocked, and
 /// filled with a tick once done. Given the id of a task just completed, the
@@ -427,6 +461,26 @@ mod tests {
                 })
                 .into(),
         }
+    }
+
+    #[test]
+    fn voiceover_reads_status_due_date_and_checklist() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
+        assert_eq!(
+            row_label(&task(), today),
+            "Call the landlord, blocked, overdue, was due 4 Dec at 14:00, 1 of 2 checklist items"
+        );
+        let mut task = task();
+        task.status = TaskStatus::Todo;
+        task.target_date = "2026-12-05".into();
+        task.target_time = "09:00".into();
+        task.subtasks.clear();
+        assert_eq!(
+            row_label(&task, today),
+            "Call the landlord, due today at 09:00"
+        );
+        task.target_date.clear();
+        assert_eq!(row_label(&task, today), "Call the landlord");
     }
 
     #[test]

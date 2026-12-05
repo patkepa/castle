@@ -20,9 +20,9 @@ use super::{
 };
 use crate::{theme::*, ui::CastleApp};
 use gpui::{
-    AnimationExt, AnimationPhase, Bounds, Context, DispatchPhase, Div, Pixels, Point, Rgba,
-    SpringAnimation, SpringConfig, TouchDragEvent, TouchPhase, Transformation, Window, canvas, div,
-    prelude::*, px, radians, relative, rgb, rgba, size,
+    AnimationExt, AnimationPhase, Bounds, Context, DispatchPhase, Div, FontWeight, Pixels, Point,
+    Rgba, SpringAnimation, SpringConfig, TouchDragEvent, TouchPhase, Transformation, Window,
+    canvas, div, prelude::*, px, radians, relative, rgb, rgba, size,
 };
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 
@@ -36,6 +36,8 @@ pub(super) const TAB_BAR_HEIGHT: f32 = 62.0;
 const TAB_BAR_INSET: f32 = 6.0;
 /// How far a finger travels before a press on the bar becomes a slide.
 const SLIDE_SLOP: f32 = 6.0;
+/// iOS's badge red.
+const BADGE: u32 = 0xff453a;
 
 impl CastleApp {
     /// Opens `tab`, or returns it to its root when it is already showing.
@@ -165,6 +167,7 @@ impl CastleApp {
             Slot::index_of(&order, active)
         };
         let count = Slot::COUNT as f32;
+        let due = self.phone_todo_badge();
         let pressed = phone.scrub.is_some();
         let sliding = phone.scrub.and_then(|scrub| scrub.sliding);
         // While sliding, the highlight centers under the finger.
@@ -220,6 +223,39 @@ impl CastleApp {
                         .text_color(phase.interpolate_clamped(muted, accent))
                     },
                 );
+                // Todo carries how many tasks are late or due today.
+                let badge = (slot == Slot::Tab(PhoneTab::Todo) && due > 0).then_some(due);
+                let glyph = div()
+                    .relative()
+                    .child(glyph)
+                    .when_some(badge, |glyph, due| {
+                        glyph.child(
+                            div()
+                                .absolute()
+                                .top(px(-5.))
+                                .left(px(14.))
+                                .min_w(px(18.))
+                                .h(px(18.))
+                                .px(px(5.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .bg(rgb(BADGE))
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(TEXT))
+                                .child(if due > 99 {
+                                    "99+".to_owned()
+                                } else {
+                                    due.to_string()
+                                }),
+                        )
+                    });
+                let label = match badge {
+                    Some(due) => format!("{label}, {due} due"),
+                    None => label.to_owned(),
+                };
                 // Touches are handled by the bar itself; this click serves
                 // VoiceOver, keyboards and pointers.
                 let button = Button::new(("phone-tab", index))
