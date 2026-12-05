@@ -160,6 +160,9 @@ impl Slot {
 #[derive(Clone, Copy, Default)]
 pub(super) struct MoreMenu {
     pub(super) editing: bool,
+    /// Opened from the top bar's menu orb, so it drops from the top and
+    /// lists every tab, rather than rising from the tab bar's "More".
+    pub(super) from_top: bool,
     /// A row a finger is carrying while the tabs are being rearranged.
     pub(super) drag: Option<RowDrag>,
 }

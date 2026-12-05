@@ -78,7 +78,15 @@ impl Render for CastleApp {
             }))
             .on_action(cx.listener(Self::focus_search))
             .on_action(cx.listener(Self::toggle_search_palette))
-            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
+                // The phone has no sidebar: its top bar's menu orb opens
+                // the tab menu instead.
+                if this.phone.is_some() {
+                    this.toggle_phone_menu_from_top(window, cx);
+                } else {
+                    this.toggle_sidebar(cx);
+                }
+            }))
             .on_action(cx.listener(Self::select_previous_search_result))
             .on_action(cx.listener(Self::select_next_search_result))
             .on_action(cx.listener(Self::open_search_result))

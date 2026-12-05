@@ -1,4 +1,4 @@
-//! The iPhone Canvas tab: the open canvas below a top bar naming it.
+//! The iPhone Canvas tab: the open canvas below the shared top bar.
 
 use super::TopBar;
 use crate::ui::CastleApp;
@@ -12,15 +12,12 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let title = self
-            .open_canvas_title()
-            .unwrap_or_else(|| super::PhoneTab::Canvas.label().to_owned());
         div()
             .min_h_0()
             .flex_1()
             .flex()
             .flex_col()
-            .child(TopBar::new(title))
+            .child(TopBar::new())
             .child(self.render_canvas(library, window, cx))
     }
 }

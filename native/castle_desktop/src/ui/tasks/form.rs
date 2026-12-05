@@ -72,10 +72,6 @@ pub(super) struct TaskForm {
 }
 
 impl TaskForm {
-    pub(super) fn is_editing(&self) -> bool {
-        self.editing.is_some()
-    }
-
     pub(super) fn is_quick(&self) -> bool {
         self.quick
     }

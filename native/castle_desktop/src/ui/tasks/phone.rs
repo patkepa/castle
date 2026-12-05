@@ -127,12 +127,7 @@ impl CastleApp {
             this.phone_pop(window, cx);
         });
         if let Some(form) = form {
-            let title = if form.is_editing() {
-                "Edit task"
-            } else {
-                "New task"
-            };
-            return TopBar::new(title).back(tab, close).action(
+            return TopBar::new().back(tab, close).action(
                 text_action("phone-save-task", "Save")
                     .primary()
                     .loading(form.busy)
@@ -140,9 +135,9 @@ impl CastleApp {
             );
         }
         if selected.is_some_and(|selection| library.tasks.iter().any(|t| t.id == selection.id)) {
-            return TopBar::new("Task").back(tab, close);
+            return TopBar::new().back(tab, close);
         }
-        TopBar::new(tab).action(
+        TopBar::new().action(
             icon_action("phone-task-filter", "filter", "Filters")
                 .toggled(self.tasks.phone_filters_open)
                 .on_click(cx.listener(|this, _, _, cx| {

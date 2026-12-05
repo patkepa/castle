@@ -11,7 +11,7 @@ use gpui::{
 };
 use gpui_kit::component::{Disableable, switch::Switch};
 
-use super::{PhoneTab, TopBar, navigation::MoreMenu, scroll_clearance};
+use super::{TopBar, navigation::MoreMenu, scroll_clearance};
 use crate::{
     route::Route,
     theme::*,
@@ -165,7 +165,7 @@ impl CastleApp {
             .flex_1()
             .flex()
             .flex_col()
-            .child(TopBar::new(PhoneTab::Settings.label()))
+            .child(TopBar::new())
             .child(
                 div()
                     .id("phone-settings")
@@ -280,7 +280,7 @@ impl CastleApp {
         };
         phone.more = Some(MoreMenu {
             editing: true,
-            drag: None,
+            ..MoreMenu::default()
         });
         self.focus_shell(window, cx);
         cx.notify();

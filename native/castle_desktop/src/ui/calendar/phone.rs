@@ -36,13 +36,8 @@ impl CastleApp {
             this.phone_pop(window, cx);
         });
         let (bar, page) = if let Some(form) = form {
-            let title = if form.is_editing() {
-                "Edit event"
-            } else {
-                "New event"
-            };
             (
-                TopBar::new(title).back(tab, close),
+                TopBar::new().back(tab, close),
                 page.child(
                     self.render_calendar_form(library, form, cx)
                         .w_full()
@@ -51,7 +46,7 @@ impl CastleApp {
             )
         } else if let Some(event) = event {
             (
-                TopBar::new("Event").back(tab, close),
+                TopBar::new().back(tab, close),
                 page.child(self.render_event_details(event, cx).w_full().flex_1()),
             )
         } else {
@@ -61,7 +56,7 @@ impl CastleApp {
                 date,
                 items: scheduled_items(&library.calendar_events, &library.tasks, date),
             };
-            let bar = TopBar::new(tab);
+            let bar = TopBar::new();
             let page = page
                 .child(
                     calendar_toolbar()

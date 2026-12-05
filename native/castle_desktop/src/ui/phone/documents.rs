@@ -33,7 +33,7 @@ impl CastleApp {
             .filter(|label| !label.is_empty())
             .unwrap_or_else(|| "Back".to_owned());
         let bar =
-            TopBar::new(phone_documents_title(library, &self.route))
+            TopBar::new()
                 .when(
                     self.history().step(HistoryDirection::Back).is_some(),
                     |bar| {
@@ -86,8 +86,7 @@ impl CastleApp {
                 }
             });
         let route = &previous.route;
-        let bar = TopBar::new(phone_documents_title(library, route))
-            .when_some(before, |bar, label| bar.back(label, |_, _, _| {}));
+        let bar = TopBar::new().when_some(before, |bar, label| bar.back(label, |_, _, _| {}));
         let page = div().min_h_0().flex_1().flex().flex_col().child(bar);
         if !route.is_library() {
             return page;

@@ -229,7 +229,7 @@ impl CastleApp {
             .flex_1()
             .flex()
             .flex_col()
-            .child(TopBar::new(PhoneTab::Search.label()));
+            .child(TopBar::new());
         let Some(search) = &self.phone_search else {
             return page;
         };

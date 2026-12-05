@@ -11,6 +11,7 @@ use super::{
     navigation::{BAR_TABS, MoreMenu, RowDrag, format_order, move_tab, parse_order},
     tab_bar::TAB_BAR_HEIGHT,
     text_action,
+    top_bar::TOP_BAR_HEIGHT,
 };
 use crate::{
     theme::*,
@@ -81,6 +82,26 @@ impl CastleApp {
         phone.more = match phone.more {
             Some(_) => None,
             None => Some(MoreMenu::default()),
+        };
+        self.focus_shell(window, cx);
+        cx.notify();
+    }
+
+    /// Opens or closes the menu from the top bar's menu orb.
+    pub(in crate::ui) fn toggle_phone_menu_from_top(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(phone) = self.phone.as_mut() else {
+            return;
+        };
+        phone.more = match phone.more {
+            Some(_) => None,
+            None => Some(MoreMenu {
+                from_top: true,
+                ..MoreMenu::default()
+            }),
         };
         self.focus_shell(window, cx);
         cx.notify();
@@ -175,8 +196,10 @@ impl CastleApp {
     ) -> Div {
         // Opens from the "More" end of the bar, toward the screen: above it
         // in portrait, and beside it in landscape, over the orb either way.
+        // Opened from the top bar, it drops beneath the menu orb instead.
         let card = div().id("phone-more-menu").occlude();
         let card = match dock {
+            _ if menu.from_top => card,
             Dock::Bottom => card.absolute().bottom(bottom + px(TAB_BAR_HEIGHT + GAP)),
             // Kept within the screen's height, which may not fit the editor.
             Dock::Left | Dock::Right => card.max_h_full(),
@@ -193,6 +216,8 @@ impl CastleApp {
             // Keep a tap inside the menu from closing it.
             .on_click(|_, _, cx| cx.stop_propagation());
         let card = match (menu.editing, dock) {
+            (true, Dock::Bottom) if menu.from_top => card.w_full(),
+            (false, _) if menu.from_top => card.w(px(240.)),
             (true, Dock::Bottom) => card.left_4().right_4(),
             (true, Dock::Left | Dock::Right) => card.w(px(360.)),
             (false, Dock::Bottom) => card.right_4().w(px(240.)),
@@ -201,7 +226,7 @@ impl CastleApp {
         let body = if menu.editing {
             self.render_phone_tab_editor(phone, menu, cx)
         } else {
-            self.render_phone_more_list(phone, cx)
+            self.render_phone_more_list(phone, menu, cx)
         };
         let card = card.child(
             div()
@@ -213,6 +238,15 @@ impl CastleApp {
         let beside = px(EDGE + COLUMN + GAP);
         let span = || div().absolute().flex().flex_col();
         let card = match dock {
+            // Beside the bar's column in landscape, under the top bar always.
+            _ if menu.from_top => span()
+                .top(px(TOP_BAR_HEIGHT + GAP))
+                .bottom(bottom + px(TAB_BAR_HEIGHT + GAP))
+                .left(if dock == Dock::Left { beside } else { px(12.) })
+                .right(if dock == Dock::Right { beside } else { px(12.) })
+                .items_start()
+                .child(card.max_h_full())
+                .into_any_element(),
             Dock::Bottom => card.into_any_element(),
             Dock::Left => span()
                 .left(beside)
@@ -245,8 +279,19 @@ impl CastleApp {
             .child(card)
     }
 
-    fn render_phone_more_list(&self, phone: &PhoneNavigation, cx: &mut Context<Self>) -> Div {
-        let rows = phone.order[BAR_TABS..].iter().map(|tab| {
+    fn render_phone_more_list(
+        &self,
+        phone: &PhoneNavigation,
+        menu: MoreMenu,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        // From the top bar it lists every tab; from "More", those past the bar.
+        let (title, tabs) = if menu.from_top {
+            ("Go to", &phone.order[..])
+        } else {
+            ("More", &phone.order[BAR_TABS..])
+        };
+        let rows = tabs.iter().map(|tab| {
             let tab = *tab;
             let selected = tab == phone.active;
             let color = if selected { ACCENT_HOVER } else { TEXT };
@@ -277,7 +322,7 @@ impl CastleApp {
             .flex()
             .flex_col()
             .child(menu_header(
-                "More",
+                title,
                 text_action("phone-more-edit", "Edit")
                     .on_click(cx.listener(|this, _, _, cx| this.edit_phone_tabs(true, cx))),
             ))

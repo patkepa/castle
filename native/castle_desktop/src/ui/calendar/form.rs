@@ -50,10 +50,6 @@ enum MutationResult {
 }
 
 impl EventForm {
-    pub(super) fn is_editing(&self) -> bool {
-        self.source.is_some()
-    }
-
     fn new(
         fields: CalendarEventFields,
         source: Option<SourceDocument>,

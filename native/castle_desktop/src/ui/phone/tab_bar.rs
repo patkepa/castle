@@ -159,7 +159,7 @@ impl CastleApp {
     ) -> Div {
         let active = phone.active;
         let order = phone.order;
-        let selected_slot = if phone.more.is_some() {
+        let selected_slot = if phone.more.is_some_and(|menu| !menu.from_top) {
             Slot::COUNT - 1
         } else {
             Slot::index_of(&order, active)
