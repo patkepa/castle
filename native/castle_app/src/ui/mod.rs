@@ -6,6 +6,7 @@ mod canvas;
 pub(crate) use canvas::CanvasTextRaster;
 mod cloud;
 mod editor;
+mod elastic;
 mod file_dialog;
 mod focus_regions;
 mod folder_removal;
@@ -96,6 +97,8 @@ pub struct CastleApp {
     note_history_open: bool,
     note_placement: Option<note_placement::NotePlacement>,
     note_scroll: ScrollHandle,
+    home_scroll: ScrollHandle,
+    home_stretch: elastic::Elastic,
     pending_heading: Option<String>,
     pending_open: Option<open_request::OpenRequest>,
     library_creation: Option<library_creation::LibraryCreation>,
@@ -234,6 +237,8 @@ impl CastleApp {
             note_history_open: false,
             note_placement: None,
             note_scroll: ScrollHandle::new(),
+            home_scroll: ScrollHandle::new(),
+            home_stretch: elastic::Elastic::default(),
             pending_heading: None,
             pending_open: None,
             library_creation: None,

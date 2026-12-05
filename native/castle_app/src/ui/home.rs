@@ -1,7 +1,7 @@
 use castle_runtime::{AppSnapshot, Shortcut};
 use gpui::{Context, Div, FontWeight, SharedString, Stateful, div, prelude::*, px, rgb};
 
-use super::CastleApp;
+use super::{CastleApp, elastic::elastic};
 use crate::{route::Route, theme::*};
 
 impl CastleApp {
@@ -23,18 +23,21 @@ impl CastleApp {
             .flex_1()
             .min_h_0()
             .flex_col()
-            .overflow_y_scroll();
+            .overflow_y_scroll()
+            .track_scroll(&self.home_scroll);
+        let stretch = |page| elastic(page, &self.home_scroll, &self.home_stretch);
         let Some(selected) = selected else {
-            return page
-                .child(
+            return stretch(
+                page.child(
                     div()
                         .p_8()
                         .child(div().text_xl().child("No shortcuts configured"))
                         .child(div().text_sm().text_color(rgb(MUTED)).child(
                             "Add a shortcut collection Markdown file under library/shortcuts/.",
                         )),
-                )
-                .into_any_element();
+                ),
+            )
+            .into_any_element();
         };
 
         let sidebar = if self.sidebar_collapsed() {
@@ -87,7 +90,7 @@ impl CastleApp {
             .min_h_0()
             .flex_col()
             .child(tabs)
-            .child(
+            .child(stretch(
                 page.child(
                     div().flex().flex_col().gap_4().p_5().children(
                         group_shortcuts(&selected.shortcuts)
@@ -136,7 +139,7 @@ impl CastleApp {
                             }),
                     ),
                 ),
-            )
+            ))
             .into_any_element()
     }
 
