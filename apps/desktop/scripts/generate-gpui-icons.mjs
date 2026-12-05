@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const blueprint = process.argv[2] ?? path.join(root, "node_modules/@blueprintjs/icons");
-const assets = path.join(root, "native/castle_desktop/assets");
+const assets = path.join(root, "native/castle_app/assets");
 const electronLoader = await readFile(
   path.join(root, "apps/desktop/src/generated/blueprint_icon_paths.ts"),
   "utf8",

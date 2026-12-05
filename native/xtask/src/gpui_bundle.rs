@@ -32,7 +32,7 @@ pub(super) fn package(xtask: &Xtask, args: PackageArgs) -> Result<()> {
         "--manifest-path".into(),
         "native/Cargo.toml".into(),
         "-p".into(),
-        "castle-desktop".into(),
+        "castle-app".into(),
         "--target-dir".into(),
         target_dir.as_os_str().to_owned(),
     ];
@@ -52,8 +52,8 @@ pub(super) fn package(xtask: &Xtask, args: PackageArgs) -> Result<()> {
     fs::create_dir_all(&macos)?;
     fs::create_dir_all(&resources)?;
 
-    let binary = target_dir.join("release/castle-desktop");
-    let packaged_binary = macos.join("castle-desktop");
+    let binary = target_dir.join("release/castle-app");
+    let packaged_binary = macos.join("castle-app");
     fs::copy(&binary, &packaged_binary).with_context(|| {
         format!(
             "failed to copy {} into the application bundle",
@@ -65,7 +65,7 @@ pub(super) fn package(xtask: &Xtask, args: PackageArgs) -> Result<()> {
         resources.join("Castle.icns"),
     )?;
     fs::copy(
-        root.join("native/castle_desktop/assets/blueprint-icons-LICENSE"),
+        root.join("native/castle_app/assets/blueprint-icons-LICENSE"),
         resources.join("blueprint-icons-LICENSE"),
     )?;
     fs::write(
@@ -153,7 +153,7 @@ fn desktop_info_plist(name: &str, bundle_id: &str, version: &str) -> String {
 <dict>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
   <key>CFBundleDisplayName</key><string>{name}</string>
-  <key>CFBundleExecutable</key><string>castle-desktop</string>
+  <key>CFBundleExecutable</key><string>castle-app</string>
   <key>CFBundleIconFile</key><string>Castle</string>
   <key>CFBundleIdentifier</key><string>{bundle_id}</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
@@ -207,7 +207,7 @@ mod tests {
         let plist = desktop_info_plist("Castle & Notes", "app.castle.desktop", "1.2.3");
         assert!(plist.contains("app.castle.desktop"));
         assert!(plist.contains("Castle &amp; Notes"));
-        assert!(plist.contains("castle-desktop"));
+        assert!(plist.contains("castle-app"));
         assert!(plist.contains("1.2.3"));
         assert!(
             plist.contains("<key>CFBundleURLSchemes</key><array><string>castle</string></array>")

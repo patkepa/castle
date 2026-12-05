@@ -41,7 +41,7 @@ cargo xtask package-gpui
 ```
 
 See the [GPUI migration plan](docs/gpui-main-parity-plan.md) for the path to
-desktop parity and the [native desktop README](native/castle_desktop/README.md)
+desktop parity and the [native app README](native/castle_app/README.md)
 for macOS build requirements.
 
 Production builds follow the same two-stage pipeline:

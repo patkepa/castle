@@ -1160,6 +1160,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "castle-app"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "castle-runtime",
+ "cc",
+ "chrono",
+ "futures-channel",
+ "gif",
+ "gpui-kit",
+ "gpui-pre",
+ "gpui-pre-apple",
+ "gpui-pre-ios",
+ "image",
+ "markdown",
+ "percent-encoding",
+ "raw-window-handle",
+ "regex",
+ "resvg",
+ "tempfile",
+ "unicode-segmentation",
+ "ureq",
+ "url",
+]
+
+[[package]]
 name = "castle-cli"
 version = "0.1.0"
 dependencies = [
@@ -1209,33 +1236,6 @@ dependencies = [
  "tempfile",
  "unicode-normalization",
  "walkdir",
-]
-
-[[package]]
-name = "castle-desktop"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-channel",
- "castle-runtime",
- "cc",
- "chrono",
- "futures-channel",
- "gif",
- "gpui-kit",
- "gpui-pre",
- "gpui-pre-apple",
- "gpui-pre-ios",
- "image",
- "markdown",
- "percent-encoding",
- "raw-window-handle",
- "regex",
- "resvg",
- "tempfile",
- "unicode-segmentation",
- "ureq",
- "url",
 ]
 
 [[package]]

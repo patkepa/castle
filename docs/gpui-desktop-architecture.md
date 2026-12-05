@@ -64,7 +64,7 @@ These rules are non-negotiable throughout the migration:
 
 ```mermaid
 flowchart LR
-    UI[castle-desktop<br/>GPUI views and feature models]
+    UI[castle-app<br/>GPUI views and feature models]
     RT[castle-runtime<br/>library session and application services]
     AI[castle-ai<br/>chat policy and orchestration]
     CORE[castle-core<br/>compiler and source mutations]
@@ -98,14 +98,14 @@ native/
   castle_index/       Existing lexical, semantic, and structured queries
   castle_ai/          New provider-neutral chat policy, orchestration, and audit
   castle_runtime/     New long-lived desktop application/session layer
-  castle_desktop/     New GPUI executable and native feature views
-  castle_cli/         Existing CLI and daemon; not used by castle_desktop
+  castle_app/     New GPUI executable and native feature views
+  castle_cli/         Existing CLI and daemon; not used by castle_app
   castle_mcp/         Existing MCP server
   castle_snapshot/    Application snapshot builder with Public and Desktop profiles
 ```
 
 `castle_ai` can be introduced when AI migration begins; it does not need to be
-an empty crate during the early milestones. `castle_desktop` should not be a
+an empty crate during the early milestones. `castle_app` should not be a
 default workspace member until desktop dependencies are supported on every
 normal native CI runner. It must have its own explicit format, test, clippy,
 build, and packaging jobs from the start.
@@ -119,7 +119,7 @@ build, and packaging jobs from the start.
   GPUI.
 - `castle_runtime` composes core, index, AI, preferences, file watching, and
   platform ports. It has no GPUI elements, colors, focus handles, or view state.
-- `castle_desktop` depends on runtime and shared domain types. It does not call
+- `castle_app` depends on runtime and shared domain types. It does not call
   the filesystem or index database directly.
 - Native feature views do not import another feature's view or model. Shared
   controls belong under `ui`, and cross-feature data belongs in runtime-backed
@@ -258,7 +258,7 @@ manual switching.
 ### Suggested source layout
 
 ```text
-castle_desktop/src/
+castle_app/src/
   main.rs                 App identity, window creation, crash boundary
   app.rs                  Root GPUI entities and runtime subscription
   route.rs                Typed routes, history, deep-link serialization
@@ -438,7 +438,7 @@ containment and privacy policies for convenience.
 
 | Current owner | Native owner | Migration note |
 | --- | --- | --- |
-| `electron/main.ts`, preload, security policy | `castle_desktop` bootstrap plus runtime ports | Browser sandbox and IPC disappear; native path/URL boundaries remain |
+| `electron/main.ts`, preload, security policy | `castle_app` bootstrap plus runtime ports | Browser sandbox and IPC disappear; native path/URL boundaries remain |
 | `electron/native_service.ts`, content IPC | `castle_runtime` library actor | Call `CastleService` directly and emit typed events |
 | `electron/library_location.ts` | runtime library registry/chooser service | Preserve canonical paths and per-library caches |
 | `electron/user_preferences.ts` | runtime preferences service | Keep readable atomic `.castle/settings.toml` |
@@ -457,7 +457,7 @@ merge sequence and the functional parity checklist against Electron on `main`.
 
 ### Milestone 0 — foundation
 
-- Move the prototype to `castle_desktop` and add `castle_runtime`.
+- Move the prototype to `castle_app` and add `castle_runtime`.
 - Establish session epochs, background execution, cancellation, and app states.
 - Split `ui.rs` into shell, tokens, controls, routing, and Library feature code.
 - Add native logging, panic reporting, debug performance counters, and explicit

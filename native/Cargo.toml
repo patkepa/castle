@@ -10,7 +10,7 @@ members = [
     "castle_cli",
     "castle_snapshot",
     "castle_runtime",
-    "castle_desktop",
+    "castle_app",
     "xtask",
 ]
 default-members = [

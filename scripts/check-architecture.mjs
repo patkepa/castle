@@ -220,7 +220,7 @@ const nativeCrateRules = [
     allowGpui: false,
   },
   {
-    crate: "castle_desktop",
+    crate: "castle_app",
     allowedCastleDependencies: ["castle-runtime"],
     allowGpui: true,
   },
@@ -238,7 +238,7 @@ for (const rule of nativeCrateRules) {
       );
     }
     if ((dependency === "gpui" || dependency.startsWith("gpui-")) && !rule.allowGpui) {
-      violations.push(`native/${rule.crate}: only castle_desktop may depend on GPUI`);
+      violations.push(`native/${rule.crate}: only castle_app may depend on GPUI`);
     }
   }
 }

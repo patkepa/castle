@@ -8,7 +8,7 @@ The first release should let someone open the existing chat panel, choose Codex 
 
 | Component | Implementation |
 | --- | --- |
-| GPUI panel | Extend [AiChat](../native/castle_desktop/src/ui/ai_chat.rs) with a provider selector, connection status, tool activity, and permission prompts. Reuse its composer, note picker, cancellation, citation navigation, and library reset. Keep the local chat option usable offline. Use GPUI Kit controls where they fit. |
+| GPUI panel | Extend [AiChat](../native/castle_app/src/ui/ai_chat.rs) with a provider selector, connection status, tool activity, and permission prompts. Reuse its composer, note picker, cancellation, citation navigation, and library reset. Keep the local chat option usable offline. Use GPUI Kit controls where they fit. |
 | Agent connection | Add a desktop-side Rust ACP client using the stable protocol supported by both adapters. It owns the adapter process, handshake, session, and cancellation. Deliver updates on the GPUI event loop and run process I/O off the UI thread. |
 | Provider runtime | Launch the selected provider's maintained ACP adapter over stdio. The provider handles inference, conversation context, and tool selection. Resolve an installed executable first. For a missing adapter, offer installation of a tested, pinned release and retry the pending connection. |
 | Castle data | Reuse the local [Castle MCP server](../native/castle_mcp/src/lib.rs) and its [CLI entry point](../native/castle_cli/src/main.rs). It already exposes library search, note sections, related notes, people, events, and tasks. Each session gets the server declaration for its active library. |

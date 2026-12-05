@@ -11,7 +11,7 @@ This workspace is the content backend for Castle.
 - `castle_snapshot` emits application build inputs and requires an explicit
   `desktop` or `public` profile.
 - `castle_runtime` owns the GPUI app's live library sessions and mutations.
-- `castle_desktop` hosts the GPUI app. Its build and checks are explicit targets.
+- `castle_app` hosts the GPUI app for macOS, iPad and iPhone. Its build and checks are explicit targets.
 
 The static and desktop targets deliberately use the same compiler. Markdown in
 `library/` remains the source of truth; no database or daemon-owned source state

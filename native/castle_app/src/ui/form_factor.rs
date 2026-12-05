@@ -1,0 +1,213 @@
+//! What kind of device Castle is laid out for, and what follows from it.
+//!
+//! Shared views read their spacing from [`Metrics`] and their behaviour from
+//! [`Policy`] rather than asking whether they run on a phone. Code that draws
+//! a different screen altogether still branches on [`FormFactor`], and keeps
+//! that screen in a `phone` module beside the shared one.
+
+use gpui::{Pixels, Rems, px, rems};
+
+use super::CastleApp;
+
+/// The layout Castle uses, decided once at launch. iPad runs the desktop
+/// layout; only UIKit's phone idiom gets the phone one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum FormFactor {
+    Desktop,
+    Phone,
+}
+
+impl FormFactor {
+    /// The form factor of this process. UIKit's interface idiom is stable for
+    /// the lifetime of the process.
+    pub(in crate::ui) fn current() -> Self {
+        #[cfg(target_os = "ios")]
+        {
+            unsafe extern "C" {
+                fn castle_is_phone() -> bool;
+            }
+            if unsafe { castle_is_phone() } {
+                return Self::Phone;
+            }
+        }
+        Self::Desktop
+    }
+
+    pub(in crate::ui) fn is_phone(self) -> bool {
+        self == Self::Phone
+    }
+
+    pub(in crate::ui) fn metrics(self) -> &'static Metrics {
+        match self {
+            Self::Desktop => &DESKTOP_METRICS,
+            Self::Phone => &PHONE_METRICS,
+        }
+    }
+
+    pub(in crate::ui) fn policy(self) -> &'static Policy {
+        match self {
+            Self::Desktop => &DESKTOP_POLICY,
+            Self::Phone => &PHONE_POLICY,
+        }
+    }
+}
+
+/// Spacing and sizes that differ between layouts.
+#[derive(Debug)]
+pub(in crate::ui) struct Metrics {
+    /// Padding around a library page. The phone names the place in its top
+    /// bar and lists edge to edge.
+    pub library_page: Rems,
+    pub library_page_bottom: Rems,
+    /// Inset of the playlist controls and the stash within a library page.
+    pub library_inset_x: Rems,
+    pub library_inset_top: Rems,
+    /// Whether lists and empty states sit inside a bordered frame.
+    pub framed_lists: bool,
+    /// Padding around a note in the reader.
+    pub reader_inset_x: Rems,
+    pub reader_inset_y: Rems,
+    pub note_title_size: Pixels,
+    pub note_title_line_height: Pixels,
+    /// Padding around the source editor's toolbar and text.
+    pub editor_bar_inset_x: Rems,
+    pub editor_bar_top: Rems,
+    pub editor_inset_x: Rems,
+    pub editor_bottom: Rems,
+    /// Whether bars and search fields stretch across the whole screen.
+    pub controls_fill_width: bool,
+}
+
+const DESKTOP_METRICS: Metrics = Metrics {
+    library_page: rems(2.),
+    library_page_bottom: rems(4.),
+    library_inset_x: rems(0.),
+    library_inset_top: rems(0.),
+    framed_lists: true,
+    reader_inset_x: rems(2.5),
+    reader_inset_y: rems(3.),
+    note_title_size: px(48.),
+    note_title_line_height: px(52.),
+    editor_bar_inset_x: rems(2.),
+    editor_bar_top: rems(1.5),
+    editor_inset_x: rems(2.),
+    editor_bottom: rems(1.5),
+    controls_fill_width: false,
+};
+
+const PHONE_METRICS: Metrics = Metrics {
+    library_page: rems(0.),
+    library_page_bottom: rems(0.),
+    library_inset_x: rems(1.),
+    library_inset_top: rems(0.5),
+    framed_lists: false,
+    reader_inset_x: rems(1.),
+    reader_inset_y: rems(1.25),
+    note_title_size: px(30.),
+    note_title_line_height: px(35.),
+    editor_bar_inset_x: rems(0.75),
+    editor_bar_top: rems(0.5),
+    editor_inset_x: rems(0.5),
+    editor_bottom: rems(0.5),
+    controls_fill_width: true,
+};
+
+/// Behaviour that differs between layouts.
+#[derive(Debug)]
+pub(in crate::ui) struct Policy {
+    /// Tasks open on Today and the calendar on the day, rather than all tasks
+    /// and the week.
+    pub starts_on_today: bool,
+    /// Deleting a task asks for a second tap, rather than deleting at once
+    /// and offering Undo.
+    pub confirms_task_delete: bool,
+    /// Task feedback appears as a toast, rather than a notice in the list.
+    pub task_toasts: bool,
+    /// The task list selects its first task when it opens.
+    pub selects_first_task: bool,
+    /// The chat searches the library unless told otherwise.
+    pub chat_searches_library: bool,
+    /// The chat may use providers installed on this machine, such as Codex.
+    pub external_chat_providers: bool,
+    /// The library always shows a list, whatever the saved view mode.
+    pub fixed_list_view: bool,
+    /// Library pages offer New note and New folder buttons. The phone offers
+    /// a floating orb instead.
+    pub library_creation_buttons: bool,
+    /// Focusing a text field raises the on-screen keyboard.
+    pub requests_virtual_keyboard: bool,
+}
+
+const DESKTOP_POLICY: Policy = Policy {
+    starts_on_today: false,
+    confirms_task_delete: true,
+    task_toasts: false,
+    selects_first_task: true,
+    chat_searches_library: false,
+    external_chat_providers: true,
+    fixed_list_view: false,
+    library_creation_buttons: true,
+    requests_virtual_keyboard: false,
+};
+
+const PHONE_POLICY: Policy = Policy {
+    starts_on_today: true,
+    confirms_task_delete: false,
+    task_toasts: true,
+    selects_first_task: false,
+    chat_searches_library: true,
+    external_chat_providers: false,
+    fixed_list_view: true,
+    library_creation_buttons: false,
+    requests_virtual_keyboard: true,
+};
+
+impl CastleApp {
+    /// The window's layout, which follows from whether it has phone
+    /// navigation.
+    pub(in crate::ui) fn form_factor(&self) -> FormFactor {
+        if self.phone.is_some() {
+            FormFactor::Phone
+        } else {
+            FormFactor::Desktop
+        }
+    }
+
+    pub(in crate::ui) fn on_phone(&self) -> bool {
+        self.form_factor().is_phone()
+    }
+
+    pub(in crate::ui) fn metrics(&self) -> &'static Metrics {
+        self.form_factor().metrics()
+    }
+
+    pub(in crate::ui) fn policy(&self) -> &'static Policy {
+        self.form_factor().policy()
+    }
+
+    /// The bottom padding that keeps a scroll view's last row clear of the
+    /// phone's tab bar.
+    pub(in crate::ui) fn scroll_clearance(&self) -> Pixels {
+        if self.on_phone() {
+            super::phone::tab_bar_clearance()
+        } else {
+            px(0.)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deleting_without_confirmation_always_offers_undo() {
+        for form_factor in [FormFactor::Desktop, FormFactor::Phone] {
+            let policy = form_factor.policy();
+            assert!(
+                policy.confirms_task_delete || policy.task_toasts,
+                "{form_factor:?} deletes tasks at once without an Undo toast"
+            );
+        }
+    }
+}

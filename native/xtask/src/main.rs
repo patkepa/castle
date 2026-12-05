@@ -272,7 +272,7 @@ impl Xtask {
                     "--manifest-path",
                     "native/Cargo.toml",
                     "-p",
-                    "castle-desktop",
+                    "castle-app",
                     "--all-targets",
                     "--",
                     "-D",
@@ -292,7 +292,7 @@ impl Xtask {
                     device,
                     team,
                 } = command;
-                let mut args = vec!["native/castle_desktop/platform/ios/flash.py", family];
+                let mut args = vec!["native/castle_app/platform/ios/flash.py", family];
                 if debug {
                     args.push("--debug");
                 }
@@ -370,7 +370,7 @@ impl Xtask {
                 "--manifest-path",
                 "native/Cargo.toml",
                 "-p",
-                "castle-desktop",
+                "castle-app",
             ]),
         }
     }
@@ -450,7 +450,7 @@ impl Xtask {
                     "--manifest-path",
                     "native/Cargo.toml",
                     "-p",
-                    "castle-desktop",
+                    "castle-app",
                     "--",
                 ]);
                 command.extend(args.args);
@@ -564,7 +564,7 @@ impl Xtask {
                 "native/Cargo.toml",
                 "--workspace",
                 "--exclude",
-                "castle-desktop",
+                "castle-app",
                 "--all-targets",
                 "--",
                 "-D",
@@ -621,7 +621,7 @@ impl Xtask {
                 "native/Cargo.toml",
                 "--workspace",
                 "--exclude",
-                "castle-desktop",
+                "castle-app",
             ]),
             TestTarget::Javascript => self.npm(["run", "test", "--workspaces", "--if-present"]),
             TestTarget::Gpui => self.gpui_cargo([
@@ -629,7 +629,7 @@ impl Xtask {
                 "--manifest-path",
                 "native/Cargo.toml",
                 "-p",
-                "castle-desktop",
+                "castle-app",
                 "-p",
                 "castle-runtime",
             ]),
