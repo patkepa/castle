@@ -1,5 +1,7 @@
 # GPUI migration and main parity plan
 
+Historical migration plan. The native app now uses GPUI, and the React browser viewer lives in `apps/viewer`.
+
 Bring the latest `main` into `experiment/gpui`, then make the native GPUI desktop app functionally equivalent to the Electron desktop app on the integrated revision. Keep both of `main`’s browser targets working throughout. The [GPUI desktop architecture](gpui-desktop-architecture.md) describes the runtime design and data-safety rules that apply to this work.
 
 ## 1. Integrate main and establish the reference

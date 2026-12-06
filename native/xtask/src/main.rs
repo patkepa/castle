@@ -40,10 +40,6 @@ enum Task {
     Ios(IosArgs),
     /// Run repository linters.
     Lint(LintArgs),
-    /// Package the Electron desktop application.
-    PackageDesktop,
-    /// Create distributables for the Electron desktop application.
-    MakeDesktop,
     /// Package and sign the GPUI macOS application.
     PackageGpui(gpui_bundle::PackageArgs),
     /// Migrate legacy library records.
@@ -131,7 +127,7 @@ enum DevTarget {
     #[default]
     Web,
     Viewer,
-    Desktop,
+    #[value(alias = "desktop")]
     Gpui,
 }
 
@@ -159,7 +155,7 @@ struct GenerateArgs {
 
 #[derive(Debug, Subcommand)]
 enum GenerateTask {
-    /// Generate every desktop development input.
+    /// Generate browser viewer development inputs.
     All,
     /// Export Rust contracts and generate their TypeScript representation.
     Contracts,
@@ -172,7 +168,7 @@ enum GenerateTask {
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
 enum ContentTarget {
     #[default]
-    Desktop,
+    Viewer,
     Web,
     WebTechnical,
 }
@@ -305,16 +301,6 @@ impl Xtask {
                 self.command("python3", args)
             }
             Task::Lint(args) => self.lint(args.target),
-            Task::PackageDesktop => {
-                self.build(BuildTarget::Native)?;
-                self.generate(GenerateTask::All)?;
-                self.npm(["run", "package", "--workspace", "@castle/desktop"])
-            }
-            Task::MakeDesktop => {
-                self.build(BuildTarget::Native)?;
-                self.generate(GenerateTask::All)?;
-                self.npm(["run", "make", "--workspace", "@castle/desktop"])
-            }
             Task::PackageGpui(args) => gpui_bundle::package(self, args),
             Task::MigrateRecords(args) => {
                 let mut command = strings([
@@ -352,9 +338,9 @@ impl Xtask {
             BuildTarget::Viewer => {
                 self.sync_person_locations(true)?;
                 self.generate(GenerateTask::Contracts)?;
-                self.generate_content(ContentTarget::Desktop)?;
+                self.generate_content(ContentTarget::Viewer)?;
                 self.generate(GenerateTask::Icons)?;
-                self.npm(["run", "build", "--workspace", "@castle/desktop"])
+                self.npm(["run", "build", "--workspace", "@castle/viewer"])
             }
             BuildTarget::Native => self.cargo([
                 "build",
@@ -400,12 +386,11 @@ impl Xtask {
             ".wrangler",
             "gpui/target",
             "out",
-            "apps/desktop/.vite",
-            "apps/desktop/dist",
-            "apps/desktop/out",
-            "apps/desktop/public/assets",
-            "apps/desktop/public/content-assets",
-            "apps/desktop/public/generated",
+            "apps/viewer/.vite",
+            "apps/viewer/dist",
+            "apps/viewer/public/assets",
+            "apps/viewer/public/content-assets",
+            "apps/viewer/public/generated",
             "apps/web/.astro",
             "apps/web/.castle",
             "apps/web/apps",
@@ -438,11 +423,7 @@ impl Xtask {
             }
             DevTarget::Viewer => {
                 self.generate(GenerateTask::All)?;
-                self.npm(["run", "dev", "--workspace", "@castle/desktop"])
-            }
-            DevTarget::Desktop => {
-                self.generate(GenerateTask::All)?;
-                self.npm(["run", "start", "--workspace", "@castle/desktop"])
+                self.npm(["run", "dev", "--workspace", "@castle/viewer"])
             }
             DevTarget::Gpui => {
                 let mut command = strings([
@@ -486,7 +467,7 @@ impl Xtask {
             GenerateTask::All => {
                 self.sync_person_locations(false)?;
                 self.generate(GenerateTask::Contracts)?;
-                self.generate_content(ContentTarget::Desktop)?;
+                self.generate_content(ContentTarget::Viewer)?;
                 self.generate(GenerateTask::Icons)
             }
             GenerateTask::Contracts => {
@@ -506,14 +487,14 @@ impl Xtask {
             }
             GenerateTask::Content(args) => self.generate_content(args.target),
             GenerateTask::Icons => {
-                self.npm(["run", "generate:icons", "--workspace", "@castle/desktop"])
+                self.npm(["run", "generate:icons", "--workspace", "@castle/viewer"])
             }
         }
     }
 
     fn generate_content(&self, target: ContentTarget) -> Result<()> {
         let (profile, public, extra): (&str, &str, &[&str]) = match target {
-            ContentTarget::Desktop => ("desktop", "apps/desktop/public", &[]),
+            ContentTarget::Viewer => ("desktop", "apps/viewer/public", &[]),
             ContentTarget::Web => ("public", "apps/web/public", &[]),
             ContentTarget::WebTechnical => (
                 "public",
@@ -576,7 +557,7 @@ impl Xtask {
     fn preview(&self, target: PreviewTarget) -> Result<()> {
         let workspace = match target {
             PreviewTarget::Web => "@castle/web",
-            PreviewTarget::Viewer => "@castle/desktop",
+            PreviewTarget::Viewer => "@castle/viewer",
         };
         self.npm(["run", "preview", "--workspace", workspace])
     }
@@ -637,7 +618,7 @@ impl Xtask {
     }
 
     fn typecheck(&self) -> Result<()> {
-        self.npm(["run", "typecheck", "--workspace", "@castle/desktop"])?;
+        self.npm(["run", "typecheck", "--workspace", "@castle/viewer"])?;
         self.npm(["exec", "--", "tsc", "-p", "config/typescript/scripts.json"])
     }
 
@@ -765,7 +746,7 @@ mod tests {
         assert!(matches!(
             dev.command,
             Task::Dev(DevArgs {
-                target: DevTarget::Desktop,
+                target: DevTarget::Gpui,
                 ..
             })
         ));

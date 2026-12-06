@@ -1,19 +1,18 @@
 # Castle
 
-A local-first Markdown knowledge system with two application targets:
+A local-first Markdown knowledge system with three application targets:
 
 - `apps/web`: a read-only Astro site generated from an immutable Castle snapshot.
-- `apps/desktop`: the Electron application for full local authoring, indexing,
-  and file management.
+- `apps/viewer`: the React browser viewer used by GitHub Pages.
+- `native/castle_app`: the GPUI application for local authoring on macOS and iOS.
 
-Both targets use the Rust content engine as the canonical parser and validator.
 The deployed Astro site is static HTML, CSS, JavaScript, and assets; Rust is only
 needed while producing its build input. Generated application DTOs and their
 runtime validators are shared through `@castle/contracts`; runtime-neutral
 Markdown and route semantics are shared through `@castle/content`.
 
-Application code, tests, configuration, and application-specific scripts are
-colocated under `apps/desktop` and `apps/web`. Shared packages own their tests
+Browser application code, tests, configuration, and application-specific scripts are
+colocated under `apps/viewer` and `apps/web`. Shared packages own their tests
 and generators, while the repository root only orchestrates the workspaces.
 
 [Explore the live demo](https://patkepa.github.io/castle/)
@@ -28,10 +27,9 @@ cargo xtask dev
 ```
 
 `cargo xtask dev` generates a web snapshot and starts Astro. Use
-`cargo xtask dev desktop` for Electron or `cargo xtask dev viewer` for a browser
-preview of the desktop renderer.
+`cargo xtask dev viewer` for the React viewer.
 
-The GPUI app has separate commands:
+Start the native app with `cargo xtask dev desktop` or pass a project path with `dev gpui`.
 
 ```sh
 cargo xtask dev gpui -- --library /path/to/Journal.castle
@@ -40,8 +38,7 @@ cargo xtask check-gpui
 cargo xtask package-gpui
 ```
 
-See the [GPUI migration plan](docs/gpui-main-parity-plan.md) for the path to
-desktop parity and the [native app README](native/castle_app/README.md)
+See the [native app README](native/castle_app/README.md)
 for macOS build requirements.
 
 Production builds follow the same two-stage pipeline:
@@ -56,7 +53,7 @@ The first command writes an ignored, deny-by-default public snapshot under
 referenced raster image assets with approved extensions. Astro consumes that
 snapshot and writes the deployable site to `apps/web/dist`.
 The GitHub Pages demo uses `cargo xtask build viewer` and publishes
-`apps/desktop/dist` from the example library.
+`apps/viewer/dist` from the example library.
 
 Run `cargo xtask --help` to see all repository tasks. Application-specific npm
 commands remain in their owning workspace. The root `build:cloudflare` npm hook
@@ -64,8 +61,7 @@ is intentionally Node-first so it can bootstrap Rust in the build environment.
 Use `cargo xtask clean` to remove generated application output, caches, and the
 Rust target directory.
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for package boundaries and the migration
-plan.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for package boundaries.
 
 ## License
 
@@ -73,7 +69,7 @@ Castle is available under the MIT License. See `LICENSE`.
 
 ## Portable project files
 
-A `.castle` file is Castle's only project format. It contains Markdown, canvases, settings, sheets, and original attachments in a local Turso database. In GPUI, choose **New project**, **Open project**, or **Save a copy**. In Electron, the **Project** menu creates projects and saves copies. Use **Add media** to embed an audio or video file and reference its returned path in Markdown. Both desktops stream supported media from the open database.
+A `.castle` file is Castle's only project format. It contains Markdown, canvases, settings, sheets, and original attachments in a local Turso database. In GPUI, choose **New project**, **Open project**, or **Save a copy**. Use **Add media** to embed an audio or video file and reference its returned path in Markdown. GPUI streams supported media from the open database.
 
 Convert an existing Markdown folder once with the CLI, then open the resulting project file in Castle:
 

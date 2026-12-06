@@ -1,5 +1,5 @@
 {
-  "extends": "./apps/desktop/tsconfig.json",
+  "extends": "./apps/viewer/tsconfig.json",
   "compilerOptions": {
     "jsx": "react-jsx"
   },

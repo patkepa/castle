@@ -14,7 +14,7 @@ export default tseslint.config(
       "native/target/**",
       "node_modules/**",
       "apps/*/public/generated/**",
-      "apps/desktop/src/generated/**",
+      "apps/viewer/src/generated/**",
     ],
   },
   js.configs.recommended,

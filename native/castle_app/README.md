@@ -1,11 +1,6 @@
 # Castle native desktop
 
-The production structure, runtime boundaries, phased feature plan, and Electron
-cutover gates are documented in
-[`docs/gpui-desktop-architecture.md`](../../docs/gpui-desktop-architecture.md).
-
-This crate is the native Rust implementation for replacing Castle's Electron
-shell and React renderer with [GPUI](https://gpui.rs/). It participates in the
+Castle uses GPUI on macOS, iPad and iPhone. This crate participates in the
 native workspace but is excluded from default workspace members so ordinary
 content-engine checks do not need to compile GPUI.
 
@@ -125,27 +120,3 @@ The app copies `examples/Library.castle` into its sandbox on first launch. Reins
 over an existing installation preserves edits to that copy. The prototype uses
 the bundled library and lexical search. Files integration, local semantic
 embeddings are outside this prototype.
-
-## Current boundary
-
-This is an architecture foundation, not a replacement desktop release. The
-Markdown reader, revision-safe source editor, virtualized Library browser,
-packaged macOS application, and first writable Tasks workspace are live. The
-remaining editor release gate is a full accessibility and latency audit on
-representative hardware. Full search and command palette behavior, canvases,
-sheets, calendar, AI chat, native menus, notarization, and parity tests
-remain unported. Per the current migration decision, Markdown reader parity
-fixtures are deferred rather than included in this slice. Filesystem watching,
-native library switching, the canonical recent-library registry, and
-launch-time recovery are live. Other sidebar destinations remain roadmap
-placeholders.
-
-## Early assessment
-
-The architecture is viable: GPUI now calls the existing Rust content engine
-through an in-process, serial session instead of Electron's
-renderer/preload/main-process IPC chain. The costly part remains UI parity. The
-next gate is completing the Tasks inspector/editing surface and validating the
-packaged application with accessibility tooling, followed by native search and
-the command palette. Electron reader fixtures stay deferred until that work is
-explicitly resumed.

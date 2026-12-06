@@ -6,7 +6,7 @@ This workspace is the content backend for Castle.
   Castle Records, resolves Obsidian links, writes content-addressed snapshots,
   and implements transactional source mutations. It also owns the JSON schemas
   used to validate those records.
-- `castle_cli` exposes `build`, `validate`, and the persistent Electron
+- `castle_cli` exposes `build`, `validate`, and the persistent JSON-line
   `daemon`.
 - `castle_snapshot` emits application build inputs and requires an explicit
   `desktop` or `public` profile.
@@ -48,7 +48,7 @@ knowledge-base JSON file is needed for debugging or export. Note resources are
 immutable and named by their SHA-256 content hash. Existing unchanged resources
 and assets are reused; the catalog is atomically published after its resources.
 
-## Electron daemon protocol
+## CLI daemon protocol
 
 The daemon receives one JSON object per stdin line and emits one JSON object per
 stdout line. Requests contain numeric `id`, string `method`, and object
