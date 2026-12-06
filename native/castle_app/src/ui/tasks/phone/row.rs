@@ -22,6 +22,7 @@ use super::{
     super::{
         form::is_reserved,
         presentation::{DateGroup, GROUP_TAG, TaskGroup, due_label, tag_value},
+        relations::{parent_title, waiting_label},
     },
     TaskUndo,
 };
@@ -77,9 +78,17 @@ impl Detail {
 /// The details a row shows beneath `task`'s title in `list`: when it is due,
 /// a status other than To do, its group unless the list is that group, its
 /// checklist's progress, its people and its first tags.
-pub(super) fn row_details(task: &Task, today: NaiveDate, list: &TaskGroup) -> Vec<Detail> {
+pub(super) fn row_details(
+    task: &Task,
+    all: &[Task],
+    today: NaiveDate,
+    list: &TaskGroup,
+) -> Vec<Detail> {
     let done = task.status == TaskStatus::Done;
     let mut details = Vec::new();
+    if let Some(waiting) = waiting_label(all, task) {
+        details.push(Detail::new(Some("time"), waiting, WAITING));
+    }
     if !task.target_date.is_empty() {
         let color = match DateGroup::for_task(task, today) {
             _ if done => MUTED,
@@ -93,6 +102,9 @@ pub(super) fn row_details(task: &Task, today: NaiveDate, list: &TaskGroup) -> Ve
         TaskStatus::InProgress => details.push(Detail::new(None, "In progress", ACCENT_HOVER)),
         TaskStatus::Blocked => details.push(Detail::new(None, "Blocked", BLOCKED)),
         TaskStatus::Todo | TaskStatus::Done => {}
+    }
+    if let Some(parent) = parent_title(all, task) {
+        details.push(Detail::new(Some("diagram-tree"), parent, MUTED));
     }
     let group = tag_value(&task.tags, GROUP_TAG);
     if !group.is_empty() && !list.same_filter(&TaskGroup::Custom(group.to_owned())) {
@@ -132,7 +144,15 @@ impl CastleApp {
     ) -> AnyElement {
         let id = task.id.clone();
         let done = task.status == TaskStatus::Done;
-        let details = row_details(task, today, &self.tasks.group);
+        let all = self
+            .library_state
+            .snapshot()
+            .map_or(&[][..], |library| library.tasks.as_slice());
+        let details = row_details(task, all, today, &self.tasks.group);
+        let label = match waiting_label(all, task) {
+            Some(waiting) => format!("{}, {}", row_label(task, today), waiting.to_lowercase()),
+            None => row_label(task, today),
+        };
         let row = div()
             .id(SharedString::from(format!("phone-task-{id}")))
             .flex_none()
@@ -140,7 +160,7 @@ impl CastleApp {
             .flex()
             .items_start()
             .role(Role::Button)
-            .aria_label(row_label(task, today))
+            .aria_label(label)
             .relative()
             .pl_1()
             .bg(rgb(CANVAS))
@@ -466,6 +486,7 @@ mod tests {
                     completed,
                 })
                 .into(),
+            ..Default::default()
         }
     }
 
@@ -492,7 +513,7 @@ mod tests {
     #[test]
     fn details_flag_late_tasks_and_skip_reserved_tags() {
         let today = NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
-        let details = row_details(&task(), today, &TaskGroup::Today);
+        let details = row_details(&task(), &[], today, &TaskGroup::Today);
         let texts = details
             .iter()
             .map(|detail| detail.text.as_str())
@@ -514,7 +535,7 @@ mod tests {
     #[test]
     fn details_leave_out_the_group_the_list_already_names() {
         let today = NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
-        let details = row_details(&task(), today, &TaskGroup::Custom("home".into()));
+        let details = row_details(&task(), &[], today, &TaskGroup::Custom("home".into()));
         assert!(details.iter().all(|detail| detail.text != "Home"));
     }
 
@@ -523,7 +544,7 @@ mod tests {
         let today = NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
         let mut done = task();
         done.status = TaskStatus::Done;
-        let details = row_details(&done, today, &TaskGroup::All);
+        let details = row_details(&done, &[], today, &TaskGroup::All);
         assert_eq!(details[0].color, MUTED);
         assert!(details.iter().all(|detail| detail.text != "Blocked"));
     }

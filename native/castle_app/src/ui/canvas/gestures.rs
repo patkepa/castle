@@ -17,6 +17,7 @@ type WorldPoint = (f64, f64);
 pub(super) enum PlacementTool {
     Card(CanvasNodeKind),
     Media,
+    Task,
 }
 
 impl PlacementTool {
@@ -26,6 +27,7 @@ impl PlacementTool {
         if w < 4. && h < 4. {
             let (width, height) = match self {
                 Self::Media => (360, 260),
+                Self::Task => super::task_cards::TASK_CARD_SIZE,
                 Self::Card(CanvasNodeKind::Group) => (520, 340),
                 Self::Card(CanvasNodeKind::Link) => (280, 150),
                 Self::Card(_) => (280, 180),
@@ -331,6 +333,7 @@ impl CastleApp {
                 match tool {
                     PlacementTool::Card(kind) => self.request_card(kind, bounds, None, window, cx),
                     PlacementTool::Media => self.pick_canvas_media(Some(bounds), cx),
+                    PlacementTool::Task => self.request_task_card(bounds, None, None, window, cx),
                 }
             } else if bounds.width > 3 || bounds.height > 3 {
                 let ids = active

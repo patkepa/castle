@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -11,7 +11,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use castle_contracts::{
     CONTENT_CONTRACT_VERSION, CreateTaskInput, DeleteTaskInput, DeleteTaskResult, EntityDelta,
     MutateTaskInput, PersonMutationResult, ProtocolHandshake, RestoreTaskInput, Task, TaskCommand,
-    TaskFields, TaskMutationResult, UpdatePersonInput,
+    TaskFields, TaskMutationResult, TaskRelationKind, UpdatePersonInput,
 };
 pub use castle_contracts::{
     CompilationDelta, CreateFolderInput, CreateFolderResult, CreateSourceInput, DeleteFolderInput,
@@ -33,10 +33,12 @@ use crate::source_storage::{
     validate_source_identity, validate_trash_id,
 };
 use crate::structured_mutations::{
-    ResolvedTaskFields, append_task_checklist, create_task_markdown, remove_task_checklist,
-    task_slug, toggle_task_checklist, update_person_markdown, update_task_markdown,
-    update_task_placement_markdown, update_task_status_markdown,
+    ResolvedTaskFields, append_task_checklist, create_task_markdown, read_task_relation,
+    remove_task_checklist, task_slug, toggle_task_checklist, update_person_markdown,
+    update_task_markdown, update_task_placement_markdown, update_task_status_markdown,
+    write_task_relation,
 };
+use crate::tasks::{BLOCKED_BY_KEY, PARENT_KEY, RELATED_KEY, TaskReferences};
 use crate::{
     CalendarEventEdit, CalendarEventFields, CastleCompilation, CompileOptions, IndexProjection,
     SnapshotOptions, SnapshotProfile, build_index_projection, compile_library, write_snapshot,
@@ -966,6 +968,14 @@ impl CastleService {
                     .ok_or_else(|| anyhow!("Castle could not find that checklist item."))?;
                 remove_task_checklist(&source.markdown, index)
             }
+            TaskCommand::AddRelation {
+                relation,
+                target_task_id,
+            } => return self.change_task_relation(&current, relation, &target_task_id, true),
+            TaskCommand::RemoveRelation {
+                relation,
+                target_task_id,
+            } => return self.change_task_relation(&current, relation, &target_task_id, false),
         };
         let result = self.save_source(SaveSourceInput {
             note_id: source.note_id,
@@ -1086,6 +1096,134 @@ impl CastleService {
             source: result,
             note,
         })
+    }
+
+    /// Adds or removes a relation between two tasks. Each relation is stored
+    /// once, in the frontmatter of the task it describes (a sub-task names its
+    /// parent, a blocked task names its blockers), so the change may be
+    /// written to the target's file rather than `current`'s.
+    fn change_task_relation(
+        &mut self,
+        current: &Task,
+        relation: TaskRelationKind,
+        target_id: &str,
+        add: bool,
+    ) -> Result<TaskMutationResult> {
+        validate_note_id(target_id)?;
+        let target = self
+            .compilation
+            .knowledge_base
+            .tasks
+            .iter()
+            .find(|task| task.id == target_id)
+            .cloned()
+            .ok_or_else(|| anyhow!("Castle could not find the related task."))?;
+        if target.id == current.id {
+            bail!("A task can't be related to itself.");
+        }
+        let (writer, other, key) = match relation {
+            TaskRelationKind::Parent => (current, &target, PARENT_KEY),
+            TaskRelationKind::Child => (&target, current, PARENT_KEY),
+            TaskRelationKind::BlockedBy => (current, &target, BLOCKED_BY_KEY),
+            TaskRelationKind::Blocking => (&target, current, BLOCKED_BY_KEY),
+            TaskRelationKind::Related => (current, &target, RELATED_KEY),
+        };
+        if add
+            && key == PARENT_KEY
+            && self.task_reaches(&other.id, &writer.id, |task| {
+                vec![task.parent_task_id.as_str()]
+            })
+        {
+            bail!("A task can't be placed under one of its own sub-tasks.");
+        }
+        if add
+            && key == BLOCKED_BY_KEY
+            && self.task_reaches(&other.id, &writer.id, |task| {
+                task.blocked_by_task_ids
+                    .iter()
+                    .map(String::as_str)
+                    .collect()
+            })
+        {
+            bail!("These tasks would wait on each other.");
+        }
+        let mut writes = vec![(writer.clone(), other.id.clone())];
+        if !add && relation == TaskRelationKind::Related {
+            writes.push((other.clone(), writer.id.clone()));
+        }
+        let mut saved = None;
+        for (writer, other_id) in writes {
+            let source = self.read_source(&writer.note_id)?;
+            let written = read_task_relation(&source.markdown, key)?;
+            let task_notes = self
+                .compilation
+                .source_notes
+                .iter()
+                .filter(|note| note.section == "tasks")
+                .collect::<Vec<_>>();
+            let references = TaskReferences::new(&task_notes);
+            let names_other = |reference: &String| references.resolve(reference) == Some(&other_id);
+            let present = written.iter().any(names_other);
+            let next = match (add, present) {
+                (true, true) | (false, false) => continue,
+                (true, false) if key == PARENT_KEY => vec![self.note_wiki_link(&other_id)?],
+                (true, false) => {
+                    let mut next = written;
+                    next.push(self.note_wiki_link(&other_id)?);
+                    next
+                }
+                (false, true) => written.into_iter().filter(|r| !names_other(r)).collect(),
+            };
+            let markdown = write_task_relation(&source.markdown, key, &next)?;
+            saved = Some(self.save_source(SaveSourceInput {
+                note_id: source.note_id,
+                source_file: source.source_file,
+                markdown,
+                expected_revision: source.revision,
+            })?);
+        }
+        let source = match saved {
+            Some(saved) => saved,
+            None => {
+                let source = self.read_source(&current.note_id)?;
+                SaveSourceResult {
+                    note_id: source.note_id,
+                    source_file: source.source_file,
+                    revision: source.revision,
+                    generated_at: self.compilation.knowledge_base.generated_at.clone(),
+                    source_generation: None,
+                    publication_pending: None,
+                }
+            }
+        };
+        Ok(TaskMutationResult {
+            source,
+            task: self.current_task(&current.id)?,
+        })
+    }
+
+    /// Whether following `next` from `start` reaches `goal`.
+    fn task_reaches(&self, start: &str, goal: &str, next: impl Fn(&Task) -> Vec<&str>) -> bool {
+        let tasks = self
+            .compilation
+            .knowledge_base
+            .tasks
+            .iter()
+            .map(|task| (task.id.as_str(), task))
+            .collect::<HashMap<_, _>>();
+        let mut pending = vec![start];
+        let mut visited = HashSet::new();
+        while let Some(id) = pending.pop() {
+            if id == goal {
+                return true;
+            }
+            if visited.insert(id)
+                && let Some(task) = tasks.get(id)
+            {
+                pending.extend(next(task).into_iter().filter(|id| !id.is_empty()));
+            }
+        }
+        false
     }
 
     fn current_task(&self, task_id: &str) -> Result<Task> {
@@ -1886,5 +2024,302 @@ mod tests {
         let error = castle_project::Project::import(&library, &root.path().join("Library.castle"))
             .unwrap_err();
         assert!(format!("{error:#}").contains("Unsupported file type"));
+    }
+
+    fn relation_fixture(tasks: &[(&str, &str, &str)]) -> (tempfile::TempDir, CastleService) {
+        let root = tempfile::tempdir().unwrap();
+        let library = root.path().join("library");
+        fs::create_dir_all(library.join("tasks")).unwrap();
+        for (slug, status, extra) in tasks {
+            let title = slug[..1].to_uppercase() + &slug[1..];
+            fs::write(
+                library.join(format!("tasks/{slug}.md")),
+                format!(
+                    "---\ntype: task\nschema_version: 1\nid: task_{slug}\nstatus: {status}\n{extra}---\n\n# {title}\n\n- [ ] Small step\n"
+                ),
+            )
+            .unwrap();
+        }
+        let project = root.path().join("Library.castle");
+        castle_project::Project::import(&library, &project).unwrap();
+        let service = CastleService::open(ServiceOptions {
+            library_root: project,
+            repository_root: root.path().to_owned(),
+            cache_root: root.path().join("cache"),
+        })
+        .unwrap();
+        (root, service)
+    }
+
+    fn task(service: &CastleService, id: &str) -> Task {
+        service.current_task(&format!("task_{id}")).unwrap()
+    }
+
+    fn relate(
+        service: &mut CastleService,
+        id: &str,
+        relation: TaskRelationKind,
+        target: &str,
+        add: bool,
+    ) -> Result<TaskMutationResult> {
+        let target_task_id = format!("task_{target}");
+        service.mutate_task(MutateTaskInput {
+            task_id: format!("task_{id}"),
+            command: if add {
+                TaskCommand::AddRelation {
+                    relation,
+                    target_task_id,
+                }
+            } else {
+                TaskCommand::RemoveRelation {
+                    relation,
+                    target_task_id,
+                }
+            },
+        })
+    }
+
+    #[test]
+    fn task_relations_are_read_from_one_side_and_derived_for_the_other() {
+        let (_root, service) = relation_fixture(&[
+            ("launch", "todo", ""),
+            ("design", "todo", "parent: \"[[tasks/launch]]\"\n"),
+            (
+                "build",
+                "todo",
+                "parent: \"[[tasks/launch]]\"\nblocked_by: [\"[[tasks/design|Design]]\", \"[[tasks/missing]]\"]\nrelated: [\"[[tasks/launch]]\"]\n",
+            ),
+            (
+                "ship",
+                "todo",
+                "blocked_by: [\"[[tasks/build]]\", \"[[tasks/ship]]\"]\n",
+            ),
+        ]);
+        let launch = task(&service, "launch");
+        assert_eq!(launch.child_task_ids, ["task_build", "task_design"]);
+        assert_eq!(launch.related_task_ids, ["task_build"]);
+        let build = task(&service, "build");
+        assert_eq!(build.parent_task_id, "task_launch");
+        assert_eq!(build.blocked_by_task_ids, ["task_design"]);
+        assert_eq!(build.blocking_task_ids, ["task_ship"]);
+        assert_eq!(
+            build.subtasks.len(),
+            1,
+            "checklist items stay checklist items"
+        );
+        assert!(build.waiting);
+        let ship = task(&service, "ship");
+        assert_eq!(
+            ship.blocked_by_task_ids,
+            ["task_build"],
+            "self references are dropped"
+        );
+        assert!(!task(&service, "design").waiting);
+    }
+
+    #[test]
+    fn a_task_is_not_waiting_once_its_blockers_are_done_or_it_is_done_itself() {
+        let (_root, service) = relation_fixture(&[
+            ("design", "done", ""),
+            ("build", "todo", "blocked_by: [\"[[tasks/design]]\"]\n"),
+            ("ship", "done", "blocked_by: [\"[[tasks/build]]\"]\n"),
+        ]);
+        assert!(!task(&service, "build").waiting);
+        assert!(!task(&service, "ship").waiting);
+    }
+
+    #[test]
+    fn a_parent_loop_written_by_hand_is_broken_instead_of_failing_the_library() {
+        let (_root, service) = relation_fixture(&[
+            ("alpha", "todo", "parent: \"[[tasks/beta]]\"\n"),
+            ("beta", "todo", "parent: \"[[tasks/alpha]]\"\n"),
+        ]);
+        assert_eq!(task(&service, "alpha").parent_task_id, "");
+        assert_eq!(task(&service, "beta").parent_task_id, "task_alpha");
+        assert_eq!(task(&service, "alpha").child_task_ids, ["task_beta"]);
+    }
+
+    #[test]
+    fn relation_commands_write_the_task_the_relation_describes() {
+        let (_root, mut service) = relation_fixture(&[
+            ("launch", "todo", ""),
+            ("design", "todo", ""),
+            ("build", "todo", ""),
+        ]);
+        let result = relate(
+            &mut service,
+            "design",
+            TaskRelationKind::Blocking,
+            "build",
+            true,
+        )
+        .unwrap();
+        assert_eq!(result.task.blocking_task_ids, ["task_build"]);
+        assert_eq!(result.source.note_id, "task_build");
+        let build = service.read_source("task_build").unwrap().markdown;
+        assert!(
+            build.contains("blocked_by: [\"[[tasks/design|Design]]\"]"),
+            "{build}"
+        );
+        assert!(build.contains("- [ ] Small step"));
+        assert!(
+            !service
+                .read_source("task_design")
+                .unwrap()
+                .markdown
+                .contains("blocked_by")
+        );
+        assert!(task(&service, "build").waiting);
+
+        relate(
+            &mut service,
+            "launch",
+            TaskRelationKind::Child,
+            "design",
+            true,
+        )
+        .unwrap();
+        relate(
+            &mut service,
+            "build",
+            TaskRelationKind::Parent,
+            "launch",
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            task(&service, "launch").child_task_ids,
+            ["task_build", "task_design"]
+        );
+        assert!(
+            service
+                .read_source("task_design")
+                .unwrap()
+                .markdown
+                .contains("parent: \"[[tasks/launch|Launch]]\"")
+        );
+
+        relate(
+            &mut service,
+            "build",
+            TaskRelationKind::BlockedBy,
+            "design",
+            false,
+        )
+        .unwrap();
+        assert!(
+            !service
+                .read_source("task_build")
+                .unwrap()
+                .markdown
+                .contains("blocked_by")
+        );
+        assert!(!task(&service, "build").waiting);
+        relate(
+            &mut service,
+            "launch",
+            TaskRelationKind::Child,
+            "build",
+            false,
+        )
+        .unwrap();
+        assert_eq!(task(&service, "launch").child_task_ids, ["task_design"]);
+    }
+
+    #[test]
+    fn relation_commands_reject_loops_and_self_relations() {
+        let (_root, mut service) = relation_fixture(&[
+            ("launch", "todo", ""),
+            ("design", "todo", "parent: \"[[tasks/launch]]\"\n"),
+            ("build", "todo", "blocked_by: [\"[[tasks/design]]\"]\n"),
+            ("ship", "todo", "blocked_by: [\"[[tasks/build]]\"]\n"),
+        ]);
+        for (id, relation, target) in [
+            ("launch", TaskRelationKind::Parent, "design"),
+            ("design", TaskRelationKind::Child, "launch"),
+            ("design", TaskRelationKind::BlockedBy, "ship"),
+            ("ship", TaskRelationKind::Blocking, "design"),
+            ("ship", TaskRelationKind::Related, "ship"),
+        ] {
+            assert!(
+                relate(&mut service, id, relation, target, true).is_err(),
+                "{id} {relation:?} {target}"
+            );
+        }
+        assert!(
+            !service
+                .read_source("task_launch")
+                .unwrap()
+                .markdown
+                .contains("parent")
+        );
+    }
+
+    #[test]
+    fn related_tasks_are_symmetric_and_removing_clears_both_sides() {
+        let (_root, mut service) = relation_fixture(&[
+            ("design", "todo", "related: [\"[[tasks/build]]\"]\n"),
+            (
+                "build",
+                "todo",
+                "related: [\"[[tasks/design]]\", \"[[notes/elsewhere]]\"]\n",
+            ),
+        ]);
+        assert_eq!(task(&service, "build").related_task_ids, ["task_design"]);
+        relate(
+            &mut service,
+            "build",
+            TaskRelationKind::Related,
+            "design",
+            false,
+        )
+        .unwrap();
+        assert!(task(&service, "design").related_task_ids.is_empty());
+        assert!(
+            !service
+                .read_source("task_design")
+                .unwrap()
+                .markdown
+                .contains("related")
+        );
+        let build = service.read_source("task_build").unwrap().markdown;
+        assert!(
+            build.contains("related: [\"[[notes/elsewhere]]\"]"),
+            "unresolved entries are kept: {build}"
+        );
+    }
+
+    #[test]
+    fn deleting_a_blocker_keeps_the_library_valid_and_restoring_brings_the_relation_back() {
+        let (_root, mut service) = relation_fixture(&[
+            ("design", "todo", ""),
+            ("build", "todo", "blocked_by: [\"[[tasks/design]]\"]\n"),
+        ]);
+        let deleted = service
+            .delete_task(DeleteTaskInput {
+                task_id: "task_design".into(),
+            })
+            .unwrap();
+        let build = task(&service, "build");
+        assert!(build.blocked_by_task_ids.is_empty());
+        assert!(!build.waiting);
+        assert!(
+            service
+                .compilation
+                .diagnostics
+                .record_warnings
+                .iter()
+                .any(|warning| warning.contains("blocked_by names missing task \"tasks/design\""))
+        );
+        service
+            .restore_task(RestoreTaskInput {
+                task_id: "task_design".into(),
+                note_id: deleted.source.note_id,
+                source_file: deleted.source.source_file,
+                trash_id: deleted.source.trash_id,
+            })
+            .unwrap();
+        assert_eq!(task(&service, "build").blocked_by_task_ids, ["task_design"]);
+        assert!(task(&service, "build").waiting);
     }
 }

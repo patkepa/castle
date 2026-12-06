@@ -11,6 +11,8 @@ pub(crate) const TEXT_SECONDARY: u32 = 0xd7d7d7;
 pub(crate) const MUTED: u32 = 0xa8a8a8;
 pub(crate) const ACCENT: u32 = 0x4f91df;
 pub(crate) const ACCENT_HOVER: u32 = 0x68a4ef;
+/// A task waiting on unfinished blockers, and the arrows from its blockers.
+pub(crate) const WAITING: u32 = 0xd2a855;
 pub(crate) const DANGER: u32 = 0xe06c75;
 
 #[cfg(target_os = "ios")]

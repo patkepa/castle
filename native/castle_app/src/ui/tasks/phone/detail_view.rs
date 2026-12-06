@@ -80,6 +80,12 @@ impl CastleApp {
             .child(self.phone_detail_status(fields.status, cx))
             .child(self.phone_detail_fields(detail, &fields, library, cx))
             .child(self.phone_detail_checklist(task, selection, cx))
+            .child(
+                card()
+                    .px_4()
+                    .py_3()
+                    .child(self.render_task_relations_section(task, &library.tasks, cx)),
+            )
             .child(self.phone_detail_actions(task, cx))
     }
 

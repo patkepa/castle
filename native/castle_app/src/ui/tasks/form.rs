@@ -352,6 +352,15 @@ impl CastleApp {
     pub(in crate::ui) fn submit_task_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .tasks
+            .relation_picker
+            .as_ref()
+            .is_some_and(|picker| picker.query.focus_handle(cx).is_focused(window))
+        {
+            self.submit_relation_picker(cx);
+            return;
+        }
+        if self
+            .tasks
             .group_draft
             .as_ref()
             .is_some_and(|input| input.focus_handle(cx).is_focused(window))
@@ -713,6 +722,9 @@ impl CastleApp {
             )
             .when(!task.description.is_empty(), |panel| {
                 panel.child(div().text_sm().child(task.description.clone()))
+            })
+            .when_some(self.library_state.snapshot(), |panel, library| {
+                panel.child(self.render_task_relations_section(task, &library.tasks, cx))
             })
             .child(
                 div()

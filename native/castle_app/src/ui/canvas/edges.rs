@@ -139,6 +139,16 @@ impl CastleApp {
     }
 
     pub(super) fn delete_canvas_edge(&mut self, cx: &mut Context<Self>) {
+        // A relation's arrow goes with the relation, once the library drops it.
+        if let Some(id) = self
+            .canvas
+            .active
+            .as_ref()
+            .and_then(|active| active.selected_edge.clone())
+            && self.remove_edge_relation(&id, cx)
+        {
+            return;
+        }
         let Some(active) = &mut self.canvas.active else {
             return;
         };
@@ -194,6 +204,22 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let property = |key| edge.properties.get(key).and_then(|value| value.as_str());
+        let relation = super::task_relations::EdgeRelation::of(edge);
+        let tasks = self.library_state.snapshot().and_then(|library| {
+            let title = |id: &str| {
+                let node = active
+                    .document
+                    .data
+                    .nodes
+                    .iter()
+                    .find(|node| node.id == id)?;
+                super::task_cards::task_for_node(library, node).map(|task| task.title.clone())
+            };
+            Some((title(&edge.from_node)?, title(&edge.to_node)?))
+        });
+        let described = relation
+            .zip(tasks)
+            .map(|(relation, (from, to))| relation.describe(&from, &to));
         let sides = [
             (None, "Auto"),
             (Some("top"), "Top"),
@@ -218,8 +244,20 @@ impl CastleApp {
             .child(
                 div()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("Connector"),
+                    .child(if described.is_some() {
+                        "Task relation"
+                    } else {
+                        "Connector"
+                    }),
             )
+            .when_some(described.clone(), |pane, described| {
+                pane.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(TEXT_SECONDARY))
+                        .child(described),
+                )
+            })
             .when_some(active.value.as_ref(), |pane, input| {
                 pane.child(input.clone())
             })
@@ -260,8 +298,16 @@ impl CastleApp {
             ))
             .child(self.canvas_color_controls(property("color"), 1., cx))
             .child(
-                canvas_button("delete-canvas-edge", "Delete connector", false)
-                    .on_click(cx.listener(|this, _, _, cx| this.delete_canvas_edge(cx))),
+                canvas_button(
+                    "delete-canvas-edge",
+                    if described.is_some() {
+                        "Remove relation"
+                    } else {
+                        "Delete connector"
+                    },
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.delete_canvas_edge(cx))),
             )
     }
 

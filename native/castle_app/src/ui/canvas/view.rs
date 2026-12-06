@@ -50,6 +50,7 @@ impl CastleApp {
                         this.choose_canvas_tool(Some(PlacementTool::Card(CanvasNodeKind::File)), cx)
                     }
                     "m" => this.toggle_canvas_media_placement(cx),
+                    "k" => this.choose_canvas_tool(Some(PlacementTool::Task), cx),
                     "space" => {
                         if let Some(active) = &mut this.canvas.active {
                             active.space_pan = true;
@@ -461,6 +462,7 @@ impl CastleApp {
                     .when_some(active.tool, |stage, tool| {
                         let target = match tool {
                             PlacementTool::Media => "an image or PDF",
+                            PlacementTool::Task => "a task",
                             PlacementTool::Card(CanvasNodeKind::Text) => "a text card",
                             PlacementTool::Card(CanvasNodeKind::Link) => "a web link",
                             PlacementTool::Card(CanvasNodeKind::Group) => "a group",
@@ -586,6 +588,7 @@ impl CastleApp {
                 "Note or file (F)",
                 Some(PlacementTool::Card(CanvasNodeKind::File)),
             ),
+            ("tick-circle", "Task (K)", Some(PlacementTool::Task)),
             ("media", "Image or PDF (M)", Some(PlacementTool::Media)),
             (
                 "link",
@@ -593,7 +596,8 @@ impl CastleApp {
                 Some(PlacementTool::Card(CanvasNodeKind::Link)),
             ),
         ];
-        let count = if active.local_path.is_some() { 4. } else { 5. };
+        // A canvas outside the library has no media folder and no tasks.
+        let count = if active.local_path.is_some() { 4. } else { 6. };
         let room = f32::from(active.scroll.bounds().size.width);
         let compact = room > 0. && room < count * 48. + 340.;
         let size = if compact { 36. } else { 48. };
@@ -614,7 +618,8 @@ impl CastleApp {
                 tools
                     .into_iter()
                     .filter(|(_, _, tool)| {
-                        *tool != Some(PlacementTool::Media) || active.local_path.is_none()
+                        !matches!(tool, Some(PlacementTool::Media | PlacementTool::Task))
+                            || active.local_path.is_none()
                     })
                     .map(|(name, label, tool)| {
                         icon_button(name, name, label, active.tool == tool, size)

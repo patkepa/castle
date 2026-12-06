@@ -969,10 +969,53 @@
           }
         },
         "subtasks": {
+          "description": "Checklist items written as Markdown task-list lines in the task's body.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/TaskSubtask"
           }
+        },
+        "parentTaskId": {
+          "description": "The task this one belongs to, from its `parent` frontmatter; empty when it has none.",
+          "type": "string",
+          "default": ""
+        },
+        "childTaskIds": {
+          "description": "Tasks whose `parent` is this task, in task order.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "blockedByTaskIds": {
+          "description": "Tasks that must finish first, from this task's `blocked_by` frontmatter.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "blockingTaskIds": {
+          "description": "Tasks that list this task in their `blocked_by` frontmatter.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "relatedTaskIds": {
+          "description": "Tasks related in either direction through `related` frontmatter.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "waiting": {
+          "description": "True while this task is unfinished and at least one blocker is unfinished.",
+          "type": "boolean",
+          "default": false
         }
       },
       "required": [
@@ -1600,6 +1643,46 @@
             "kind",
             "subtaskId"
           ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "relation": {
+              "$ref": "#/$defs/TaskRelationKind"
+            },
+            "targetTaskId": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "addRelation"
+            }
+          },
+          "required": [
+            "kind",
+            "relation",
+            "targetTaskId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "relation": {
+              "$ref": "#/$defs/TaskRelationKind"
+            },
+            "targetTaskId": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "removeRelation"
+            }
+          },
+          "required": [
+            "kind",
+            "relation",
+            "targetTaskId"
+          ]
         }
       ]
     },
@@ -1647,6 +1730,36 @@
         "estimateMinutes",
         "peopleIds",
         "tags"
+      ]
+    },
+    "TaskRelationKind": {
+      "description": "How the target task relates to the task being changed.",
+      "oneOf": [
+        {
+          "description": "The target is this task's parent.",
+          "type": "string",
+          "const": "parent"
+        },
+        {
+          "description": "The target is a sub-task of this task.",
+          "type": "string",
+          "const": "child"
+        },
+        {
+          "description": "The target must finish before this task.",
+          "type": "string",
+          "const": "blocked_by"
+        },
+        {
+          "description": "This task must finish before the target.",
+          "type": "string",
+          "const": "blocking"
+        },
+        {
+          "description": "The tasks are related without an order.",
+          "type": "string",
+          "const": "related"
+        }
       ]
     },
     "CreateTaskInput": {

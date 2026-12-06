@@ -375,9 +375,15 @@ export interface Task {
   tags: Array<string>;
   people: Array<TaskPerson>;
   subtasks: Array<TaskSubtask>;
+  parentTaskId?: string;
+  childTaskIds?: Array<string>;
+  blockedByTaskIds?: Array<string>;
+  blockingTaskIds?: Array<string>;
+  relatedTaskIds?: Array<string>;
+  waiting?: boolean;
 }
 
-export type TaskCommand = { fields: TaskFields; kind: "update" } | { status: TaskStatus; kind: "changeStatus" } | { status: TaskStatus; sortOrder: number; kind: "move" } | { subtaskId: string; kind: "toggleSubtask" } | { title: string; kind: "addSubtask" } | { subtaskId: string; kind: "removeSubtask" };
+export type TaskCommand = { fields: TaskFields; kind: "update" } | { status: TaskStatus; kind: "changeStatus" } | { status: TaskStatus; sortOrder: number; kind: "move" } | { subtaskId: string; kind: "toggleSubtask" } | { title: string; kind: "addSubtask" } | { subtaskId: string; kind: "removeSubtask" } | { relation: TaskRelationKind; targetTaskId: string; kind: "addRelation" } | { relation: TaskRelationKind; targetTaskId: string; kind: "removeRelation" };
 
 export interface TaskFields {
   title: string;
@@ -401,6 +407,8 @@ export interface TaskPerson {
   route: string;
   avatarUrl: string;
 }
+
+export type TaskRelationKind = "parent" | "child" | "blocked_by" | "blocking" | "related";
 
 export interface TasksResource {
   contractVersion: number;
@@ -476,6 +484,7 @@ export interface CastleContractMap {
   TaskFields: TaskFields;
   TaskMutationResult: TaskMutationResult;
   TaskPerson: TaskPerson;
+  TaskRelationKind: TaskRelationKind;
   TasksResource: TasksResource;
   TaskStatus: TaskStatus;
   TaskSubtask: TaskSubtask;

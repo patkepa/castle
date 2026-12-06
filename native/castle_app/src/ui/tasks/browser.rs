@@ -11,11 +11,13 @@ use super::{
     presentation::{
         DateGroup, PERSONAL, TaskGroup, custom_groups, default_task, due_label, task_matches,
     },
+    relations::{parent_title, waiting_label},
 };
 use crate::{
     theme::*,
     ui::{
         actions::{LibraryDown, LibraryUp, TaskListFirst, TaskListLast},
+        icons::icon,
         library_creation::button,
         text_input::{TextInput, TextInputKind},
     },
@@ -28,7 +30,8 @@ enum ListRow<'a> {
 
 fn list_rows(mut tasks: Vec<&Task>, today: NaiveDate) -> Vec<ListRow<'_>> {
     // The incoming order already reflects each task's persisted sort order.
-    tasks.sort_by_key(|task| DateGroup::for_task(task, today));
+    // Within a day, tasks waiting on unfinished blockers follow those ready.
+    tasks.sort_by_key(|task| (DateGroup::for_task(task, today), task.waiting));
     let mut group = None;
     let mut rows = Vec::new();
     for task in tasks {
@@ -281,6 +284,10 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let rows = list_rows(tasks, today);
+        let all = self
+            .library_state
+            .snapshot()
+            .map_or(&[][..], |library| library.tasks.as_slice());
         let has_selected = self.tasks.selected.as_ref().is_some_and(|selection| {
             rows.iter()
                 .any(|row| matches!(row, ListRow::Task(task) if task.id == selection.id))
@@ -353,8 +360,10 @@ impl CastleApp {
                                 div()
                                     .min_w_0()
                                     .flex_1()
-                                    .truncate()
-                                    .child(task.title.clone()),
+                                    .flex()
+                                    .flex_col()
+                                    .child(div().truncate().child(task.title.clone()))
+                                    .child(task_row_labels(all, task)),
                             )
                             .child(
                                 div()
@@ -422,6 +431,48 @@ enum ListMove {
     First,
     Last,
     Step(isize),
+}
+
+/// The small lines under a task's title: its parent, what it waits on, and
+/// its checklist items, each as a label.
+pub(super) fn task_row_labels(all: &[Task], task: &Task) -> Div {
+    let label = |name: &'static str, text: String, color: u32| {
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .min_w_0()
+            .text_xs()
+            .text_color(rgb(color))
+            .child(icon(name, 11, color))
+            .child(div().truncate().child(text))
+    };
+    div()
+        .flex()
+        .flex_wrap()
+        .gap_x_3()
+        .when_some(parent_title(all, task), |labels, parent| {
+            labels.child(label("diagram-tree", parent.to_owned(), MUTED))
+        })
+        .when_some(waiting_label(all, task), |labels, waiting| {
+            labels.child(label("time", waiting, WAITING))
+        })
+        .children(task.subtasks.iter().map(|item| {
+            label(
+                if item.completed {
+                    "small-tick"
+                } else {
+                    "circle"
+                },
+                item.title.clone(),
+                if item.completed {
+                    MUTED
+                } else {
+                    TEXT_SECONDARY
+                },
+            )
+            .when(item.completed, |item| item.line_through())
+        }))
 }
 
 pub(super) fn selectable(id: String, selected: bool) -> Stateful<Div> {

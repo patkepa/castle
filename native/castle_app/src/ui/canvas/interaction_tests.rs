@@ -667,3 +667,223 @@ fn canvas_candidates_include_crossing_edges_and_invalidate_after_edits(cx: &mut 
         assert_eq!(active.spatial.borrow_mut().candidates(active).0, vec![0, 1]);
     });
 }
+
+/// A canvas in the library holding cards for two tasks, with a live client.
+fn task_canvas_window(
+    cx: &mut TestAppContext,
+) -> (
+    Entity<CastleApp>,
+    &mut gpui::VisualTestContext,
+    (tempfile::TempDir, LibrarySession),
+    std::sync::mpsc::Receiver<RuntimeEvent>,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let library = dir.path().join("library");
+    fs::create_dir_all(library.join("tasks")).unwrap();
+    for (slug, title) in [("design", "Design"), ("build", "Build")] {
+        fs::write(
+            library.join(format!("tasks/{slug}.md")),
+            format!(
+                "---\ntype: task\nschema_version: 1\nid: task_{slug}\nstatus: todo\n---\n\n# {title}\n\n- [ ] Sketch\n"
+            ),
+        )
+        .unwrap();
+    }
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
+        crate::ui::import_test_project(&library),
+        &repo,
+        dir.path().join("cache"),
+    ));
+    let ready = loop {
+        let event = events.recv_timeout(Duration::from_secs(30)).unwrap();
+        if matches!(event, RuntimeEvent::LibraryReady { .. }) {
+            break event;
+        }
+    };
+    let path = dir.path().join("tasks.canvas");
+    fs::write(
+        &path,
+        r#"{
+        "nodes": [
+            {"id":"a","type":"file","file":"tasks/design.md","x":0,"y":0,"width":300,"height":170},
+            {"id":"b","type":"file","file":"tasks/build.md","x":500,"y":0,"width":300,"height":170}
+        ],
+        "edges":[]
+    }"#,
+    )
+    .unwrap();
+    let document = CanvasDocument::open_local(&path).unwrap();
+    cx.update(gpui_kit::init);
+    cx.update(crate::ui::bind_keys);
+    let mut content = None;
+    let (_root, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| {
+            let mut app = CastleApp::new(
+                SessionLauncher::new(repo, dir.path().join("cache")),
+                Ok(vec![]),
+                Ok(None),
+                cx,
+            );
+            app.library_chooser_visible = false;
+            app.library_state.activate(session.epoch());
+            app.library_state.apply(ready);
+            app.client = Some(session.client());
+            app.route = Route::Canvas;
+            // As a canvas in the library, where task cards are live.
+            app.canvas.active = Some(OpenCanvas::new(document, None, cx.focus_handle()));
+            app
+        });
+        content = Some(view.clone());
+        gpui_kit::base::Root::new(view, window, cx)
+    });
+    cx.update(|window, cx| {
+        use gpui_kit::test::TestWindowExt;
+        window.resize(gpui::size(px(1400.), px(900.)));
+        window.render_frame(cx);
+    });
+    (
+        content.expect("Castle window content"),
+        cx,
+        (dir, session),
+        events,
+    )
+}
+
+/// Applies library events until the library has changed.
+fn apply_content_change(
+    app: &Entity<CastleApp>,
+    cx: &mut gpui::VisualTestContext,
+    events: &std::sync::mpsc::Receiver<RuntimeEvent>,
+) {
+    loop {
+        let event = events.recv_timeout(Duration::from_secs(30)).unwrap();
+        let changed = matches!(event, RuntimeEvent::ContentChanged { .. });
+        app.update(cx, |app, cx| app.apply_runtime_event(event, cx));
+        if changed {
+            break;
+        }
+    }
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn wiring_two_task_cards_relates_the_tasks_and_draws_their_arrow(cx: &mut TestAppContext) {
+    let (app, cx, fixture, events) = task_canvas_window(cx);
+    cx.read(|cx| {
+        let library = app.read(cx).library_state.snapshot().unwrap();
+        let active = app.read(cx).canvas.active.as_ref().unwrap();
+        assert!(
+            active
+                .document
+                .data
+                .nodes
+                .iter()
+                .all(|node| super::task_cards::task_for_node(library, node).is_some())
+        );
+    });
+    let click = position(&app, cx, 150, 140);
+    cx.simulate_click(click, Modifiers::default());
+    let port = cx
+        .debug_bounds("canvas-selected-port-right")
+        .unwrap()
+        .center();
+    let target = position(&app, cx, 650, 85);
+    cx.simulate_mouse_down(port, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(target, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
+    cx.read(|cx| {
+        let active = app.read(cx).canvas.active.as_ref().unwrap();
+        assert!(matches!(
+            active.connection,
+            connections::Connection::Relate { .. }
+        ));
+        assert!(
+            active.document.data.edges.is_empty(),
+            "no arrow before the choice"
+        );
+    });
+    let blocks = cx.debug_bounds("canvas-relate-blocks").unwrap().center();
+    cx.simulate_click(blocks, Modifiers::default());
+    cx.run_until_parked();
+    apply_content_change(&app, cx, &events);
+    cx.read(|cx| {
+        let app = app.read(cx);
+        let library = app.library_state.snapshot().unwrap();
+        let build = library
+            .tasks
+            .iter()
+            .find(|task| task.id == "task_build")
+            .unwrap();
+        assert_eq!(build.blocked_by_task_ids, ["task_design"]);
+        assert!(build.waiting);
+        let edges = &app.canvas.active.as_ref().unwrap().document.data.edges;
+        assert_eq!(edges.len(), 1);
+        assert_eq!((&*edges[0].from_node, &*edges[0].to_node), ("a", "b"));
+        assert_eq!(edges[0].properties["castleRelation"], "blocks");
+    });
+    let _ = fixture;
+}
+
+#[gpui::test]
+fn a_sub_task_dropped_from_a_task_card_is_created_placed_and_joined(cx: &mut TestAppContext) {
+    let (app, cx, _fixture, events) = task_canvas_window(cx);
+    let click = position(&app, cx, 150, 140);
+    cx.simulate_click(click, Modifiers::default());
+    let port = cx
+        .debug_bounds("canvas-selected-port-bottom")
+        .unwrap()
+        .center();
+    let empty = position(&app, cx, 150, 420);
+    cx.simulate_mouse_down(port, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(empty, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(empty, MouseButton::Left, Modifiers::default());
+    let sub_task = cx
+        .debug_bounds("canvas-connected-Sub-task")
+        .unwrap()
+        .center();
+    cx.simulate_click(sub_task, Modifiers::default());
+    cx.simulate_input("Wireframes");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let joined = |cx: &gpui::VisualTestContext| {
+        cx.read(|cx| {
+            let app = app.read(cx);
+            let library = app.library_state.snapshot().unwrap();
+            let data = &app.canvas.active.as_ref().unwrap().document.data;
+            let Some(card) = data
+                .nodes
+                .iter()
+                .find(|node| node.text("file") == Some("tasks/wireframes.md"))
+            else {
+                return false;
+            };
+            let task = library
+                .tasks
+                .iter()
+                .find(|task| task.id == "task_wireframes");
+            task.is_some_and(|task| task.parent_task_id == "task_design")
+                && data.edges.iter().any(|edge| {
+                    edge.from_node == "a"
+                        && edge.to_node == card.id
+                        && edge.properties["castleRelation"] == "subtask"
+                })
+        })
+    };
+    for _ in 0..6 {
+        if joined(cx) {
+            break;
+        }
+        apply_content_change(&app, cx, &events);
+    }
+    assert!(joined(cx));
+    cx.read(|cx| {
+        let data = &app.read(cx).canvas.active.as_ref().unwrap().document.data;
+        assert_eq!(data.nodes.len(), 3);
+        assert_eq!(
+            data.edges.len(),
+            1,
+            "the relation's arrow, not a plain one too"
+        );
+    });
+}

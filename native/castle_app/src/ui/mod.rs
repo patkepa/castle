@@ -313,6 +313,7 @@ impl CastleApp {
             if content_changed {
                 self.refresh_palette_search(cx);
                 self.reconcile_task_selection(cx);
+                self.sync_canvas_task_relations(cx);
             }
             cx.notify();
         }

@@ -52,6 +52,7 @@ impl CastleApp {
         let note = file
             .filter(|_| media.is_none())
             .and_then(|path| library.note_by_source(path.trim_start_matches('/')));
+        let task = super::task_cards::task_for_node(library, node);
         let link = (node.kind == CanvasNodeKind::Link)
             .then(|| node.text("url"))
             .flatten();
@@ -175,8 +176,11 @@ impl CastleApp {
                         }),
                     )
             })
+            .when_some(task, |card, task| {
+                card.child(self.render_canvas_task_body(library, active, node, task, cx))
+            })
             .when(
-                node.kind != CanvasNodeKind::Text && media.is_none() || group,
+                task.is_none() && (node.kind != CanvasNodeKind::Text && media.is_none() || group),
                 |card| {
                     card.child(
                         div()
@@ -260,7 +264,7 @@ impl CastleApp {
                 })
             })
             .when_some(
-                markdown.filter(|_| !(active.inline_text && selected)),
+                markdown.filter(|_| task.is_none() && !(active.inline_text && selected)),
                 |card, (text, source_id)| {
                     let blocks = active.markdown.borrow_mut().blocks_for(text);
                     let content = window.with_id(SharedString::from(node.id.clone()), |window| {
@@ -505,7 +509,12 @@ impl CastleApp {
                     CanvasMediaKind::from_path(Path::new(file))?,
                 ))
             });
-        let (_, label) = field_for(node.kind);
+        let task = super::task_cards::task_for_node(library, node);
+        let (_, label) = if task.is_some() {
+            ("file", "Task")
+        } else {
+            field_for(node.kind)
+        };
         div()
             .id("canvas-card-inspector")
             .overflow_y_scroll()
@@ -520,6 +529,9 @@ impl CastleApp {
             .border_l_1()
             .border_color(rgb(LINE))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+            .when_some(task, |pane, task| {
+                pane.child(self.render_canvas_task_inspector(library, node, task, cx))
+            })
             .when_some(
                 active.value.as_ref().filter(|_| !active.inline_text),
                 |pane, input| {
@@ -554,7 +566,7 @@ impl CastleApp {
                         )
                     }),
             )
-            .when_some(note, |pane, note| {
+            .when_some(note.filter(|_| task.is_none()), |pane, note| {
                 let id = note.id.clone();
                 let heading = canvas_note_heading(node);
                 pane.child(
@@ -657,6 +669,15 @@ impl CastleApp {
                 if CanvasMediaKind::from_path(Path::new(file)).is_some() {
                     let file = file.to_owned();
                     self.open_canvas_asset(&file, cx);
+                } else if self.library_state.snapshot().is_some_and(|library| {
+                    super::task_cards::task_for_node(library, node).is_some()
+                }) {
+                    // A task opens its controls in place, beside the card.
+                    self.select_canvas_node(id, cx);
+                    if let Some(active) = &mut self.canvas.active {
+                        active.details_open = true;
+                    }
+                    cx.notify();
                 } else if let Some(note) = self
                     .library_state
                     .snapshot()

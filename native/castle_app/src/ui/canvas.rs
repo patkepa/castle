@@ -1,5 +1,7 @@
 mod structured;
 mod structured_ink;
+mod task_cards;
+mod task_relations;
 mod text_raster;
 pub(crate) use text_raster::CanvasTextRaster;
 mod text;
@@ -411,6 +413,7 @@ impl CastleApp {
                         }
                         this.canvas.active =
                             Some(OpenCanvas::new(document, local_path, cx.focus_handle()));
+                        this.sync_canvas_task_relations(cx);
                         this.canvas.creating = false;
                         this.canvas.name.update(cx, |input, cx| input.clear(cx));
                         this.refresh_canvas_catalog(cx);

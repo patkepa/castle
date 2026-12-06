@@ -241,9 +241,10 @@ pub struct CatalogNote {
     pub sidebar: Option<PersonNoteSidebar>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskStatus {
+    #[default]
     Todo,
     InProgress,
     Blocked,
@@ -278,7 +279,7 @@ pub struct TaskSubtask {
     pub completed: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Task {
     pub id: String,
@@ -296,7 +297,26 @@ pub struct Task {
     pub modified_at: String,
     pub tags: Vec<String>,
     pub people: Vec<TaskPerson>,
+    /// Checklist items written as Markdown task-list lines in the task's body.
     pub subtasks: Vec<TaskSubtask>,
+    /// The task this one belongs to, from its `parent` frontmatter; empty when it has none.
+    #[serde(default)]
+    pub parent_task_id: String,
+    /// Tasks whose `parent` is this task, in task order.
+    #[serde(default)]
+    pub child_task_ids: Vec<String>,
+    /// Tasks that must finish first, from this task's `blocked_by` frontmatter.
+    #[serde(default)]
+    pub blocked_by_task_ids: Vec<String>,
+    /// Tasks that list this task in their `blocked_by` frontmatter.
+    #[serde(default)]
+    pub blocking_task_ids: Vec<String>,
+    /// Tasks related in either direction through `related` frontmatter.
+    #[serde(default)]
+    pub related_task_ids: Vec<String>,
+    /// True while this task is unfinished and at least one blocker is unfinished.
+    #[serde(default)]
+    pub waiting: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -480,7 +500,7 @@ pub struct CompilationDelta {
     pub mutable_resource_paths: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskFields {
     pub title: String,
@@ -500,12 +520,49 @@ pub struct TaskFields {
     rename_all_fields = "camelCase"
 )]
 pub enum TaskCommand {
-    Update { fields: TaskFields },
-    ChangeStatus { status: TaskStatus },
-    Move { status: TaskStatus, sort_order: f64 },
-    ToggleSubtask { subtask_id: String },
-    AddSubtask { title: String },
-    RemoveSubtask { subtask_id: String },
+    Update {
+        fields: TaskFields,
+    },
+    ChangeStatus {
+        status: TaskStatus,
+    },
+    Move {
+        status: TaskStatus,
+        sort_order: f64,
+    },
+    ToggleSubtask {
+        subtask_id: String,
+    },
+    AddSubtask {
+        title: String,
+    },
+    RemoveSubtask {
+        subtask_id: String,
+    },
+    AddRelation {
+        relation: TaskRelationKind,
+        target_task_id: String,
+    },
+    RemoveRelation {
+        relation: TaskRelationKind,
+        target_task_id: String,
+    },
+}
+
+/// How the target task relates to the task being changed.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskRelationKind {
+    /// The target is this task's parent.
+    Parent,
+    /// The target is a sub-task of this task.
+    Child,
+    /// The target must finish before this task.
+    BlockedBy,
+    /// This task must finish before the target.
+    Blocking,
+    /// The tasks are related without an order.
+    Related,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]

@@ -76,6 +76,8 @@ pub(in crate::ui) struct Metrics {
     pub editor_bottom: Rems,
     /// Whether bars and search fields stretch across the whole screen.
     pub controls_fill_width: bool,
+    /// Height of a row listing a related task, and of a picker choice.
+    pub task_relation_row: Pixels,
 }
 
 const DESKTOP_METRICS: Metrics = Metrics {
@@ -93,6 +95,7 @@ const DESKTOP_METRICS: Metrics = Metrics {
     editor_inset_x: rems(2.),
     editor_bottom: rems(1.5),
     controls_fill_width: false,
+    task_relation_row: px(28.),
 };
 
 const PHONE_METRICS: Metrics = Metrics {
@@ -110,6 +113,7 @@ const PHONE_METRICS: Metrics = Metrics {
     editor_inset_x: rems(0.5),
     editor_bottom: rems(0.5),
     controls_fill_width: true,
+    task_relation_row: px(44.),
 };
 
 /// Behaviour that differs between layouts.

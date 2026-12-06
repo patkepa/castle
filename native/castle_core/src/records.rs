@@ -102,7 +102,17 @@ pub(crate) fn validate_records(
             &notes_by_source,
             library_root,
             "frontmatter",
+            relation_fields(&record_type),
         )?;
+        if record_type == "task" {
+            collect_missing_relations(
+                &note.frontmatter,
+                &note.source_file,
+                &notes_by_source,
+                library_root,
+                &mut warnings,
+            )?;
+        }
         collect_empty_warnings(&note.frontmatter, &note.source_file, "", &mut warnings);
     }
     Ok((ids.len(), warnings))
@@ -154,6 +164,7 @@ pub(crate) fn validate_record_frontmatter(
         &HashMap::new(),
         library_root,
         "frontmatter",
+        relation_fields(&record_type),
     )?;
     Ok(())
 }
@@ -254,27 +265,78 @@ fn validate_location(
     Ok(())
 }
 
+/// Task relation fields may name a task that was deleted. Castle ignores
+/// such a relation and warns instead of rejecting the library, so deleting a
+/// task never breaks the tasks that pointed at it.
+const TASK_RELATION_FIELDS: [&str; 3] = ["parent", "blocked_by", "related"];
+
+fn relation_fields(record_type: &str) -> &'static [&'static str] {
+    if record_type == "task" {
+        &TASK_RELATION_FIELDS
+    } else {
+        &[]
+    }
+}
+
+/// Returns the library path a wiki link names, and whether it exists.
+fn link_target(
+    value: &str,
+    source: &str,
+    notes: &HashMap<String, &SourceNote>,
+    library_root: &Path,
+    field: &str,
+) -> Result<(String, bool)> {
+    let Some(capture) = WIKI_LINK.captures(value) else {
+        bail!("{source}: {field} has an invalid Obsidian link");
+    };
+    let target = capture[1]
+        .replace('\\', "/")
+        .trim_start_matches('/')
+        .trim_end_matches(".md")
+        .to_owned();
+    let exists = notes.contains_key(&target)
+        || library_root.join(&target).exists()
+        || library_root.join(format!("{target}.md")).exists();
+    Ok((target, exists))
+}
+
+fn collect_missing_relations(
+    frontmatter: &Value,
+    source: &str,
+    notes: &HashMap<String, &SourceNote>,
+    library_root: &Path,
+    warnings: &mut Vec<String>,
+) -> Result<()> {
+    for key in TASK_RELATION_FIELDS {
+        let values = match frontmatter.get(key) {
+            Some(Value::Array(values)) => values.iter().collect(),
+            Some(value) => vec![value],
+            None => Vec::new(),
+        };
+        for value in values.into_iter().filter_map(Value::as_str) {
+            let (target, exists) = link_target(value, source, notes, library_root, key)?;
+            if !exists {
+                warnings.push(format!(
+                    "{source}: {key} names missing task \"{target}\"; Castle ignores it"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_links(
     value: &Value,
     source: &str,
     notes: &HashMap<String, &SourceNote>,
     library_root: &Path,
     field: &str,
+    skipped: &[&str],
 ) -> Result<()> {
     match value {
         Value::String(value) if value.starts_with("[[") => {
-            let Some(capture) = WIKI_LINK.captures(value) else {
-                bail!("{source}: {field} has an invalid Obsidian link");
-            };
-            let target = capture[1]
-                .replace('\\', "/")
-                .trim_start_matches('/')
-                .trim_end_matches(".md")
-                .to_owned();
-            if !notes.contains_key(&target)
-                && !library_root.join(&target).exists()
-                && !library_root.join(format!("{target}.md")).exists()
-            {
+            let (target, exists) = link_target(value, source, notes, library_root, field)?;
+            if !exists {
                 bail!("{source}: {field} references missing library file \"{target}\"");
             }
         }
@@ -286,12 +348,13 @@ fn validate_links(
                     notes,
                     library_root,
                     &format!("{field}[{index}]"),
+                    &[],
                 )?;
             }
         }
         Value::Object(values) => {
             for (key, value) in values {
-                if field == "frontmatter" && key == "project" {
+                if field == "frontmatter" && (key == "project" || skipped.contains(&key.as_str())) {
                     continue;
                 }
                 validate_links(
@@ -300,6 +363,7 @@ fn validate_links(
                     notes,
                     library_root,
                     &format!("{field}.{key}"),
+                    &[],
                 )?;
             }
         }

@@ -12,9 +12,65 @@ use serde_json::Value;
 
 use crate::{
     model::SourceNote,
-    normalization::{clean_inline_markdown, first_string},
-    references::{build_reference_lookup, resolve_many},
+    normalization::{clean_inline_markdown, first_string, normalize_reference},
+    references::{ReferenceLookup, build_reference_lookup, resolve_many},
 };
+
+/// Frontmatter keys that hold relations to other tasks.
+pub(crate) const PARENT_KEY: &str = "parent";
+pub(crate) const BLOCKED_BY_KEY: &str = "blocked_by";
+pub(crate) const RELATED_KEY: &str = "related";
+
+/// Resolves the references in a task's relation fields to task ids.
+pub(crate) struct TaskReferences<'a> {
+    notes: Vec<&'a SourceNote>,
+    lookup: ReferenceLookup,
+}
+
+impl<'a> TaskReferences<'a> {
+    pub(crate) fn new(task_notes: &[&'a SourceNote]) -> Self {
+        Self {
+            notes: task_notes.to_vec(),
+            lookup: build_reference_lookup(task_notes),
+        }
+    }
+
+    /// Returns the task id a reference names, or `None` when it names no
+    /// task or more than one.
+    pub(crate) fn resolve(&self, reference: &str) -> Option<&'a str> {
+        match self.lookup.get(&normalize_reference(reference))?.as_slice() {
+            [index] => Some(self.notes[*index].id.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Resolves every reference, skipping unresolved ones, duplicates and `own_id`.
+    fn resolve_all(&self, references: &[String], own_id: &str) -> Vec<String> {
+        let mut seen = HashSet::new();
+        references
+            .iter()
+            .filter_map(|reference| self.resolve(reference))
+            .filter(|id| *id != own_id && seen.insert(*id))
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+/// Reads a relation field as written: a single reference or a list.
+fn relation_references(value: Option<&Value>) -> Vec<String> {
+    let values = match value {
+        Some(Value::Array(values)) => values.iter().collect(),
+        Some(value) => vec![value],
+        None => Vec::new(),
+    };
+    values
+        .into_iter()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
 
 static CHECKLIST: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^\s*[-*+]\s+\[([ xX])\]\s+(.+?)\s*$").unwrap());
@@ -24,6 +80,7 @@ pub(crate) fn build_tasks(
     person_notes: &[&SourceNote],
 ) -> Result<Vec<Task>> {
     let people_lookup = build_reference_lookup(person_notes);
+    let task_references = TaskReferences::new(task_notes);
     let people_by_id = person_notes
         .iter()
         .map(|note| (note.id.as_str(), *note))
@@ -107,10 +164,90 @@ pub(crate) fn build_tasks(
             tags: note.tags.clone(),
             people: people.into_iter().map(task_person).collect(),
             subtasks: parse_checklist(&note.content, &note.id),
+            parent_task_id: task_references
+                .resolve_all(&relation_references(frontmatter.get(PARENT_KEY)), &note.id)
+                .into_iter()
+                .next()
+                .unwrap_or_default(),
+            child_task_ids: Vec::new(),
+            blocked_by_task_ids: task_references.resolve_all(
+                &relation_references(frontmatter.get(BLOCKED_BY_KEY)),
+                &note.id,
+            ),
+            blocking_task_ids: Vec::new(),
+            related_task_ids: task_references
+                .resolve_all(&relation_references(frontmatter.get(RELATED_KEY)), &note.id),
+            waiting: false,
         });
     }
     tasks.sort_by(compare_tasks);
+    link_task_relations(&mut tasks);
     Ok(tasks)
+}
+
+/// Fills in the relations each task gets from the others: sub-tasks,
+/// blocking, related tasks in both directions, and whether it is waiting.
+/// A `parent` that would close a loop is dropped so parents always form a tree.
+fn link_task_relations(tasks: &mut [Task]) {
+    let index = tasks
+        .iter()
+        .enumerate()
+        .map(|(position, task)| (task.id.clone(), position))
+        .collect::<HashMap<_, _>>();
+    let mut by_id = tasks.iter().map(|task| task.id.clone()).collect::<Vec<_>>();
+    by_id.sort();
+    for id in by_id {
+        let start = index[&id];
+        let mut visited = HashSet::from([start]);
+        let mut current = start;
+        while let Some(&parent) = index.get(&tasks[current].parent_task_id) {
+            if !visited.insert(parent) {
+                if parent == start {
+                    tasks[start].parent_task_id.clear();
+                }
+                break;
+            }
+            current = parent;
+        }
+    }
+    let mut children = vec![Vec::new(); tasks.len()];
+    let mut blocking = vec![Vec::new(); tasks.len()];
+    let mut related = tasks
+        .iter()
+        .map(|task| task.related_task_ids.clone())
+        .collect::<Vec<_>>();
+    for task in tasks.iter() {
+        if let Some(&parent) = index.get(&task.parent_task_id) {
+            children[parent].push(task.id.clone());
+        }
+        for blocker in &task.blocked_by_task_ids {
+            if let Some(&blocker) = index.get(blocker) {
+                blocking[blocker].push(task.id.clone());
+            }
+        }
+        for other in &task.related_task_ids {
+            if let Some(&other) = index.get(other)
+                && !related[other].contains(&task.id)
+            {
+                related[other].push(task.id.clone());
+            }
+        }
+    }
+    let unfinished = tasks
+        .iter()
+        .map(|task| task.status != TaskStatus::Done)
+        .collect::<Vec<_>>();
+    for (position, task) in tasks.iter_mut().enumerate() {
+        task.child_task_ids = std::mem::take(&mut children[position]);
+        task.blocking_task_ids = std::mem::take(&mut blocking[position]);
+        task.related_task_ids = std::mem::take(&mut related[position]);
+        task.waiting = unfinished[position]
+            && task.blocked_by_task_ids.iter().any(|blocker| {
+                index
+                    .get(blocker)
+                    .is_some_and(|&blocker| unfinished[blocker])
+            });
+    }
 }
 
 fn task_person(person: &SourceNote) -> TaskPerson {

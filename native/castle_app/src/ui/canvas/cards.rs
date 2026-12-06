@@ -9,10 +9,18 @@ use percent_encoding::percent_decode_str;
 use url::Url;
 
 pub(super) struct CardDialog {
-    kind: CanvasNodeKind,
-    bounds: Rect,
-    source: Option<Source>,
-    input: Entity<TextInput>,
+    pub(super) kind: CanvasNodeKind,
+    pub(super) bounds: Rect,
+    pub(super) source: Option<Source>,
+    pub(super) input: Entity<TextInput>,
+    pub(super) purpose: CardPurpose,
+}
+
+/// What the dialog adds: a card for a note, file or link, or a task.
+pub(super) enum CardPurpose {
+    Card,
+    /// A task, related as given to the task card a wire came from.
+    Task(Option<super::task_cards::TaskLink>),
 }
 
 impl CastleApp {
@@ -47,6 +55,7 @@ impl CastleApp {
                     bounds,
                     source,
                     input,
+                    purpose: CardPurpose::Card,
                 });
             }
             cx.notify();
@@ -79,6 +88,10 @@ impl CastleApp {
         let Some(dialog) = &active.card_dialog else {
             return;
         };
+        if matches!(dialog.purpose, CardPurpose::Task(_)) {
+            self.submit_task_card(chosen, cx);
+            return;
+        }
         let value = chosen.unwrap_or_else(|| dialog.input.read(cx).text().trim().to_owned());
         let value = match dialog.kind {
             CanvasNodeKind::Link => match canvas_web_url(&value) {
@@ -157,6 +170,9 @@ impl CastleApp {
         library: &AppSnapshot,
         cx: &mut Context<Self>,
     ) -> Div {
+        if matches!(dialog.purpose, CardPurpose::Task(_)) {
+            return self.render_task_card_dialog(dialog, library, cx);
+        }
         let query = dialog.input.read(cx).text().to_lowercase();
         div()
             .on_action(

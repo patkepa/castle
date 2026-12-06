@@ -156,7 +156,8 @@ pub(super) fn phone_rows<'a>(
     show_completed: bool,
     completed_open: bool,
 ) -> Vec<PhoneRow<'a>> {
-    tasks.sort_by_key(|task| section(task, today, lingering));
+    // Within a section, tasks waiting on unfinished blockers follow those ready.
+    tasks.sort_by_key(|task| (section(task, today, lingering), task.waiting));
     let mut rows = Vec::new();
     let mut start = 0;
     while start < tasks.len() {
@@ -622,6 +623,7 @@ mod tests {
             tags: Vec::new(),
             people: Vec::new(),
             subtasks: Vec::new(),
+            ..Default::default()
         }
     }
 

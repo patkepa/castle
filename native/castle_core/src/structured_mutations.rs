@@ -283,6 +283,42 @@ pub(crate) fn append_task_checklist(markdown: &str, title: &str) -> String {
     )
 }
 
+/// Reads the references written in one of a task's relation fields.
+pub(crate) fn read_task_relation(markdown: &str, key: &str) -> Result<Vec<String>> {
+    let source = split_source(markdown, "task")?;
+    let fields: Yaml = serde_yaml::from_str(source.frontmatter)
+        .context("Could not read the task's YAML frontmatter.")?;
+    let values = match fields.get(key) {
+        Some(Yaml::Sequence(values)) => values.iter().collect(),
+        Some(value) => vec![value],
+        None => Vec::new(),
+    };
+    Ok(values
+        .into_iter()
+        .filter_map(Yaml::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+/// Replaces one of a task's relation fields. `parent` holds a single
+/// reference; the other fields hold a list. An empty list removes the field.
+pub(crate) fn write_task_relation(
+    markdown: &str,
+    key: &str,
+    references: &[String],
+) -> Result<String> {
+    let source = split_source(markdown, "task")?;
+    let value = if key == crate::tasks::PARENT_KEY {
+        references.first().and_then(|reference| quoted(reference))
+    } else {
+        nonempty_json_array(references)?
+    };
+    let frontmatter = set_scalar(source.frontmatter, key, value);
+    Ok(join_source(&source, &frontmatter, source.body))
+}
+
 pub(crate) fn task_slug(value: &str) -> String {
     let slug = TASK_SLUG_SEPARATOR
         .replace_all(&value.to_lowercase(), "_")

@@ -32,6 +32,14 @@ pub(super) enum Connection {
         x: i64,
         y: i64,
     },
+    /// A wire joining two task cards, while the menu asks what it means.
+    Relate {
+        source: Source,
+        target: String,
+        side: Side,
+        x: i64,
+        y: i64,
+    },
 }
 
 impl Connection {
@@ -195,20 +203,36 @@ impl CastleApp {
                 source: wire.source.id,
                 side: Some(wire.source.side),
             };
-        } else if let Some((target, side)) = active.target_at(event.position, &wire.source.id) {
-            let target = target.id.clone();
+            cx.notify();
+            return;
+        }
+        let hit = active
+            .target_at(event.position, &wire.source.id)
+            .map(|(node, side)| (node.id.clone(), side));
+        let (x, y) = active.canvas_world_point(Some(event.position));
+        let (x, y) = (canvas_coordinate(x), canvas_coordinate(y));
+        let Some((target, side)) = hit else {
+            active.connection = Connection::Drop {
+                source: wire.source,
+                x,
+                y,
+            };
+            cx.notify();
+            return;
+        };
+        // A wire between two tasks asks what it means before it is drawn.
+        let tasks = self.card_tasks(&wire.source.id, &target).is_some();
+        let Some(active) = &mut self.canvas.active else {
+            return;
+        };
+        if tasks {
+            active.connection = super::task_relations::relate(wire.source, target, side, x, y);
+        } else {
             active.remember();
             if let Some(id) = active.append_connection(wire.source, &target, Some(side)) {
                 self.change_canvas(cx);
                 self.select_canvas_edge(&id, cx);
             }
-        } else {
-            let (x, y) = active.canvas_world_point(Some(event.position));
-            active.connection = Connection::Drop {
-                source: wire.source,
-                x: canvas_coordinate(x),
-                y: canvas_coordinate(y),
-            };
         }
         cx.notify();
     }
@@ -233,7 +257,24 @@ impl CastleApp {
             let Some(to) = active.document.data.nodes.iter().find(|n| n.id == id) else {
                 return;
             };
-            let side = side.unwrap_or_else(|| Side::pair(Rect::from(from), Rect::from(to)).0);
+            let (pair_from, to_side) = Side::pair(Rect::from(from), Rect::from(to));
+            let side = side.unwrap_or(pair_from);
+            let center = (to.x + to.width / 2, to.y + to.height / 2);
+            let tasks = self.card_tasks(&source, id).is_some();
+            let Some(active) = &mut self.canvas.active else {
+                return;
+            };
+            if tasks {
+                active.connection = super::task_relations::relate(
+                    Source { id: source, side },
+                    id.to_owned(),
+                    to_side,
+                    center.0,
+                    center.1,
+                );
+                cx.notify();
+                return;
+            }
             active.remember();
             if let Some(edge) = active.append_connection(Source { id: source, side }, id, None) {
                 self.change_canvas(cx);

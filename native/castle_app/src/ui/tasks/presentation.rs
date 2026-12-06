@@ -240,6 +240,7 @@ mod tests {
             tags: tags.iter().map(|tag| (*tag).into()).collect(),
             people: Vec::new(),
             subtasks: Vec::new(),
+            ..Default::default()
         }
     }
 

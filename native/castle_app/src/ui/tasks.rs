@@ -4,6 +4,7 @@ mod form;
 mod ordering;
 mod phone;
 mod presentation;
+pub(super) mod relations;
 
 use std::collections::{HashMap, HashSet};
 
@@ -13,7 +14,8 @@ use castle_runtime::{
 };
 use chrono::Local;
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, ScrollHandle, SharedString, div, prelude::*, px, rgb,
+    AnyElement, Context, Entity, FontWeight, ScrollHandle, SharedString, Window, div, prelude::*,
+    px, rgb,
 };
 
 use super::{
@@ -54,6 +56,8 @@ pub(super) struct TasksState {
     hide_completed: bool,
     list_scroll: ScrollHandle,
     phone_list: phone::PhoneList,
+    /// The picker adding a relation to a task, while it is open.
+    relation_picker: Option<relations::RelationPicker>,
 }
 
 impl TasksState {
@@ -424,8 +428,40 @@ impl CastleApp {
                     }))
                     .child(task.title.clone()),
             );
+        let all = self
+            .library_state
+            .snapshot()
+            .map_or(&[][..], |library| library.tasks.as_slice());
+        let parent = relations::parent_title(all, task).map(str::to_owned);
+        let waiting = relations::waiting_label(all, task);
         let card = self
             .task_reorderable(card, task, cx)
+            .when_some(parent, |card, parent| {
+                card.child(
+                    div()
+                        .mt_1()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .child(icon("diagram-tree", 11, MUTED))
+                        .child(parent),
+                )
+            })
+            .when_some(waiting, |card, waiting| {
+                card.child(
+                    div()
+                        .mt_1()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_xs()
+                        .text_color(rgb(WAITING))
+                        .child(icon("time", 11, WAITING))
+                        .child(waiting),
+                )
+            })
             .when(!task.description.is_empty(), |card| {
                 card.child(
                     div()
@@ -543,7 +579,22 @@ impl CastleApp {
         self.mutate_task(task_id, TaskCommand::ToggleSubtask { subtask_id }, cx);
     }
 
-    fn mutate_task(&mut self, task_id: String, command: TaskCommand, cx: &mut Context<Self>) {
+    /// Whether an edit to the task is on its way to the library.
+    pub(super) fn tasks_busy(&self, task_id: &str) -> bool {
+        self.tasks.busy.contains(task_id)
+    }
+
+    /// Whether the picker adding a relation is open.
+    pub(super) fn tasks_relation_picker_open(&self) -> bool {
+        self.tasks.relation_picker.is_some()
+    }
+
+    pub(super) fn mutate_task(
+        &mut self,
+        task_id: String,
+        command: TaskCommand,
+        cx: &mut Context<Self>,
+    ) {
         self.run_task_edit(task_id, TaskEdit::Command(command), cx);
     }
 
@@ -738,7 +789,24 @@ impl CastleApp {
         .detach();
     }
 
+    /// Opens the Tasks page on `id`, as from a task card elsewhere.
+    pub(super) fn show_task_in_tasks(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.navigate(crate::route::Route::Tasks, cx);
+        if self.route.is_tasks() {
+            self.select_task(id, window, cx);
+        }
+    }
+
     pub(super) fn close_task_overlays(&mut self, cx: &mut Context<Self>) {
+        if self.tasks.relation_picker.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.tasks.group_draft.take().is_some() {
             cx.notify();
             return;
@@ -755,7 +823,7 @@ impl CastleApp {
     }
 }
 
-const TASK_STATUSES: [TaskStatus; 4] = [
+pub(super) const TASK_STATUSES: [TaskStatus; 4] = [
     TaskStatus::Todo,
     TaskStatus::InProgress,
     TaskStatus::Blocked,
@@ -771,7 +839,7 @@ fn status_label(status: TaskStatus) -> &'static str {
     }
 }
 
-fn status_color(status: TaskStatus) -> u32 {
+pub(super) fn status_color(status: TaskStatus) -> u32 {
     match status {
         TaskStatus::Todo => TEXT_SECONDARY,
         TaskStatus::InProgress => ACCENT_HOVER,

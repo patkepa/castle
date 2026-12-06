@@ -62,13 +62,14 @@ impl CastleApp {
                     selected,
                     property("fromEnd") == Some("arrow"),
                     property("toEnd") != Some("none"),
+                    super::task_relations::EdgeRelation::of(edge).and_then(|r| r.dash()),
                 )
             })
             .collect::<Vec<_>>();
         let wire = active.wire_preview();
         let target = wire.and_then(|(_, target)| target);
         if let Some((curve, _)) = wire {
-            lines.push((curve, ACCENT, true, false, true));
+            lines.push((curve, ACCENT, true, false, true, None));
         }
         let initial_fit = active.initial_fit;
         let previews_changed = active.previews_changed(&nodes);
@@ -163,7 +164,7 @@ impl CastleApp {
                     });
                 });
                 super::gestures::capture_pointer(pointer_owner, window);
-                for (curve, color, selected, from_arrow, to_arrow) in lines {
+                for (curve, color, selected, from_arrow, to_arrow, dash) in lines {
                     let mut path = PathBuilder::stroke(px(
                         (if selected { 2.5 } else { 2. }) * viewport.zoom as f32
                     ));
@@ -171,8 +172,18 @@ impl CastleApp {
                     let end = bounds.origin + curve.to;
                     let ctrl_from = bounds.origin + curve.control_from;
                     let ctrl_to = bounds.origin + curve.control_to;
-                    path.move_to(start);
-                    path.cubic_bezier_to(end, ctrl_from, ctrl_to);
+                    match dash {
+                        Some(dash) => dashed_curve(
+                            &mut path,
+                            curve,
+                            bounds.origin,
+                            dash * viewport.zoom as f32,
+                        ),
+                        None => {
+                            path.move_to(start);
+                            path.cubic_bezier_to(end, ctrl_from, ctrl_to);
+                        }
+                    }
                     let ink = rgb(if selected { ACCENT_HOVER } else { color });
                     if let Ok(path) = path.build() {
                         window.paint_path(path, ink);
@@ -330,6 +341,9 @@ impl CastleApp {
                         )
                     }),
             )
+            .when_some(self.render_relate_menu(active, cx), |stage, menu| {
+                stage.child(menu)
+            })
             .when_some(active.connection.drop_menu(), |stage, (source, x, y)| {
                 let mut position = viewport.position(x, y);
                 let room = active.scroll.bounds().size;
@@ -339,8 +353,72 @@ impl CastleApp {
                     .max(px(0.));
                 position.y = position
                     .y
-                    .min((room.height - px(76.)).max(px(0.)))
+                    .min((room.height - px(150.)).max(px(0.)))
                     .max(px(0.));
+                let source_task = (active.local_path.is_none())
+                    .then(|| {
+                        let node = data.nodes.iter().find(|node| node.id == source.id)?;
+                        super::task_cards::task_for_node(library, node)
+                    })
+                    .flatten()
+                    .map(|task| task.id.clone());
+                let task_bounds = Rect {
+                    x: super::geometry::snap(
+                        x as f64 - super::task_cards::TASK_CARD_SIZE.0 as f64 / 2.,
+                    ),
+                    y: super::geometry::snap(
+                        y as f64 - super::task_cards::TASK_CARD_SIZE.1 as f64 / 2.,
+                    ),
+                    width: super::task_cards::TASK_CARD_SIZE.0,
+                    height: super::task_cards::TASK_CARD_SIZE.1,
+                };
+                let task_choices = active
+                    .local_path
+                    .is_none()
+                    .then(|| {
+                        [("New task", None)]
+                            .into_iter()
+                            .chain(source_task.into_iter().flat_map(|task_id| {
+                                [
+                                    (
+                                        "Sub-task",
+                                        Some(super::task_cards::TaskLink {
+                                            kind: castle_runtime::TaskRelationKind::Parent,
+                                            task_id: task_id.clone(),
+                                        }),
+                                    ),
+                                    (
+                                        "Next step",
+                                        Some(super::task_cards::TaskLink {
+                                            kind: castle_runtime::TaskRelationKind::BlockedBy,
+                                            task_id,
+                                        }),
+                                    ),
+                                ]
+                            }))
+                    })
+                    .into_iter()
+                    .flatten()
+                    .map(|(label, link)| {
+                        let source = source.clone();
+                        canvas_button(label, label, false)
+                            .debug_selector(move || format!("canvas-connected-{label}"))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                if let Some(active) = &mut this.canvas.active {
+                                    active.connection = Default::default();
+                                }
+                                this.request_task_card(
+                                    task_bounds,
+                                    Some(source.clone()),
+                                    link.clone(),
+                                    window,
+                                    cx,
+                                );
+                            }))
+                    })
+                    .collect::<Vec<_>>();
                 stage.child(
                     div()
                         .absolute()
@@ -383,7 +461,8 @@ impl CastleApp {
                                         );
                                     }))
                             }),
-                        ),
+                        )
+                        .children(task_choices),
                 )
             })
             .when_some(active.gesture.and_then(|g| g.bounds()), |stage, bounds| {
@@ -538,4 +617,36 @@ pub(super) fn canvas_grid(spacing: f32, pan_x: f32, pan_y: f32) -> impl IntoElem
     )
     .absolute()
     .size_full()
+}
+
+/// Traces `curve` as dashes `dash` long with gaps as long, for relation
+/// arrows that are not blockers.
+fn dashed_curve(
+    path: &mut PathBuilder,
+    curve: super::edge_path::EdgeCurve,
+    origin: gpui::Point<gpui::Pixels>,
+    dash: f32,
+) {
+    const STEPS: usize = 96;
+    let dash = dash.max(1.);
+    let mut previous = curve.at(0.);
+    let mut travelled = 0.;
+    let mut drawing = true;
+    path.move_to(origin + previous);
+    for step in 1..=STEPS {
+        let next = curve.at(step as f32 / STEPS as f32);
+        let delta = next - previous;
+        travelled += f32::from(delta.x).hypot(f32::from(delta.y));
+        if drawing {
+            path.line_to(origin + next);
+        }
+        if travelled >= dash {
+            travelled = 0.;
+            drawing = !drawing;
+            if drawing {
+                path.move_to(origin + next);
+            }
+        }
+        previous = next;
+    }
 }
