@@ -45,6 +45,7 @@ import {
   useCastleUserPreferences,
 } from "../../lib/userPreferences";
 
+import { TaskLibraryContext } from "./TaskRowRelations";
 export function TasksPage({
   tasks,
   people,
@@ -140,6 +141,7 @@ export function TasksPage({
   );
 
   return (
+    <TaskLibraryContext.Provider value={tasks}>
     <main className="tasks-page">
       <WorkspacePortal slot="topbar">
         <div className="tasks-topbar">
@@ -243,6 +245,18 @@ export function TasksPage({
           onToggleSubtask={taskMutations.toggleSubtask}
           onAddSubtask={taskMutations.addSubtask}
           onRemoveSubtask={taskMutations.removeSubtask}
+          tasks={tasks}
+          onAddRelation={taskMutations.addRelation}
+          onRemoveRelation={taskMutations.removeRelation}
+          onCreateRelated={taskMutations.createRelatedTask}
+          onOpenTask={(taskId) => {
+            if (!visibleTasks.some((candidate) => candidate.id === taskId)) {
+              setSelectedGroup("all");
+              setFilter("all");
+              setQuery("");
+            }
+            setSelectedTaskId(taskId);
+          }}
           onDelete={async (task) => {
             const deleted = await taskMutations.deleteTask(task);
             if (deleted) setSelectedTaskId(null);
@@ -284,6 +298,7 @@ export function TasksPage({
         />
       ) : null}
     </main>
+    </TaskLibraryContext.Provider>
   );
 }
 

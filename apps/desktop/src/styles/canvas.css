@@ -1547,3 +1547,104 @@
     transition: none;
   }
 }
+
+/* Task cards and the arrows between related tasks. */
+.canvas-task-card {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  overflow: hidden;
+}
+
+.canvas-task-card > header {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.canvas-task-card > header strong {
+  overflow: hidden;
+  color: hsl(var(--foreground));
+  font-size: 13px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.canvas-task-card strong.is-complete,
+.canvas-task-card li.is-complete {
+  color: hsl(var(--muted));
+  text-decoration: line-through;
+}
+
+.canvas-task-card > header time,
+.canvas-task-parent,
+.canvas-task-card > footer {
+  color: hsl(var(--muted));
+  font-size: 10px;
+}
+
+.canvas-task-card.is-in_progress > header .bp6-icon { color: hsl(var(--accent)); }
+.canvas-task-card.is-done > header .bp6-icon { color: #6faa87; }
+.canvas-task-card.is-blocked > header .bp6-icon { color: #d28c55; }
+
+.canvas-task-parent {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+}
+
+.canvas-task-card ul {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.canvas-task-card li {
+  display: flex;
+  min-height: 19px;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  color: hsl(var(--muted-foreground));
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.canvas-task-more {
+  color: hsl(var(--muted));
+}
+
+.canvas-task-card > footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-top: auto;
+}
+
+.canvas-task-card > footer .is-waiting {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #d2a855;
+}
+
+.canvas-edge.is-relation-subtask .canvas-edge-visible { stroke-dasharray: 9 6; }
+.canvas-edge.is-relation-related .canvas-edge-visible { stroke-dasharray: 3 5; }
+
+.canvas-relate-menu {
+  position: absolute;
+  z-index: 40;
+  min-width: 220px;
+  border: 1px solid var(--sidebar-border);
+  border-radius: 4px;
+  background: hsl(var(--background));
+  box-shadow: 0 10px 30px rgb(0 0 0 / 0.35);
+  transform: translate(-50%, -50%);
+}

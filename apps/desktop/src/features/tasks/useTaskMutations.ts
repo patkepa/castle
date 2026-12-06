@@ -1,8 +1,9 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import type { TaskCommand, TaskFields } from "@castle/contracts";
+import type { TaskCommand, TaskFields, TaskRelationKind } from "@castle/contracts";
 import { formatLocalDateKey } from "../../lib/calendarDate";
 import { useCastlePlatform } from "../../platform/castle_platform_provider";
 import type { Note, Task, TaskStatus } from "../../types";
+import { inverseTaskRelation } from "../../lib/taskRelations";
 
 export interface TaskFormValues {
   title: string;
@@ -226,6 +227,56 @@ export function useTaskMutations({
     }
   }, [mutations, onTasksChange, platform.capabilities.createContent, tasks]);
 
+  /** Relates `task` to `targetTaskId` as `kind`, from `task`'s side. */
+  const addRelation = useCallback(async (
+    task: Task,
+    kind: TaskRelationKind,
+    targetTaskId: string,
+  ) => persistExisting(
+    task,
+    task,
+    { kind: "addRelation", relation: kind, targetTaskId },
+    "Adding relation…",
+  ), [persistExisting]);
+
+  const removeRelation = useCallback(async (
+    task: Task,
+    kind: TaskRelationKind,
+    targetTaskId: string,
+  ) => persistExisting(
+    task,
+    task,
+    { kind: "removeRelation", relation: kind, targetTaskId },
+    "Removing relation…",
+  ), [persistExisting]);
+
+  /**
+   * Creates a to-do task titled `title` and relates it to `task` as `kind`
+   * reads from `task`'s side. The relation is written to the new task.
+   */
+  const createRelatedTask = useCallback(async (
+    task: Task,
+    kind: TaskRelationKind,
+    title: string,
+  ) => {
+    const created = await createTask({ ...emptyTaskFormValues(), title });
+    if (!created || !mutations) return null;
+    try {
+      const result = await mutations.mutateTask({
+        taskId: created.id,
+        command: {
+          kind: "addRelation",
+          relation: inverseTaskRelation(kind),
+          targetTaskId: task.id,
+        },
+      });
+      return result.task;
+    } catch (reason) {
+      setError(taskMutationError(reason));
+      return created;
+    }
+  }, [createTask, mutations]);
+
   const deleteTask = useCallback(async (task: Task) => {
     if (!mutations || !platform.capabilities.deleteContent || busyTaskIdRef.current) {
       return false;
@@ -297,6 +348,7 @@ export function useTaskMutations({
   ]);
 
   return {
+    addRelation,
     addSubtask,
     busyTaskId,
     canCreate,
@@ -304,6 +356,7 @@ export function useTaskMutations({
     canEdit,
     changeStatus,
     clearError: () => setError(""),
+    createRelatedTask,
     createTask,
     deleteTask,
     deletedTask,
@@ -311,6 +364,7 @@ export function useTaskMutations({
     error,
     moveTask,
     mutationLabel,
+    removeRelation,
     removeSubtask,
     restoreDeletedTask,
     saveTask,

@@ -15,7 +15,14 @@ import {
 import ReactMarkdown from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
-import type { Note } from "../../types";
+import type { Note, Task } from "../../types";
+import { CanvasTaskCard } from "./CanvasTaskCard";
+import {
+  canvasEdgeRelation,
+  canvasRelationEdge,
+  syncCanvasRelationEdges,
+  type CanvasEdgeRelation,
+} from "./canvasTasks";
 import { validateNoteContent, useGeneratedResource } from "../../lib/generatedData";
 import { useCastlePlatform } from "../../platform/castle_platform_provider";
 import { connectionTargetAtPoint } from "./canvasConnections";
@@ -167,7 +174,9 @@ export function CanvasEditor({
   data,
   fileName,
   notes,
+  tasks = [],
   readOnly = false,
+  onRelateTasks,
   onChange,
   onDownload,
   onImportMedia,
@@ -181,7 +190,18 @@ export function CanvasEditor({
   data: JsonCanvas;
   fileName: string;
   notes: readonly Note[];
+  tasks?: readonly Task[];
   readOnly?: boolean;
+  /**
+   * Adds (or removes) the relation an arrow between two task cards stands
+   * for. Without it, task cards connect with plain arrows.
+   */
+  onRelateTasks?: (
+    from: Task,
+    to: Task,
+    relation: CanvasEdgeRelation,
+    add: boolean,
+  ) => Promise<boolean>;
   onChange: (data: JsonCanvas) => void;
   onDownload?: (data: JsonCanvas) => void;
   onImportMedia?: (file: File) => Promise<{ file: string }>;
@@ -219,6 +239,7 @@ export function CanvasEditor({
   const [editingNodeId, setEditingNodeId] = useState("");
   const [connectSource, setConnectSource] = useState<ConnectionSource | null>(null);
   const [connectionDraft, setConnectionDraft] = useState<ConnectionDraft | null>(null);
+  const [pendingRelation, setPendingRelation] = useState<PendingRelation | null>(null);
   const [connectionDropMenu, setConnectionDropMenu] = useState<ConnectionDropMenuState | null>(null);
   const [transform, setTransform] = useState<CanvasViewTransform>({ x: 0, y: 0, zoom: 1 });
   const transformRef = useRef(transform);
@@ -247,6 +268,16 @@ export function CanvasEditor({
   const notesBySource = useMemo(
     () => new Map(notes.map((note) => [note.sourceFile, note])),
     [notes],
+  );
+  const tasksByNote = useMemo(
+    () => new Map(tasks.map((task) => [task.noteId, task])),
+    [tasks],
+  );
+  const taskForNode = useCallback(
+    (node: CanvasNode) => node.type === "file"
+      ? tasksByNote.get(notesBySource.get(node.file)?.id ?? "")
+      : undefined,
+    [notesBySource, tasksByNote],
   );
 
   const availableToolItems = useMemo(
@@ -370,6 +401,16 @@ export function CanvasEditor({
 
   const deleteSelection = useCallback(() => {
     if (selectedEdgeId) {
+      const edge = canvasRef.current.edges.find((candidate) => candidate.id === selectedEdgeId);
+      const relation = edge ? canvasEdgeRelation(edge) : null;
+      if (edge && relation && onRelateTasks) {
+        const node = (id: string) => canvasRef.current.nodes.find((candidate) => candidate.id === id);
+        const fromNode = node(edge.fromNode);
+        const toNode = node(edge.toNode);
+        const fromTask = fromNode ? taskForNode(fromNode) : undefined;
+        const toTask = toNode ? taskForNode(toNode) : undefined;
+        if (fromTask && toTask) void onRelateTasks(fromTask, toTask, relation, false);
+      }
       applyMutation((current) => ({
         ...current,
         edges: current.edges.filter((edge) => edge.id !== selectedEdgeId),
@@ -389,7 +430,7 @@ export function CanvasEditor({
     }));
     setSelectedNodeIds(new Set());
     setEditingNodeId("");
-  }, [applyMutation, selectedEdgeId, selectedNodeIds]);
+  }, [applyMutation, onRelateTasks, selectedEdgeId, selectedNodeIds, taskForNode]);
 
   const duplicateSelection = useCallback(() => {
     if (selectedNodeIds.size === 0) return;
@@ -838,6 +879,22 @@ export function CanvasEditor({
       requestedToSide?: CanvasSide,
     ) => {
       const [inferredFromSide, inferredToSide] = inferSides(fromNode, toNode);
+      const fromTask = onRelateTasks ? taskForNode(fromNode) : undefined;
+      const toTask = onRelateTasks ? taskForNode(toNode) : undefined;
+      if (fromTask && toTask && fromTask.id !== toTask.id) {
+        setPendingRelation({
+          fromNode,
+          toNode,
+          fromSide: requestedFromSide ?? inferredFromSide,
+          toSide: requestedToSide ?? inferredToSide,
+          fromTask,
+          toTask,
+        });
+        setConnectSource(null);
+        setConnectionDraft(null);
+        setTool("select");
+        return;
+      }
       const edge: CanvasEdge = {
         id: createCanvasId("edge"),
         fromNode: fromNode.id,
@@ -854,8 +911,52 @@ export function CanvasEditor({
       setSelectedEdgeId(edge.id);
       setTool("select");
     },
-    [applyMutation],
+    [applyMutation, onRelateTasks, taskForNode],
   );
+
+  /** Draws the arrow the relate menu was opened for, as `relation` or plain. */
+  const choosePendingRelation = useCallback(
+    async (relation: CanvasEdgeRelation | null) => {
+      const pending = pendingRelation;
+      setPendingRelation(null);
+      if (!pending) return;
+      if (relation && onRelateTasks) {
+        const saved = await onRelateTasks(pending.fromTask, pending.toTask, relation, true);
+        if (!saved) return;
+      }
+      const edge: CanvasEdge = relation
+        ? {
+            ...canvasRelationEdge(createCanvasId("edge"), pending.fromNode.id, pending.toNode.id, relation),
+            fromSide: pending.fromSide,
+            toSide: pending.toSide,
+          }
+        : {
+            id: createCanvasId("edge"),
+            fromNode: pending.fromNode.id,
+            fromSide: pending.fromSide,
+            fromEnd: "none",
+            toNode: pending.toNode.id,
+            toSide: pending.toSide,
+            toEnd: "arrow",
+          };
+      applyMutation((current) => ({ ...current, edges: [...current.edges, edge] }));
+      setSelectedNodeIds(new Set());
+      setSelectedEdgeId(edge.id);
+    },
+    [applyMutation, onRelateTasks, pendingRelation],
+  );
+
+  // Keep relation arrows in step with the tasks: when a card is added or a
+  // relation changes anywhere, add its arrow; drop arrows for relations gone.
+  useEffect(() => {
+    if (readOnly || !onRelateTasks) return;
+    const next = syncCanvasRelationEdges(
+      canvasRef.current,
+      taskForNode,
+      () => createCanvasId("edge"),
+    );
+    if (next) updateCanvas(next, false);
+  }, [canvas.nodes, onRelateTasks, readOnly, taskForNode, updateCanvas]);
 
   const connectNode = useCallback(
     (node: CanvasNode) => {
@@ -1658,6 +1759,10 @@ export function CanvasEditor({
               node={node}
               note={node.type === "file" ? notesBySource.get(node.file) : undefined}
               mediaUrl={node.type === "file" ? mediaPreviewUrls.get(node.file) : undefined}
+              task={node.type === "file"
+                ? tasksByNote.get(notesBySource.get(node.file)?.id ?? "")
+                : undefined}
+              tasks={tasks}
               selected={selectedNodeIds.has(node.id)}
               onChangeText={(text) => {
                 const next = {
@@ -1722,6 +1827,13 @@ export function CanvasEditor({
               onDuplicate={duplicateSelection}
               onEditLabel={() => editEdgeLabel(selectedEdge?.id)}
               onGroup={groupSelection}
+            />
+          ) : null}
+          {pendingRelation ? (
+            <CanvasRelateMenu
+              pending={pendingRelation}
+              onChoose={(relation) => void choosePendingRelation(relation)}
+              onCancel={() => setPendingRelation(null)}
             />
           ) : null}
         </div>
@@ -1886,6 +1998,8 @@ function CanvasNodeCard({
   node,
   note,
   mediaUrl,
+  task,
+  tasks,
   selected,
   onActivate,
   onChangeText,
@@ -1904,6 +2018,8 @@ function CanvasNodeCard({
   node: CanvasNode;
   note?: Note;
   mediaUrl?: string;
+  task?: Task;
+  tasks: readonly Task[];
   selected: boolean;
   onActivate?: () => void;
   onChangeText: (value: string) => void;
@@ -1941,7 +2057,7 @@ function CanvasNodeCard({
   return (
     <article
       aria-label={`${node.type} card`}
-      className={`canvas-node canvas-node-${node.type} ${colorClass}${selected ? " is-selected" : ""}${connectSource ? " is-connect-source" : ""}${connectTarget ? " is-connect-target" : ""}${onActivate ? " is-actionable" : ""}`}
+      className={`canvas-node canvas-node-${task ? "task" : node.type} ${colorClass}${selected ? " is-selected" : ""}${connectSource ? " is-connect-source" : ""}${connectTarget ? " is-connect-target" : ""}${onActivate ? " is-actionable" : ""}`}
       style={style}
       tabIndex={onActivate ? 0 : undefined}
       onClick={onActivate}
@@ -1980,6 +2096,8 @@ function CanvasNodeCard({
       ) : node.type === "file" ? (
         canvasMediaKind(node.file) ? (
           <CanvasMediaCard node={node} previewUrl={mediaUrl} />
+        ) : task ? (
+          <CanvasTaskCard node={node} task={task} tasks={tasks} />
         ) : (
           <CanvasFileCard node={node} note={note} />
         )
@@ -2222,8 +2340,9 @@ function CanvasEdges({
         const path = edgePath(from, to, edge.fromSide ?? inferredFrom, edge.toSide ?? inferredTo);
         const color = canvasColorClassName(edge.color);
         const selected = edge.id === selectedEdgeId;
+        const relation = canvasEdgeRelation(edge);
         return (
-          <g className={`canvas-edge canvas-edge-${color}${selected ? " is-selected" : ""}`} key={edge.id}>
+          <g className={`canvas-edge canvas-edge-${color}${relation ? ` is-relation-${relation}` : ""}${selected ? " is-selected" : ""}`} key={edge.id}>
             <path
               className="canvas-edge-visible"
               d={path}
@@ -2733,4 +2852,66 @@ function isCanvasTextEditingTarget(target: EventTarget | null) {
 
 function clamp(value: number, minimum: number, maximum: number) {
   return Math.min(maximum, Math.max(minimum, value));
+}
+
+interface PendingRelation {
+  fromNode: CanvasNode;
+  toNode: CanvasNode;
+  fromSide: CanvasSide;
+  toSide: CanvasSide;
+  fromTask: Task;
+  toTask: Task;
+}
+
+/**
+ * Asks what an arrow between two task cards means, between the two cards.
+ */
+function CanvasRelateMenu({
+  pending,
+  onChoose,
+  onCancel,
+}: {
+  pending: PendingRelation;
+  onChoose: (relation: CanvasEdgeRelation | null) => void;
+  onCancel: () => void;
+}) {
+  const { fromNode, toNode, fromTask, toTask } = pending;
+  const left = (fromNode.x + fromNode.width / 2 + toNode.x + toNode.width / 2) / 2;
+  const top = (fromNode.y + fromNode.height / 2 + toNode.y + toNode.height / 2) / 2;
+  const options: [CanvasEdgeRelation | null, string, string][] = [
+    ["blocks", "arrow-right", `${fromTask.title} blocks ${toTask.title}`],
+    ["subtask", "diagram-tree", `${toTask.title} is a sub-task of ${fromTask.title}`],
+    ["related", "link", "Related tasks"],
+    [null, "flow-linear", "Just an arrow"],
+  ];
+  return (
+    <div
+      aria-label="Connect tasks"
+      className="canvas-relate-menu task-actions-menu"
+      role="menu"
+      style={{ left, top }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") onCancel();
+      }}
+      onPointerDown={(event) => event.stopPropagation()}
+    >
+      {options.map(([relation, icon, label], index) => (
+        <button
+          autoFocus={index === 0}
+          data-relation={relation ?? "plain"}
+          key={relation ?? "plain"}
+          role="menuitem"
+          type="button"
+          onClick={() => onChoose(relation)}
+        >
+          <Icon icon={icon as IconName} size={13} aria-hidden="true" />
+          <span>{label}</span>
+        </button>
+      ))}
+      <button role="menuitem" type="button" onClick={onCancel}>
+        <Icon icon="cross" size={13} aria-hidden="true" />
+        <span>Cancel</span>
+      </button>
+    </div>
+  );
 }

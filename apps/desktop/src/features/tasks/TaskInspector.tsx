@@ -11,7 +11,9 @@ import {
   type ReactNode,
 } from "react";
 import { Link } from "react-router-dom";
+import type { TaskRelationKind } from "@castle/contracts";
 import type { Note, Task, TaskStatus, TaskSubtask } from "../../types";
+import { TaskRelations } from "./TaskRelationsSection";
 import { TaskPersonAvatar, TaskStatusLabel } from "./TaskStatus";
 import {
   TaskDateControl,
@@ -62,6 +64,11 @@ export function TaskInspector({
   onAddSubtask,
   onRemoveSubtask,
   onDelete,
+  tasks = [],
+  onAddRelation,
+  onRemoveRelation,
+  onCreateRelated,
+  onOpenTask,
 }: {
   task: Task | null;
   people: Note[];
@@ -78,7 +85,7 @@ export function TaskInspector({
   onAddSubtask: (task: Task, title: string) => Promise<boolean>;
   onRemoveSubtask: (task: Task, subtaskId: string) => Promise<boolean>;
   onDelete: (task: Task) => Promise<boolean>;
-}) {
+} & TaskRelationProps) {
   if (!task) {
     return (
       <section className="task-inspector task-inspector--empty">
@@ -107,8 +114,22 @@ export function TaskInspector({
       onAddSubtask={onAddSubtask}
       onRemoveSubtask={onRemoveSubtask}
       onDelete={onDelete}
+      tasks={tasks}
+      onAddRelation={onAddRelation}
+      onRemoveRelation={onRemoveRelation}
+      onCreateRelated={onCreateRelated}
+      onOpenTask={onOpenTask}
     />
   );
+}
+
+/** The task list and actions the inspector's Relations section needs. */
+interface TaskRelationProps {
+  tasks?: Task[];
+  onAddRelation?: (task: Task, kind: TaskRelationKind, targetTaskId: string) => Promise<boolean>;
+  onRemoveRelation?: (task: Task, kind: TaskRelationKind, targetTaskId: string) => Promise<boolean>;
+  onCreateRelated?: (task: Task, kind: TaskRelationKind, title: string) => Promise<Task | null>;
+  onOpenTask?: (taskId: string) => void;
 }
 
 function TaskInspectorContent({
@@ -127,6 +148,11 @@ function TaskInspectorContent({
   onAddSubtask,
   onRemoveSubtask,
   onDelete,
+  tasks = [],
+  onAddRelation,
+  onRemoveRelation,
+  onCreateRelated,
+  onOpenTask,
 }: {
   task: Task;
   people: Note[];
@@ -143,7 +169,7 @@ function TaskInspectorContent({
   onAddSubtask: (task: Task, title: string) => Promise<boolean>;
   onRemoveSubtask: (task: Task, subtaskId: string) => Promise<boolean>;
   onDelete: (task: Task) => Promise<boolean>;
-}) {
+} & TaskRelationProps) {
   const [newSubtask, setNewSubtask] = useState("");
   const completedSubtasks = countCompletedSubtasks(task.subtasks);
   const targetPersonId = task.people[0]?.noteId ?? "";
@@ -397,6 +423,19 @@ function TaskInspectorContent({
             <p>{task.description || "No description"}</p>
           )}
         </section>
+
+        {onAddRelation && onRemoveRelation && onCreateRelated && onOpenTask ? (
+          <TaskRelations
+            task={task}
+            tasks={tasks}
+            canEdit={canEdit}
+            busy={busy}
+            onAdd={onAddRelation}
+            onRemove={onRemoveRelation}
+            onCreate={onCreateRelated}
+            onOpen={onOpenTask}
+          />
+        ) : null}
 
         <section className="task-checklist" aria-labelledby="task-checklist-title">
           <header>

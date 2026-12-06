@@ -1,3 +1,4 @@
+import { taskStatusLabels } from "../../lib/taskRelations";
 import { startOfDay } from "../../lib/calendarDate";
 import type { Task, TaskStatus, TaskSubtask } from "../../types";
 
@@ -44,12 +45,7 @@ export const taskStatuses: readonly TaskStatus[] = [
   "done",
 ];
 
-export const statusLabels: Record<TaskStatus, string> = {
-  todo: "To do",
-  in_progress: "In progress",
-  blocked: "Blocked",
-  done: "Done",
-};
+export const statusLabels = taskStatusLabels;
 
 const groupLabels: Record<TaskGroupId, string> = {
   overdue: "Overdue",

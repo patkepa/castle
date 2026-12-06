@@ -6,10 +6,11 @@ import {
   useState,
   type ChangeEvent,
 } from "react";
-import type { Note } from "../../types";
+import type { Note, Task } from "../../types";
 import type { CastleManagedCanvas } from "../../platform/castle_platform";
 import { useCastlePlatform } from "../../platform/castle_platform_provider";
 import { CanvasEditor } from "./CanvasEditor";
+import { canvasRelationKind, type CanvasEdgeRelation } from "./canvasTasks";
 import {
   readLastOpenedCanvasPath,
   writeLastOpenedCanvasPath,
@@ -39,12 +40,44 @@ type LibraryCanvas = CastleManagedCanvas & {
 
 export function CanvasPage({
   notes,
+  tasks = [],
+  onTasksChange,
   onOpenNote,
 }: {
   notes: readonly Note[];
+  tasks?: readonly Task[];
+  onTasksChange?: (tasks: Task[]) => void;
   onOpenNote: (note: Note) => void;
 }) {
-  const desktopServices = useCastlePlatform().desktopServices;
+  const platform = useCastlePlatform();
+  const desktopServices = platform.desktopServices;
+  const taskMutations = platform.capabilities.editContent ? platform.contentMutations : undefined;
+  const tasksRef = useRef(tasks);
+  tasksRef.current = tasks;
+  const relateTasks = useCallback(async (
+    from: Task,
+    to: Task,
+    relation: CanvasEdgeRelation,
+    add: boolean,
+  ) => {
+    if (!taskMutations) return false;
+    const relationKind = canvasRelationKind(relation);
+    try {
+      const result = await taskMutations.mutateTask({
+        taskId: from.id,
+        command: add
+          ? { kind: "addRelation", relation: relationKind, targetTaskId: to.id }
+          : { kind: "removeRelation", relation: relationKind, targetTaskId: to.id },
+      });
+      onTasksChange?.(tasksRef.current.map((task) =>
+        task.id === result.task.id ? result.task : task
+      ));
+      return true;
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+      return false;
+    }
+  }, [onTasksChange, taskMutations]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [canvases, setCanvases] = useState<LibraryCanvas[]>([]);
   const [activeCanvas, setActiveCanvas] = useState<OpenCanvas | null>(null);
@@ -282,7 +315,9 @@ export function CanvasPage({
             fileName={activeCanvas.file.name}
             key={activeCanvas.sessionId}
             notes={notes}
+            tasks={tasks}
             readOnly={activeCanvas.readOnly}
+            onRelateTasks={activeCanvas.managed && taskMutations ? relateTasks : undefined}
             onChange={(data) =>
               setActiveCanvas((current) =>
                 current ? { ...current, data } : current,

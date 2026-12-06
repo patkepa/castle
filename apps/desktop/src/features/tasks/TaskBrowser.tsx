@@ -20,6 +20,7 @@ import {
   type TaskMoveTarget,
 } from "./useTaskMutations";
 
+import { TaskRowRelations } from "./TaskRowRelations";
 export function TaskBrowser({
   tasks,
   totalTaskCount,
@@ -377,6 +378,7 @@ function TaskBrowserRow({
           <strong className={task.status === "done" ? "is-complete" : undefined}>
             {task.title}
           </strong>
+          <TaskRowRelations task={task} checklist />
           <span className="tasks-browser-meta">
             <time
               className={isOverdue(task, now) ? "is-overdue" : undefined}

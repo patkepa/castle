@@ -20,6 +20,7 @@ import {
 } from "./useTaskMutations";
 import { TaskPaneFooter } from "./TaskBrowser";
 
+import { TaskRowRelations } from "./TaskRowRelations";
 export function TaskKanban({
   tasks,
   totalTaskCount,
@@ -344,6 +345,7 @@ function TaskKanbanCard({
         <strong className={task.status === "done" ? "is-complete" : undefined}>
           {task.title}
         </strong>
+        <TaskRowRelations task={task} />
 
         <span className="tasks-kanban-card-meta">
           <time

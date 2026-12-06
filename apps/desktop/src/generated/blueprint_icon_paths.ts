@@ -184,6 +184,10 @@ const castleIconPaths: Readonly<
     () => import("@blueprintjs/icons/lib/esm/generated/16px/paths/floppy-disk.js"),
     () => import("@blueprintjs/icons/lib/esm/generated/20px/paths/floppy-disk.js"),
   ],
+  "flow-linear": [
+    () => import("@blueprintjs/icons/lib/esm/generated/16px/paths/flow-linear.js"),
+    () => import("@blueprintjs/icons/lib/esm/generated/20px/paths/flow-linear.js"),
+  ],
   "folder-close": [
     () => import("@blueprintjs/icons/lib/esm/generated/16px/paths/folder-close.js"),
     () => import("@blueprintjs/icons/lib/esm/generated/20px/paths/folder-close.js"),

@@ -945,6 +945,8 @@ function CastleApp({
             <Suspense fallback={<RouteLoading label="Opening Canvas…" />}>
               <LazyCanvasPage
                 notes={knowledgeBase.notes}
+                tasks={knowledgeBase.tasks}
+                onTasksChange={replaceTasks}
                 onOpenNote={(note) => navigate(note.route)}
               />
             </Suspense>
