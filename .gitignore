@@ -3,9 +3,9 @@ dist/
 apps/*/dist/
 apps/*/dist-*/
 .astro/
-apps/desktop/public/assets/
-apps/desktop/public/content-assets/
-apps/desktop/public/generated/
+apps/viewer/public/assets/
+apps/viewer/public/content-assets/
+apps/viewer/public/generated/
 apps/web/.castle/
 apps/web/public/assets/
 apps/web/public/content-assets/
@@ -19,7 +19,7 @@ out/
 !.env.example
 CONFIGURATION.local.md
 examples/library/.castle/
-apps/desktop/src/generated/content.json
+apps/viewer/src/generated/content.json
 *.tsbuildinfo
 
 # Rust

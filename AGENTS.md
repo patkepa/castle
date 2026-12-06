@@ -2,7 +2,7 @@
 
 ## Project structure
 
-- `apps/desktop/` contains the Electron app, with the React renderer in `src/` and the Electron process code in `electron/`. `apps/web/` contains the read-only Astro site.
+- `apps/viewer/` contains the React browser viewer. `apps/web/` contains the read-only Astro site.
 - `native/` is the Rust workspace. `castle_core` owns Markdown parsing and validation, `castle_runtime` manages live library sessions, and `castle_app` contains the GPUI app.
 - `packages/contracts/` contains shared DTOs and validators. Regenerate them with `cargo xtask generate contracts` after changing their Rust definitions. `packages/content/` owns shared Markdown and routing utilities.
 - `examples/library/` contains sample Markdown, Canvas files, and media. Shared app icons live in `resources/app-icons/`. See `ARCHITECTURE.md` for dependency boundaries.
@@ -11,7 +11,7 @@
 
 Run commands from the repository root. Install dependencies with `npm ci`. Use the Rust toolchain pinned in `rust-toolchain.toml`. See `native/castle_app/README.md` for GPUI toolchain and macOS requirements.
 
-- `cargo xtask dev` generates the web snapshot and starts Astro. Use `cargo xtask dev desktop` for Electron or `cargo xtask dev gpui -- --library /path/to/library` for GPUI.
+- `cargo xtask dev` generates the web snapshot and starts Astro. Use `cargo xtask dev viewer` for the React viewer or `cargo xtask dev gpui -- --library /path/to/library` for GPUI.
 - `cargo xtask build web` builds the static site. `cargo xtask build viewer` builds the browser viewer used by GitHub Pages.
 - `cargo xtask check` checks Rust formatting, runs ESLint and Clippy, runs the standard tests, builds the viewer and web targets, and checks TypeScript.
 

@@ -9,7 +9,7 @@ use super::markdown::{self, Block};
 pub(super) use crate::route::{MARKDOWN_HELP_ID as NOTE_ID, MARKDOWN_HELP_ROUTE as ROUTE};
 const SOURCE: &str = "notes/castle_help.md";
 pub(super) const CONTENT_PATH: &str = "builtin:markdown_help";
-const MARKDOWN: &str = include_str!("../../../../apps/desktop/src/builtins/markdown_help.md");
+const MARKDOWN: &str = include_str!("../../../../apps/viewer/src/builtins/markdown_help.md");
 
 pub(super) static DOCUMENT: LazyLock<(CatalogNote, NoteContent)> = LazyLock::new(|| {
     let (_, body) = MARKDOWN

@@ -1,6 +1,6 @@
 # Castle architecture
 
-Castle is organized around one content engine and two application targets.
+Castle is organized around one content engine and three application targets.
 
 ```text
 Portable .castle project
@@ -10,32 +10,27 @@ castle-core (compile, validate, normalize, project)
        |
        +-- immutable snapshot --> apps/web (Astro, static/read-only)
        |
-       +-- live service --------> desktop (Electron, local read/write)
+       +-- full snapshot -------> apps/viewer (React browser viewer)
+       |
+       +-- live service --------> native/castle_app (GPUI, local read/write)
 ```
 
 ## Portable project storage
 
 The Rust `castle_project` crate owns the versioned Turso database, incremental writes, media range reads, and import/export. It shares the cloud protocol and reconciliation types with the sync service. Markdown source, project settings, and binary attachments belong to the project. The existing `castle_index` database is a rebuildable search cache.
 
-Each writable project has a single owner. The runtime exposes a private working directory to Castle's existing compiler and editors, then commits changed entries and checkpoints the database before acknowledging a save. Audio and video use lightweight references in that directory. The native player and Electron asset protocol read byte ranges through the owner's session-scoped loopback endpoint. Static desktop snapshots and explicit folder exports materialize the original media. Public snapshots keep their existing publication rules.
+Each writable project has a single owner. The runtime exposes a private working directory to Castle's existing compiler and editors, then commits changed entries and checkpoints the database before acknowledging a save. Audio and video use lightweight references in that directory. The native player reads byte ranges through the owner's session-scoped loopback endpoint. Static desktop snapshots and explicit folder exports materialize the original media. Public snapshots keep their existing publication rules.
 
 ## Private cloud projects
 
-Version 2 projects opt into a per-entry sync journal. The Rust project owner commits an edit and its upload together. Castle Server maintains ordered history and authorizes each project operation. A device advances its local cursor when it applies a server page. Electron, GPUI desktop and iOS share the Rust client. The private browser client is served by Castle Server and persists its replica in IndexedDB. See [hosting and recovery](docs/cloud-sync.md).
+Version 2 projects opt into a per-entry sync journal. The Rust project owner commits an edit and its upload together. Castle Server maintains ordered history and authorizes each project operation. A device advances its local cursor when it applies a server page. GPUI desktop and iOS share the Rust client. The private browser client is served by Castle Server and persists its replica in IndexedDB. See [hosting and recovery](docs/cloud-sync.md).
 
 ## Application boundaries
 
 `apps/web` is a publication target. It may read only the versioned snapshot
-produced by `castle-snapshot`. It must not import Electron, access the desktop
-preload bridge, or receive a content-mutation implementation. Its deployed
-artifact must not require Rust or Node.js.
+produced by `castle-snapshot`. The deployed artifact runs entirely in the browser.
 
-The desktop application owns filesystem access, source mutations, file
-watching, local indexes, native integrations, and the Electron main/preload
-boundary. Its renderer should obtain those operations through `CastlePlatform`
-instead of reading `window.castleDesktop` directly. Only the renderer composition
-root and the runtime adapter may access the raw preload bridge; architecture
-checks enforce that feature code uses the platform's scoped desktop services.
+The GPUI application uses `castle_runtime` for live library sessions and mutations.
 
 Rust remains the canonical implementation of Castle Markdown semantics. Astro
 renders the normalized snapshot and must not independently compile the source
@@ -63,8 +58,8 @@ generation, validation, and release workflows on the same typed command surface.
 
 The xtask snapshot commands pass an explicit profile to `castle-snapshot`:
 `cargo xtask generate content web` writes the public projection to
-`apps/web/public`, while `cargo xtask generate content desktop` writes the full
-desktop-viewer snapshot to `apps/desktop/public`. Astro uses the ignored generated subdirectories
+`apps/web/public`, while `cargo xtask generate content viewer` writes the full
+desktop-viewer snapshot to `apps/viewer/public`. Astro uses the ignored generated subdirectories
 alongside its tracked deployment metadata as `publicDir` and reads its catalog
 during prerendering. Each Castle note gets a real static
 `/note/.../index.html` route.
@@ -88,8 +83,7 @@ Astro application, provided it supplies the same content contract.
 
 ## Workspace ownership
 
-`apps/desktop` owns the React renderer, Electron main/preload processes, and its
-Vite and Forge configuration, tests, and application-specific scripts.
+`apps/viewer` owns the React browser viewer, its Vite configuration and tests.
 `apps/web` owns Astro, its deployment configuration and scripts, and web tests.
 Shared packages own their generators and tests. Record schemas live beside
 `castle-core`, which is their only consumer.
@@ -98,5 +92,4 @@ The repository root contains workspace manifests, documentation, shared
 configuration, and scripts that coordinate more than one workspace. It does
 not act as another application target or own application dependencies.
 
-Architecture checks enforce that `apps/web` cannot reach into the desktop
-renderer or Electron process code.
+Architecture checks enforce that `apps/web` cannot reach into the React viewer.
