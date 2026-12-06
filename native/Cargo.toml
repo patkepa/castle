@@ -59,3 +59,7 @@ icu_collator = "=2.3.0"
 icu_locale = "=2.3.0"
 image = { version = "0.25.9", default-features = false, features = ["jpeg", "png", "webp"] }
 notify = "8.2.0"
+
+# The pinned iOS backend leaves ProMotion timing at the system default.
+[patch.crates-io]
+gpui-pre-ios = { path = "vendor/gpui-pre-ios" }
