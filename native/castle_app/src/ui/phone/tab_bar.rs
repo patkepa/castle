@@ -20,9 +20,9 @@ use super::{
 };
 use crate::{theme::*, ui::CastleApp};
 use gpui::{
-    AnimationExt, AnimationPhase, Bounds, Context, DispatchPhase, Div, FontWeight, Pixels, Point,
-    Rgba, SpringAnimation, SpringConfig, TouchDragEvent, TouchPhase, Transformation, Window,
-    canvas, div, prelude::*, px, radians, relative, rgb, rgba, size,
+    AnimationExt, AnimationPhase, Bounds, Context, DispatchPhase, Div, FontWeight, HitboxBehavior,
+    Pixels, Point, Rgba, SpringAnimation, SpringConfig, TouchDragEvent, TouchPhase, Transformation,
+    Window, canvas, div, prelude::*, px, radians, relative, rgb, rgba, size,
 };
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 
@@ -100,9 +100,6 @@ impl CastleApp {
         };
         match event.phase {
             TouchPhase::Started => {
-                if !bounds.contains(&event.start_position) {
-                    return;
-                }
                 // Claim the touch so it neither taps nor scrolls what lies
                 // under the bar, and keep the graph from panning with it.
                 window.prevent_default();
@@ -116,14 +113,14 @@ impl CastleApp {
                 let Some(scrub) = phone.scrub.as_mut() else {
                     return;
                 };
+                let (fraction, slot) = slot_at(event.position);
                 let travel = event.position - scrub.start;
+                let along = if dock.is_side() { travel.y } else { travel.x };
                 if scrub.sliding.is_none()
-                    && f32::from(travel.x).abs() < SLIDE_SLOP
-                    && f32::from(travel.y).abs() < SLIDE_SLOP
+                    && (slot == slot_at(scrub.start).1 || along.abs() < px(SLIDE_SLOP))
                 {
                     return;
                 }
-                let (fraction, slot) = slot_at(event.position);
                 scrub.sliding = Some(fraction);
                 // Sliding onto "More" leaves the tab showing until a tap.
                 if let Slot::Tab(tab) = slot
@@ -137,7 +134,12 @@ impl CastleApp {
                     return;
                 };
                 if scrub.sliding.is_none() {
-                    self.tap_phone_slot(slot_at(event.position).1, window, cx);
+                    if bounds
+                        .dilate(px(TAB_BAR_INSET + 1.))
+                        .contains(&event.position)
+                    {
+                        self.tap_phone_slot(slot_at(scrub.start).1, window, cx);
+                    }
                 } else {
                     self.focus_shell(window, cx);
                 }
@@ -279,11 +281,19 @@ impl CastleApp {
         }
         let owner = cx.entity().downgrade();
         let touches = canvas(
-            |_, _, _| {},
-            move |bounds, (), window, _| {
+            // The six-point inset and one-point border belong to the tabs too.
+            |bounds, window, _| {
+                window.insert_hitbox(
+                    bounds.dilate(px(TAB_BAR_INSET + 1.)),
+                    HitboxBehavior::Normal,
+                )
+            },
+            move |bounds, hitbox, window, _| {
                 let owner = owner.clone();
                 window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
-                    if phase != DispatchPhase::Bubble {
+                    if phase != DispatchPhase::Bubble
+                        || (event.phase == TouchPhase::Started && !hitbox.is_hovered(window))
+                    {
                         return;
                     }
                     owner

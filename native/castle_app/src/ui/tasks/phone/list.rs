@@ -20,7 +20,7 @@ use crate::{
 
 /// A chip's resting fill, as in the quick entry sheet.
 const TINT: u32 = 0xffffff14;
-const CHIP: f32 = 34.;
+const CHIP: f32 = 44.;
 
 pub(super) enum PhoneRow<'a> {
     /// A section's heading, with how many tasks it holds.
@@ -452,7 +452,7 @@ impl CastleApp {
             .flex()
             .gap_2()
             .px_4()
-            .py_3()
+            .py(px(7.))
             .overflow_x_scroll()
             .children(chips)
     }
