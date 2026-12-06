@@ -27,7 +27,7 @@ jobs:
           cache: npm
 
       - name: Set up Rust
-        run: rustup toolchain install 1.90.0 --profile minimal --no-self-update
+        run: rustup toolchain install 1.91.0 --profile minimal --no-self-update
 
       - name: Install dependencies
         run: npm ci
