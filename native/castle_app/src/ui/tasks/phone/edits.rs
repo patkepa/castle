@@ -110,7 +110,13 @@ impl CastleApp {
         let Some(task) = self.find_task(task_id) else {
             return;
         };
-        let group = group.as_deref();
+        let group = group
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty());
+        if in_group(&task, group) {
+            return;
+        }
         let message = group_message(&task, group);
         self.quick_update_task(&task, with_group(&task, group), message, cx);
     }
