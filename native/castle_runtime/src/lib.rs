@@ -39,7 +39,9 @@ use notify::{Event, EventKind, RecursiveMode, Watcher};
 use serde::Deserialize;
 
 pub use castle_contracts::{CalendarEvent, CalendarEventKind, CalendarEventRecurrence};
-pub use castle_core::{BacklinkGroup, BacklinkOccurrence, Heading, NoteContent, github_slug};
+pub use castle_core::{
+    BacklinkGroup, BacklinkOccurrence, Heading, NoteContent, TrashItem, github_slug,
+};
 pub use castle_core::{
     CalendarEventEdit, CalendarEventFields, CastleCreation, CastleCreationResult,
 };
@@ -476,6 +478,7 @@ pub enum ContentOperation {
     MoveSource,
     DeleteSource,
     DeleteFolder,
+    RestoreTrash,
     RestoreSource,
     MutateTask,
     CreateTask,
@@ -635,6 +638,13 @@ enum LibraryCommand {
         input: DeleteFolderInput,
         reply: Reply<DeleteFolderResult>,
     },
+    ListTrash {
+        reply: Reply<Vec<TrashItem>>,
+    },
+    RestoreTrash {
+        id: String,
+        reply: Reply<()>,
+    },
     RestoreSource {
         input: RestoreSourceInput,
         reply: Reply<SaveSourceResult>,
@@ -690,10 +700,10 @@ pub struct LibraryClient {
     commands: SyncSender<LibraryCommand>,
 }
 
-pub use castle_project::is_project;
 pub use castle_project::{
     CloudClient, CloudConflict, CloudContent, CloudEntry, CloudProjectInfo, CloudRequest,
 };
+pub use castle_project::{RecoverySummary, import_recovery, is_project};
 pub fn import_project(source: &Path, destination: &Path) -> Result<()> {
     castle_project::Project::import(source, destination)
 }
@@ -849,6 +859,14 @@ impl LibraryClient {
 
     pub fn delete_source(&self, input: DeleteSourceInput) -> Result<DeleteSourceResult> {
         self.request(|reply| LibraryCommand::DeleteSource { input, reply })
+    }
+
+    pub fn trash_items(&self) -> Result<Vec<TrashItem>> {
+        self.request(|reply| LibraryCommand::ListTrash { reply })
+    }
+
+    pub fn restore_trash_item(&self, id: String) -> Result<()> {
+        self.request(|reply| LibraryCommand::RestoreTrash { id, reply })
     }
 
     pub fn restore_source(&self, input: RestoreSourceInput) -> Result<SaveSourceResult> {
@@ -1525,6 +1543,20 @@ fn run_library_session(
                     result,
                 );
             }
+            LibraryCommand::ListTrash { reply } => {
+                send_reply(reply, service.trash_items());
+            }
+            LibraryCommand::RestoreTrash { id, reply } => {
+                let result = service.restore_trash_item(&id);
+                finish_mutation(
+                    &mut service,
+                    epoch,
+                    &events,
+                    ContentOperation::RestoreTrash,
+                    reply,
+                    result,
+                );
+            }
             LibraryCommand::RestoreSource { input, reply } => {
                 let result = service.restore_source(input);
                 finish_mutation(
@@ -2040,6 +2072,16 @@ mod tests {
                 break;
             }
         }
+        let items = client.trash_items().unwrap();
+        let item = items
+            .iter()
+            .find(|item| item.original_path == removed.source_directory)
+            .unwrap();
+        assert!(item.folder);
+        client.restore_trash_item(item.id.clone()).unwrap();
+        assert!(library.join(&first.source_file).is_file());
+        assert!(library.join(&second.source_file).is_file());
+        assert!(!trash.exists());
         session.shutdown();
     }
 
@@ -2261,10 +2303,9 @@ mod tests {
         let cache = tempfile::tempdir().unwrap();
         let repository = repository_root();
         let project = cache.path().join("runtime-fixture.castle");
-        castle_project::Project::open(&repository.join("examples/Library.castle"))
-            .unwrap()
-            .publish_copy(&project)
-            .unwrap();
+        // The example project can be open in a running editor. Build an isolated
+        // project from the same fixtures without claiming its writer lock.
+        castle_project::Project::import(&repository.join("examples/library"), &project).unwrap();
         let options =
             configured_session_options(&repository, Some(&project), cache.path()).unwrap();
         let (session, events) = LibrarySession::spawn(options);

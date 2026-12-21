@@ -1,7 +1,7 @@
 //! The iPhone Documents tab: the library as full-screen lists, one screen per
 //! section or folder, named in the top bar.
 
-use super::{PhoneNavigation, PhoneTab, TopBar, text_action};
+use super::{PhoneNavigation, PhoneTab, TopBar, icon_action, text_action};
 use crate::{
     route::Route,
     theme::*,
@@ -47,6 +47,11 @@ impl CastleApp {
                     bar.action(text_action("phone-edit", "Edit").on_click(
                         cx.listener(|this, _, window, cx| this.start_editing(window, cx)),
                     ))
+                    .action(
+                        icon_action("phone-note-actions", "more", "Note actions").on_click(
+                            cx.listener(|this, _, window, cx| this.show_note_actions(window, cx)),
+                        ),
+                    )
                 });
         div()
             .min_h_0()

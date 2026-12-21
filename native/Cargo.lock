@@ -3802,6 +3802,7 @@ version = "0.3.15"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
+ "cc",
  "futures",
  "gpui-pre",
  "gpui-pre-apple",

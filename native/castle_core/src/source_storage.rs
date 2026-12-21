@@ -49,6 +49,10 @@ impl Drop for CreatedParents {
 
 pub(crate) fn prepare_parent(root: &Path, source: &str) -> Result<CreatedParents> {
     validate_new_source_file(source)?;
+    prepare_validated_parent(root, source)
+}
+
+pub(crate) fn prepare_validated_parent(root: &Path, source: &str) -> Result<CreatedParents> {
     let mut created = CreatedParents(Vec::new());
     let mut path = root.to_owned();
     for component in source
@@ -63,6 +67,10 @@ pub(crate) fn prepare_parent(root: &Path, source: &str) -> Result<CreatedParents
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error).context("could not create the source folder"),
         }
+        ensure!(
+            !path.symlink_metadata()?.is_symlink(),
+            "Invalid source folder"
+        );
         let canonical = path.canonicalize()?;
         assert_contained(root, &canonical)?;
         ensure!(
@@ -370,8 +378,10 @@ pub(crate) fn prepare_folder_trash_destination(
         .unwrap_or_default()
         .as_millis();
     let sequence = TEMPORARY_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    // Record the boundary between the original path and the folder's children.
+    let depth = source_directory.split('/').count();
     let trash_id = format!(
-        "{timestamp}-{}-{sequence}/folders/{source_directory}",
+        "{timestamp}-{}-{sequence}-d{depth}/folders/{source_directory}",
         std::process::id()
     );
     validate_trash_id(&trash_id)?;

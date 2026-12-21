@@ -3,7 +3,7 @@ use std::time::Duration;
 use castle_runtime::UpdateViewPreference;
 use gpui::{
     App, ClipboardItem, Context, Div, Entity, FocusHandle, FontWeight, MouseButton, Pixels, Point,
-    Stateful, Window, anchored, div, point, prelude::*, px, rgb,
+    SharedString, Stateful, Window, anchored, div, point, prelude::*, px, rgb,
 };
 use gpui_kit::component::menu::PopupMenuItem;
 
@@ -120,6 +120,14 @@ impl CastleApp {
         self.open_library_context(destination, contents, position, window, cx);
     }
 
+    pub(super) fn show_note_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let position = point(
+            window.viewport_size().width - px(240.),
+            window.insets().safe_area.top + px(56.),
+        );
+        self.open_library_context(self.route.clone(), false, position, window, cx);
+    }
+
     pub(super) fn open_library_context(
         &mut self,
         destination: Route,
@@ -133,7 +141,7 @@ impl CastleApp {
             || self.editor.is_some()
             || self.note_placement.is_some()
             || self.library_creation.is_some()
-            || self.folder_removal_pending
+            || self.removal_pending
             || self.search_palette.is_some()
             || self.chat_visible()
             || self.view_settings.open
@@ -198,6 +206,7 @@ impl CastleApp {
                     items.extend([
                         MenuItem::new("Move to…", Place(PlacementKind::Move, id.clone())),
                         MenuItem::new("Rename", Place(PlacementKind::Rename, id.clone())),
+                        MenuItem::new("Move to Trash…", Remove(destination.clone())),
                     ]);
                 }
                 Some((note.title.clone(), items))
@@ -294,12 +303,17 @@ impl CastleApp {
             MenuCommand::Create(kind, route) => {
                 self.open_library_creation_at(kind, &route, window, cx)
             }
+            MenuCommand::Remove(Route::Note(id)) => self.confirm_note_removal(id, window, cx),
             MenuCommand::Remove(route) => self.confirm_folder_removal(&route, window, cx),
         }
     }
 
-    pub(super) fn show_context_feedback(&mut self, message: &'static str, cx: &mut Context<Self>) {
-        self.library_context_feedback = Some(message);
+    pub(super) fn show_context_feedback(
+        &mut self,
+        message: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.library_context_feedback = Some(message.into());
         let timer = cx.background_executor().timer(Duration::from_secs(3));
         self.library_context_timer = Some(cx.spawn(async move |this, cx| {
             timer.await;
@@ -451,4 +465,125 @@ pub(super) fn popup_copy(
         cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
         view.show_context_feedback(message, cx);
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::form_factor::FormFactor;
+    use castle_app::SessionLauncher;
+    use castle_runtime::{LibrarySession, LibrarySessionOptions, RuntimeEvent};
+    use gpui_kit::test::TestWindowExt;
+    use std::{fs, path::Path};
+
+    #[gpui::test]
+    fn note_menu_can_cancel_then_trash_and_restore_from_the_sidebar(cx: &mut gpui::TestAppContext) {
+        exercise_note_trash(cx, FormFactor::Desktop);
+    }
+
+    #[gpui::test]
+    fn phone_note_actions_can_trash_and_restore_a_note(cx: &mut gpui::TestAppContext) {
+        exercise_note_trash(cx, FormFactor::Phone);
+    }
+
+    fn exercise_note_trash(cx: &mut gpui::TestAppContext, layout: FormFactor) {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("library");
+        let cache = temp.path().join("cache");
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        fs::create_dir_all(library.join("notes")).unwrap();
+        fs::write(library.join("notes/trip.md"), "# Trip\n").unwrap();
+        let project = crate::ui::import_test_project(&library);
+        let (session, events) =
+            LibrarySession::spawn(LibrarySessionOptions::new(project, &repo, &cache));
+        let ready = loop {
+            let event = events.recv_timeout(Duration::from_secs(30)).unwrap();
+            if matches!(event, RuntimeEvent::LibraryReady { .. }) {
+                break event;
+            }
+        };
+        cx.update(crate::theme::init_kit);
+        cx.update(crate::ui::bind_keys);
+        let mut content = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut app = CastleApp::with_layout(
+                    SessionLauncher::new(&repo, &cache),
+                    Ok(vec![]),
+                    Ok(None),
+                    layout,
+                    cx,
+                );
+                app.library_chooser_visible = false;
+                app.library_state.activate(session.epoch());
+                app.library_state.apply(ready);
+                app.client = Some(session.client());
+                app.navigate(Route::Note("notes/trip".into()), cx);
+                app.focus_shell(window, cx);
+                app
+            });
+            content = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = content.unwrap();
+        cx.update(|window, cx| {
+            cx.set_reduce_motion(true);
+            window.resize(gpui::size(
+                px(if layout.is_phone() { 390. } else { 1040. }),
+                px(820.),
+            ));
+            window.render_frame(cx);
+        });
+        for answer in ["Cancel", "Move to Trash"] {
+            if layout.is_phone() {
+                cx.update(|window, cx| {
+                    window.render_frame(cx);
+                    window.click("phone-note-actions", cx);
+                });
+            } else {
+                cx.simulate_keystrokes("shift-f10");
+            }
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    let menu = app.library_context.as_ref().unwrap();
+                    let index = menu
+                        .items
+                        .iter()
+                        .position(|item| item.label == "Move to Trash…")
+                        .unwrap();
+                    app.run_library_context_item(index, window, cx);
+                });
+            });
+            cx.run_until_parked();
+            assert!(cx.has_pending_prompt());
+            cx.simulate_prompt_answer(answer);
+            cx.run_until_parked();
+            if answer == "Cancel" {
+                assert!(session.client().read_source("notes/trip").is_ok());
+            }
+        }
+        assert!(session.client().read_source("notes/trip").is_err());
+        cx.update(|window, cx| {
+            assert!(app.read(cx).route.is_library());
+            window.render_frame(cx);
+            if layout.is_phone() {
+                app.update(cx, |app, cx| app.show_trash(cx));
+            } else {
+                window.click("open-trash", cx);
+            }
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click(("restore-trash", 0usize), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            session.client().read_source("notes/trip").unwrap().markdown,
+            "# Trip\n"
+        );
+        assert!(session.client().trash_items().unwrap().is_empty());
+        session.shutdown();
+    }
 }

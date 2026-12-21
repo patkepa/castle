@@ -1,3 +1,4 @@
+mod board;
 mod browser;
 mod context_menu;
 mod form;
@@ -5,22 +6,20 @@ mod ordering;
 mod phone;
 mod presentation;
 pub(super) mod relations;
+mod toolbar;
 
 use std::collections::{HashMap, HashSet};
 
 use castle_runtime::{
-    DeleteTaskInput, DeleteTaskResult, MutateTaskInput, RestoreTaskInput, Task, TaskCommand,
-    TaskMoveTarget, TaskStatus, TaskViewMode, UpdateViewPreference,
+    DeleteTaskInput, DeleteTaskResult, MutateTaskInput, RestoreTaskInput, TaskCommand,
+    TaskMoveTarget, TaskStatus, TaskViewMode,
 };
 use chrono::Local;
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, ScrollHandle, SharedString, Window, div, prelude::*,
-    px, rgb,
+    AnyElement, Context, Entity, FontWeight, ScrollHandle, Window, div, prelude::*, px, rgb,
 };
 
-use super::{
-    CastleApp, form_factor::Policy, icons::icon, library_creation::button, text_input::TextInput,
-};
+use super::{CastleApp, form_factor::Policy, icons::icon, text_input::TextInput};
 use crate::theme::*;
 use presentation::TaskGroup;
 
@@ -89,141 +88,41 @@ enum TaskEdit {
 }
 
 impl CastleApp {
-    pub(super) fn render_tasks_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut filters = div().flex().items_center().gap_1();
-        for (label, status) in [
-            ("ALL", None),
-            ("TO DO", Some(TaskStatus::Todo)),
-            ("IN PROGRESS", Some(TaskStatus::InProgress)),
-            ("BLOCKED", Some(TaskStatus::Blocked)),
-            ("DONE", Some(TaskStatus::Done)),
-        ] {
-            filters = filters.child(self.task_filter_button(label, status, cx));
-        }
-        let mode = self.library_state.preferences().task_view_mode;
-        div().flex().flex_col().flex_none().child(
-            div()
-                .h(px(44.0))
-                .w_full()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap_3()
-                .px_3()
-                .border_b_1()
-                .border_color(rgb(LINE))
-                .bg(rgb(NAV))
-                .child(filters)
-                .child(div().flex_1())
-                .child(self.task_search_input.clone())
-                .children(
-                    [
-                        (TaskViewMode::List, "List"),
-                        (TaskViewMode::Kanban, "Board"),
-                    ]
-                    .map(|(value, label)| {
-                        button(label, label)
-                            .when(mode == value, |button| button.bg(rgb(ACTIVE)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.update_preference(UpdateViewPreference::TaskMode(value), cx);
-                            }))
-                    }),
-                )
-                .child(
-                    div()
-                        .id("new-task")
-                        .h(px(28.0))
-                        .flex()
-                        .items_center()
-                        .tab_index(0)
-                        .px_3()
-                        .bg(rgb(ACCENT))
-                        .cursor_pointer()
-                        .text_size(px(9.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(TEXT))
-                        .hover(|style| style.bg(rgb(ACCENT_HOVER)))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_task_form(None, window, cx);
-                        }))
-                        .child("+ NEW TASK"),
-                ),
-        )
-    }
-
-    fn task_filter_button(
-        &self,
-        label: &'static str,
-        status: Option<TaskStatus>,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let selected = self.tasks.filter == status;
-        let button = div()
-            .id(SharedString::from(format!("task-filter-{label}")))
-            .h(px(26.0))
-            .flex()
-            .items_center()
-            .px_2()
-            .border_b_2()
-            .border_color(rgb(if selected { ACCENT } else { NAV }))
-            .cursor_pointer()
-            .tab_index(0)
-            .text_size(px(9.0))
-            .font_weight(FontWeight::BOLD)
-            .text_color(rgb(if selected { TEXT } else { MUTED }))
-            .hover(|style| style.text_color(rgb(TEXT)).bg(rgb(HOVER)))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.tasks.filter = status;
-                this.reconcile_task_selection(cx);
-                cx.notify();
-            }))
-            .child(label);
-        match status {
-            Some(status) => self.task_drop_target(button, TaskMoveTarget::End(status), cx),
-            None => button,
-        }
-    }
-
-    pub(super) fn render_tasks(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_tasks(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(library) = self.library_state.snapshot() else {
             return div().p_8().child("Tasks are loading…").into_any_element();
         };
         let today = Local::now().date_naive();
         let visible = self.visible_tasks(library, today, cx);
-        let groups = self.render_task_groups(library, today, cx);
-        let browser = match self.library_state.preferences().task_view_mode {
-            TaskViewMode::List => self.render_task_list(
-                visible,
-                today,
-                |_, task, _| icon("circle", 12, status_color(task.status)).into_any_element(),
-                cx,
-            ),
-            TaskViewMode::Kanban => self.render_task_board(&visible, cx),
+        let mode = self.library_state.preferences().task_view_mode;
+        let browser = match mode {
+            TaskViewMode::List => self.render_task_list(visible, today, cx),
+            TaskViewMode::Kanban => self.render_task_board(&visible, today, cx),
         };
-
-        let panel = self
-            .tasks
-            .form
-            .as_ref()
-            .map(|form| self.render_task_form(form, library, PanelLayout::Sidebar, cx))
-            .or_else(|| {
-                let selection = self.tasks.selected.as_ref()?;
-                let task = library.tasks.iter().find(|task| task.id == selection.id)?;
-                Some(self.render_task_inspector(task, selection, PanelLayout::Sidebar, cx))
-            });
+        let compact = self.task_content_width(window) < 680.;
+        let panel = if compact
+            && self.tasks.form.is_none()
+            && self.tasks.selected.as_ref().is_some_and(|s| s.automatic)
+        {
+            None
+        } else {
+            self.render_task_panel(library, cx)
+        };
         div()
             .id("tasks-page")
             .min_h_0()
+            .min_w_0()
             .flex_1()
             .flex()
             .flex_col()
             .bg(rgb(CANVAS))
-            .p_6()
+            .when_some(self.tasks.group_draft.as_ref(), |page, input| {
+                page.child(self.task_group_entry(input, cx))
+            })
             .when_some(self.tasks.notice.clone(), |page, notice| {
                 page.child(
                     div()
                         .flex_none()
-                        .mb_4()
                         .p_3()
                         .border_1()
                         .border_color(rgb(LINE))
@@ -252,323 +151,25 @@ impl CastleApp {
                     .min_h_0()
                     .flex_1()
                     .flex()
-                    .gap_3()
-                    .child(groups)
+                    .min_w_0()
+                    .relative()
                     .child(browser)
-                    .when_some(panel, |row, panel| row.child(panel)),
+                    .when_some(panel, |row, panel| {
+                        if compact {
+                            row.child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .flex()
+                                    .justify_end()
+                                    .child(panel.w_full().max_w_full().occlude()),
+                            )
+                        } else {
+                            row.child(panel)
+                        }
+                    }),
             )
             .into_any_element()
-    }
-
-    fn render_task_board(
-        &self,
-        tasks: &[&Task],
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let has_selected = self
-            .tasks
-            .selected
-            .as_ref()
-            .is_some_and(|selection| tasks.iter().any(|task| task.id == selection.id));
-        let mut board = self.task_order_keys(
-            div()
-                .id("task-board")
-                .key_context("CastleTaskBrowser")
-                .when(!has_selected, |board| {
-                    board.track_focus(&self.task_list_focus)
-                })
-                .tab_index(0)
-                .min_h_0()
-                .min_w_0()
-                .flex_1()
-                .flex()
-                .gap_3()
-                .overflow_x_scroll(),
-            cx,
-        );
-        for status in TASK_STATUSES
-            .into_iter()
-            .filter(|status| self.tasks.filter.is_none_or(|filter| filter == *status))
-        {
-            let column = tasks
-                .iter()
-                .copied()
-                .filter(|task| task.status == status)
-                .collect::<Vec<_>>();
-            board = board.child(self.task_column(status, &column, cx));
-        }
-        board
-    }
-
-    fn task_column(
-        &self,
-        status: TaskStatus,
-        tasks: &[&Task],
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let count = tasks.len();
-        let mut list = div()
-            .id(SharedString::from(format!(
-                "task-column-{}",
-                status.as_str()
-            )))
-            .min_h_0()
-            .flex_1()
-            .overflow_y_scroll()
-            .p_2();
-        list = self.task_drop_target(list, TaskMoveTarget::End(status), cx);
-        for task in tasks {
-            list = list.child(self.task_card(task, cx));
-        }
-        div()
-            .min_w(px(260.0))
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .border_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(NAV))
-            .child(
-                div()
-                    .h(px(38.0))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .px_3()
-                    .border_b_1()
-                    .border_color(rgb(LINE))
-                    .text_size(px(9.0))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(status_color(status)))
-                    .child(status_label(status))
-                    .child(div().flex_1())
-                    .child(div().text_color(rgb(MUTED)).child(count.to_string())),
-            )
-            .child(list)
-    }
-
-    fn task_card(&self, task: &Task, cx: &mut Context<Self>) -> impl IntoElement {
-        let busy = self.tasks.busy.contains(&task.id) || self.task_form_edits(&task.id);
-        let task_id = task.id.clone();
-        let inspect_id = task.id.clone();
-        let previous = previous_status(task.status);
-        let next = next_status(task.status);
-        let mut subtasks = div().mt_3().flex().flex_col().gap_1();
-        for subtask in task.subtasks.clone() {
-            let task_id = task.id.clone();
-            let subtask_id = subtask.id.clone();
-            subtasks = subtasks.child(
-                div()
-                    .id(SharedString::from(format!("subtask-{}", subtask.id)))
-                    .flex()
-                    .items_start()
-                    .gap_2()
-                    .cursor_pointer()
-                    .text_xs()
-                    .text_color(rgb(if subtask.completed {
-                        MUTED
-                    } else {
-                        TEXT_SECONDARY
-                    }))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_subtask(task_id.clone(), subtask_id.clone(), cx)
-                    }))
-                    .child(
-                        div()
-                            .size(px(13.0))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(rgb(if subtask.completed {
-                                ACCENT_HOVER
-                            } else {
-                                MUTED
-                            }))
-                            .when(subtask.completed, |checkbox| {
-                                checkbox.child(icon("tick", 11, ACCENT_HOVER))
-                            }),
-                    )
-                    .child(subtask.title),
-            );
-        }
-
-        let card_id = SharedString::from(format!("task-card-{}", task.id));
-        let card = div()
-            .id(card_id.clone())
-            .debug_selector(move || card_id.to_string())
-            .when(
-                self.tasks
-                    .selected
-                    .as_ref()
-                    .is_some_and(|selection| selection.id == task.id),
-                |card| card.track_focus(&self.task_list_focus),
-            )
-            .mb_2()
-            .p_4()
-            .border_1()
-            .border_color(rgb(if busy { ACCENT } else { LINE }))
-            .bg(rgb(PANEL))
-            .child(
-                div()
-                    .id(SharedString::from(format!("open-task-{}", task.id)))
-                    .cursor_pointer()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(TEXT))
-                    .hover(|style| style.text_color(rgb(ACCENT_HOVER)))
-                    .tab_index(0)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if this.select_task(&inspect_id, window, cx) {
-                            this.task_list_focus.focus(window, cx);
-                        }
-                    }))
-                    .child(task.title.clone()),
-            );
-        let all = self
-            .library_state
-            .snapshot()
-            .map_or(&[][..], |library| library.tasks.as_slice());
-        let parent = relations::parent_title(all, task).map(str::to_owned);
-        let waiting = relations::waiting_label(all, task);
-        let card = self
-            .task_reorderable(card, task, cx)
-            .when_some(parent, |card, parent| {
-                card.child(
-                    div()
-                        .mt_1()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .text_xs()
-                        .text_color(rgb(MUTED))
-                        .child(icon("diagram-tree", 11, MUTED))
-                        .child(parent),
-                )
-            })
-            .when_some(waiting, |card, waiting| {
-                card.child(
-                    div()
-                        .mt_1()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .text_xs()
-                        .text_color(rgb(WAITING))
-                        .child(icon("time", 11, WAITING))
-                        .child(waiting),
-                )
-            })
-            .when(!task.description.is_empty(), |card| {
-                card.child(
-                    div()
-                        .mt_2()
-                        .line_clamp(3)
-                        .text_xs()
-                        .line_height(px(18.0))
-                        .text_color(rgb(MUTED))
-                        .child(task.description.clone()),
-                )
-            })
-            .when(!task.target_date.is_empty(), |card| {
-                card.child(
-                    div()
-                        .mt_3()
-                        .text_size(px(9.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(ACCENT_HOVER))
-                        .child(format!("DUE {} {}", task.target_date, task.target_time)),
-                )
-            })
-            .when(!task.subtasks.is_empty(), |card| card.child(subtasks))
-            .child(
-                div()
-                    .mt_4()
-                    .pt_3()
-                    .border_t_1()
-                    .border_color(rgb(LINE_SOFT))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .when_some(previous, |actions, status| {
-                        let action_id = format!("task-move-back-{task_id}");
-                        let task_id = task_id.clone();
-                        actions.child(self.task_action_button(
-                            action_id,
-                            icon("arrow-left", 14, if busy { MUTED } else { TEXT_SECONDARY }),
-                            !busy,
-                            move |this, cx| this.change_task_status(task_id.clone(), status, cx),
-                            cx,
-                        ))
-                    })
-                    .when_some(next, |actions, status| {
-                        let action_id = format!("task-move-forward-{task_id}");
-                        let task_id = task_id.clone();
-                        actions.child(self.task_action_button(
-                            action_id,
-                            icon("arrow-right", 14, if busy { MUTED } else { TEXT_SECONDARY }),
-                            !busy,
-                            move |this, cx| this.change_task_status(task_id.clone(), status, cx),
-                            cx,
-                        ))
-                    })
-                    .child(div().flex_1())
-                    .child(self.task_delete_button(&task_id, busy, cx)),
-            );
-        self.task_context_menu(card, task, cx)
-    }
-
-    fn task_delete_button(
-        &self,
-        task_id: &str,
-        busy: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let label = if self.tasks.pending_delete.as_deref() == Some(task_id) {
-            "Confirm move to Trash"
-        } else {
-            "Move to Trash"
-        };
-        let task_id = task_id.to_owned();
-        self.task_action_button(
-            format!("delete-task-{task_id}"),
-            label,
-            !busy,
-            move |this, cx| this.request_delete_task(task_id.clone(), cx),
-            cx,
-        )
-    }
-
-    fn task_action_button(
-        &self,
-        id: impl Into<SharedString>,
-        label: impl gpui::IntoElement,
-        enabled: bool,
-        handler: impl Fn(&mut Self, &mut Context<Self>) + 'static,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        div()
-            .id(id.into())
-            .h(px(24.0))
-            .flex()
-            .items_center()
-            .px_2()
-            .border_1()
-            .border_color(rgb(LINE))
-            .text_size(px(8.0))
-            .font_weight(FontWeight::BOLD)
-            .text_color(rgb(if enabled { TEXT_SECONDARY } else { MUTED }))
-            .when(enabled, |button| {
-                button
-                    .tab_index(0)
-                    .cursor_pointer()
-                    .hover(|style| style.bg(rgb(HOVER)).text_color(rgb(TEXT)))
-                    .on_click(cx.listener(move |this, _, _, cx| handler(this, cx)))
-            })
-            .child(label)
     }
 
     fn change_task_status(&mut self, task_id: String, status: TaskStatus, cx: &mut Context<Self>) {
@@ -848,34 +449,17 @@ pub(super) fn status_color(status: TaskStatus) -> u32 {
     }
 }
 
-fn previous_status(status: TaskStatus) -> Option<TaskStatus> {
-    match status {
-        TaskStatus::Todo => None,
-        TaskStatus::InProgress => Some(TaskStatus::Todo),
-        TaskStatus::Blocked => Some(TaskStatus::InProgress),
-        TaskStatus::Done => Some(TaskStatus::Blocked),
-    }
-}
-
-fn next_status(status: TaskStatus) -> Option<TaskStatus> {
-    match status {
-        TaskStatus::Todo => Some(TaskStatus::InProgress),
-        TaskStatus::InProgress => Some(TaskStatus::Blocked),
-        TaskStatus::Blocked => Some(TaskStatus::Done),
-        TaskStatus::Done => None,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{next_status, previous_status};
-    use castle_runtime::TaskStatus;
-
-    #[test]
-    fn task_workflow_has_stable_neighbors() {
-        assert_eq!(previous_status(TaskStatus::Todo), None);
-        assert_eq!(next_status(TaskStatus::Todo), Some(TaskStatus::InProgress));
-        assert_eq!(next_status(TaskStatus::Blocked), Some(TaskStatus::Done));
-        assert_eq!(next_status(TaskStatus::Done), None);
+impl CastleApp {
+    pub(super) fn clear_restored_task(&mut self, id: &str) {
+        if self
+            .tasks
+            .last_deleted
+            .as_ref()
+            .is_some_and(|item| item.source.trash_id == id)
+        {
+            self.tasks.last_deleted = None;
+            self.tasks.notice = None;
+            self.tasks.toast = None;
+        }
     }
 }

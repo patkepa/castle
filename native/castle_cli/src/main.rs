@@ -86,6 +86,11 @@ enum Command {
 
 #[derive(Debug, Subcommand)]
 enum ProjectCommand {
+    /// Rebuild the surviving pending edits in a new, independent .castle project.
+    ImportRecovery {
+        archive: PathBuf,
+        destination: PathBuf,
+    },
     /// Save a portable recovery archive of pending edits and their attachment bytes.
     Recover {
         project: PathBuf,
@@ -192,6 +197,17 @@ fn main() -> Result<()> {
     match cli.command {
         Command::Cloud => cloud::run(),
         Command::Project { command } => match command {
+            ProjectCommand::ImportRecovery {
+                archive,
+                destination,
+            } => {
+                let summary = castle_project::import_recovery(&archive, &destination)?;
+                println!(
+                    "Restored {} items. Skipped {} deletions.",
+                    summary.restored, summary.deleted
+                );
+                Ok(())
+            }
             ProjectCommand::Recover {
                 project,
                 destination,

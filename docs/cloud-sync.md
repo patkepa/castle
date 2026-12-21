@@ -56,6 +56,15 @@ Native clients download text immediately and fetch large audio/video chunks on d
 
 If a device loses write access before it can upload, its outbox remains durable. Use **Export pending edits** in native Castle to save a portable recovery archive containing the queued changes and their binary chunks. The browser offers **Export local changes** in project settings.
 
+To recover a native archive, choose **Switch Library → Import recovery archive**, select the exported `.castle` file, then choose a new project filename. Castle verifies the attachment data and opens an independent local project with the latest surviving version of each pending item. The archive, original project, and sync queue stay intact. Unchanged items are absent and pending deletions are skipped. References to unchanged items may need the original project.
+
+The CLI can also export and import a native recovery archive. Use a fresh destination for each command.
+
+```sh
+castle project recover Journal.castle Pending.castle
+castle project import-recovery Pending.castle Recovered.castle
+```
+
 For a server backup, stop the process, take a checkpointed backup, and restart it. The destination must be a new file. To restore, run the service against the backup in a private directory. The backup includes project history, content, memberships and device credential hashes. A portable project export is suitable for recovering the contents of a single project.
 
 ```sh

@@ -9,24 +9,28 @@ use gpui::{
 };
 
 use gpui_kit::component::{
-    IndexPath, Sizable,
+    Disableable, IndexPath, Sizable,
+    button::{Button, ButtonVariants},
+    menu::{DropdownMenu, PopupMenuItem},
     select::{Select, SelectEvent, SelectItem, SelectState},
 };
 
 use super::{
     CastleApp, TASK_STATUSES,
     presentation::{DEADLINE_TAG as DEADLINE, GROUP_TAG as GROUP, TaskGroup, tag_value},
+    toolbar::primary_action,
 };
 use crate::{
     route::Route,
     theme::*,
     ui::{
         haptics,
-        library_creation::button,
+        icons::icon,
         text_input::{TextInput, TextInputKind},
     },
 };
 
+mod inspector;
 mod parse;
 pub(super) mod quick;
 
@@ -56,10 +60,25 @@ impl SelectItem for StatusOption {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InspectorField {
+    Title,
+    Schedule,
+    Estimate,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FormMode {
+    Full,
+    PhoneQuick,
+    QuickAdd,
+    Inline(InspectorField),
+}
+
 pub(super) struct TaskForm {
     original: [String; FIELDS.len()],
     inputs: [Entity<TextInput>; FIELDS.len()],
-    original_choices: (TaskStatus, Vec<String>),
+    original_fields: TaskFields,
     status: TaskStatus,
     status_picker: Entity<SelectState<Vec<StatusOption>>>,
     people: Vec<String>,
@@ -67,29 +86,29 @@ pub(super) struct TaskForm {
     people_open: bool,
     pub(super) busy: bool,
     error: Option<String>,
-    /// Shown as the iPhone's quick entry sheet instead of the full form.
-    quick: bool,
+    mode: FormMode,
     picker: Option<quick::Picker>,
     lift: quick::Lift,
 }
 
 impl TaskForm {
     pub(super) fn is_quick(&self) -> bool {
-        self.quick
+        self.mode == FormMode::PhoneQuick
     }
 
     fn new(
         fields: TaskFields,
         editing: Option<(String, String)>,
-        quick: bool,
+        mode: FormMode,
         window: &mut Window,
         cx: &mut Context<CastleApp>,
     ) -> Self {
+        let quick = mode == FormMode::PhoneQuick;
         let original = [
-            fields.title,
-            fields.description,
-            fields.target_date,
-            fields.target_time,
+            fields.title.clone(),
+            fields.description.clone(),
+            fields.target_date.clone(),
+            fields.target_time.clone(),
             reserved_value(&fields.tags, DEADLINE),
             if fields.estimate_minutes == 0 {
                 String::new()
@@ -149,24 +168,23 @@ impl TaskForm {
         Self {
             original,
             inputs,
-            original_choices: (fields.status, fields.people_ids.clone()),
             status: fields.status,
             status_picker,
-            people: fields.people_ids,
+            people: fields.people_ids.clone(),
+            original_fields: fields,
             editing,
             people_open: false,
             busy: false,
             error: None,
-            quick,
+            mode,
             picker: None,
             lift: quick::Lift::default(),
         }
     }
 
     fn dirty(&self, cx: &App) -> bool {
-        let (status, people) = &self.original_choices;
-        self.status != *status
-            || self.people != *people
+        self.status != self.original_fields.status
+            || self.people != self.original_fields.people_ids
             || self
                 .inputs
                 .iter()
@@ -175,25 +193,52 @@ impl TaskForm {
     }
 
     fn fields(&self, cx: &App) -> Result<TaskFields> {
-        parse_fields(
-            self.inputs
-                .each_ref()
-                .map(|input| input.read(cx).text().trim()),
-            self.status,
-            self.people.clone(),
-        )
+        let inputs = self
+            .inputs
+            .each_ref()
+            .map(|input| input.read(cx).text().trim());
+        // An inline edit must not reserialize people, tags or text in other fields.
+        if let FormMode::Inline(field) = self.mode {
+            let mut fields = self.original_fields.clone();
+            match field {
+                InspectorField::Title => fields.title = parse_title(inputs[0])?,
+                InspectorField::Schedule => {
+                    (fields.target_date, fields.target_time) =
+                        parse_schedule(inputs[2], inputs[3])?;
+                }
+                InspectorField::Estimate => fields.estimate_minutes = parse_estimate(inputs[5])?,
+            }
+            return Ok(fields);
+        }
+        parse_fields(inputs, self.status, self.people.clone())
+    }
+
+    fn input(&self, index: usize, cx: &App) -> gpui::AnyElement {
+        if self.busy {
+            div()
+                .truncate()
+                .text_sm()
+                .text_color(rgb(MUTED))
+                .child(self.inputs[index].read(cx).text().to_owned())
+                .into_any_element()
+        } else {
+            self.inputs[index].clone().into_any_element()
+        }
     }
 }
 
 pub(super) struct SelectedTask {
     pub(super) id: String,
     pub(super) checklist: Entity<TextInput>,
+    /// Automatic selections can fill a wide inspector, but should never cover a narrow list.
+    pub(super) automatic: bool,
 }
 
 impl SelectedTask {
     pub(super) fn new(id: String, cx: &mut Context<CastleApp>) -> Self {
         Self {
             id,
+            automatic: false,
             checklist: cx.new(|cx| {
                 TextInput::new(
                     cx,
@@ -201,6 +246,13 @@ impl SelectedTask {
                     "Add checklist item",
                 )
             }),
+        }
+    }
+
+    pub(super) fn initial(id: String, cx: &mut Context<CastleApp>) -> Self {
+        Self {
+            automatic: true,
+            ..Self::new(id, cx)
         }
     }
 
@@ -255,6 +307,7 @@ impl CastleApp {
             return false;
         }
         self.tasks.form = None;
+        self.tasks.relation_picker = None;
         if self
             .tasks
             .selected
@@ -262,6 +315,8 @@ impl CastleApp {
             .is_none_or(|selected| selected.id != id)
         {
             self.tasks.selected = Some(SelectedTask::new(id.to_owned(), cx));
+        } else if let Some(selected) = self.tasks.selected.as_mut() {
+            selected.automatic = false;
         }
         if self.on_phone() {
             self.prepare_phone_task_detail(window, cx);
@@ -284,13 +339,18 @@ impl CastleApp {
             self.open_phone_task_detail(id, None, window, cx);
             return;
         }
-        self.start_task_form(task_id, false, window, cx);
+        let mode = if task_id.is_some() {
+            FormMode::Full
+        } else {
+            FormMode::QuickAdd
+        };
+        self.start_task_form(task_id, mode, window, cx);
     }
 
     fn start_task_form(
         &mut self,
         task_id: Option<&str>,
-        quick: bool,
+        mode: FormMode,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -343,8 +403,15 @@ impl CastleApp {
                 None,
             )
         };
-        let form = TaskForm::new(fields, editing, quick && task_id.is_none(), window, cx);
-        window.focus(&form.inputs[0].focus_handle(cx), cx);
+        let form = TaskForm::new(fields, editing, mode, window, cx);
+        let focus = match mode {
+            FormMode::Inline(InspectorField::Schedule) => 2,
+            FormMode::Inline(InspectorField::Estimate) => 5,
+            _ => 0,
+        };
+        self.tasks.relation_picker = None;
+        self.tasks.group_draft = None;
+        window.focus(&form.inputs[focus].focus_handle(cx), cx);
         self.tasks.form = Some(form);
         cx.notify();
     }
@@ -376,10 +443,10 @@ impl CastleApp {
             return;
         }
         // Return on an emptied quick entry, as after adding a task, does nothing.
-        if form.quick && form.inputs[0].read(cx).text().trim().is_empty() {
+        if form.is_quick() && form.inputs[0].read(cx).text().trim().is_empty() {
             return;
         }
-        if form.quick {
+        if matches!(form.mode, FormMode::PhoneQuick | FormMode::QuickAdd) {
             quick::apply_typed_details(form, cx);
         }
         let Some(client) = self.client.clone() else {
@@ -426,11 +493,18 @@ impl CastleApp {
                 if let Some((id, _)) = &form.editing {
                     this.tasks.busy.remove(id);
                 }
-                let quick = form.quick;
+                let quick = form.is_quick();
+                let inline = matches!(form.mode, FormMode::Inline(_));
                 match result {
                     Ok(saved) => {
                         if !quick {
                             this.tasks.form = None;
+                        }
+                        if inline {
+                            this.reconcile_task_selection(cx);
+                            this.focus_shell(window, cx);
+                            cx.notify();
+                            return;
                         }
                         if !this
                             .tasks
@@ -472,87 +546,208 @@ impl CastleApp {
         layout: super::PanelLayout,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let metrics = form.inputs.iter().enumerate().map(|(index, input)| {
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
+        let compact = form.mode == FormMode::QuickAdd;
+        let desktop = layout == super::PanelLayout::Sidebar;
+        let fields = form
+            .inputs
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !compact || matches!(index, 0 | 2 | 7))
+            .map(|(index, input)| {
+                let mut field = div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_SECONDARY))
+                            .child(FIELDS[index].1),
+                    )
+                    .child(
+                        div()
+                            .h(px(if index == 1 { 95. } else { 28. }))
+                            .child(form.input(index, cx)),
+                    );
+                if compact && index == 0 {
+                    let typed =
+                        parse::parse_quick(input.read(cx).text(), Local::now().date_naive());
+                    let found = typed.found();
+                    let hint = if found {
+                        typed
+                            .date
+                            .map(|d| d.to_string())
+                            .into_iter()
+                            .chain(typed.time)
+                            .chain(typed.tags.iter().map(|t| format!("#{t}")))
+                            .collect::<Vec<_>>()
+                            .join(" · ")
+                    } else {
+                        "Try “Book venue tomorrow 9am #event”".to_owned()
+                    };
+                    field = field.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(if found { ACCENT_HOVER } else { MUTED }))
+                            .child(hint),
+                    );
+                }
+                if compact && index == 2 {
+                    field = field.child(self.task_date_choices(cx));
+                }
+                if compact && index == 7 {
+                    let names = self.task_group_names();
+                    if !names.is_empty() {
+                        let group = input.clone();
+                        field = field.child(
+                            Button::new("pick-task-group")
+                                .small()
+                                .ghost()
+                                .disabled(form.busy)
+                                .label("Choose group")
+                                .dropdown_caret(true)
+                                .dropdown_menu(move |menu, _, _| {
+                                    std::iter::once(String::new())
+                                        .chain(names.iter().cloned())
+                                        .fold(menu, |menu, name| {
+                                            let group = group.clone();
+                                            menu.item(
+                                                PopupMenuItem::new(if name.is_empty() {
+                                                    "Inbox".to_owned()
+                                                } else {
+                                                    name.clone()
+                                                })
+                                                .on_click(move |_, _, cx| {
+                                                    group.update(cx, |field, cx| {
+                                                        field.set_text(&name, cx)
+                                                    })
+                                                }),
+                                            )
+                                        })
+                                }),
+                        );
+                    }
+                }
+                field
+            })
+            .collect::<Vec<_>>();
+        let body = div()
+            .id("task-form-fields")
+            .min_h_0()
+            .flex_1()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .pr_1()
+            .children(fields)
+            .when(!compact, |body| {
+                body.child(
                     div()
                         .text_xs()
                         .text_color(rgb(TEXT_SECONDARY))
-                        .child(FIELDS[index].1),
+                        .child("Status"),
                 )
-                .child(if form.busy {
-                    div()
-                        .text_sm()
-                        .text_color(rgb(MUTED))
-                        .child(input.read(cx).text().to_owned())
-                } else {
-                    div()
-                        .h(px(if index == 1 { 95. } else { 28. }))
-                        .child(input.clone())
-                })
-        });
-        // Full screen, the phone top bar carries the title.
+                .child(
+                    div().h(px(32.)).flex_none().child(
+                        Select::new(&form.status_picker)
+                            .id("task-status")
+                            .accessibility_label("Task status")
+                            .small()
+                            .w_full()
+                            .disabled(form.busy),
+                    ),
+                )
+                .child(self.render_task_relations(form, library, cx))
+            });
         task_panel("task-form-panel", layout)
-            .when(layout == super::PanelLayout::Sidebar, |panel| {
-                panel.child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(
-                    if form.editing.is_some() {
-                        "Edit task"
-                    } else {
-                        "Create task"
-                    },
-                ))
-            })
-            .when_some(form.error.as_ref(), |panel, error| {
-                panel.child(div().text_sm().text_color(rgb(DANGER)).child(error.clone()))
-            })
-            .children(metrics)
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(TEXT_SECONDARY))
-                    .child("Status"),
-            )
-            .child(
-                div().h(px(32.)).flex_none().child(
-                    Select::new(&form.status_picker)
-                        .id("task-status")
-                        .accessibility_label("Task status")
-                        .small()
-                        .w_full()
-                        .disabled(form.busy),
-                ),
-            )
-            .child(self.render_task_relations(form, library, cx))
-            .when(layout == super::PanelLayout::Sidebar, |panel| {
+            .when(desktop, |panel| {
                 panel.child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            button(
-                                "submit-task-form",
-                                if form.busy { "Saving…" } else { "Save task" },
-                            )
-                            .on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.submit_task_form(window, cx)
-                                }),
-                            ),
-                        )
-                        .when(!form.busy, |row| {
-                            row.child(button("cancel-task-form", "Cancel").on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.close_task_overlays(cx);
-                                    this.focus_shell(window, cx);
-                                },
-                            )))
+                        .flex_none()
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(if form.editing.is_some() {
+                            "Edit task"
+                        } else {
+                            "New task"
                         }),
                 )
             })
+            .child(body)
+            .when_some(form.error.as_ref(), |panel, error| {
+                panel.child(form_error(error))
+            })
+            .when(desktop, |panel| {
+                panel.child(self.task_form_actions(form, cx))
+            })
+    }
+
+    fn task_date_choices(&self, cx: &mut Context<Self>) -> Div {
+        div().flex().flex_wrap().gap_1().children(
+            quick::date_choices(Local::now().date_naive()).map(|(label, date)| {
+                Button::new(label)
+                    .ghost()
+                    .xsmall()
+                    .label(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(form) = this.editable_task_form() {
+                            form.inputs[2].update(cx, |field, cx| {
+                                field.set_text(date.map(|d| d.to_string()).unwrap_or_default(), cx)
+                            });
+                            if date.is_none() {
+                                form.inputs[3].update(cx, |field, cx| field.clear(cx));
+                            }
+                        }
+                    }))
+            }),
+        )
+    }
+
+    fn task_form_actions(&self, form: &TaskForm, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_2()
+            .when(form.mode == FormMode::QuickAdd, |actions| {
+                actions.child(
+                    Button::new("expand-task-form")
+                        .small()
+                        .ghost()
+                        .label("More")
+                        .disabled(form.busy)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(form) = this.editable_task_form() {
+                                quick::apply_typed_details(form, cx);
+                                form.mode = FormMode::Full;
+                                cx.notify();
+                            }
+                        })),
+                )
+            })
+            .child(div().flex_1())
+            .child(
+                Button::new("cancel-task-form")
+                    .small()
+                    .ghost()
+                    .label("Cancel")
+                    .disabled(form.busy)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_task_overlays(cx);
+                        this.focus_shell(window, cx);
+                    })),
+            )
+            .child(
+                primary_action(
+                    "submit-task-form",
+                    if form.busy { "Saving…" } else { "Save" },
+                    cx,
+                )
+                .disabled(form.busy)
+                .on_click(cx.listener(|this, _, window, cx| this.submit_task_form(window, cx))),
+            )
     }
 
     fn editable_task_form(&mut self) -> Option<&mut TaskForm> {
@@ -582,14 +777,18 @@ impl CastleApp {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(button("task-people", "People").on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        if let Some(form) = this.editable_task_form() {
-                            form.people_open = !form.people_open;
-                            cx.notify();
-                        }
-                    },
-                )))
+                .child(
+                    Button::new("task-people")
+                        .ghost()
+                        .small()
+                        .label("People")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(form) = this.editable_task_form() {
+                                form.people_open = !form.people_open;
+                                cx.notify();
+                            }
+                        })),
+                )
                 .child(
                     div()
                         .text_xs()
@@ -643,146 +842,6 @@ impl CastleApp {
         section
     }
 
-    pub(super) fn render_task_inspector(
-        &self,
-        task: &Task,
-        selection: &SelectedTask,
-        layout: super::PanelLayout,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let open = Route::Note(task.note_id.clone());
-        let edit = task.id.clone();
-        let busy = self.tasks.busy.contains(&task.id);
-        task_panel("task-inspector", layout)
-            .when(self.cloud_tasks.contains(&task.id), |panel| {
-                panel.child(self.cloud_review_rows(Some(&task.id), cx))
-            })
-            .child(
-                div()
-                    .text_lg()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(task.title.clone()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        button("edit-task-inspector", "Edit task").on_click(cx.listener(
-                            move |this, _, window, cx| this.open_task_form(Some(&edit), window, cx),
-                        )),
-                    )
-                    .child(button("open-task-note", "Open note").on_click(cx.listener(
-                        move |this, _, window, cx| {
-                            this.follow_reader_route(open.clone(), None, window, cx)
-                        },
-                    )))
-                    // Full screen, the phone top bar's back button closes it.
-                    .when(layout == super::PanelLayout::Sidebar, |row| {
-                        row.child(
-                            button("close-task-inspector", "Close").on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.close_task_overlays(cx);
-                                    this.focus_shell(window, cx);
-                                },
-                            )),
-                        )
-                    })
-                    .child(self.task_delete_button(&task.id, busy, cx)),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(TEXT_SECONDARY))
-                    .child(readable_status(task.status)),
-            )
-            .when(!task.target_date.is_empty(), |panel| {
-                panel.child(
-                    div().text_sm().child(
-                        format!("Due {} {}", task.target_date, task.target_time)
-                            .trim_end()
-                            .to_owned(),
-                    ),
-                )
-            })
-            .children(
-                inspector_metadata(task)
-                    .into_iter()
-                    .filter_map(|(label, value)| {
-                        (!value.is_empty()).then(|| {
-                            div()
-                                .flex()
-                                .justify_between()
-                                .gap_3()
-                                .text_xs()
-                                .child(div().text_color(rgb(MUTED)).child(label))
-                                .child(div().text_right().child(value))
-                        })
-                    }),
-            )
-            .when(!task.description.is_empty(), |panel| {
-                panel.child(div().text_sm().child(task.description.clone()))
-            })
-            .when_some(self.library_state.snapshot(), |panel, library| {
-                panel.child(self.render_task_relations_section(task, &library.tasks, cx))
-            })
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Checklist"),
-            )
-            .children(task.subtasks.iter().map(|subtask| {
-                let toggle_task = task.id.clone();
-                let toggle_item = subtask.id.clone();
-                let remove_task = task.id.clone();
-                let remove_item = subtask.id.clone();
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(self.task_action_button(
-                        format!("inspector-toggle-{}", subtask.id),
-                        if subtask.completed { "Done" } else { "To do" },
-                        !busy,
-                        move |this, cx| {
-                            this.toggle_subtask(toggle_task.clone(), toggle_item.clone(), cx)
-                        },
-                        cx,
-                    ))
-                    .child(div().flex_1().text_sm().child(subtask.title.clone()))
-                    .child(self.task_action_button(
-                        format!("inspector-remove-{}", subtask.id),
-                        "Remove",
-                        !busy,
-                        move |this, cx| {
-                            this.mutate_task(
-                                remove_task.clone(),
-                                TaskCommand::RemoveSubtask {
-                                    subtask_id: remove_item.clone(),
-                                },
-                                cx,
-                            )
-                        },
-                        cx,
-                    ))
-            }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().flex_1().child(selection.checklist.clone()))
-                    .child(self.task_action_button(
-                        "submit-task-checklist",
-                        "Add",
-                        !busy,
-                        |this, cx| this.add_task_checklist_item(cx),
-                        cx,
-                    )),
-            )
-    }
-
     fn add_task_checklist_item(&mut self, cx: &mut Context<Self>) {
         let Some(selection) = self.tasks.selected.as_ref() else {
             return;
@@ -795,21 +854,27 @@ impl CastleApp {
     }
 }
 
+fn form_error(text: &str) -> Div {
+    div()
+        .flex_none()
+        .text_sm()
+        .text_color(rgb(DANGER))
+        .child(text.to_owned())
+}
+
 fn task_panel(id: &'static str, layout: super::PanelLayout) -> Stateful<Div> {
     div()
         .id(id)
-        .w(px(380.))
-        .max_w(gpui::relative(0.65))
+        .w(px(360.))
         .min_h_0()
         .flex_none()
         .when(layout == super::PanelLayout::FullScreen, |panel| {
-            panel.w_full().max_w_full().flex_1()
+            panel.w_full().flex_1()
         })
-        .overflow_y_scroll()
         .flex()
         .flex_col()
         .gap_3()
-        .border_1()
+        .border_l_1()
         .border_color(rgb(LINE))
         .bg(rgb(PANEL))
         .p_4()
@@ -824,7 +889,7 @@ pub(super) fn readable_status(status: TaskStatus) -> &'static str {
     }
 }
 
-fn inspector_metadata(task: &Task) -> [(&'static str, String); 6] {
+fn inspector_metadata(task: &Task) -> [(&'static str, String); 5] {
     let tags = task
         .tags
         .iter()
@@ -844,14 +909,6 @@ fn inspector_metadata(task: &Task) -> [(&'static str, String); 6] {
         .collect::<Vec<_>>()
         .join(", ");
     [
-        (
-            "Estimate",
-            if task.estimate_minutes == 0 {
-                String::new()
-            } else {
-                format!("{} min", task.estimate_minutes)
-            },
-        ),
         ("Final deadline", reserved_value(&task.tags, DEADLINE)),
         ("Group", reserved_value(&task.tags, GROUP)),
         ("Tags", tags),
@@ -886,6 +943,45 @@ pub(super) fn is_reserved(tag: &str) -> bool {
     tag.starts_with(GROUP) || tag.starts_with(DEADLINE)
 }
 
+fn parse_title(title: &str) -> Result<String> {
+    ensure!(!title.is_empty(), "Enter a task title.");
+    Ok(title.to_owned())
+}
+
+fn validate_date(date: &str, label: &str) -> Result<()> {
+    ensure!(
+        date.is_empty()
+            || NaiveDate::parse_from_str(date, "%Y-%m-%d")
+                .is_ok_and(|value| value.to_string() == date),
+        "{label} must use YYYY-MM-DD."
+    );
+    Ok(())
+}
+
+fn parse_schedule(date: &str, time: &str) -> Result<(String, String)> {
+    validate_date(date, "Due date")?;
+    let time = if date.is_empty() { "" } else { time };
+    ensure!(
+        time.is_empty()
+            || NaiveTime::parse_from_str(time, "%H:%M")
+                .is_ok_and(|value| value.format("%H:%M").to_string() == time),
+        "Due time must use HH:MM."
+    );
+    Ok((date.to_owned(), time.to_owned()))
+}
+
+fn parse_estimate(estimate: &str) -> Result<i64> {
+    let estimate_minutes = if estimate.is_empty() {
+        0
+    } else {
+        estimate
+            .parse::<i64>()
+            .context("Enter a whole number of minutes.")?
+    };
+    ensure!(estimate_minutes >= 0, "Enter a nonnegative estimate.");
+    Ok(estimate_minutes)
+}
+
 fn parse_fields(
     [
         title,
@@ -900,30 +996,10 @@ fn parse_fields(
     status: TaskStatus,
     people_ids: Vec<String>,
 ) -> Result<TaskFields> {
-    ensure!(!title.is_empty(), "Enter a task title.");
-    for (date, label) in [(date, "Due date"), (deadline, "Final deadline")] {
-        ensure!(
-            date.is_empty()
-                || NaiveDate::parse_from_str(date, "%Y-%m-%d")
-                    .is_ok_and(|value| value.to_string() == date),
-            "{label} must use YYYY-MM-DD."
-        );
-    }
-    let time = if date.is_empty() { "" } else { time };
-    ensure!(
-        time.is_empty()
-            || NaiveTime::parse_from_str(time, "%H:%M")
-                .is_ok_and(|value| value.format("%H:%M").to_string() == time),
-        "Due time must use HH:MM."
-    );
-    let estimate_minutes = if estimate.is_empty() {
-        0
-    } else {
-        estimate
-            .parse::<i64>()
-            .context("Enter a whole number of minutes.")?
-    };
-    ensure!(estimate_minutes >= 0, "Enter a nonnegative estimate.");
+    let title = parse_title(title)?;
+    let (target_date, target_time) = parse_schedule(date, time)?;
+    validate_date(deadline, "Final deadline")?;
+    let estimate_minutes = parse_estimate(estimate)?;
     let mut tags = tags
         .split(',')
         .map(str::trim)
@@ -936,11 +1012,11 @@ fn parse_fields(
         }
     }
     Ok(TaskFields {
-        title: title.into(),
+        title,
         description: description.into(),
         status,
-        target_date: date.into(),
-        target_time: time.into(),
+        target_date,
+        target_time,
         estimate_minutes,
         people_ids,
         tags,
@@ -948,200 +1024,11 @@ fn parse_fields(
 }
 
 #[cfg(test)]
+mod desktop_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-
-    #[gpui::test]
-    fn status_picker_cancels_confirms_and_saves_on_reopen(cx: &mut gpui::TestAppContext) {
-        use castle_app::SessionLauncher;
-        use castle_runtime::{LibrarySession, LibrarySessionOptions, RuntimeEvent, TaskViewMode};
-        use gpui_kit::test::TestWindowExt;
-        use std::{fs, path::Path, time::Duration};
-
-        let temp = tempfile::tempdir().unwrap();
-        let library = temp.path().join("library");
-        let cache = temp.path().join("cache");
-        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        fs::create_dir_all(library.join("tasks")).unwrap();
-        let path = library.join("tasks/explore_castle.md");
-        fs::write(
-            &path,
-            "---\ntype: task\nschema_version: 1\nid: task_explore_castle\ntitle: Explore Castle\nstatus: todo\nsort_order: 10\n---\n\n# Explore Castle\n",
-        )
-        .unwrap();
-        let project = crate::ui::import_test_project(&library);
-        let open = || {
-            let (session, events) =
-                LibrarySession::spawn(LibrarySessionOptions::new(&project, &repo, &cache));
-            loop {
-                let event = events.recv_timeout(Duration::from_secs(30)).unwrap();
-                match &event {
-                    RuntimeEvent::LibraryReady { .. } => break (session, event, events),
-                    RuntimeEvent::ServiceStatus { status, .. } => assert_ne!(
-                        status.kind,
-                        castle_runtime::ServiceStatusKind::Unavailable,
-                        "{}",
-                        status.message
-                    ),
-                    _ => {}
-                }
-            }
-        };
-        let (session, ready, _events) = open();
-        cx.update(crate::theme::init_kit);
-        cx.update(crate::ui::bind_keys);
-        let mut content = None;
-        let (_, cx) = cx.add_window_view(|window, cx| {
-            let app = cx.new(|cx| {
-                let mut app = CastleApp::new(
-                    SessionLauncher::new(&repo, &cache),
-                    Ok(vec![]),
-                    Ok(None),
-                    cx,
-                );
-                app.library_chooser_visible = false;
-                app.route = Route::Tasks;
-                app.library_state.activate(session.epoch());
-                app.library_state.apply(ready);
-                app.client = Some(session.client());
-                app.select_task("task_explore_castle", window, cx);
-                app.task_list_focus.focus(window, cx);
-                app
-            });
-            content = Some(app.clone());
-            gpui_kit::base::Root::new(app, window, cx)
-        });
-        let app = content.unwrap();
-        cx.update(|window, cx| {
-            window.resize(gpui::size(px(1240.), px(1000.)));
-            window.render_frame(cx);
-        });
-        cx.simulate_keystrokes("shift-f10");
-        cx.run_until_parked();
-        cx.update(|window, cx| window.render_frame(cx));
-        cx.simulate_keystrokes("down down down down enter");
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            assert_eq!(
-                cx.read_from_clipboard().and_then(|item| item.text()),
-                Some("task_explore_castle".to_owned())
-            );
-            assert!(app.read(cx).task_list_focus.is_focused(window));
-            app.update(cx, |app, cx| {
-                let mut preferences = app.library_state.preferences().clone();
-                preferences.task_view_mode = TaskViewMode::Kanban;
-                app.library_state
-                    .apply(RuntimeEvent::ViewPreferencesChanged {
-                        epoch: session.epoch(),
-                        preferences: Ok(preferences),
-                    });
-                cx.notify();
-            });
-            window.render_frame(cx);
-        });
-        let card = cx
-            .debug_bounds("task-card-task_explore_castle")
-            .unwrap()
-            .center();
-        cx.simulate_mouse_down(card, gpui::MouseButton::Right, Default::default());
-        cx.simulate_mouse_up(card, gpui::MouseButton::Right, Default::default());
-        cx.run_until_parked();
-        cx.update(|window, cx| window.render_frame(cx));
-        cx.simulate_keystrokes("down down enter");
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            assert_eq!(
-                cx.read_from_clipboard().and_then(|item| item.text()),
-                Some("castle://app/note/tasks/explore_castle".to_owned())
-            );
-            app.update(cx, |app, cx| {
-                let mut preferences = app.library_state.preferences().clone();
-                preferences.task_view_mode = TaskViewMode::List;
-                app.library_state
-                    .apply(RuntimeEvent::ViewPreferencesChanged {
-                        epoch: session.epoch(),
-                        preferences: Ok(preferences),
-                    });
-                app.task_list_focus.focus(window, cx);
-                cx.notify();
-            });
-            window.render_frame(cx);
-        });
-        cx.simulate_keystrokes("shift-f10");
-        cx.run_until_parked();
-        cx.update(|window, cx| window.render_frame(cx));
-        cx.simulate_keystrokes("down down down down down enter");
-        cx.run_until_parked();
-        let picker = app.read_with(cx, |app, _| {
-            app.tasks.form.as_ref().unwrap().status_picker.clone()
-        });
-        let trigger = cx.update(|_, cx| picker.focus_handle(cx));
-        cx.update(|window, cx| {
-            window.render_frame(cx);
-            let combo = window.find("task-status");
-            assert_eq!(combo.role(), Some(gpui::Role::ComboBox));
-            assert_eq!(combo.label(), Some("Task status"));
-            assert_eq!(combo.value(), Some("To do"));
-            window.click("input", cx);
-            let opened = window.find("task-status");
-            assert_eq!(
-                opened.expanded(),
-                Some(true),
-                "{opened:?}, input={:?}",
-                window.find("input")
-            );
-        });
-        cx.run_until_parked();
-        cx.simulate_keystrokes("down");
-        cx.update(|window, cx| {
-            window.render_frame(cx);
-            assert_eq!(window.find("task-status").expanded(), Some(true));
-        });
-        cx.simulate_keystrokes("escape");
-        cx.update(|window, cx| {
-            assert!(
-                trigger.is_focused(window),
-                "focus={:?}, combo={:?}",
-                window.focused(cx),
-                window.try_find("task-status")
-            );
-            assert_eq!(picker.read(cx).selected_value(), Some(&TaskStatus::Todo));
-            let form = app.read(cx).tasks.form.as_ref().unwrap();
-            assert!(!form.dirty(cx));
-            form.inputs
-                .last()
-                .unwrap()
-                .focus_handle(cx)
-                .focus(window, cx);
-        });
-        cx.simulate_keystrokes("tab");
-        cx.update(|window, _| assert!(trigger.is_focused(window)));
-        cx.simulate_keystrokes("enter");
-        cx.simulate_keystrokes("down");
-        cx.simulate_keystrokes("enter");
-        cx.update(|window, cx| {
-            assert!(
-                trigger.is_focused(window),
-                "focus={:?}, combo={:?}",
-                window.focused(cx),
-                window.try_find("task-status")
-            );
-            assert_eq!(
-                app.read(cx).tasks.form.as_ref().unwrap().status,
-                TaskStatus::InProgress
-            );
-            app.update(cx, |app, cx| app.submit_task_form(window, cx));
-        });
-        cx.run_until_parked();
-        assert!(app.read_with(cx, |app, _| app.tasks.form.is_none()));
-        session.shutdown();
-        let (reopened, ready, _reopened_events) = open();
-        let RuntimeEvent::LibraryReady { snapshot, .. } = ready else {
-            unreachable!()
-        };
-        assert_eq!(snapshot.tasks[0].status, TaskStatus::InProgress);
-        reopened.shutdown();
-    }
 
     #[test]
     fn task_form_uses_electrons_reserved_tags_and_clears_time_without_a_date() {
@@ -1178,3 +1065,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+include!("/private/tmp/castle-task-ui.9HllWkIf/screens.rs");

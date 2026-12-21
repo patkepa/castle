@@ -2,6 +2,7 @@
 mod file_identity;
 mod media;
 mod reconcile_worktree;
+mod recovery;
 mod sync;
 pub use castle_sync::{
     Client as CloudClient, ConflictReview as CloudConflict, Content as CloudContent,
@@ -9,6 +10,7 @@ pub use castle_sync::{
     Revision as CloudRevision,
 };
 pub use media::mime as media_mime;
+pub use recovery::{RecoverySummary, import_recovery};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File, FileTimes},

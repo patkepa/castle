@@ -14,10 +14,23 @@ pub(crate) enum OpenRequest {
         path: String,
         heading: Option<String>,
     },
+    Project(PathBuf),
     File(PathBuf),
 }
 
 impl OpenRequest {
+    fn from_path(path: PathBuf) -> Option<Self> {
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("castle"))
+        {
+            Some(Self::Project(path))
+        } else {
+            file_kind(&path)?;
+            Some(Self::File(path))
+        }
+    }
+
     pub(crate) fn from_url(raw: &str) -> Option<Self> {
         let url = Url::parse(raw).ok()?;
         if !url.username().is_empty() || url.password().is_some() || url.port().is_some() {
@@ -46,8 +59,7 @@ impl OpenRequest {
                 if url.query().is_none() && url.fragment().is_none() =>
             {
                 let path = url.to_file_path().ok()?;
-                file_kind(&path)?;
-                Some(Self::File(path))
+                Self::from_path(path)
             }
             _ => None,
         }
@@ -70,14 +82,21 @@ impl CastleApp {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open a Canvas, spreadsheet, or library note".into()),
+            prompt: Some("Open a Castle project, Canvas, spreadsheet, or library note".into()),
         });
         cx.spawn(async move |view, cx| {
             let result = selected.await;
             let _ = view.update(cx, |view, cx| match result {
                 Ok(Ok(Some(paths))) => {
                     if let Some(path) = paths.into_iter().next() {
-                        view.request_open(OpenRequest::File(path), cx);
+                        if let Some(request) = OpenRequest::from_path(path) {
+                            view.request_open(request, cx);
+                        } else {
+                            view.show_context_feedback(
+                                "Choose a Castle project, Canvas, ODS or Markdown file.",
+                                cx,
+                            );
+                        }
                     }
                 }
                 Ok(Err(_)) => {
@@ -90,9 +109,11 @@ impl CastleApp {
     }
 
     pub(super) fn open_pending_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.library_chooser_visible
-            || self.switching_library
-            || self.library_state.snapshot().is_none()
+        // A Finder launch may be the only way we get a project on a fresh install.
+        if self.switching_library
+            || self.chooser_open
+            || (!matches!(self.pending_open, Some(OpenRequest::Project(_)))
+                && (self.library_chooser_visible || self.library_state.snapshot().is_none()))
         {
             return;
         }
@@ -104,13 +125,32 @@ impl CastleApp {
         }
     }
 
-    fn open_request(&mut self, request: OpenRequest, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(library) = self.library_state.snapshot() else {
-            self.request_open(request, cx);
+    pub(super) fn open_selected_project(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if !castle_runtime::is_project(&path) {
+            self.library_notice = Some("Choose an existing .castle project file.".into());
+            self.show_library_chooser(cx);
             return;
-        };
-        match request {
-            OpenRequest::CastleLink { path, heading } => {
+        }
+        if self
+            .library_state
+            .snapshot()
+            .and_then(|s| s.project_path.as_ref())
+            .is_some_and(|active| super::file_dialog::same_file(active, &path))
+        {
+            self.hide_library_chooser(cx);
+            return;
+        }
+        #[cfg(target_os = "ios")]
+        self.keep_picked_project(path, cx);
+        #[cfg(not(target_os = "ios"))]
+        self.begin_library_switch(path, cx);
+    }
+
+    fn open_request(&mut self, request: OpenRequest, window: &mut Window, cx: &mut Context<Self>) {
+        match (request, self.library_state.snapshot()) {
+            (OpenRequest::Project(path), _) => self.open_selected_project(path, cx),
+            (request, None) => self.request_open(request, cx),
+            (OpenRequest::CastleLink { path, heading }, Some(library)) => {
                 let route = Route::from_library_path(&path, library);
                 if route == Route::NotFound {
                     self.show_context_feedback(
@@ -121,7 +161,7 @@ impl CastleApp {
                     self.follow_reader_route(route, heading, window, cx);
                 }
             }
-            OpenRequest::File(path) => {
+            (OpenRequest::File(path), Some(library)) => {
                 let Some(kind) = file_kind(&path) else {
                     self.show_context_feedback(
                         "Choose a Canvas, ODS spreadsheet, or Markdown note.",
@@ -249,6 +289,10 @@ mod tests {
             }),
         );
         assert!(matches!(
+            OpenRequest::from_url("file:///tmp/My%20Journal.CASTLE"),
+            Some(OpenRequest::Project(path)) if path.ends_with("My Journal.CASTLE")
+        ));
+        assert!(matches!(
             OpenRequest::from_url("file:///tmp/Local%20Map.canvas"),
             Some(OpenRequest::File(path)) if path.ends_with("Local Map.canvas")
         ));
@@ -259,10 +303,64 @@ mod tests {
             "castle://app:80/note/notes/guide",
             "castle://app//other.example",
             "file://elsewhere/tmp/document.ods",
+            "file://elsewhere/tmp/Project.castle",
+            "file:///tmp/Project.castle?query",
             "file:///tmp/file.txt",
         ] {
             assert_eq!(OpenRequest::from_url(invalid), None, "{invalid}");
         }
+    }
+
+    #[gpui::test]
+    fn finder_requests_and_recovery_cancellation_work_before_opening_a_library(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use castle_app::SessionLauncher;
+        use gpui_kit::test::TestWindowExt;
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("Missing.castle");
+        let archive = temp.path().join("Pending.castle");
+        std::fs::write(&archive, b"untouched").unwrap();
+        cx.update(crate::theme::init_kit);
+        let mut content = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut app = CastleApp::new(
+                    SessionLauncher::new(temp.path(), temp.path()),
+                    Ok(vec![]),
+                    Ok(None),
+                    cx,
+                );
+                app.request_open(OpenRequest::Project(missing), cx);
+                app
+            });
+            content = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app = content.unwrap();
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let view = app.read(cx);
+            assert!(view.pending_open.is_none());
+            assert!(view.library_chooser_visible);
+            assert!(view.library_notice.as_deref().unwrap().contains(".castle"));
+            window.render_frame(cx);
+            window.click("import-recovery", cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(|_| Some(vec![archive.clone()]));
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(|_| None);
+        cx.run_until_parked();
+        app.read_with(cx, |app, _| {
+            assert!(app.library_chooser_visible);
+            assert!(!app.chooser_open && !app.switching_library);
+            assert!(app.library_notice.is_none());
+        });
+        assert_eq!(std::fs::read(archive).unwrap(), b"untouched");
     }
 
     #[gpui::test]
@@ -333,6 +431,21 @@ mod tests {
         });
         cx.simulate_keystrokes("cmd-shift-o");
         assert!(view.read_with(cx, |view, _| view.library_chooser_visible));
+        // Opening the same project in Finder should return to the existing
+        // reader, even while the project switcher is on screen.
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                let url = Url::from_file_path(library.with_extension("castle")).unwrap();
+                view.request_open(OpenRequest::from_url(url.as_str()).unwrap(), cx);
+            });
+            window.render_frame(cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert!(!view.library_chooser_visible);
+            assert_eq!(view.library_state.active_epoch(), Some(session.epoch()));
+            assert_eq!(view.history().current().heading.as_deref(), Some("details"));
+        });
         session.shutdown();
     }
 }

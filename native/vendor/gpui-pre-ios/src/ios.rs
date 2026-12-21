@@ -3,6 +3,8 @@
 mod application;
 mod display;
 mod events;
+mod file_picker;
+pub use file_picker::export_file;
 mod platform;
 mod text_input;
 mod window;

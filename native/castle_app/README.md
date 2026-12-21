@@ -54,7 +54,10 @@ Pass `--identity "Developer ID Application: …"` to sign with a distribution
 identity. The default `-` identity is appropriate for local smoke testing.
 
 On first launch the bundled app opens the library chooser. On later launches
-it reopens the most recently used library if it is available. The bundle stores
+it reopens the most recently used library if it is available. Double-clicking
+a `.castle` file in Finder opens that project through the same library switcher.
+Rebuild the app bundle with `cargo xtask package-gpui` to update its file associations.
+The bundle stores
 its desktop state and caches under `~/Library/Application Support/Castle/castle_data`.
 Use `--cache` or the absolute `CASTLE_DESKTOP_DATA_ROOT` environment variable
 to select a different data directory.
@@ -85,6 +88,11 @@ does not matter.
 On iPhone, the bottom tabs open Todo, Calendar, Documents, People, and
 Agents Chat.
 The chat tab uses on-device library retrieval and opens citations in Documents.
+
+In **Switch Library**, **Open a copy from Files** imports a project into
+Castle’s Documents folder. New and recovered projects also live there.
+Reopen a local project from recents to keep editing the same copy. **Save a copy**
+and **Export pending edits** let you choose a destination in Files.
 
 ### Developing phone screens
 
@@ -117,6 +125,4 @@ For iPad, pass `tablet` to the packager, install `castle-ipad-simulator/Castle.a
 on a booted iPad, and launch `app.castle.ipad`.
 
 The app copies `examples/Library.castle` into its sandbox on first launch. Reinstalling
-over an existing installation preserves edits to that copy. The prototype uses
-the bundled library and lexical search. Files integration, local semantic
-embeddings are outside this prototype.
+over an existing installation preserves edits to that copy. Mobile builds use lexical search.

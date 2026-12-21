@@ -53,7 +53,7 @@ pub use service::{
     CastleService, CompilationDelta, CreateFolderInput, CreateFolderResult, CreateSourceInput,
     DeleteFolderInput, DeleteFolderResult, DeleteSourceInput, DeleteSourceResult, MoveSourceInput,
     MoveSourceResult, RestoreSourceInput, SaveSourceInput, SaveSourceResult, ServiceOptions,
-    ServiceState, SourceDocument,
+    ServiceState, SourceDocument, TrashItem,
 };
 pub use snapshot::{
     SnapshotDelta, SnapshotOptions, SnapshotProfile, write_incremental_note_resources,

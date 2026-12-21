@@ -1,26 +1,23 @@
-use castle_runtime::{AppSnapshot, Task, UpdateViewPreference, compare_task_order};
+use castle_runtime::{
+    AppSnapshot, Task, TaskStatus, TaskViewMode, UpdateViewPreference, compare_task_order,
+};
 use chrono::{Local, NaiveDate};
 use gpui::{
-    App, Context, Div, Focusable, FontWeight, SharedString, Stateful, Window, div, prelude::*, px,
-    rgb,
+    App, Context, Div, FontWeight, Role, SharedString, Stateful, Window, div, prelude::*, px, rgb,
 };
+
+use gpui_kit::component::{Disableable, checkbox::Checkbox};
 
 use super::{
     CastleApp,
     form::SelectedTask,
-    presentation::{
-        DateGroup, PERSONAL, TaskGroup, custom_groups, default_task, due_label, task_matches,
-    },
+    presentation::{DateGroup, PERSONAL, TaskGroup, default_task, due_label, task_matches},
     relations::{parent_title, waiting_label},
+    status_color,
 };
 use crate::{
     theme::*,
-    ui::{
-        actions::{LibraryDown, LibraryUp, TaskListFirst, TaskListLast},
-        icons::icon,
-        library_creation::button,
-        text_input::{TextInput, TextInputKind},
-    },
+    ui::actions::{LibraryDown, LibraryUp, TaskListFirst, TaskListLast},
 };
 
 enum ListRow<'a> {
@@ -58,6 +55,10 @@ impl CastleApp {
             .iter()
             .filter(|task| {
                 self.tasks.group.matches(task, today)
+                    && (!self.tasks.hide_completed
+                        || self.tasks.group == TaskGroup::Completed
+                        || self.tasks.filter == Some(TaskStatus::Done)
+                        || task.status != TaskStatus::Done)
                     && task_matches(task, self.tasks.filter, &query)
             })
             .collect::<Vec<_>>();
@@ -70,9 +71,13 @@ impl CastleApp {
             let today = Local::now().date_naive();
             default_task(&self.visible_tasks(library, today, cx))
         });
+        self.tasks.relation_picker = None;
         self.tasks.selected = id
-            .filter(|_| self.policy().selects_first_task)
-            .map(|id| SelectedTask::new(id, cx));
+            .filter(|_| {
+                self.policy().selects_first_task
+                    && self.library_state.preferences().task_view_mode == TaskViewMode::List
+            })
+            .map(|id| SelectedTask::initial(id, cx));
         self.tasks.list_scroll = gpui::ScrollHandle::new();
         self.tasks.phone_list.to_top();
         cx.notify();
@@ -108,133 +113,12 @@ impl CastleApp {
         };
         let visible = self.visible_tasks(library, Local::now().date_naive(), cx);
         if !visible.iter().any(|task| task.id == selection.id) {
+            self.tasks.relation_picker = None;
             self.tasks.selected = visible
                 .first()
-                .map(|task| SelectedTask::new(task.id.clone(), cx));
+                .filter(|_| self.library_state.preferences().task_view_mode == TaskViewMode::List)
+                .map(|task| SelectedTask::initial(task.id.clone(), cx));
         }
-    }
-
-    pub(super) fn render_task_groups(
-        &self,
-        library: &AppSnapshot,
-        today: NaiveDate,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let tasks = library.tasks.iter().collect::<Vec<_>>();
-        let saved = self
-            .library_state
-            .preferences()
-            .task_groups
-            .values()
-            .flatten()
-            .cloned()
-            .collect::<Vec<_>>();
-        let groups = TaskGroup::BUILT_IN
-            .into_iter()
-            .filter(|group| !self.tasks.hide_completed || *group != TaskGroup::Completed)
-            .chain(
-                custom_groups(&saved, &tasks)
-                    .into_iter()
-                    .map(TaskGroup::Custom),
-            );
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .flex_none()
-            .w(px(150.))
-            .min_h_0()
-            .border_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(NAV))
-            .p_2()
-            .child(
-                div()
-                    .px_2()
-                    .pt_1()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Groups"),
-            )
-            .child(
-                div()
-                    .id("task-groups")
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .children(groups.map(|group| {
-                        let label = group.label().to_owned();
-                        let count = tasks
-                            .iter()
-                            .filter(|task| group.matches(task, today))
-                            .count();
-                        selectable(
-                            format!("task-group-{group:?}"),
-                            group.same_filter(&self.tasks.group),
-                        )
-                        .child(div().min_w_0().flex_1().truncate().child(label))
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_xs()
-                                .text_color(rgb(MUTED))
-                                .child(count.to_string()),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.select_task_group(group.clone(), cx)
-                        }))
-                    }))
-                    .when_some(self.tasks.group_draft.as_ref(), |groups, input| {
-                        groups.child(input.clone()).child(
-                            button("save-task-group", "Add group")
-                                .on_click(cx.listener(|this, _, _, cx| this.submit_task_group(cx))),
-                        )
-                    }),
-            )
-            .child(
-                button(
-                    "task-toggle-completed",
-                    if self.tasks.hide_completed {
-                        "Show completed"
-                    } else {
-                        "Hide completed"
-                    },
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if this.tasks.group == TaskGroup::Completed && !this.can_leave_task_form(cx) {
-                        return;
-                    }
-                    this.tasks.hide_completed = !this.tasks.hide_completed;
-                    if this.tasks.hide_completed && this.tasks.group == TaskGroup::Completed {
-                        this.select_task_group(TaskGroup::All, cx);
-                    }
-                    cx.notify();
-                })),
-            )
-            .when(
-                self.client.is_some() && self.tasks.group_draft.is_none(),
-                |panel| {
-                    panel.child(button("new-task-group", "New group").on_click(cx.listener(
-                        |this, _, window, cx| {
-                            if !this.can_leave_task_form(cx) {
-                                return;
-                            }
-                            let input = cx.new(|cx| {
-                                TextInput::new(
-                                    cx,
-                                    TextInputKind::FormField("task-group-name"),
-                                    "Group name",
-                                )
-                            });
-                            window.focus(&input.focus_handle(cx), cx);
-                            this.tasks.group_draft = Some(input);
-                            cx.notify();
-                        },
-                    )))
-                },
-            )
     }
 
     pub(super) fn select_task_group(&mut self, group: TaskGroup, cx: &mut Context<Self>) {
@@ -280,7 +164,6 @@ impl CastleApp {
         &self,
         tasks: Vec<&Task>,
         today: NaiveDate,
-        status_control: impl Fn(&Self, &Task, &mut Context<Self>) -> gpui::AnyElement,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let rows = list_rows(tasks, today);
@@ -306,9 +189,8 @@ impl CastleApp {
             .flex()
             .flex_col()
             .flex_1()
-            .border_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(NAV))
+            .bg(rgb(CANVAS))
+            .pb_4()
             .on_action(cx.listener(|this, _: &LibraryUp, window, cx| {
                 this.move_task_list_selection(ListMove::Step(-1), window, cx)
             }))
@@ -335,11 +217,19 @@ impl CastleApp {
                 match row {
                     ListRow::Header(group) => div()
                         .flex_none()
-                        .px_3()
-                        .py_2()
+                        .h(px(38.))
+                        .px_4()
+                        .flex()
+                        .items_center()
+                        .border_b_1()
+                        .border_color(rgb(LINE_SOFT))
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(if group == DateGroup::Overdue {
+                            DANGER
+                        } else {
+                            MUTED
+                        }))
                         .child(group.label())
                         .into_any_element(),
                     ListRow::Task(task) => {
@@ -349,34 +239,85 @@ impl CastleApp {
                             .selected
                             .as_ref()
                             .is_some_and(|selection| selection.id == id);
-                        let row = selectable(format!("task-list-{id}"), selected)
-                            .when(selected, |row| row.track_focus(&self.task_list_focus))
-                            .rounded_none()
-                            .border_b_1()
-                            .border_color(rgb(LINE_SOFT))
-                            .min_h(px(39.))
-                            .child(status_control(self, task, cx))
+                        let done = task.status == TaskStatus::Done;
+                        let row_id = SharedString::from(format!("task-list-{id}"));
+                        let row = div()
+                            .id(row_id.clone())
+                            .debug_selector(move || row_id.to_string())
+                            .flex_none()
+                            .h(px(56.))
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .pl_3()
+                            .pr_4()
+                            .border_l_2()
+                            .border_color(rgb(if selected { ACCENT } else { CANVAS }))
+                            .when(selected, |row| {
+                                row.track_focus(&self.task_list_focus).bg(rgb(ACTIVE))
+                            })
+                            .when(!selected, |row| row.hover(|style| style.bg(rgb(HOVER))))
+                            .child(self.task_checkbox(task, cx))
                             .child(
                                 div()
+                                    .id(SharedString::from(format!("open-task-{id}")))
+                                    .tab_index(0)
+                                    .cursor_pointer()
+                                    .role(Role::Button)
+                                    .aria_label(format!(
+                                        "{}, {}, {}",
+                                        task.title,
+                                        super::form::readable_status(task.status),
+                                        due_label(task, today)
+                                    ))
+                                    .flex()
                                     .min_w_0()
                                     .flex_1()
-                                    .flex()
-                                    .flex_col()
-                                    .child(div().truncate().child(task.title.clone()))
-                                    .child(task_row_labels(all, task)),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_xs()
-                                    .text_color(rgb(MUTED))
-                                    .child(due_label(task, today)),
-                            )
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if this.select_task(&id, window, cx) {
-                                    this.task_list_focus.focus(window, cx);
-                                }
-                            }));
+                                    .h_full()
+                                    .items_center()
+                                    .gap_2()
+                                    .border_b_1()
+                                    .border_color(rgb(LINE_SOFT))
+                                    .focus(|style| style.border_color(rgb(ACCENT)))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_0p5()
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_sm()
+                                                    .line_height(px(19.))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(rgb(if done {
+                                                        MUTED
+                                                    } else {
+                                                        TEXT
+                                                    }))
+                                                    .when(done, |title| title.line_through())
+                                                    .child(task.title.clone()),
+                                            )
+                                            .child(task_row_labels(all, task)),
+                                    )
+                                    .when(!task.target_date.is_empty(), |row| {
+                                        row.child(
+                                            div()
+                                                .flex_none()
+                                                .text_xs()
+                                                .text_color(rgb(due_color(task, today)))
+                                                .child(due_label(task, today)),
+                                        )
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if this.select_task(&id, window, cx) {
+                                            this.task_list_focus.focus(window, cx);
+                                        }
+                                    })),
+                            );
                         let row = self.task_reorderable(row, task, cx);
                         self.task_context_menu(row, task, cx).into_any_element()
                     }
@@ -433,61 +374,84 @@ enum ListMove {
     Step(isize),
 }
 
-/// The small lines under a task's title: its parent, what it waits on, and
-/// its checklist items, each as a label.
-pub(super) fn task_row_labels(all: &[Task], task: &Task) -> Div {
-    let label = |name: &'static str, text: String, color: u32| {
-        div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .min_w_0()
-            .text_xs()
-            .text_color(rgb(color))
-            .child(icon(name, 11, color))
-            .child(div().truncate().child(text))
-    };
-    div()
-        .flex()
-        .flex_wrap()
-        .gap_x_3()
-        .when_some(parent_title(all, task), |labels, parent| {
-            labels.child(label("diagram-tree", parent.to_owned(), MUTED))
-        })
-        .when_some(waiting_label(all, task), |labels, waiting| {
-            labels.child(label("time", waiting, WAITING))
-        })
-        .children(task.subtasks.iter().map(|item| {
-            label(
-                if item.completed {
-                    "small-tick"
-                } else {
-                    "circle"
-                },
-                item.title.clone(),
-                if item.completed {
-                    MUTED
-                } else {
-                    TEXT_SECONDARY
-                },
-            )
-            .when(item.completed, |item| item.line_through())
-        }))
+pub(super) fn due_color(task: &Task, today: NaiveDate) -> u32 {
+    match DateGroup::for_task(task, today) {
+        DateGroup::Overdue => DANGER,
+        DateGroup::Today => ACCENT_HOVER,
+        _ => MUTED,
+    }
 }
 
-pub(super) fn selectable(id: String, selected: bool) -> Stateful<Div> {
+pub(super) fn progress(task: &Task) -> Option<String> {
+    (!task.subtasks.is_empty()).then(|| {
+        let count = task.subtasks.iter().filter(|item| item.completed).count();
+        format!("{count}/{}", task.subtasks.len())
+    })
+}
+
+fn task_row_labels(all: &[Task], task: &Task) -> Div {
+    let waiting = waiting_label(all, task);
+    let status = match task.status {
+        TaskStatus::Blocked | TaskStatus::InProgress => {
+            Some(super::form::readable_status(task.status))
+        }
+        _ => None,
+    };
+    let next = task
+        .subtasks
+        .iter()
+        .find(|item| !item.completed)
+        .filter(|_| task.status != TaskStatus::Done)
+        .map(|item| item.title.as_str());
+    let preview = waiting
+        .as_deref()
+        .or_else(|| parent_title(all, task))
+        .or(next);
     div()
-        .id(SharedString::from(id))
-        .tab_index(0)
-        .cursor_pointer()
         .flex()
         .items_center()
         .gap_2()
-        .px_2()
-        .py_1()
-        .text_sm()
-        .rounded_sm()
-        .when(selected, |row| row.bg(rgb(ACTIVE)))
-        .focus(|row| row.bg(rgb(RAISED)))
-        .hover(|row| row.bg(rgb(HOVER)))
+        .min_w_0()
+        .text_xs()
+        .line_height(px(16.))
+        .text_color(rgb(MUTED))
+        .when_some(status, |labels, status| {
+            labels.child(
+                div()
+                    .flex_none()
+                    .text_color(rgb(status_color(task.status)))
+                    .child(status),
+            )
+        })
+        .when_some(progress(task), |labels, count| {
+            labels.child(div().flex_none().child(count))
+        })
+        .when_some(preview, |labels, preview| {
+            labels.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .when(waiting.is_some(), |label| label.text_color(rgb(WAITING)))
+                    .child(preview.to_owned()),
+            )
+        })
+}
+
+impl CastleApp {
+    pub(super) fn task_checkbox(&self, task: &Task, cx: &mut Context<Self>) -> Checkbox {
+        let id = task.id.clone();
+        Checkbox::new(SharedString::from(format!("complete-{id}")))
+            .checked(task.status == TaskStatus::Done)
+            .accessibility_label(format!("Complete {}", task.title))
+            .disabled(self.client.is_none() || self.tasks_busy(&id) || self.task_form_edits(&id))
+            .on_change(cx.listener(move |this, checked: &bool, _, cx| {
+                cx.stop_propagation();
+                let status = if *checked {
+                    TaskStatus::Done
+                } else {
+                    TaskStatus::Todo
+                };
+                this.change_task_status(id.clone(), status, cx);
+            }))
+    }
 }

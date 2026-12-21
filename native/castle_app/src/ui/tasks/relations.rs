@@ -29,6 +29,12 @@ use crate::{
     },
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RelationLayout {
+    Inline,
+    Inspector,
+}
+
 /// The relations in the order the Add relation menu offers them.
 pub(in crate::ui) const RELATION_KINDS: [TaskRelationKind; 5] = [
     TaskRelationKind::Child,
@@ -424,8 +430,29 @@ impl CastleApp {
         tasks: &[Task],
         cx: &mut Context<Self>,
     ) -> Div {
+        self.relations_section(task, tasks, RelationLayout::Inline, cx)
+    }
+
+    pub(super) fn render_inspector_relations(
+        &self,
+        task: &Task,
+        tasks: &[Task],
+        cx: &mut Context<Self>,
+    ) -> Div {
+        self.relations_section(task, tasks, RelationLayout::Inspector, cx)
+    }
+
+    fn relations_section(
+        &self,
+        task: &Task,
+        tasks: &[Task],
+        layout: RelationLayout,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let row_height = self.metrics().task_relation_row;
-        let editable = self.client.is_some() && !self.tasks.busy.contains(&task.id);
+        let editable = self.client.is_some()
+            && !self.tasks.busy.contains(&task.id)
+            && !self.task_form_edits(&task.id);
         let mut section = div().flex().flex_col().gap_2().child(
             div()
                 .flex()
@@ -442,7 +469,9 @@ impl CastleApp {
                     row.child(self.relation_menu_button(&task.id, cx))
                 }),
         );
-        if let Some(label) = waiting_label(tasks, task) {
+        if layout == RelationLayout::Inline
+            && let Some(label) = waiting_label(tasks, task)
+        {
             section = section.child(
                 div()
                     .flex()
@@ -494,7 +523,32 @@ impl CastleApp {
             .as_ref()
             .filter(|picker| picker.task_id == task.id)
         {
-            section = section.child(self.render_relation_picker(task, tasks, picker, cx));
+            let picker = self.render_relation_picker(task, tasks, picker, cx);
+            section = match layout {
+                RelationLayout::Inline => section.child(picker),
+                RelationLayout::Inspector => {
+                    let popup = picker
+                        .w(px(328.))
+                        .bg(rgb(RAISED))
+                        .shadow_lg()
+                        .occlude()
+                        .on_mouse_down_out(
+                            cx.listener(|this, _, _, cx| this.close_relation_picker(cx)),
+                        );
+                    section.relative().child(
+                        div()
+                            .absolute()
+                            .top(row_height)
+                            .right_0()
+                            .child(gpui::deferred(
+                                gpui::anchored()
+                                    .anchor(gpui::Anchor::TopRight)
+                                    .snap_to_window()
+                                    .child(popup),
+                            )),
+                    )
+                }
+            };
         }
         section
     }
@@ -589,6 +643,9 @@ impl CastleApp {
             list = list.child(
                 div()
                     .id("task-relation-create")
+                    .role(gpui::Role::Button)
+                    .aria_label(format!("Create task {query}"))
+                    .tab_index(0)
                     .min_h(row_height)
                     .flex()
                     .items_center()
@@ -604,7 +661,13 @@ impl CastleApp {
                         this.create_related_task(new.clone(), cx, |_, _, _| {});
                     }))
                     .child(icon("small-plus", 14, ACCENT_HOVER))
-                    .child(format!("New task “{query}”")),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(format!("New task “{query}”")),
+                    ),
             );
         }
         for candidate in candidates {
@@ -615,6 +678,13 @@ impl CastleApp {
                         "task-relation-choice-{}",
                         candidate.id
                     )))
+                    .role(gpui::Role::Button)
+                    .aria_label(format!(
+                        "{}, {}",
+                        candidate.title,
+                        status_text(candidate.status)
+                    ))
+                    .tab_index(0)
                     .min_h(row_height)
                     .flex()
                     .items_center()
@@ -639,7 +709,16 @@ impl CastleApp {
                                 TEXT
                             }))
                             .child(candidate.title.clone()),
-                    ),
+                    )
+                    .when(candidate.status != TaskStatus::Todo, |row| {
+                        row.child(
+                            div()
+                                .flex_none()
+                                .text_xs()
+                                .text_color(rgb(status_color(candidate.status)))
+                                .child(status_text(candidate.status)),
+                        )
+                    }),
             );
         }
         div()

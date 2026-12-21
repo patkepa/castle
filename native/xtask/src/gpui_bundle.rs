@@ -169,8 +169,24 @@ fn desktop_info_plist(name: &str, bundle_id: &str, version: &str) -> String {
       <key>CFBundleURLSchemes</key><array><string>castle</string></array>
     </dict>
   </array>
+  <key>UTExportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key><string>{bundle_id}.project</string>
+      <key>UTTypeDescription</key><string>Castle Project</string>
+      <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict><key>public.filename-extension</key><array><string>castle</string></array></dict>
+    </dict>
+  </array>
   <key>CFBundleDocumentTypes</key>
   <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>Castle Project</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSItemContentTypes</key><array><string>{bundle_id}.project</string></array>
+      <key>LSHandlerRank</key><string>Owner</string>
+    </dict>
     <dict>
       <key>CFBundleTypeName</key><string>JSON Canvas</string>
       <key>CFBundleTypeRole</key><string>Editor</string>
@@ -213,6 +229,15 @@ mod tests {
             plist.contains("<key>CFBundleURLSchemes</key><array><string>castle</string></array>")
         );
         assert!(plist.contains("<key>CFBundleDocumentTypes</key>"));
+        assert!(
+            plist.contains("<key>public.filename-extension</key><array><string>castle</string>")
+        );
+        assert_eq!(
+            plist
+                .matches("<string>app.castle.desktop.project</string>")
+                .count(),
+            2
+        );
         assert!(validate_bundle_name("Castle").is_ok());
         assert!(validate_bundle_name("../Castle").is_err());
     }

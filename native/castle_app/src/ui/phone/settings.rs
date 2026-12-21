@@ -181,11 +181,14 @@ impl CastleApp {
         library: &AppSnapshot,
         cx: &mut Context<Self>,
     ) -> Vec<Section> {
-        let library_name = library
-            .library_root()
+        let project = library
+            .project_path
+            .as_deref()
+            .unwrap_or_else(|| library.library_root());
+        let library_name = project
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| library.library_root().display().to_string());
+            .unwrap_or_else(|| project.display().to_string());
         let cloud = if self.cloud_label.is_empty() {
             "Off".to_owned()
         } else {
@@ -207,6 +210,10 @@ impl CastleApp {
                         "Switch Library",
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.show_library_chooser(cx))),
+                )
+                .row(
+                    Row::new("settings-trash", "trash", MUTED, "Trash")
+                        .on_click(cx.listener(|this, _, _, cx| this.show_trash(cx))),
                 )
                 .row(
                     Row::new("settings-cloud", "globe-network", 0x38bdf8, "Cloud Sync")

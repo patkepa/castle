@@ -219,3 +219,85 @@ fn failed_journal_write_rolls_back_content_and_can_be_retried() -> Result<()> {
     assert!(lib.sync_status()?["pending"].as_u64().unwrap() >= 2);
     Ok(())
 }
+
+#[test]
+fn import_pending_edits_keeps_the_last_version_and_reassembles_attachments() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let original = dir.path().join("shared.castle");
+    let archive = dir.path().join("pending.castle");
+    let recovered = dir.path().join("recovered.castle");
+    Project::create(&original)?;
+    Project::open(&original)?.enable_sync("https://castle.example")?;
+    let mut library = Library::open(&original)?;
+    let root = library.root().to_owned();
+    fs::write(root.join("notes/first.md"), "one")?;
+    fs::write(root.join("notes/gone.md"), "removed")?;
+    let binary = [vec![45; CHUNK], vec![72; 43]].concat();
+    fs::write(root.join("movie.mp4"), &binary)?;
+    library.commit()?;
+    fs::rename(root.join("notes/first.md"), root.join("notes/last.md"))?;
+    fs::write(root.join("notes/last.md"), "second")?;
+    fs::remove_file(root.join("notes/gone.md"))?;
+    library.commit()?;
+    library.export_pending(&archive)?;
+    let original_archive = fs::read(&archive)?;
+    let summary = import_recovery(&archive, &recovered)?;
+    assert_eq!(summary.deleted, 1);
+    assert_eq!(summary.restored, 3);
+    assert_eq!(fs::read(&archive)?, original_archive);
+    assert!(Project::open(&recovered)?.sync_endpoint()?.is_none());
+    let restored = Library::open(&recovered)?;
+    assert_eq!(fs::read(restored.root().join("movie.mp4"))?, binary);
+    assert_eq!(fs::read(restored.root().join("notes/last.md"))?, b"second");
+    assert!(!restored.root().join("notes/gone.md").exists());
+    assert!(!restored.root().join("notes/first.md").exists());
+    assert!(import_recovery(&archive, &recovered).is_err());
+    assert!(import_recovery(&archive, &original).is_err());
+    Ok(())
+}
+
+#[test]
+fn invalid_archives_do_not_publish_any_files() -> Result<()> {
+    use castle_sync::{Change, Content, Entry};
+    let dir = tempfile::tempdir()?;
+    let output = dir.path().join("result.castle");
+    let source = dir.path().join("payload");
+    fs::create_dir_all(source.join("recovery/chunks"))?;
+    let hash = castle_sync::digest(b"abc");
+    fs::write(source.join("recovery/chunks").join(&hash), "bad")?;
+    for (index, path) in ["notes/../../escape", "assets/media", "notes/missing"]
+        .iter()
+        .enumerate()
+    {
+        let archive = dir.path().join(format!("{index}.castle"));
+        let chunk = if index == 2 {
+            "1".repeat(64)
+        } else {
+            hash.clone()
+        };
+        let change = Change {
+            operation: "1".repeat(32),
+            identity: "2".repeat(32),
+            parent: None,
+            parent_pending: false,
+            stash_date: None,
+            resolves: None,
+            entry: Some(Entry {
+                path: path.to_string(),
+                content: Content::Binary {
+                    size: 3,
+                    digest: hash.clone(),
+                    chunks: vec![chunk],
+                },
+            }),
+        };
+        fs::write(
+            source.join("recovery/changes.ndjson"),
+            serde_json::to_vec(&change)?,
+        )?;
+        Project::import(&source, &archive)?;
+        assert!(import_recovery(&archive, &output).is_err());
+        assert!(!output.exists());
+    }
+    Ok(())
+}

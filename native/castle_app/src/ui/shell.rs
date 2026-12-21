@@ -189,7 +189,7 @@ impl Render for CastleApp {
         .when(self.view_settings.open, |shell| {
             shell.child(deferred(self.render_view_settings(cx)))
         })
-        .when_some(self.library_context_feedback, |shell, message| {
+        .when_some(self.library_context_feedback.clone(), |shell, message| {
             shell.child(deferred(
                 div()
                     .absolute()

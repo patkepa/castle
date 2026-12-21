@@ -696,3 +696,16 @@ impl CastleApp {
             })
     }
 }
+
+impl CastleApp {
+    pub(in crate::ui) fn clear_restored_event(&mut self, id: &str) {
+        if self
+            .calendar
+            .trashed
+            .as_ref()
+            .is_some_and(|item| item.source.trash_id == id)
+        {
+            self.calendar.trashed = None;
+        }
+    }
+}

@@ -71,6 +71,10 @@ Castle is available under the MIT License. See `LICENSE`.
 
 A `.castle` file is Castle's only project format. It contains Markdown, canvases, settings, sheets, and original attachments in a local Turso database. In GPUI, choose **New project**, **Open project**, or **Save a copy**. Use **Add media** to embed an audio or video file and reference its returned path in Markdown. GPUI streams supported media from the open database.
 
+On macOS, you can also double-click a project in Finder after installing the packaged app. On iPhone and iPad, **Open a copy from Files** imports an editable copy into Castle’s Documents folder. Use **Save a copy** to export it to another location in Files.
+
+To delete a note, right-click it or use **Note actions** in the reader, then choose **Move to Trash**. To review deleted notes, tasks, events, and folders, open **Trash** in the sidebar or under **Settings** on iPhone. **Restore** returns an item to its original location. If that path is already in use, move or rename the current item first.
+
 Convert an existing Markdown folder once with the CLI, then open the resulting project file in Castle:
 
 ```sh

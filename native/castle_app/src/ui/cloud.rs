@@ -9,7 +9,7 @@ pub(super) struct CloudPanel {
     attachments: Vec<String>,
     loaded_from: Option<String>,
     busy: bool,
-    message: String,
+    pub(super) message: String,
 }
 impl CloudPanel {
     pub fn new(cx: &mut Context<CastleApp>) -> Self {
@@ -76,7 +76,9 @@ impl CastleApp {
                 .child(
                     Button::new("recover-edits")
                         .label("Export pending edits")
-                        .on_click(cx.listener(|app, _, _, cx| app.cloud_recover(cx))),
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            app.save_project_as(ProjectSave::ExportPending, cx)
+                        })),
                 )
                 .child(
                     Button::new("offline-files")
@@ -350,6 +352,7 @@ impl CastleApp {
                     break;
                 };
                 let Some(client) = client else { continue };
+                let epoch = client.epoch();
                 let result = bg.spawn(async move { client.cloud_status() }).await;
                 let Ok(status) = result else { continue };
                 let enabled = status["enabled"].as_bool().unwrap_or(false);
@@ -366,6 +369,9 @@ impl CastleApp {
                 };
                 if this
                     .update(cx, |app, cx| {
+                        if app.library_state.active_epoch() != Some(epoch) {
+                            return;
+                        }
                         let tasks = status["taskConflicts"]
                             .as_array()
                             .into_iter()
@@ -399,6 +405,7 @@ impl CastleApp {
                 .endpoint
                 .update(cx, |field, cx| field.set_text(endpoint, cx));
         }
+        self.trash = None;
         self.cloud = Some(panel);
         self.library_chooser_visible = true;
         if self.cloud_endpoint.is_some() {
@@ -488,30 +495,6 @@ impl CastleApp {
 }
 
 impl CastleApp {
-    fn cloud_recover(&mut self, cx: &mut Context<Self>) {
-        let Some(client) = self.client.clone() else {
-            return;
-        };
-        let select = cx.prompt_for_new_path(
-            &std::env::home_dir().unwrap_or_default(),
-            Some("Recovered edits.castle"),
-        );
-        let bg = cx.background_executor().clone();
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(path))) = select.await {
-                let result = bg.spawn(async move { client.export_pending(path) }).await;
-                let _ = this.update(cx, |app, cx| {
-                    if let Some(panel) = &mut app.cloud {
-                        panel.message = result
-                            .map(|_| "Recovery archive saved".into())
-                            .unwrap_or_else(|e| format!("{e:#}"));
-                    }
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
     fn cloud_attachments(&mut self, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else {
             return;

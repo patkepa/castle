@@ -24,10 +24,7 @@ impl CastleApp {
 
     pub(super) fn remove_folder_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         self.nested_folder(&self.route)?;
-        if self.folder_removal_pending
-            || self.library_creation.is_some()
-            || self.library_chooser_visible
-        {
+        if self.removal_pending || self.library_creation.is_some() || self.library_chooser_visible {
             return None;
         }
         Some(
@@ -55,7 +52,7 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.folder_removal_pending {
+        if self.removal_pending {
             return;
         }
         let Some(client) = self.client.clone() else {
@@ -85,19 +82,15 @@ impl CastleApp {
             Some(if recursive {
                 "The folder and all nested content will move to Castle Trash."
             } else {
-                "This empty folder will be removed."
+                "This empty folder will move to Castle Trash."
             }),
             &[
                 PromptButton::cancel("Cancel"),
-                PromptButton::new(if recursive {
-                    "Move to Trash"
-                } else {
-                    "Remove folder"
-                }),
+                PromptButton::new("Move to Trash"),
             ],
             cx,
         );
-        self.folder_removal_pending = true;
+        self.removal_pending = true;
         self.folder_removal_error = None;
         let background = cx.background_executor().clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -108,7 +101,7 @@ impl CastleApp {
                         return false;
                     }
                     if !confirmed || this.route != route {
-                        this.folder_removal_pending = false;
+                        this.removal_pending = false;
                         cx.notify();
                         return false;
                     }
@@ -125,7 +118,7 @@ impl CastleApp {
                 if this.library_state.active_epoch() != Some(epoch) {
                     return;
                 }
-                this.folder_removal_pending = false;
+                this.removal_pending = false;
                 if this.route == route {
                     match result {
                         Ok(_) if remove_current => {

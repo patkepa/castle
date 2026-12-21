@@ -87,14 +87,14 @@ pub(super) enum Picker {
 impl CastleApp {
     /// Opens the quick entry sheet for a new task in the current list.
     pub(in crate::ui) fn open_quick_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.start_task_form(None, true, window, cx);
+        self.start_task_form(None, super::FormMode::PhoneQuick, window, cx);
     }
 
     fn quick_task_form(&mut self) -> Option<&mut super::TaskForm> {
         self.tasks
             .form
             .as_mut()
-            .filter(|form| form.quick && !form.busy)
+            .filter(|form| form.is_quick() && !form.busy)
     }
 
     fn dismiss_quick_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -110,7 +110,7 @@ impl CastleApp {
         let Some(form) = self.quick_task_form() else {
             return;
         };
-        form.quick = false;
+        form.mode = super::FormMode::Full;
         form.picker = None;
         for index in PLAIN {
             form.inputs[index].update(cx, |input, cx| {
@@ -218,7 +218,7 @@ impl CastleApp {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let form = self.tasks.form.as_ref().filter(|form| form.quick)?;
+        let form = self.tasks.form.as_ref().filter(|form| form.is_quick())?;
         let today = Local::now().date_naive();
         let value = |index: usize| form.inputs[index].read(cx).text().trim().to_owned();
         let (title, date, time, group, tags) = (
@@ -524,7 +524,7 @@ impl CastleApp {
     /// After a quick entry saves, empties the title for the next task and
     /// keeps the chips, so a run of tasks can share a day or group.
     pub(super) fn ready_next_quick_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(form) = self.tasks.form.as_mut().filter(|form| form.quick) else {
+        let Some(form) = self.tasks.form.as_mut().filter(|form| form.is_quick()) else {
             return;
         };
         form.busy = false;

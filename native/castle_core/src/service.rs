@@ -1,3 +1,6 @@
+mod trash;
+pub use trash::TrashItem;
+
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
@@ -748,71 +751,35 @@ impl CastleService {
     }
 
     pub fn delete_folder(&mut self, input: DeleteFolderInput) -> Result<DeleteFolderResult> {
-        self.refresh_if_changed()?;
-        let (folder_path, source_directory) = self.resolve_folder(&input.source_directory)?;
-        let entry_count = fs::read_dir(&folder_path)?.count();
-        if entry_count > 0 && !input.recursive {
-            bail!("Castle will not remove a folder containing content without confirmation.");
-        }
-
-        let trash = if entry_count == 0 {
-            fs::remove_dir(&folder_path)?;
-            None
-        } else {
-            let (trash_path, trash_id) =
-                storage_folder_trash_destination(&self.library_root, &source_directory)?;
-            fs::rename(&folder_path, &trash_path)?;
-            sync_directory(trash_path.parent().unwrap_or(&self.library_root));
-            Some((trash_path, trash_id))
-        };
-        sync_directory(folder_path.parent().unwrap_or(&self.library_root));
-
-        let compilation = match compile_library(&CompileOptions::for_library(
-            &self.project_library,
-            &self.repository_root,
-        )?) {
-            Ok(compilation) => compilation,
-            Err(reason) => {
-                if let Some((trash_path, _)) = &trash {
-                    let _ = fs::rename(trash_path, &folder_path);
-                } else {
-                    let _ = fs::create_dir(&folder_path);
-                }
-                sync_directory(folder_path.parent().unwrap_or(&self.library_root));
-                return Err(reason);
-            }
-        };
-        let state = self.install(compilation)?;
-        Ok(DeleteFolderResult {
-            source_directory,
-            entry_count,
-            trash_id: trash.map(|(_, trash_id)| trash_id),
-            generated_at: state.generated_at,
-        })
+        self.trash_folder(input, true)
     }
 
     pub fn commit_delete_folder(&mut self, input: DeleteFolderInput) -> Result<DeleteFolderResult> {
+        self.trash_folder(input, false)
+    }
+
+    fn trash_folder(
+        &mut self,
+        input: DeleteFolderInput,
+        refresh: bool,
+    ) -> Result<DeleteFolderResult> {
         self.refresh_if_changed()?;
         let (folder_path, source_directory) = self.resolve_folder(&input.source_directory)?;
         let entry_count = fs::read_dir(&folder_path)?.count();
         if entry_count > 0 && !input.recursive {
             bail!("Castle will not remove a folder containing content without confirmation.");
         }
-        let trash_id = if entry_count == 0 {
-            fs::remove_dir(&folder_path)?;
-            None
-        } else {
-            let (trash_path, trash_id) =
-                storage_folder_trash_destination(&self.library_root, &source_directory)?;
-            fs::rename(&folder_path, &trash_path)?;
-            sync_directory(trash_path.parent().unwrap_or(&self.library_root));
-            Some(trash_id)
-        };
-        sync_directory(folder_path.parent().unwrap_or(&self.library_root));
+        let (trash_path, trash_id) =
+            storage_folder_trash_destination(&self.library_root, &source_directory)?;
+        rename_source(&folder_path, &trash_path)?;
+        if refresh && let Err(reason) = self.refresh() {
+            rename_source(&trash_path, &folder_path)?;
+            return Err(reason);
+        }
         Ok(DeleteFolderResult {
             source_directory,
             entry_count,
-            trash_id,
+            trash_id: Some(trash_id),
             generated_at: self.compilation.knowledge_base.generated_at.clone(),
         })
     }
@@ -1911,6 +1878,79 @@ mod tests {
                 .join("attachment.txt")
                 .is_file()
         );
+    }
+
+    #[test]
+    fn trash_survives_reopen_and_never_replaces_a_new_note() -> Result<()> {
+        let (temp, mut service) = service_fixture();
+        let created = service.create_titled_note("notes", "Recover me")?;
+        let doc = service.read_source(&created.note_id)?;
+        let deleted = service.delete_source(DeleteSourceInput {
+            note_id: doc.note_id,
+            source_file: doc.source_file.clone(),
+            expected_revision: doc.revision,
+        })?;
+        service.project_library.commit()?;
+        drop(service);
+        let mut service = CastleService::open(ServiceOptions {
+            library_root: temp.path().join("Library.castle"),
+            repository_root: temp.path().into(),
+            cache_root: temp.path().join("cache"),
+        })?;
+        let items = service.trash_items()?;
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, deleted.trash_id);
+        assert_eq!(items[0].original_path, doc.source_file);
+        assert_eq!(items[0].title.as_deref(), Some("Recover me"));
+        assert!(!items[0].folder);
+        assert!(service.restore_trash_item("../notes/hello.md").is_err());
+        let target = service.library_root.join(&doc.source_file);
+        fs::write(&target, "# Replacement")?;
+        assert!(service.restore_trash_item(&deleted.trash_id).is_err());
+        assert_eq!(fs::read_to_string(&target)?, "# Replacement");
+        fs::remove_file(&target)?;
+        service.restore_trash_item(&deleted.trash_id)?;
+        assert_eq!(
+            service.read_source(&created.note_id)?.markdown,
+            doc.markdown
+        );
+        assert!(service.trash_items()?.is_empty());
+        assert!(service.restore_trash_item(&deleted.trash_id).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn restores_nested_folders_including_empty_children_and_legacy_deletions() -> Result<()> {
+        let (_temp, mut service) = service_fixture();
+        let path = "notes/parent/inner";
+        let folder = service.library_root.join(path);
+        fs::create_dir_all(folder.join("empty"))?;
+        fs::write(folder.join("child.md"), "# Child")?;
+        let id = service
+            .delete_folder(DeleteFolderInput {
+                source_directory: path.into(),
+                recursive: true,
+            })?
+            .trash_id
+            .unwrap();
+        assert_eq!(service.trash_items()?[0].original_path, path);
+        fs::create_dir(&folder)?;
+        assert!(service.restore_trash_item(&id).is_err());
+        fs::remove_dir(&folder)?;
+        fs::remove_dir(folder.parent().unwrap())?;
+        service.restore_trash_item(&id)?;
+        assert_eq!(fs::read_to_string(folder.join("child.md"))?, "# Child");
+        assert!(folder.join("empty").is_dir());
+        let legacy = service
+            .library_root
+            .join(".castle/trash/123-45-6/folders/notes/parent");
+        fs::create_dir_all(&legacy)?;
+        fs::rename(&folder, legacy.join("inner"))?;
+        let item = service.trash_items()?.pop().unwrap();
+        assert_eq!(item.original_path, path);
+        service.restore_trash_item(&item.id)?;
+        assert!(folder.join("empty").is_dir());
+        Ok(())
     }
 
     #[test]

@@ -73,7 +73,7 @@ impl CastleApp {
     }
 
     pub(super) fn start_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.note_placement.is_some() {
+        if self.note_placement.is_some() || self.removal_pending {
             return;
         }
         let Route::Note(note_id) = &self.route else {
@@ -517,7 +517,10 @@ impl CastleApp {
     }
 
     pub(super) fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
-        if self.library_context.is_some() {
+        if self.trash.is_some() {
+            self.hide_library_chooser(cx);
+            self.focus_shell(window, cx);
+        } else if self.library_context.is_some() {
             self.close_library_context(window, cx);
         } else if self.search_palette.is_some() {
             self.close_search_palette(window, cx);
