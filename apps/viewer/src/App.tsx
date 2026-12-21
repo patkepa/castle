@@ -94,11 +94,6 @@ const LazyTasksPage = lazy(() =>
     import("./styles/tasks.css"),
   ]).then(([module]) => ({ default: module.TasksPage })),
 );
-const LazyShortcutsPage = lazy(() =>
-  import("./components/ShortcutsPage").then((module) => ({
-    default: module.ShortcutsPage,
-  })),
-);
 const LazySheetFilePage = lazy(() =>
   Promise.all([
     import("./features/sheets/SheetsPage"),
@@ -830,14 +825,8 @@ function CastleApp({
           <RouteLoading label="Opening this part of the library…" />
         ) : (
         <Routes>
-        <Route
-          path="/"
-          element={
-            <Suspense fallback={<RouteLoading label="Opening home…" />}>
-              <LazyShortcutsPage collections={knowledgeBase.shortcutCollections} />
-            </Suspense>
-          }
-        />
+        <Route path="/" element={<Navigate replace to="/library" />} />
+        <Route path="/shortcuts" element={<Navigate replace to="/library" />} />
         <Route
           path="/library"
           element={
@@ -918,10 +907,6 @@ function CastleApp({
               />
             </Suspense>
           }
-        />
-        <Route
-          path="/shortcuts"
-          element={<Navigate replace to="/" />}
         />
         <Route
           path="/sheets"
@@ -1026,11 +1011,6 @@ function createNavigation(
       label: "The Castle",
       items: [
         {
-          label: "Home",
-          icon: "home",
-          href: "/",
-        },
-        {
           label: "Library",
           icon: "folder-open",
           href: "/library",
@@ -1056,7 +1036,6 @@ function createBreadcrumb(
   knowledgeBase: KnowledgeBase,
   notesByRoute: ReadonlyMap<string, Note>,
 ) {
-  if (pathname === "/") return <span>Home</span>;
   if (pathname === "/canvas") return <span>Canvas</span>;
   if (pathname === "/tasks") return <span>Tasks</span>;
   if (pathname === "/calendar") return <span>Calendar</span>;

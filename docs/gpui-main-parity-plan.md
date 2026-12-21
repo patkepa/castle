@@ -34,7 +34,7 @@ Track each row as open until GPUI passes its comparison with Electron. Use the s
 
 | Order | Scope and Electron reference | GPUI work and acceptance |
 | --- | --- | --- |
-| 1 | **Shell, routing, and library lifecycle.** Home and shortcuts, navigation history, sidebar modes, settings, menus, context actions, pins, recent notes, and the library chooser. Reference the navigation, library chooser, keyboard shortcut, window chrome, and preference tests. | Extend the existing shell, typed routes, watcher, and chooser. Preserve encoded paths, aliases and redirects, back/forward, focus, shortcuts, and compact sidebar behavior. Open, switch, recover, and relaunch libraries with the same per-library settings and cache isolation. Verify missing folders, stale snapshots, and pending operations across switches. |
+| 1 | **Shell, routing, and library lifecycle.** Library startup, navigation history, sidebar modes, settings, menus, context actions, pins, recent notes, and the library chooser. Reference the navigation, library chooser, keyboard shortcut, window chrome, and preference tests. | Extend the existing shell, typed routes, watcher, and chooser. Preserve encoded paths, aliases and redirects, back/forward, focus, shortcuts, and compact sidebar behavior. Open, switch, recover, and relaunch libraries with the same per-library settings and cache isolation. Verify missing folders, stale snapshots, and pending operations across switches. |
 | 2 | **Library and reader.** `/library`, `/browse/:sectionId/*`, `/note/*`, built-in Help, note links, assets, outlines, backlinks, navigation, and reading progress. Reference `noteMarkdown`, `noteBacklinks`, `readingProgress`, and `builtInDocumentManifest`. | Extend the existing reader and list/grid views. Cover every supported Markdown construct, anchor, linked asset, empty/error state, and built-in override. Restore the deferred reader parity fixtures using the merged reference. Drive representative flows entirely by keyboard. |
 | 3 | **Editing and Search.** Note and folder actions, source/preview, library preferences, command palette, lexical and semantic/hybrid search, and index feedback. Reference `note_source_editor`, `libraryNoteCreation`, `libraryPaths`, `noteSearch`, `indexStatus`, and `searchShadowDiagnostics`. | Complete create, move, rename, delete, and restore wherever Electron offers them. Match preview, undo, validation, revision conflicts, dirty-close, and recovery. Match search filters, result ordering and navigation, shortcuts, index readiness and fallbacks. Compare stored Markdown and verify external edits and overlapping operations preserve user changes. |
 | 4 | **Structured workspaces.** Tasks, Calendar, Stash, People, relationship hierarchy, graph and map, and Castle Actions. Reference the corresponding feature tests and record builders. | Complete Tasks with the inspector/form, planner, list and custom groups, ordering, and keyboard support. Port the other surfaces in vertical slices from route to mutation and refresh. Compare forms, views, filters, status changes, and resulting records, including calendar date behavior, location handling, delete/restore, and error states that Electron exposes. |
@@ -50,7 +50,7 @@ GitHub's `main` was verified at `56726d4` on December 1, 2026. The local
 `experiment/gpui-main-integration` branch contains that revision through
 merge `1594557`. The local `feat/gpui` implementation branch descends from
 that merge. The published `experiment/gpui` still points to `3d0d279`.
-GPUI now has Home shortcuts, note history, shared layout
+GPUI now has note history, shared layout
 and pin settings, Markdown link and heading navigation, note and folder
 creation, folder removal, note moves and renames, indexed search, and
 Castle creation actions in the palette. The note reader shows progress
@@ -65,7 +65,7 @@ shared bundled guide and uses `notes/castle_help.md` when the library
 provides an override. The editor creates that file on first edit.
 Removing the override restores the bundled guide. View settings lists
 Search, Sidebar, and the focus-region shortcuts. F6 and Shift+Left focus
-the current sidebar destination when visible, with Home as the fallback
+the current sidebar destination when visible, with Library as the fallback
 for hidden workspace tabs. Shift+Right restores the prior content focus
 when it is still mounted. These shortcuts leave text fields and open
 overlays alone. The native application menu routes library switching,

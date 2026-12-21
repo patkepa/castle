@@ -86,7 +86,7 @@ impl CastleApp {
     pub(super) fn sidebar_focus_page(&self) -> &'static str {
         let active = self.route.nav_key();
         if active.is_empty() || !self.sidebar_tab_visible(active) {
-            "home"
+            "library"
         } else {
             active
         }

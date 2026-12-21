@@ -7,14 +7,6 @@ export interface AppSearchPage extends SearchPage {
 
 export const APP_SEARCH_PAGES = [
   {
-    id: "home",
-    label: "Home",
-    description: "Saved links and quick actions",
-    keywords: ["shortcuts", "links", "bookmarks", "quick actions", "start"],
-    route: "/",
-    icon: "home",
-  },
-  {
     id: "library",
     label: "Library",
     description: "Browse every note and folder",

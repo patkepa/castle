@@ -6,7 +6,7 @@ tags:
   - markdown
 ---
 
-Castle stores your knowledge as Markdown. The same renderer powers regular notes, built-in documents, and the home page.
+Castle stores your knowledge as Markdown. The same renderer powers regular notes and built-in documents.
 
 ## Text and headings
 

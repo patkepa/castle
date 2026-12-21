@@ -20,7 +20,6 @@ const quotedToken = /(["'])([a-z][a-z0-9-]+)\1/g;
 // These are the only icons that must be present in the first app frame: compact
 // navigation hides every label, so a lazy-loaded glyph leaves an empty sidebar.
 const sidebarIconNames = [
-  "home",
   "folder-open",
   "graph",
   "tick-circle",

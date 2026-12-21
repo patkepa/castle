@@ -14,9 +14,9 @@ export function NotFoundPage() {
       />
       <Button
         intent="primary"
-        icon="home"
+        icon="folder-open"
         text="Return to library"
-        onClick={() => navigate("/")}
+        onClick={() => navigate("/library")}
       />
     </main>
   );

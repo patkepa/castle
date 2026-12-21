@@ -37,8 +37,7 @@ impl PhoneTab {
             Route::AgentsChat => Self::Chat,
             Route::RelationshipGraph => Self::People,
             Route::Canvas => Self::Canvas,
-            Route::Home
-            | Route::Library { .. }
+            Route::Library { .. }
             | Route::Note(_)
             | Route::KnowledgeInsights
             | Route::SheetLibrary(_)
@@ -355,15 +354,12 @@ impl PhoneNavigation {
                 date: None,
                 event: None,
             }),
-            documents: RouteHistory::new(Route::Library {
-                section: None,
-                directory: Vec::new(),
-            }),
+            documents: RouteHistory::default(),
             chat: RouteHistory::new(Route::AgentsChat),
             people: RouteHistory::new(Route::RelationshipGraph),
             canvas: RouteHistory::new(Route::Canvas),
-            search: RouteHistory::new(Route::Home),
-            settings: RouteHistory::new(Route::Home),
+            search: RouteHistory::default(),
+            settings: RouteHistory::default(),
             order,
             more: None,
             folders: HashMap::new(),

@@ -167,10 +167,8 @@ test("ranks matching app pages for quick navigation", () => {
     ),
     ["Tasks"],
   );
-  assert.deepEqual(
-    rankPages("home", APP_SEARCH_PAGES).map(({ page }) => page.route),
-    ["/"],
-  );
+  assert.equal(rankPages("library", APP_SEARCH_PAGES)[0].page.route, "/library");
+  assert.deepEqual(rankPages("home", APP_SEARCH_PAGES), []);
   assert.deepEqual(
     rankPages("ods spreadsheet", APP_SEARCH_PAGES).map(({ page }) => page.route),
     ["/browse/sheets"],

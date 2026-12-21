@@ -1,5 +1,4 @@
 import { IconSize, Icons, type IconName, type IconPaths } from "@patkepa/kantzen-ui/icons";
-import icon16_home from "@blueprintjs/icons/lib/esm/generated/16px/paths/home.js";
 import icon16_folder_open from "@blueprintjs/icons/lib/esm/generated/16px/paths/folder-open.js";
 import icon16_graph from "@blueprintjs/icons/lib/esm/generated/16px/paths/graph.js";
 import icon16_tick_circle from "@blueprintjs/icons/lib/esm/generated/16px/paths/tick-circle.js";
@@ -13,10 +12,9 @@ interface IconPathsModule {
 
 type IconPathsImporter = () => Promise<IconPathsModule>;
 
-const castleSidebarIconNames: IconName[] = ["home", "folder-open", "graph", "tick-circle", "calendar", "grid-view", "inbox"];
+const castleSidebarIconNames: IconName[] = ["folder-open", "graph", "tick-circle", "calendar", "grid-view", "inbox"];
 
 const castleSidebarIconPaths: Readonly<Record<string, IconPaths>> = {
-  "home": icon16_home,
   "folder-open": icon16_folder_open,
   "graph": icon16_graph,
   "tick-circle": icon16_tick_circle,
@@ -227,10 +225,6 @@ const castleIconPaths: Readonly<
   "help": [
     () => import("@blueprintjs/icons/lib/esm/generated/16px/paths/help.js"),
     () => import("@blueprintjs/icons/lib/esm/generated/20px/paths/help.js"),
-  ],
-  "home": [
-    () => import("@blueprintjs/icons/lib/esm/generated/16px/paths/home.js"),
-    () => import("@blueprintjs/icons/lib/esm/generated/20px/paths/home.js"),
   ],
   "id-number": [
     () => import("@blueprintjs/icons/lib/esm/generated/16px/paths/id-number.js"),

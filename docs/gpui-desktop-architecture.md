@@ -280,7 +280,6 @@ castle_app/src/
     empty_state.rs
     operation_state.rs
   features/
-    home/
     library/
     notes/
     search/
@@ -332,11 +331,11 @@ gates.
 
 ### Typed routing
 
-The router should parse and format the existing path vocabulary:
+The Library index opens at `/library`. Both `/` and the legacy `/shortcuts`
+path resolve to the same destination.
 
 ```rust
 enum Route {
-    Home,
     Library,
     Folder { section: SectionId, directory: Vec<String> },
     Note { note_id: NoteId, anchor: Option<String> },
@@ -497,7 +496,7 @@ interruption points without data loss.
 
 ### Milestone 3 — structured workspaces
 
-- Home shortcuts and Castle Actions.
+- Castle Actions.
 - Tasks including list, groups, kanban, inspector, checklist, delete, and undo.
 - Calendar month/week/year/timetable and event editing.
 - Stash, People, relationship hierarchy, graph, and person editing.

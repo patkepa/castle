@@ -39,4 +39,4 @@ shortcuts:
 
 # Main shortcuts
 
-The home screen reads this collection directly from Markdown frontmatter.
+The links in this collection are stored in the Markdown frontmatter.

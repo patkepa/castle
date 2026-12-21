@@ -35,7 +35,7 @@ pub(super) struct RouteHistory {
 
 impl Default for RouteHistory {
     fn default() -> Self {
-        Self::new(Route::Home)
+        Self::new(Route::library_root())
     }
 }
 
@@ -169,6 +169,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn library_links_do_not_add_a_back_step_at_startup() {
+        let mut history = RouteHistory::default();
+        for path in ["/", "/shortcuts", "/library"] {
+            history.commit(Navigation::push(Route::from_path(path, |_| None), None));
+        }
+        assert_eq!(history.current().route, Route::library_root());
+        assert!(history.step(HistoryDirection::Back).is_none());
+    }
+
+    #[test]
     fn traverses_workspaces_and_note_headings_and_branches_after_back() {
         let mut history = RouteHistory::default();
         let note = Route::Note("notes/example".into());
@@ -207,7 +217,10 @@ mod tests {
         }));
         assert_eq!(history.current().route, renamed);
         let back = history.step(HistoryDirection::Back).unwrap();
-        assert_eq!(history.destination(&back).unwrap().route, Route::Home);
+        assert_eq!(
+            history.destination(&back).unwrap().route,
+            Route::library_root()
+        );
         let forward = history.step(HistoryDirection::Forward).unwrap();
         assert_eq!(history.destination(&forward).unwrap().route, Route::Tasks);
     }

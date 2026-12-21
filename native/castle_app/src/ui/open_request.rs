@@ -315,7 +315,7 @@ mod tests {
         let view = content.unwrap();
         cx.update(|window, cx| {
             window.render_frame(cx);
-            assert_eq!(view.read(cx).route, Route::Home);
+            assert_eq!(view.read(cx).route, Route::library_root());
             view.update(cx, |view, cx| {
                 assert!(view.library_state.apply(ready));
                 cx.notify();

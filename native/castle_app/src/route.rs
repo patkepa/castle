@@ -27,7 +27,6 @@ pub(crate) fn folder_path(section: &str, directory: &[String]) -> String {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Route {
-    Home,
     Library {
         section: Option<String>,
         directory: Vec<String>,
@@ -48,6 +47,13 @@ pub(crate) enum Route {
 }
 
 impl Route {
+    pub(crate) fn library_root() -> Self {
+        Self::Library {
+            section: None,
+            directory: Vec::new(),
+        }
+    }
+
     pub(crate) fn from_library_path(path: &str, library: &AppSnapshot) -> Self {
         Self::from_path(path, |path| {
             library
@@ -72,11 +78,7 @@ impl Route {
         };
         let mut segments = relative.split('/').filter(|part| !part.is_empty());
         match (segments.next(), segments.next()) {
-            (None | Some("shortcuts"), None) => Self::Home,
-            (Some("library"), None) => Self::Library {
-                section: None,
-                directory: Vec::new(),
-            },
+            (None | Some("library" | "shortcuts"), None) => Self::library_root(),
             (Some("browse"), Some("sheets")) => Self::SheetLibrary(segments.map(decode).collect()),
             (Some("browse"), Some(section)) => Self::Library {
                 section: Some(decode(section)),
@@ -122,7 +124,6 @@ impl Route {
 
     pub(crate) fn nav_key(&self) -> &'static str {
         match self {
-            Self::Home => "home",
             Self::Library {
                 section: Some(section),
                 ..
@@ -141,7 +142,6 @@ impl Route {
 
     pub(crate) fn label(&self) -> &'static str {
         match self {
-            Self::Home => "Home",
             Self::Library { .. } => "Library",
             Self::Note(_) => "Note",
             Self::Tasks => "Tasks",
@@ -185,7 +185,9 @@ mod tests {
     #[test]
     fn resolves_main_routes_and_legacy_aliases() {
         let route = |path| Route::from_path(path, |_| None);
-        assert_eq!(route("/shortcuts"), Route::Home);
+        for path in ["/", "/library", "/shortcuts"] {
+            assert_eq!(route(path), Route::library_root());
+        }
         assert_eq!(route("/sheets"), Route::SheetLibrary(Vec::new()));
         assert_eq!(
             route("/browse/notes/My%20folder/caf%C3%A9/?view=list"),

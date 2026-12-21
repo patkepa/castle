@@ -12,7 +12,6 @@ mod focus_regions;
 mod folder_removal;
 mod form_factor;
 mod haptics;
-mod home;
 pub(crate) mod icons;
 mod knowledge_insights;
 mod library;
@@ -92,13 +91,10 @@ pub struct CastleApp {
     route: Route,
     desktop_history: RouteHistory,
     phone: Option<phone::PhoneNavigation>,
-    shortcut_collection: Option<String>,
     note_history: note_navigation::NoteHistory,
     note_history_open: bool,
     note_placement: Option<note_placement::NotePlacement>,
     note_scroll: ScrollHandle,
-    home_scroll: ScrollHandle,
-    home_stretch: elastic::Elastic,
     pending_heading: Option<String>,
     pending_open: Option<open_request::OpenRequest>,
     library_creation: Option<library_creation::LibraryCreation>,
@@ -210,7 +206,13 @@ impl CastleApp {
         {
             calendar.start_clock(cx);
         }
-        let route_history = RouteHistory::default();
+        let desktop_history = RouteHistory::default();
+        let route = phone
+            .as_ref()
+            .map_or(&desktop_history, |phone| phone.history(phone.active))
+            .current()
+            .route
+            .clone();
         Self {
             launcher,
             session,
@@ -227,18 +229,13 @@ impl CastleApp {
             cloud_project: None,
             chooser_open: false,
             switching_library: false,
-            route: phone.as_ref().map_or(Route::Home, |phone| {
-                phone.history(phone.active).current().route.clone()
-            }),
-            desktop_history: route_history,
+            route,
+            desktop_history,
             phone,
-            shortcut_collection: None,
             note_history: note_navigation::NoteHistory::default(),
             note_history_open: false,
             note_placement: None,
             note_scroll: ScrollHandle::new(),
-            home_scroll: ScrollHandle::new(),
-            home_stretch: elastic::Elastic::default(),
             pending_heading: None,
             pending_open: None,
             library_creation: None,
@@ -594,7 +591,6 @@ impl CastleApp {
         self.ai_chat.reset(cx);
         self.knowledge_insights = knowledge_insights::InsightsState::default();
         self.search_index_update = None;
-        self.shortcut_collection = None;
         self.note_history = note_navigation::NoteHistory::default();
         self.note_history_open = false;
         self.note_placement = None;
@@ -740,9 +736,6 @@ impl CastleApp {
             }
         }
         self.note_media_error = None;
-        if self.route == Route::Home {
-            self.shortcut_collection = None;
-        }
         self.note_history_open = false;
         self.note_placement = None;
         self.note_scroll = ScrollHandle::new();
@@ -883,15 +876,11 @@ impl CastleApp {
 
         navigation = navigation.child(self.sidebar_group_label("The Castle"));
         navigation = navigation
-            .child(self.sidebar_item("home", "home", "Home", Route::Home, cx))
             .child(self.sidebar_item(
                 "library",
                 "folder-open",
                 "Library",
-                Route::Library {
-                    section: None,
-                    directory: Vec::new(),
-                },
+                Route::library_root(),
                 cx,
             ))
             .child(self.sidebar_item("people", "graph", "People", Route::RelationshipGraph, cx));
@@ -1044,6 +1033,10 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        let show_library = self.route.is_library()
+            && !self.library_chooser_visible
+            && self.library_state.error().is_none()
+            && self.library_state.snapshot().is_some();
         div()
             .track_focus(&self.focus_regions.main)
             .tab_index(0)
@@ -1056,18 +1049,15 @@ impl CastleApp {
             .overflow_hidden()
             .bg(rgb(CANVAS))
             .child(self.render_navbar(cx))
-            .when(self.route.is_library(), |main| {
+            .when(show_library, |main| {
                 main.child(self.render_library_toolbar(cx))
-                    .when_some(
-                        self.library_creation
-                            .as_ref()
-                            .filter(|_| !self.library_chooser_visible),
-                        |main, form| main.child(self.render_library_creation(form, cx)),
-                    )
+                    .when_some(self.library_creation.as_ref(), |main, form| {
+                        main.child(self.render_library_creation(form, cx))
+                    })
                     .when_some(
                         self.note_placement
                             .as_ref()
-                            .filter(|_| self.route.is_stash() && !self.library_chooser_visible),
+                            .filter(|_| self.route.is_stash()),
                         |main, form| main.child(self.render_note_placement(form, cx)),
                     )
                     .when_some(self.folder_removal_error.as_ref(), |main, error| {
@@ -1184,10 +1174,7 @@ impl CastleApp {
                 if section.is_some() {
                     breadcrumb = breadcrumb.child(self.breadcrumb_link(
                         "Library",
-                        Route::Library {
-                            section: None,
-                            directory: Vec::new(),
-                        },
+                        Route::library_root(),
                         cx,
                     ));
                 } else {
@@ -1235,14 +1222,7 @@ impl CastleApp {
                     && let Some(note) = notes::reader_note(library, note_id)
                 {
                     breadcrumb = breadcrumb
-                        .child(self.breadcrumb_link(
-                            "Library",
-                            Route::Library {
-                                section: None,
-                                directory: Vec::new(),
-                            },
-                            cx,
-                        ))
+                        .child(self.breadcrumb_link("Library", Route::library_root(), cx))
                         .child(self.breadcrumb_separator())
                         .child(self.breadcrumb_link(
                             note.section_label.clone(),
@@ -1347,10 +1327,7 @@ impl CastleApp {
                                         directory: directory[..directory.len() - 1].to_vec(),
                                     }
                                 }
-                                _ => Route::Library {
-                                    section: None,
-                                    directory: Vec::new(),
-                                },
+                                _ => Route::library_root(),
                             };
                             this.navigate(next, cx);
                         }))
@@ -1771,7 +1748,6 @@ impl CastleApp {
                 .into_any_element();
         };
         match &self.route {
-            Route::Home => self.render_home(library, window, cx).into_any_element(),
             Route::Library { .. } => self
                 .render_library(library, &self.route, &self.library_scroll, cx)
                 .into_any_element(),
@@ -1799,7 +1775,7 @@ impl CastleApp {
                         .hover(|style| style.text_color(rgb(TEXT)))
                         .focus(|style| style.text_color(rgb(TEXT)))
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.navigate(Route::Home, cx);
+                            this.navigate(Route::library_root(), cx);
                             this.focus_shell(window, cx);
                         }))
                         .child("Return to library"),

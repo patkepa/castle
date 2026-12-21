@@ -9,13 +9,7 @@ use crate::route::{Route, folder_path};
 
 const CONTENT_LIMIT: usize = 12;
 
-const PAGES: [(&str, &str, &str, &str); 8] = [
-    (
-        "Home",
-        "Saved links and quick actions",
-        "shortcuts links bookmarks start",
-        "/",
-    ),
+const PAGES: [(&str, &str, &str, &str); 7] = [
     (
         "Library",
         "Browse every note and folder",

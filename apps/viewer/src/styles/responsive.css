@@ -1,8 +1,4 @@
 @media (max-width: 1120px) {
-  .home-recent-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
   .tasks-workspace {
     grid-template-columns: minmax(340px, 40%) minmax(0, 1fr);
   }
@@ -96,14 +92,6 @@
     box-shadow: -20px 0 48px rgb(0 0 0 / 0.48);
   }
 
-  .shortcuts-page {
-    min-height: 100%;
-  }
-
-  .shortcuts-page-content {
-    padding: 14px;
-  }
-
   .topbar-tabs-list {
     min-height: 44px;
   }
@@ -111,10 +99,6 @@
   .topbar-tabs .kui-tabs__tab {
     min-width: 112px;
     min-height: 44px;
-  }
-
-  .shortcut-grid {
-    grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
   }
 
   .page-content:has(.tools-page) {
@@ -170,25 +154,6 @@
 
   .checklist-detail-header strong {
     padding-top: 6px;
-  }
-
-  .home-page {
-    padding: 30px 20px 56px;
-  }
-
-  .home-hero {
-    align-items: stretch;
-    flex-direction: column;
-    gap: 24px;
-  }
-
-  .home-search-button {
-    width: 100%;
-    min-width: 0;
-  }
-
-  .home-primary-grid {
-    grid-template-columns: 1fr;
   }
 
   .page-content:has(.tasks-page) {
@@ -430,35 +395,6 @@
   .ai-chat-body,
   .ai-chat-composer {
     padding-inline: 15px;
-  }
-
-  .home-hero h1 {
-    font-size: 2.55rem;
-  }
-
-  .home-agenda-event {
-    grid-template-columns: 44px 3px minmax(0, 1fr);
-    gap: 10px;
-  }
-
-  .home-agenda-event > small {
-    display: none;
-  }
-
-  .home-recent-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .home-note-card {
-    min-height: 144px;
-  }
-
-  .home-widget-header {
-    grid-template-columns: auto minmax(0, 1fr);
-  }
-
-  .home-widget-status {
-    grid-column: 2;
   }
 
   .file-browser-list .file-tile {
