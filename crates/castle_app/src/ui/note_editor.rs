@@ -28,6 +28,9 @@ use crate::theme::*;
 
 mod blocks;
 mod movement;
+// The app starts using it with the next task of the plan.
+#[cfg_attr(not(test), expect(dead_code))]
+mod saving;
 mod surface;
 #[cfg(test)]
 mod tests;
