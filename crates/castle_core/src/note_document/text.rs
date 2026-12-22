@@ -217,6 +217,15 @@ impl Text {
 
     /// Makes a link of part of the text, or none.
     pub(super) fn set_link(&mut self, range: Range<usize>, address: Option<String>) {
+        self.set_link_with_title(range, address, None);
+    }
+
+    pub(super) fn set_link_with_title(
+        &mut self,
+        range: Range<usize>,
+        address: Option<String>,
+        title: Option<String>,
+    ) {
         let links = self.links(range.clone());
         for link in links.map(|mark| mark.kind.clone()).collect::<Vec<_>>() {
             self.set_mark(range.clone(), &link, false);
@@ -224,7 +233,6 @@ impl Text {
         let Some(address) = address else {
             return;
         };
-        let title = None;
         let link = MarkKind::Link { address, title };
         // A footnote is a link itself.
         let mut from = range.start;

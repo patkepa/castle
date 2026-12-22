@@ -13,6 +13,7 @@ use super::{
 };
 
 mod clipboard;
+mod commands;
 mod conversions;
 mod formatting;
 mod header;
