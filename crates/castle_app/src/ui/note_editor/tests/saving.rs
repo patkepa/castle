@@ -1,18 +1,24 @@
 //! Saving notes, and what happens to their files meanwhile.
 
-use std::time::Duration;
+use std::{os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
 
 use castle_runtime::{Content, NoteDocument, SourceDocument};
-use gpui::{Focusable, Modifiers, TestAppContext, VisualTestContext};
+use gpui::{EntityInputHandler, Focusable, Modifiers, TestAppContext, VisualTestContext};
 
 use super::{
     Library,
     input::{click, place, point_at, shown},
     open_in_app,
 };
-use crate::ui::note_editor::{
-    saving::{SaveError, Saving},
-    session::write_note,
+use crate::{
+    route::Route,
+    ui::{
+        note_editor::{
+            saving::{SaveError, Saving},
+            session::write_note,
+        },
+        note_placement::PlacementKind,
+    },
 };
 
 const WALK: &str = "---\ntags: [a]\n---\n# Walk\n\nTo   the harbor\n\n*  one\n*  two\n";
@@ -132,4 +138,238 @@ fn a_note_that_would_read_back_differently_is_not_saved(cx: &mut TestAppContext)
             .read("notes/walk.md", cx)
             .contains("To   the harbor")
     );
+}
+
+/// Nothing can be written into the folder until this is dropped.
+struct Locked(PathBuf);
+
+impl Locked {
+    fn new(library: &Library, cx: &mut VisualTestContext) -> Self {
+        let folder = library.path("notes", cx);
+        let locked = std::fs::Permissions::from_mode(0o555);
+        std::fs::set_permissions(&folder, locked).unwrap();
+        Self(folder)
+    }
+}
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        let open = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(&self.0, open).unwrap();
+    }
+}
+
+fn go_to(library: &Library, note: &str, cx: &mut VisualTestContext) {
+    let route = Route::Note(note.into());
+    library
+        .app
+        .update(cx, |app, cx| app.navigate(route.clone(), cx));
+}
+
+fn route(library: &Library, cx: &mut VisualTestContext) -> Route {
+    library.app.read_with(cx, |app, _| app.route.clone())
+}
+
+#[gpui::test]
+fn leaving_a_note_saves_it_first(cx: &mut TestAppContext) {
+    let source = "# Walk\n\nTo the [[harbor]] and on\n";
+    let (library, cx) = open_in_app(source, true, cx);
+    type_at(&library, "and on|", "!", cx);
+    let editor = library.editor(cx);
+    let link = point_at(&editor, "\u{fffc}", cx);
+    click(link, 1, Modifiers::default(), cx);
+    library.settle(cx);
+    assert_eq!(route(&library, cx), Route::Note("notes/harbor".into()));
+    assert_eq!(
+        library.read("notes/walk.md", cx),
+        "# Walk\n\nTo the [[harbor]] and on!\n"
+    );
+    // The keyboard belongs to the app again.
+    cx.update(|window, cx| {
+        let shell = library.app.read(cx).shell_focus.clone();
+        assert!(shell.is_focused(window));
+    });
+}
+
+#[gpui::test]
+fn leaving_during_a_save_saves_the_rest_too_and_the_last_destination_wins(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(WALK, true, cx);
+    type_at(&library, "harbor|", " a", cx);
+    library.app.update(cx, |app, cx| {
+        app.save_open_note(cx);
+    });
+    cx.update(|window, cx| {
+        let editor = library.app.read(cx).open_note.as_ref().unwrap();
+        let editor = editor.editor().unwrap().clone();
+        editor.update(cx, |editor, cx| {
+            editor.replace_text_in_range(None, "b", window, cx);
+        });
+        library.app.update(cx, |app, cx| {
+            app.navigate(Route::Tasks, cx);
+            app.navigate(Route::Note("notes/harbor".into()), cx);
+        });
+    });
+    library.settle(cx);
+    assert_eq!(route(&library, cx), Route::Note("notes/harbor".into()));
+    assert!(library.read("notes/walk.md", cx).contains("harbor ab\n"));
+}
+
+#[gpui::test]
+fn a_failed_save_keeps_the_note_open(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(WALK, true, cx);
+    let locked = Locked::new(&library, cx);
+    type_at(&library, "harbor|", "!", cx);
+    go_to(&library, "notes/harbor", cx);
+    library.settle(cx);
+    assert_eq!(route(&library, cx), Route::Note("notes/walk".into()));
+    let editor = library.editor(cx);
+    assert_eq!(shown(&editor, cx), "To   the harbor!|");
+    assert_eq!(library.read("notes/walk.md", cx), WALK);
+    drop(locked);
+    go_to(&library, "notes/harbor", cx);
+    library.settle(cx);
+    assert_eq!(route(&library, cx), Route::Note("notes/harbor".into()));
+    assert!(library.read("notes/walk.md", cx).contains("harbor!\n"));
+}
+
+fn close(library: &Library, cx: &mut VisualTestContext) -> bool {
+    let may_close = cx.update(|window, cx| {
+        library
+            .app
+            .update(cx, |app, cx| app.prepare_window_close(false, window, cx))
+    });
+    cx.run_until_parked();
+    may_close
+}
+
+#[gpui::test]
+fn closing_the_window_saves_first(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(WALK, true, cx);
+    assert!(close(&library, cx));
+    type_at(&library, "harbor|", "!", cx);
+    let path = library.path("notes/walk.md", cx);
+    assert!(!close(&library, cx));
+    assert!(std::fs::read_to_string(path).unwrap().contains("harbor!\n"));
+    assert!(cx.windows().is_empty());
+}
+
+#[gpui::test]
+fn closing_after_a_failed_save_asks(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(WALK, true, cx);
+    let _locked = Locked::new(&library, cx);
+    type_at(&library, "harbor|", "!", cx);
+    assert!(!close(&library, cx));
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+    assert_eq!(shown(&library.editor(cx), cx), "To   the harbor!|");
+    assert!(!close(&library, cx));
+    cx.simulate_prompt_answer("Discard Changes");
+    cx.run_until_parked();
+    assert!(cx.windows().is_empty());
+}
+
+#[gpui::test]
+fn switching_libraries_saves_first(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(WALK, true, cx);
+    type_at(&library, "harbor|", "!", cx);
+    let path = library.path("notes/walk.md", cx);
+    library.app.update(cx, |app, cx| {
+        app.begin_library_switch("/nowhere/Other.castle".into(), cx);
+        assert!(!app.switching_library);
+    });
+    cx.run_until_parked();
+    assert!(std::fs::read_to_string(path).unwrap().contains("harbor!\n"));
+    library.app.read_with(cx, |app, _| {
+        assert!(app.open_note.is_none());
+        assert!(app.library_state.snapshot().is_none());
+    });
+}
+
+#[gpui::test]
+fn moving_a_note_saves_it_first(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(WALK, true, cx);
+    type_at(&library, "harbor|", "!", cx);
+    cx.update(|window, cx| {
+        library.app.update(cx, |app, cx| {
+            let id = "notes/walk".to_owned();
+            app.begin_note_placement(PlacementKind::Rename, id, window, cx);
+        });
+    });
+    library.settle(cx);
+    assert!(library.read("notes/walk.md", cx).contains("harbor!\n"));
+
+    // Typing goes on beside the form.
+    type_at(&library, "harbor!|", "?", cx);
+    cx.update(|window, cx| {
+        library.app.update(cx, |app, cx| {
+            app.name_note_placement("stroll", cx);
+            app.submit_note_placement(window, cx);
+        });
+    });
+    library.settle(cx);
+    assert!(library.read("notes/stroll.md", cx).contains("harbor!?\n"));
+    assert!(!library.path("notes/walk.md", cx).exists());
+    type_at(&library, "harbor!?|", ".", cx);
+    wait(&library, 1_100, cx);
+    assert!(library.read("notes/stroll.md", cx).contains("harbor!?.\n"));
+}
+
+#[gpui::test]
+fn deleting_a_note_saves_it_first(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(WALK, true, cx);
+    type_at(&library, "harbor|", "!", cx);
+    let path = library.path("notes/walk.md", cx);
+    cx.update(|window, cx| {
+        library.app.update(cx, |app, cx| {
+            app.confirm_note_removal("notes/walk".into(), window, cx);
+        });
+    });
+    library.settle(cx);
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("harbor!\n")
+    );
+    cx.simulate_prompt_answer("Move to Trash");
+    library.settle(cx);
+    assert!(!path.exists());
+    assert_ne!(route(&library, cx), Route::Note("notes/walk".into()));
+}
+
+#[gpui::test]
+fn quick_switching_never_mixes_notes(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app("# Walk\n\nwalk\n", true, cx);
+    std::fs::write(library.path("notes/harbor.md", cx), "# Harbor\n\nharbor\n").unwrap();
+    for round in 0..30 {
+        let (note, end) = if round % 2 == 0 {
+            ("notes/harbor", "walk")
+        } else {
+            ("notes/walk", "harbor")
+        };
+        let editor = library.editor(cx);
+        let text = editor.read_with(cx, |editor, _| editor.document().write());
+        let last = text.lines().last().unwrap().to_owned();
+        assert!(last.starts_with(end), "{round}: {last}");
+        type_at(&library, &format!("{last}|"), &end[..1], cx);
+        go_to(&library, note, cx);
+        library.settle(cx);
+        assert_eq!(route(&library, cx), Route::Note(note.into()));
+    }
+    let walk = format!("# Walk\n\nwalk{}\n", "w".repeat(15));
+    let harbor = format!("# Harbor\n\nharbor{}\n", "h".repeat(15));
+    assert_eq!(library.read("notes/walk.md", cx), walk);
+    assert_eq!(library.read("notes/harbor.md", cx), harbor);
+}
+
+#[gpui::test]
+fn quitting_saves_what_is_left(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(WALK, true, cx);
+    type_at(&library, "harbor|", "!", cx);
+    let path = library.path("notes/walk.md", cx);
+    library
+        .app
+        .update(cx, |app, cx| app.save_before_quitting(cx));
+    assert!(std::fs::read_to_string(path).unwrap().contains("harbor!\n"));
 }

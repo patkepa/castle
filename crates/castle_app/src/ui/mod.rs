@@ -61,6 +61,7 @@ use actions::FocusSearch;
 use file_dialog::ProjectSave;
 use icons::icon;
 use library::*;
+use note_editor::session::Leave;
 use route_history::{Navigation, RouteHistory};
 use text_input::{TextInput, TextInputKind};
 
@@ -199,6 +200,7 @@ impl CastleApp {
         .detach();
 
         cx.on_app_quit(|this, cx| {
+            this.save_before_quitting(cx);
             this.stop_playback(cx);
             async {}
         })
@@ -313,6 +315,7 @@ impl CastleApp {
                 self.remember_library(library_root, cx);
             }
             if content_changed {
+                self.check_open_note(cx);
                 self.refresh_palette_search(cx);
                 self.reconcile_task_selection(cx);
                 self.sync_canvas_task_relations(cx);
@@ -481,7 +484,11 @@ impl CastleApp {
             cx.notify();
             return;
         }
+        if !self.save_then(Leave::Library(path.clone()), cx) {
+            return;
+        }
         self.editor = None;
+        self.open_note = None;
         self.switching_library = true;
         self.library_notice = None;
         self.cloud_tasks.clear();
@@ -635,8 +642,14 @@ impl CastleApp {
             cx.notify();
             return false;
         }
+        if self.route != route && !self.save_then(Leave::Navigate(navigation.clone()), cx) {
+            return false;
+        }
         self.history_mut().commit(navigation);
         self.editor = None;
+        if self.route != route {
+            self.open_note = None;
+        }
         self.library_context = None;
         if self.route == route {
             if heading.is_none() {

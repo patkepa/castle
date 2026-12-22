@@ -5,6 +5,7 @@ use super::{
     CastleApp, Navigation,
     actions::{Cancel, FindNext, FindPrevious, SaveNote, ToggleEdit},
     markdown_help,
+    note_editor::session::OpenNote,
     text_input::{TextInput, TextInputKind},
 };
 use crate::{route::Route, theme::*};
@@ -62,6 +63,7 @@ impl CastleApp {
     pub(crate) fn may_close(&self, cx: &gpui::App) -> bool {
         self.allow_close
             || (!self.has_dirty_editor(cx)
+                && !self.open_note.as_ref().is_some_and(OpenNote::is_unsaved)
                 && !self.has_dirty_person_editor(cx)
                 && !self.canvas_has_unsaved(cx)
                 && !self.sheet_has_unsaved(cx)

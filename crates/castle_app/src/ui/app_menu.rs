@@ -6,6 +6,7 @@ use super::{
         FocusSearch, NavigateBack, NavigateForward, SaveNote, ToggleAiChat, ToggleSearchPalette,
         ToggleSidebar,
     },
+    note_editor::session::Leave,
     open_request::view_in_root,
     text_input::{Copy, Cut, Paste, Redo, SelectAll, Undo},
 };
@@ -91,6 +92,22 @@ impl CastleApp {
             self.stop_playback(cx);
             return true;
         }
+        if self.save_then(Leave::Close { quit }, cx) {
+            self.ask_to_discard(quit, window, cx);
+        }
+        false
+    }
+
+    /// Closes the window after all if the person gives up what is unsaved.
+    pub(super) fn ask_to_discard(
+        &mut self,
+        quit: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.close_prompt_open {
+            return;
+        }
         self.close_prompt_open = true;
         let answer = window.prompt(
             PromptLevel::Warning,
@@ -117,7 +134,6 @@ impl CastleApp {
                 }
             })
             .detach();
-        false
     }
 }
 
@@ -140,7 +156,7 @@ fn close_active_window(cx: &mut App, quit: bool) {
     });
 }
 
-fn close_window(window: &mut Window, cx: &mut App, quit: bool) {
+pub(super) fn close_window(window: &mut Window, cx: &mut App, quit: bool) {
     if quit {
         cx.quit();
     } else {

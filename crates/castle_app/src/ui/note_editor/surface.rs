@@ -183,19 +183,22 @@ impl NoteEditor {
                     self.show_row(row, cx);
                 }
             }
-            Link::Address(address) => {
+            // Leaving the note reads it, which cannot happen during its update.
+            Link::Address(address) => window.defer(cx, move |window, cx| {
                 let _ = app.update(cx, |app, cx| {
                     app.follow_reader_link(&note, &address, window, cx);
                 });
-            }
+            }),
             Link::Note { target, embed } => {
                 if let Some(ResolvedNoteLink::Note { route, heading, .. }) =
                     self.host.resolve(&target, embed)
                     && let Some(library) = &self.host.snapshot
                 {
                     let route = Route::from_library_path(&route, library);
-                    let _ = app.update(cx, |app, cx| {
-                        app.follow_reader_route(route, heading, window, cx);
+                    window.defer(cx, move |window, cx| {
+                        let _ = app.update(cx, |app, cx| {
+                            app.follow_reader_route(route, heading, window, cx);
+                        });
                     });
                 }
             }

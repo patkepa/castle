@@ -111,9 +111,12 @@ impl Saving {
     }
 
     fn is_blocked(&self) -> bool {
-        self.sending.is_some()
-            || self.has_conflict
-            || matches!(self.phase, Phase::Changed(_) | Phase::Deleted)
+        self.is_busy() || matches!(self.phase, Phase::Changed(_) | Phase::Deleted)
+    }
+
+    /// Whether what happens next depends on a thread that has not answered.
+    pub(super) fn is_busy(&self) -> bool {
+        self.sending.is_some() || self.has_conflict
     }
 
     /// When the next save is due by itself.

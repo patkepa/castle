@@ -1,27 +1,39 @@
 //! The open note: reading it, saving it, and following its file.
 
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
 use castle_runtime::{
     AppSnapshot, CatalogNote, LibraryClient, NoteDocument, SaveSourceInput, SessionEpoch,
     SourceConflict, SourceDocument,
 };
-use gpui::{AnyElement, Context, Entity, EntityId, Subscription, Task, div, prelude::*, rgb};
+use gpui::{
+    AnyElement, App, Context, Entity, EntityId, Subscription, Task, Window, div, prelude::*, rgb,
+};
 
 use super::{
     Host, NoteEditor, NoteEvent, PAGE_WIDTH, UnifiedNotes,
-    saving::{SaveError, Saving, Seen, Ticket},
+    saving::{Phase, SaveError, Saving, Seen, Ticket},
 };
 use crate::{
     route::Route,
     theme::*,
-    ui::{CastleApp, markdown_help},
+    ui::{CastleApp, Navigation, app_menu, markdown_help, note_placement::PlacementKind},
 };
 
 pub(in crate::ui) struct OpenNote {
     note_id: String,
     epoch: SessionEpoch,
     state: State,
+}
+
+/// What waits for the open note to be saved.
+pub(in crate::ui) enum Leave {
+    Navigate(Navigation),
+    Library(PathBuf),
+    Close { quit: bool },
+    Place(PlacementKind, String),
+    SubmitPlacement,
+    Remove(String),
 }
 
 enum State {
@@ -35,6 +47,7 @@ struct Ready {
     saving: Saving,
     /// Waits for the next save that is due by itself.
     timer: Option<Task<()>>,
+    then: Option<Leave>,
     _events: Subscription,
 }
 
@@ -46,7 +59,7 @@ impl OpenNote {
         }
     }
 
-    fn is_unsaved(&self) -> bool {
+    pub(in crate::ui) fn is_unsaved(&self) -> bool {
         matches!(&self.state, State::Ready(ready) if ready.saving.is_unsaved())
     }
 
@@ -60,7 +73,7 @@ impl OpenNote {
 }
 
 /// Whether a note opens in the new view.
-pub(in crate::ui) fn opens_unified(note: &CatalogNote, cx: &gpui::App) -> bool {
+pub(in crate::ui) fn opens_unified(note: &CatalogNote, cx: &App) -> bool {
     cx.has_global::<UnifiedNotes>()
         && note.content_path != markdown_help::CONTENT_PATH
         && note.source_file.ends_with(".md")
@@ -237,6 +250,7 @@ impl CastleApp {
             editor,
             saving: Saving::new(source),
             timer: None,
+            then: None,
             _events: events,
         }))
     }
@@ -324,11 +338,116 @@ impl CastleApp {
         let Some(ready) = ready.filter(|ready| ready.editor.entity_id() == editor) else {
             return;
         };
-        if ready.saving.finish(ticket, result) == Seen::Look {
+        let revision = result.as_ref().ok().cloned();
+        let seen = ready.saving.finish(ticket, result);
+        if let (Some(revision), Some(open)) = (revision, &self.open_note) {
+            let note_id = open.note_id.clone();
+            self.update_note_placement(&note_id, &revision);
+        }
+        if seen == Seen::Look {
             self.check_open_note(cx);
         }
+        self.go_on(cx);
         self.schedule_save(cx);
         cx.notify();
+    }
+
+    /// Returns whether nothing has to be saved before `then`. Otherwise it is
+    /// saved, and `then` follows by itself. It does not if the save fails.
+    pub(in crate::ui) fn save_then(&mut self, then: Leave, cx: &mut Context<Self>) -> bool {
+        let Some(open) = self.open_note.as_mut().filter(|open| open.is_unsaved()) else {
+            return true;
+        };
+        if let Some(ready) = open.ready() {
+            ready.then = Some(then);
+        }
+        self.save_open_note(cx);
+        self.go_on(cx);
+        cx.notify();
+        false
+    }
+
+    /// Does what waited for the open note, or gives it up.
+    fn go_on(&mut self, cx: &mut Context<Self>) {
+        let Some(ready) = self.open_note.as_mut().and_then(OpenNote::ready) else {
+            return;
+        };
+        if ready.then.is_none() || ready.saving.is_busy() {
+            return;
+        }
+        let is_saved = !ready.saving.is_unsaved();
+        if !is_saved && matches!(ready.saving.phase(), Phase::Quiet) {
+            // Something was typed during the save.
+            return self.save_open_note(cx);
+        }
+        let Some(then) = ready.then.take() else {
+            return;
+        };
+        let window = ready.editor.read(cx).window;
+        let app = cx.weak_entity();
+        cx.defer(move |cx| {
+            let act = |window: Option<&mut Window>, cx: &mut App| {
+                let _ = app.update(cx, |app, cx| app.leave(then, is_saved, window, cx));
+            };
+            match window {
+                Some(handle) => {
+                    let _ = handle.update(cx, |_, window, cx| act(Some(window), cx));
+                }
+                None => act(None, cx),
+            }
+        });
+    }
+
+    fn leave(
+        &mut self,
+        then: Leave,
+        is_saved: bool,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        match (then, window) {
+            (Leave::Close { quit }, Some(window)) => {
+                if !is_saved {
+                    self.ask_to_discard(quit, window, cx);
+                } else if self.prepare_window_close(quit, window, cx) {
+                    app_menu::close_window(window, cx, quit);
+                }
+            }
+            _ if !is_saved => {}
+            (Leave::Navigate(navigation), window) => {
+                if self.navigate_with_history(navigation, cx)
+                    && let Some(window) = window
+                {
+                    self.focus_shell(window, cx);
+                }
+            }
+            (Leave::Library(path), _) => self.begin_library_switch(path, cx),
+            (Leave::Place(kind, note_id), Some(window)) => {
+                self.begin_note_placement(kind, note_id, window, cx);
+            }
+            (Leave::SubmitPlacement, Some(window)) => self.submit_note_placement(window, cx),
+            (Leave::Remove(note_id), Some(window)) => {
+                self.confirm_note_removal(note_id, window, cx);
+            }
+            (_, None) => {}
+        }
+    }
+
+    /// The last chance. Quitting does not wait for other threads.
+    pub(in crate::ui) fn save_before_quitting(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let (Some(client), Some(open)) = (self.client.clone(), self.open_note.as_mut()) else {
+            return;
+        };
+        let note_id = open.note_id.clone();
+        let Some(ready) = open.ready() else {
+            return;
+        };
+        if let Some(ticket) = ready.saving.begin(now) {
+            let document = ready.editor.read(cx).document().clone();
+            let result = write_note(&client, note_id, &ticket, &document);
+            ready.saving.finish(ticket, result);
+        }
     }
 
     /// Reads the open note's file again, as something may have changed it.
@@ -360,6 +479,7 @@ impl CastleApp {
                     Seen::Look => this.check_open_note(cx),
                     Seen::Nothing | Seen::Asks => {}
                 }
+                this.go_on(cx);
                 this.schedule_save(cx);
                 cx.notify();
             });

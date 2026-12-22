@@ -5,6 +5,7 @@ use gpui::{Context, Div, Entity, Focusable, Stateful, Window, div, prelude::*, r
 use super::{
     CastleApp,
     library_creation::button,
+    note_editor::session::Leave,
     text_input::{TextInput, TextInputKind},
 };
 use crate::{route::Route, theme::*};
@@ -123,6 +124,9 @@ impl CastleApp {
         if self.note_placement.is_some() || self.library_creation.is_some() {
             return;
         }
+        if !self.save_then(Leave::Place(kind, note_id.clone()), cx) {
+            return;
+        }
         let Some(client) = self.client.clone() else {
             return;
         };
@@ -236,7 +240,27 @@ impl CastleApp {
         }
     }
 
+    /// The open note was saved while its form is open.
+    pub(super) fn update_note_placement(&mut self, note_id: &str, revision: &str) {
+        if let Some(form) = &mut self.note_placement
+            && form.note_id == note_id
+            && form.revision.is_some()
+        {
+            form.revision = Some(revision.to_owned());
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn name_note_placement(&mut self, name: &str, cx: &mut Context<Self>) {
+        let form = self.note_placement.as_ref().expect("an open form");
+        form.input
+            .update(cx, |input, cx| input.set_text(name.to_owned(), cx));
+    }
+
     pub(super) fn submit_note_placement(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.save_then(Leave::SubmitPlacement, cx) {
+            return;
+        }
         let Some(form) = &mut self.note_placement else {
             return;
         };

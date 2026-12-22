@@ -9,6 +9,7 @@ use super::{
     CastleApp,
     icons::icon,
     library::note_directory,
+    note_editor::session::Leave,
     route_history::{Destination, Navigation},
 };
 use crate::{route::Route, theme::*};
@@ -221,6 +222,9 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) {
         if self.removal_pending || self.editor.is_some() {
+            return;
+        }
+        if !self.save_then(Leave::Remove(id.clone()), cx) {
             return;
         }
         let Some(client) = self.client.clone() else {

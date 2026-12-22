@@ -76,6 +76,7 @@ impl CastleApp {
         self.library_context = None;
         self.search_palette = None;
         if old != tab {
+            self.save_open_note(cx);
             if old == PhoneTab::Canvas {
                 self.leave_canvas_surface();
             }

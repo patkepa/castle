@@ -4,9 +4,9 @@ use std::{collections::HashMap, ops::Range, rc::Rc, sync::Arc, time::Instant};
 
 use castle_runtime::{AppSnapshot, Block, BlockId, EditorState, MarkKind, NoteDocument, Unit};
 use gpui::{
-    Action, AnyElement, App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle,
-    Focusable, Global, IntoElement, KeyBinding, ListAlignment, ListState, MouseButton, Pixels,
-    Render, Role, Subscription, Window, actions, div, list, prelude::*, px, rgb,
+    Action, AnyElement, AnyWindowHandle, App, ClipboardItem, Context, CursorStyle, EventEmitter,
+    FocusHandle, Focusable, Global, IntoElement, KeyBinding, ListAlignment, ListState, MouseButton,
+    Pixels, Render, Role, Subscription, Window, actions, div, list, prelude::*, px, rgb,
 };
 use gpui_kit::base::text::editor_host::{BlockNode, LeafGeometry, RenderContext};
 
@@ -163,6 +163,7 @@ pub(super) struct NoteEditor {
     /// Whether the keyboard was here when the pointer was pressed.
     had_focus: bool,
     activation: Option<Subscription>,
+    window: Option<AnyWindowHandle>,
 }
 
 impl NoteEditor {
@@ -187,6 +188,7 @@ impl NoteEditor {
             reveal: 0,
             had_focus: false,
             activation: None,
+            window: None,
             state,
             host,
         }
@@ -410,6 +412,7 @@ impl Focusable for NoteEditor {
 
 impl Render for NoteEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.window = Some(window.window_handle());
         self.activation.get_or_insert_with(|| {
             cx.observe_window_activation(window, |_, window, cx| {
                 if !window.is_window_active() {
