@@ -8,7 +8,7 @@ use castle_runtime::{
     ATOM, Alignment, Atom, Block, BlockId, Container, Content, MarkKind, Marker, Text,
 };
 use gpui::{
-    AnyElement, App, Context, FontWeight, HighlightStyle, Pixels, Role, SharedString,
+    AnyElement, App, Context, FontWeight, HighlightStyle, MouseButton, Pixels, Role, SharedString,
     StyleRefinement, Window, div, prelude::*, px, rgb,
 };
 use gpui_kit::{
@@ -508,7 +508,19 @@ fn marker(
         ..
     } = block.containers()[level]
     else {
-        return numbering.label(block, level).into_any_element();
+        let label = numbering.label(block, level);
+        let Container::Footnote { label: name, .. } = &block.containers()[level] else {
+            return label.into_any_element();
+        };
+        let name = name.clone();
+        return div()
+            .id(("note-footnote", block.id().number()))
+            .cursor_pointer()
+            .hover(|style| style.text_color(rgb(TEXT)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |editor, _, _, cx| editor.show_reference(&name, cx)))
+            .child(label)
+            .into_any_element();
     };
     let id = block.id();
     let label = block.leaves().next().map_or("", |(_, text)| text);
@@ -520,8 +532,11 @@ fn marker(
             Checkbox::new(("note-checkbox", leaf_key(id, Some((level, 0)))))
                 .checked(checked)
                 .accessibility_label(label.replace(ATOM, ""))
-                .on_click(cx.listener(move |editor, _, _, cx| editor.toggle_checked(id, cx))),
+                .on_click(cx.listener(move |editor, _, window, cx| {
+                    editor.toggle_checked(id, window, cx);
+                })),
         )
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .into_any_element()
 }
 

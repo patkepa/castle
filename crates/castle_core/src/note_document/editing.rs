@@ -159,6 +159,29 @@ impl EditorState {
         });
     }
 
+    /// Puts text that is still being composed in place of `replaced`, in the
+    /// text the caret is in. With nothing to replace, it takes the place of
+    /// the selection. A composition is part of the typing around it.
+    pub fn compose(&mut self, replaced: Range<usize>, text: &str, now: Instant) {
+        let text = text.replace(['\r', '\n'], " ");
+        if !replaced.is_empty() {
+            self.history.extend_run(now);
+        }
+        self.run(RunKind::Typing, now, |state| {
+            if replaced.is_empty() {
+                state.remove_selection();
+                return state.put(&text);
+            }
+            let at = Position {
+                offset: replaced.start + text.len(),
+                ..state.selection.head
+            };
+            let index = state.caret_index();
+            state.change(index, |block| replace_in(block, at.cell, replaced, &text));
+            state.selection = Selection::caret(at);
+        });
+    }
+
     /// Deletes the selection, or everything between the caret and `to`.
     pub fn delete(&mut self, to: Position, now: Instant) {
         self.run(RunKind::Deleting, now, |state| {

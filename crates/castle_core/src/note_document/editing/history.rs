@@ -50,6 +50,13 @@ pub(super) enum RunKind {
 }
 
 impl History {
+    /// The next edit joins this step, however long ago that was.
+    pub(super) fn extend_run(&mut self, now: Instant) {
+        if let Some(run) = &mut self.run {
+            run.last = now;
+        }
+    }
+
     /// The next edit starts a step of its own.
     pub(super) fn end_run(&mut self) {
         self.run = None;

@@ -1,22 +1,34 @@
 //! The unified note view, where reading and editing happen in one place.
 
-use std::{collections::HashMap, ops::Range, rc::Rc, sync::Arc};
+use std::{collections::HashMap, ops::Range, rc::Rc, sync::Arc, time::Instant};
 
-use castle_runtime::{AppSnapshot, Block, BlockId, CatalogNote, EditorState, NoteDocument};
+use castle_runtime::{
+    AppSnapshot, Block, BlockId, CatalogNote, EditorState, MarkKind, NoteDocument, Unit,
+};
 use gpui::{
-    AnyElement, App, Bounds, Context, Element, ElementId, Entity, FocusHandle, Focusable, Global,
-    GlobalElementId, InspectorElementId, IntoElement, LayoutId, ListAlignment, ListState, Pixels,
-    Render, Role, SharedString, Window, div, list, prelude::*, px, rgb,
+    Action, AnyElement, App, ClipboardItem, Context, CursorStyle, FocusHandle, Focusable, Global,
+    IntoElement, KeyBinding, ListAlignment, ListState, MouseButton, Pixels, Render, Role,
+    SharedString, Window, actions, div, list, prelude::*, px, rgb,
 };
-use gpui_kit::base::text::editor_host::{
-    BlockNode, LeafGeometry, RenderContext, collect_leaf_geometry,
-};
+use gpui_kit::base::text::editor_host::{BlockNode, LeafGeometry, RenderContext};
 
-use self::blocks::{Host, Neighbors, Numbering};
-use super::{CastleApp, form_factor::FormFactor, markdown_help};
+use self::{
+    blocks::{Host, Neighbors, Numbering},
+    movement::{PendingLines, Step},
+    surface::{Composing, Drag, PressedLink, Surface},
+};
+use super::{
+    CastleApp,
+    actions::Cancel,
+    form_factor::FormFactor,
+    markdown_help,
+    text_input::{Copy, Cut, Newline, Paste, Redo, SelectAll, Undo},
+};
 use crate::theme::*;
 
 mod blocks;
+mod movement;
+mod surface;
 #[cfg(test)]
 mod tests;
 
@@ -25,10 +37,96 @@ pub(super) struct UnifiedNotes;
 
 impl Global for UnifiedNotes {}
 
+/// Moves the caret, or with `select` that end of the selection.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = castle_note, no_json)]
+struct Move {
+    step: Step,
+    select: bool,
+}
+
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = castle_note, no_json)]
+struct Erase(Step);
+
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = castle_note, no_json)]
+struct Format(MarkKind);
+
+actions!(castle_note, [Indent, Outdent, LineBreak, PasteLiteral]);
+
+const CONTEXT: &str = "CastleNoteEditor";
+
 pub(super) fn bind_keys(cx: &mut App) {
     if std::env::var_os("CASTLE_NOTE_EDITOR").is_some_and(|value| value == "1") {
         cx.set_global(UnifiedNotes);
     }
+    let steps = [
+        ("left", "shift-left", Step::Character { forward: false }),
+        ("right", "shift-right", Step::Character { forward: true }),
+        ("alt-left", "shift-alt-left", Step::Word { forward: false }),
+        ("alt-right", "shift-alt-right", Step::Word { forward: true }),
+        (
+            "cmd-left",
+            "shift-cmd-left",
+            Step::LineEdge { forward: false },
+        ),
+        (
+            "cmd-right",
+            "shift-cmd-right",
+            Step::LineEdge { forward: true },
+        ),
+        ("home", "shift-home", Step::LineEdge { forward: false }),
+        ("end", "shift-end", Step::LineEdge { forward: true }),
+        ("up", "shift-up", Step::Line { forward: false }),
+        ("down", "shift-down", Step::Line { forward: true }),
+        ("alt-up", "shift-alt-up", Step::Block { forward: false }),
+        ("alt-down", "shift-alt-down", Step::Block { forward: true }),
+        ("cmd-up", "shift-cmd-up", Step::Document { forward: false }),
+        (
+            "cmd-down",
+            "shift-cmd-down",
+            Step::Document { forward: true },
+        ),
+        ("pageup", "shift-pageup", Step::Page { forward: false }),
+        ("pagedown", "shift-pagedown", Step::Page { forward: true }),
+    ];
+    for (keys, select_keys, step) in steps {
+        cx.bind_keys(
+            [(keys, false), (select_keys, true)]
+                .map(|(keys, select)| KeyBinding::new(keys, Move { step, select }, Some(CONTEXT))),
+        );
+    }
+    let erases = [
+        ("backspace", Step::Character { forward: false }),
+        ("shift-backspace", Step::Character { forward: false }),
+        ("delete", Step::Character { forward: true }),
+        ("alt-backspace", Step::Word { forward: false }),
+        ("alt-delete", Step::Word { forward: true }),
+        ("cmd-backspace", Step::LineEdge { forward: false }),
+    ];
+    cx.bind_keys(erases.map(|(keys, step)| KeyBinding::new(keys, Erase(step), Some(CONTEXT))));
+    let formats = [
+        ("cmd-b", MarkKind::Bold),
+        ("cmd-i", MarkKind::Italic),
+        ("shift-cmd-x", MarkKind::Strike),
+        ("cmd-e", MarkKind::Code),
+    ];
+    cx.bind_keys(formats.map(|(keys, kind)| KeyBinding::new(keys, Format(kind), Some(CONTEXT))));
+    cx.bind_keys([
+        KeyBinding::new("enter", Newline, Some(CONTEXT)),
+        KeyBinding::new("shift-enter", LineBreak, Some(CONTEXT)),
+        KeyBinding::new("tab", Indent, Some(CONTEXT)),
+        KeyBinding::new("shift-tab", Outdent, Some(CONTEXT)),
+        KeyBinding::new("cmd-a", SelectAll, Some(CONTEXT)),
+        KeyBinding::new("cmd-c", Copy, Some(CONTEXT)),
+        KeyBinding::new("cmd-x", Cut, Some(CONTEXT)),
+        KeyBinding::new("cmd-v", Paste, Some(CONTEXT)),
+        KeyBinding::new("shift-cmd-v", PasteLiteral, Some(CONTEXT)),
+        KeyBinding::new("cmd-z", Undo, Some(CONTEXT)),
+        KeyBinding::new("shift-cmd-z", Redo, Some(CONTEXT)),
+        KeyBinding::new("escape", Cancel, Some(CONTEXT)),
+    ]);
 }
 
 const PAGE_WIDTH: Pixels = px(780.);
@@ -45,6 +143,19 @@ pub(super) struct NoteEditor {
     context: RenderContext,
     geometry: HashMap<u64, LeafGeometry>,
     list: ListState,
+    /// The caret stands at the end of a wrapped line, not at the start of the
+    /// next one.
+    upstream: bool,
+    /// Where vertical movement started, kept while it goes on.
+    goal_x: Option<Pixels>,
+    pending_lines: Option<PendingLines>,
+    composing: Option<Composing>,
+    drag: Option<Drag>,
+    pressed_link: Option<PressedLink>,
+    /// How many more layouts may scroll to the caret.
+    reveal: usize,
+    /// Whether the keyboard was here when the pointer was pressed.
+    had_focus: bool,
 }
 
 impl NoteEditor {
@@ -60,6 +171,14 @@ impl NoteEditor {
             geometry: HashMap::new(),
             // The header stands above the blocks, and room to click below.
             list: ListState::new(count + HEADER_ROWS + 1, ListAlignment::Top, px(400.)),
+            upstream: false,
+            goal_x: None,
+            pending_lines: None,
+            composing: None,
+            drag: None,
+            pressed_link: None,
+            reveal: 0,
+            had_focus: false,
             state,
             host,
         }
@@ -105,20 +224,108 @@ impl NoteEditor {
                 .splice(row + kept..range.end + HEADER_ROWS, count - kept);
         }
         // The space around a block depends on its neighbors.
-        self.list
-            .remeasure_items(row - 1..row + count + HEADER_ROWS);
+        self.list.remeasure_items(row - 1..row + count + 1);
     }
 
-    fn toggle_checked(&mut self, block: BlockId, cx: &mut Context<Self>) {
+    /// The caret or the selection is somewhere else.
+    fn moved(&mut self, cx: &mut Context<Self>) {
+        self.composing = None;
+        self.reveal = 3;
+        cx.notify();
+    }
+
+    fn after_edit(&mut self, cx: &mut Context<Self>) {
+        self.upstream = false;
+        self.goal_x = None;
+        self.pending_lines = None;
+        self.edited(cx);
+        self.moved(cx);
+    }
+
+    fn edit(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut EditorState)) {
+        change(&mut self.state);
+        self.after_edit(cx);
+    }
+
+    fn erase(&mut self, step: Step, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let line_start = self.line_edge(false).position;
+        self.edit(cx, |state| match step {
+            Step::Word { forward: false } => state.backspace(Unit::Word, now),
+            Step::Word { .. } => state.delete_forward(Unit::Word, now),
+            Step::LineEdge { .. }
+                if state.selection().is_caret() && line_start != state.selection().head =>
+            {
+                state.delete(line_start, now);
+            }
+            Step::Character { forward: true } => state.delete_forward(Unit::Character, now),
+            _ => state.backspace(Unit::Character, now),
+        });
+    }
+
+    fn copy(&self, cx: &mut Context<Self>) {
+        if let Some(text) = self.state.copy() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    fn cut(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.state.cut() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            self.after_edit(cx);
+        }
+    }
+
+    fn paste(&mut self, is_literal: bool, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return;
+        };
+        self.edit(cx, |state| {
+            if is_literal {
+                state.paste_literal(&text);
+            } else {
+                state.paste(&text);
+            }
+        });
+    }
+
+    /// Gives the keyboard back to the rest of the app.
+    fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let app = self.host.app.clone();
+        if app
+            .update(cx, |app, cx| app.focus_shell(window, cx))
+            .is_err()
+        {
+            window.blur(cx);
+        }
+        cx.notify();
+    }
+
+    fn toggle_checked(&mut self, block: BlockId, window: &mut Window, cx: &mut Context<Self>) {
         self.state.toggle_checked(block);
         self.edited(cx);
+        if self.had_focus {
+            window.focus(&self.focus, cx);
+        }
+    }
+
+    /// Goes from a footnote's text to where its number stands.
+    fn show_reference(&mut self, label: &str, cx: &mut Context<Self>) {
+        if let Some(row) = self.footnote_row(label, false) {
+            self.show_row(row, cx);
+        }
     }
 
     fn row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let blocks = self.state.document().blocks();
         let block = &blocks[index];
+        let head = self.state.selection().head;
+        let composing = self.composing.as_ref().filter(|_| head.block == block.id());
+        let composing = composing.map(|composing| (head.cell, &composing.range));
         let leaves = self.rows[index]
-            .get_or_insert_with(|| blocks::leaves(block, &self.host, &self.numbering, None).into())
+            .get_or_insert_with(|| {
+                blocks::leaves(block, &self.host, &self.numbering, composing).into()
+            })
             .clone();
         let is_shown = |block: &&Block| !blocks::is_hidden(block);
         let neighbors = Neighbors {
@@ -185,6 +392,8 @@ impl CastleApp {
             },
         );
         editor.update(cx, |editor, cx| editor.set_snapshot(&snapshot, cx));
+        #[cfg(test)]
+        cx.set_global(tests::Opened(editor.clone()));
         Some(editor.into_any_element())
     }
 }
@@ -220,7 +429,57 @@ impl Render for NoteEditor {
             .id("note-editor")
             .debug_selector(|| "note-editor".into())
             .role(Role::Document)
+            .key_context("CastleTextInput CastleNoteEditor")
             .track_focus(&self.focus)
+            .cursor(CursorStyle::IBeam)
+            .capture_any_mouse_down(cx.listener(|this, _, window, _| {
+                this.had_focus = this.focus.is_focused(window);
+            }))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_action(cx.listener(|this, action: &Move, window, cx| {
+                this.move_by(action.step, action.select, window, cx);
+            }))
+            .on_action(cx.listener(|this, action: &Erase, _, cx| this.erase(action.0, cx)))
+            .on_action(cx.listener(|this, action: &Format, _, cx| {
+                this.edit(cx, |state| state.toggle(action.0.clone()));
+            }))
+            .on_action(cx.listener(|this, _: &Newline, _, cx| {
+                this.edit(cx, EditorState::enter);
+            }))
+            .on_action(cx.listener(|this, _: &LineBreak, _, cx| {
+                this.edit(cx, EditorState::line_break);
+            }))
+            // Tab never leaves the text. Escape does, and Tab goes on from there.
+            .on_action(cx.listener(|this, _: &Indent, _, cx| {
+                this.edit(cx, |state| {
+                    state.indent(false);
+                });
+            }))
+            .on_action(cx.listener(|this, _: &Outdent, _, cx| {
+                this.edit(cx, |state| {
+                    state.indent(true);
+                });
+            }))
+            .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
+                this.state.select_all();
+                this.goal_x = None;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &Copy, _, cx| this.copy(cx)))
+            .on_action(cx.listener(|this, _: &Cut, _, cx| this.cut(cx)))
+            .on_action(cx.listener(|this, _: &Paste, _, cx| this.paste(false, cx)))
+            .on_action(cx.listener(|this, _: &PasteLiteral, _, cx| this.paste(true, cx)))
+            .on_action(cx.listener(|this, _: &Undo, _, cx| {
+                this.edit(cx, |state| {
+                    state.undo();
+                });
+            }))
+            .on_action(cx.listener(|this, _: &Redo, _, cx| {
+                this.edit(cx, |state| {
+                    state.redo();
+                });
+            }))
+            .on_action(cx.listener(|this, _: &Cancel, window, cx| this.leave(window, cx)))
             .size_full()
             .min_h_0()
             .flex_1()
@@ -229,71 +488,5 @@ impl Render for NoteEditor {
                 view,
                 child: rows.into_any_element(),
             })
-    }
-}
-
-/// Finds out where the visible texts were laid out.
-struct Surface {
-    view: Entity<NoteEditor>,
-    child: AnyElement,
-}
-
-impl Element for Surface {
-    type RequestLayoutState = ();
-    type PrepaintState = ();
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, ()) {
-        (self.child.request_layout(window, cx), ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let (_, geometry) =
-            collect_leaf_geometry(HashMap::new(), || self.child.prepaint(window, cx));
-        self.view.update(cx, |view, cx| {
-            view.geometry = geometry;
-            let inset = FormFactor::current().metrics().reader_inset_x;
-            let inset = inset.to_pixels(window.rem_size());
-            if view
-                .host
-                .set_page_width(bounds.size.width.min(PAGE_WIDTH) - inset * 2.)
-            {
-                cx.notify();
-            }
-        });
-    }
-
-    fn paint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
-        _: &mut (),
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        self.child.paint(window, cx);
     }
 }

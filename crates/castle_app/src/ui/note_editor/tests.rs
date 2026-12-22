@@ -14,6 +14,13 @@ use super::{
 };
 use crate::{route::Route, ui::CastleApp};
 
+pub(super) mod input;
+
+/// The note that was last opened in the app.
+pub(super) struct Opened(pub(super) Entity<NoteEditor>);
+
+impl gpui::Global for Opened {}
+
 fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }

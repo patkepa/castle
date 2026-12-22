@@ -914,7 +914,7 @@ impl CastleApp {
         }
     }
 
-    fn follow_reader_link(
+    pub(super) fn follow_reader_link(
         &mut self,
         source_id: &str,
         target: &str,

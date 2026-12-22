@@ -1399,3 +1399,43 @@ proptest! {
         prop_assert_eq!(state.document.write(), source);
     }
 }
+
+#[test]
+fn composed_text_is_one_undo_step_and_keeps_its_formatting() {
+    let start = Instant::now();
+    let later = |seconds| start + Duration::from_secs(seconds);
+    let mut state = state("a **b|** c");
+    state.compose(2..2, "", start);
+    assert!(!state.undo());
+    state.compose(3..3, "n", later(0));
+    state.compose(3..4, "に", later(5));
+    state.compose(3..6, "にほ", later(9));
+    state.compose(3..9, "日本", later(20));
+    assert_eq!(show(&state), "a **b日本|** c");
+    assert!(state.undo());
+    assert_eq!(show(&state), "a **b|** c");
+    assert!(!state.undo());
+}
+
+#[test]
+fn composing_replaces_the_selection() {
+    let now = Instant::now();
+    let mut state = state("one\n\ntwo|\n");
+    state.select_all();
+    state.compose(3..3, "に", now);
+    state.compose(0..3, "", now);
+    assert_eq!(state.document().write(), "");
+    state.undo();
+    assert_eq!(state.document().write(), "one\n\ntwo\n");
+}
+
+#[test]
+fn composing_goes_on_with_a_pending_format() {
+    let now = Instant::now();
+    let mut state = state("a|");
+    state.toggle(MarkKind::Bold);
+    state.compose(1..1, "´", now);
+    state.compose(1..3, "é", now);
+    state.typed("t", now);
+    assert_eq!(show(&state), "a**ét|**");
+}
