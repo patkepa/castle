@@ -51,6 +51,7 @@ fn main() {
         #[cfg(target_os = "ios")]
         gpui_ios::ios::set_status_bar_style(gpui_ios::StatusBarContentStyle::Light);
         cx.set_global(ui::CanvasTextRaster::new(canvas_fonts));
+        ui::install_task_notifications();
         theme::init_kit(cx);
         ui::bind_keys(cx);
         ui::app_menu::install(cx);

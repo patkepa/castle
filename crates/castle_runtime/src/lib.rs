@@ -28,8 +28,8 @@ pub use castle_contracts::{
     DeleteSourceInput, DeleteSourceResult, DeleteTaskInput, DeleteTaskResult, KnowledgeBase,
     LibraryFolder, MoveSourceInput, MoveSourceResult, MutateTaskInput, RestoreSourceInput,
     RestoreTaskInput, SaveSourceInput, SaveSourceResult, SectionSummary, SourceDocument, Task,
-    TaskCommand, TaskFields, TaskMutationResult, TaskPerson, TaskRelationKind, TaskStatus,
-    TaskSubtask,
+    TaskCommand, TaskFields, TaskMutationResult, TaskPerson, TaskRecurrence, TaskRelationKind,
+    TaskStatus, TaskSubtask,
 };
 pub use castle_contracts::{
     PersonFields, PersonMutationResult, PersonRelation, PersonStatus, UpdatePersonInput,
@@ -43,9 +43,9 @@ pub use castle_core::{
     MarkKind, Marker, NoteDocument, Position, ResolvedNoteLink, Selection, SourceConflict, Table,
     TableRow, Text, TitleSource, Unit,
 };
-pub use castle_core::{NoteForm, Property, PropertyValue};
 pub use castle_core::{
     BacklinkGroup, BacklinkOccurrence, Heading, NoteContent, TrashItem, github_slug,
+    source_revision,
 };
 pub use castle_core::{
     CalendarEventEdit, CalendarEventFields, CastleCreation, CastleCreationResult,
@@ -59,6 +59,7 @@ pub use castle_core::{
     MAX_PREVIEW_COLUMNS, MAX_PREVIEW_ROWS, ManagedSheet, SheetCellKind, SpreadsheetDocument,
     SpreadsheetWorkbook, spreadsheet_column_label,
 };
+pub use castle_core::{NoteForm, Property, PropertyValue};
 pub use castle_core::{
     is_library_section, locale_compare, normalize_search_text, read_person_fields,
 };
@@ -1120,6 +1121,7 @@ fn run_library_session(
     }
 
     let mut failed_saves = FailedSaves::default();
+    let mut task_checkpoint_pending = false;
     loop {
         if let Err(error) = cloud
             .tick(&mut service.project_library)
@@ -1135,7 +1137,13 @@ fn run_library_session(
         }
         let command = match commands.recv_timeout(Duration::from_millis(500)) {
             Ok(command) => command,
-            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Timeout) => {
+                if task_checkpoint_pending && service.project_library.checkpoint().is_ok() {
+                    task_checkpoint_pending = false;
+                    let _ = send_status(&events, epoch, RuntimeServiceStatus::ready());
+                }
+                continue;
+            }
             Err(RecvTimeoutError::Disconnected) => break,
         };
         match command {
@@ -1188,6 +1196,19 @@ fn run_library_session(
                 send_reply(reply, service.read_source(&note_id));
             }
             LibraryCommand::RunCreationAction { action, reply } => {
+                if matches!(action, CastleCreation::CreateTask(_)) {
+                    let result =
+                        service.commit_task_write(|service| service.run_creation_action(action));
+                    finish_task(
+                        &service,
+                        epoch,
+                        &events,
+                        reply,
+                        result,
+                        &mut task_checkpoint_pending,
+                    );
+                    continue;
+                }
                 let result = service.run_creation_action(action);
                 if result.as_ref().is_ok_and(|result| result.created) {
                     finish_mutation(&mut service, epoch, &events, reply, result);
@@ -1361,8 +1382,17 @@ fn run_library_session(
                 expected_revision,
                 reply,
             } => {
-                let result = service.mutate_task_at_revision(input, expected_revision.as_deref());
-                finish_mutation(&mut service, epoch, &events, reply, result);
+                let result = service.commit_task_write(|service| {
+                    service.mutate_task_at_revision(input, expected_revision.as_deref())
+                });
+                finish_task(
+                    &service,
+                    epoch,
+                    &events,
+                    reply,
+                    result,
+                    &mut task_checkpoint_pending,
+                );
             }
             LibraryCommand::MoveTask {
                 task_id,
@@ -1384,24 +1414,40 @@ fn run_library_session(
                         return Ok(None);
                     };
                     service
-                        .mutate_task_at_revision(
-                            MutateTaskInput {
-                                task_id,
-                                command: TaskCommand::Move { status, sort_order },
-                            },
-                            Some(&expected_revision),
-                        )
+                        .commit_task_write(|service| {
+                            service.mutate_task_at_revision(
+                                MutateTaskInput {
+                                    task_id,
+                                    command: TaskCommand::Move { status, sort_order },
+                                },
+                                Some(&expected_revision),
+                            )
+                        })
                         .map(Some)
                 })();
                 if matches!(result, Ok(None)) {
                     send_reply(reply, result);
                 } else {
-                    finish_mutation(&mut service, epoch, &events, reply, result);
+                    finish_task(
+                        &service,
+                        epoch,
+                        &events,
+                        reply,
+                        result,
+                        &mut task_checkpoint_pending,
+                    );
                 }
             }
             LibraryCommand::CreateTask { input, reply } => {
-                let result = service.create_task(input);
-                finish_mutation(&mut service, epoch, &events, reply, result);
+                let result = service.commit_task_write(|service| service.create_task(input));
+                finish_task(
+                    &service,
+                    epoch,
+                    &events,
+                    reply,
+                    result,
+                    &mut task_checkpoint_pending,
+                );
             }
             LibraryCommand::DeleteTask { input, reply } => {
                 let result = service.delete_task(input);
@@ -1432,6 +1478,34 @@ fn run_library_session(
             message: "Castle's native library session stopped.".into(),
         },
     );
+}
+
+fn finish_task<T>(
+    service: &CastleService,
+    epoch: SessionEpoch,
+    events: &SyncSender<RuntimeEvent>,
+    reply: Reply<T>,
+    result: Result<T>,
+    checkpoint_pending: &mut bool,
+) {
+    if result.is_ok() {
+        // The WAL transaction has committed. Retrying the *command* now
+        // could create another task or toggle a checkbox twice.
+        let checkpoint = service.project_library.checkpoint();
+        let _ = publish_current(service, epoch, events);
+        match checkpoint {
+            Err(error) => {
+                *checkpoint_pending = true;
+                let warning = error.context("Task saved. Keep the project and its journal together while Castle retries the checkpoint.");
+                let _ = send_status(events, epoch, RuntimeServiceStatus::unavailable(&warning));
+            }
+            Ok(()) if std::mem::take(checkpoint_pending) => {
+                let _ = send_status(events, epoch, RuntimeServiceStatus::ready());
+            }
+            Ok(()) => {}
+        }
+    }
+    send_reply(reply, result);
 }
 
 fn finish_mutation<T>(
@@ -2484,6 +2558,8 @@ mod tests {
                     status: TaskStatus::Blocked,
                     target_date: "2026-12-10".into(),
                     target_time: "09:30".into(),
+                    recurrence: None,
+                    reminder_minutes: None,
                     estimate_minutes: 25,
                     people_ids: vec![person_id.clone()],
                     tags: vec!["group:Planning".into(), "deadline:2026-12-12".into()],
@@ -2749,5 +2825,167 @@ mod tests {
         let reopened = client.open_sheet("budget.ods".into()).unwrap();
         assert_eq!(reopened.workbook.sheets[0].name, "Second");
         session.shutdown();
+    }
+
+    #[test]
+    fn completing_a_recurring_task_advances_its_schedule_once_and_keeps_the_reminder() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("Library");
+        fs::create_dir_all(&source).unwrap();
+        let project = import_fixture(&source);
+        let spawn = || {
+            LibrarySession::spawn(LibrarySessionOptions::new(
+                &project,
+                repository_root(),
+                temp.path().join("cache"),
+            ))
+        };
+        let (session, events) = spawn();
+        receive_ready(&events);
+        let client = session.client();
+        let saved = client
+            .create_task(CreateTaskInput {
+                fields: TaskFields {
+                    title: "Weekly check".into(),
+                    target_date: "2096-07-12".into(),
+                    target_time: "09:30".into(),
+                    recurrence: Some(TaskRecurrence::Weekly),
+                    reminder_minutes: Some(15),
+                    tags: vec!["deadline:2096-07-14".into(), "group:Work".into()],
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+        let complete = || {
+            client.mutate_task_at_revision(
+                MutateTaskInput {
+                    task_id: saved.task.id.clone(),
+                    command: TaskCommand::ChangeStatus {
+                        status: TaskStatus::Done,
+                    },
+                },
+                Some(saved.source.revision.clone()),
+            )
+        };
+        let updated = complete().unwrap();
+        assert_eq!(updated.task.id, saved.task.id);
+        assert!(
+            complete().is_err(),
+            "a stale command must not skip the next occurrence"
+        );
+        session.shutdown();
+        let (session, events) = spawn();
+        let after = receive_ready(&events);
+        assert_eq!(after.tasks.len(), 1);
+        let next = &after.tasks[0];
+        assert_eq!(next.status, TaskStatus::Todo);
+        assert_eq!(next.target_date, "2096-07-19");
+        assert_eq!(next.target_time, "09:30");
+        assert_eq!(next.reminder_minutes, Some(15));
+        assert_eq!(next.recurrence, Some(TaskRecurrence::Weekly));
+        assert!(next.completed_at.is_empty());
+        assert!(next.tags.contains(&"deadline:2096-07-21".into()));
+        assert!(next.tags.contains(&"group:Work".into()));
+        session.shutdown();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn task_retry_after_commit_failure_uses_the_acknowledged_revision() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("Library");
+        fs::create_dir_all(source.join("tasks")).unwrap();
+        fs::write(
+            source.join("tasks/test.md"),
+            "---\ntype: task\nschema_version: 1\nid: task_test\nstatus: todo\n---\n\n# Test\n",
+        )
+        .unwrap();
+        let project = import_fixture(&source);
+        let spawn = || {
+            LibrarySession::spawn(LibrarySessionOptions::new(
+                &project,
+                repository_root(),
+                temp.path().join("cache"),
+            ))
+        };
+        let (session, events) = spawn();
+        let before = receive_ready(&events);
+        let client = session.client();
+        let revision = before
+            .task_source_revision("task_test")
+            .unwrap()
+            .to_string();
+        let save = || {
+            client.mutate_task_at_revision(
+                MutateTaskInput {
+                    task_id: "task_test".into(),
+                    command: TaskCommand::ChangeStatus {
+                        status: TaskStatus::Done,
+                    },
+                },
+                Some(revision.clone()),
+            )
+        };
+        let blocker = block_commits(before.library_root());
+        let failed = save().unwrap_err().to_string();
+        let draft = client.read_source("task_test").unwrap().markdown;
+        fs::remove_file(blocker).unwrap();
+        let retry = save().map(|r| r.task.status);
+        session.shutdown();
+        let (session, events) = spawn();
+        let after = receive_ready(&events);
+        assert!(draft.contains("status: todo"));
+        session.shutdown();
+        assert!(failed.contains("Unsupported file type"));
+        assert!(
+            retry.is_ok(),
+            "retry should succeed after clearing a failed commit"
+        );
+        assert_eq!(after.tasks[0].status, TaskStatus::Done);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn task_creation_retry_after_commit_failure_creates_only_one_task() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("Library");
+        fs::create_dir_all(&source).unwrap();
+        let project = import_fixture(&source);
+        let spawn = || {
+            LibrarySession::spawn(LibrarySessionOptions::new(
+                &project,
+                repository_root(),
+                temp.path().join("cache"),
+            ))
+        };
+        let (session, events) = spawn();
+        let before = receive_ready(&events);
+        let client = session.client();
+        let save = || {
+            client.create_task(CreateTaskInput {
+                fields: TaskFields {
+                    title: "Ship it".into(),
+                    description: String::new(),
+                    status: TaskStatus::Todo,
+                    target_date: String::new(),
+                    target_time: String::new(),
+                    recurrence: None,
+                    reminder_minutes: None,
+                    estimate_minutes: 0,
+                    tags: vec![],
+                    people_ids: vec![],
+                },
+            })
+        };
+        let blocker = block_commits(before.library_root());
+        let failed = save().unwrap_err().to_string();
+        fs::remove_file(blocker).unwrap();
+        let retry = save().map(|r| r.task.id);
+        session.shutdown();
+        let (session, events) = spawn();
+        let after = receive_ready(&events);
+        assert!(failed.contains("Unsupported file type"));
+        session.shutdown();
+        assert!(retry.is_ok());
+        assert_eq!(after.tasks.len(), 1);
     }
 }

@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use castle_runtime::{TaskCommand, TaskFields, TaskStatus};
+use castle_runtime::TaskFields;
 use gpui::{
     AnimationExt, AnyElement, Context, SharedString, SpringAnimation, SpringConfig, div,
     prelude::*, px, rgb,
@@ -35,12 +35,11 @@ pub(in crate::ui) struct TaskToast {
 /// What a toast's Undo button takes back.
 #[derive(Clone)]
 pub(in crate::ui) enum TaskUndo {
-    /// Puts a task back in the status it had.
-    Status { task_id: String, status: TaskStatus },
     /// Puts back a task's fields from before a one-step change.
     Fields {
         task_id: String,
         fields: Box<TaskFields>,
+        revision: String,
     },
     /// Restores the task last moved to the Trash.
     Restore,
@@ -85,18 +84,35 @@ impl CastleApp {
         cx.notify();
     }
 
+    pub(super) fn invalidate_task_undo(&mut self, id: &str) {
+        if matches!(self.tasks.toast.as_ref().and_then(|t| t.undo.as_ref()), Some(TaskUndo::Fields {task_id,..}) if task_id == id)
+        {
+            self.tasks.toast = None;
+        }
+    }
+
+    pub(super) fn confirm_task_undo(&mut self, id: &str, saved: String) {
+        if let Some(TaskUndo::Fields {
+            task_id, revision, ..
+        }) = self.tasks.toast.as_mut().and_then(|t| t.undo.as_mut())
+            && task_id == id
+        {
+            *revision = saved;
+        }
+    }
+
     fn undo_task_toast(&mut self, cx: &mut Context<Self>) {
         let Some(undo) = self.tasks.toast.take().and_then(|toast| toast.undo) else {
             return;
         };
         haptics::impact(Impact::Light, 0.6);
         match undo {
-            TaskUndo::Status { task_id, status } => {
-                self.tasks.lingering.remove(&task_id);
-                self.change_task_status(task_id, status, cx);
-            }
-            TaskUndo::Fields { task_id, fields } => {
-                self.mutate_task(task_id, TaskCommand::Update { fields: *fields }, cx)
+            TaskUndo::Fields {
+                task_id,
+                fields,
+                revision,
+            } => {
+                self.undo_task_fields(task_id, *fields, revision, cx);
             }
             TaskUndo::Restore => self.restore_last_task(cx),
         }
@@ -157,3 +173,6 @@ impl CastleApp {
         )
     }
 }
+
+#[cfg(test)]
+mod saving_tests;

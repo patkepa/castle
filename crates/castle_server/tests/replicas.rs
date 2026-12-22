@@ -476,3 +476,90 @@ fn owners_manage_members_and_history_pages_contain_only_change_metadata() -> Res
     assert!(guest.call::<Value>(&history).is_err());
     Ok(())
 }
+
+#[test]
+fn concurrent_task_date_and_time_changes_require_review_and_both_replicas_open() -> Result<()> {
+    use castle_contracts::{MutateTaskInput, TaskCommand, TaskFields, TaskStatus};
+    use castle_core::{CastleService, ServiceOptions};
+    let temp = tempfile::tempdir()?;
+    let db = temp.path().join("cloud.db");
+    let desktop_ticket = ticket(&db, "owner")?;
+    let phone_ticket = ticket(&db, "owner")?;
+    let (_service, endpoint) = launch(&db)?;
+    let (desktop, _) = signin(&endpoint, desktop_ticket)?;
+    let (phone, _) = signin(&endpoint, phone_ticket)?;
+    let input = temp.path().join("source");
+    fs::create_dir_all(input.join("tasks"))?;
+    let path = "tasks/report.md";
+    fs::write(
+        input.join(path),
+        "---\ntype: task\nschema_version: 1\nid: task_report\ntitle: \"Report\"\nstatus: todo\nsort_order: 1000\ndescription: \"File report\"\ndue_date: \"2026-12-23\"\n---\n\n# Report\n",
+    )?;
+    let a = temp.path().join("desktop.castle");
+    let b = temp.path().join("phone.castle");
+    Project::import(&input, &a)?;
+    let mut project = Project::open(&a)?;
+    project.publish(&desktop, "Castle temporary task sync check")?;
+    let id = project.project_id()?;
+    drop(project);
+    Project::download(&phone, &id, &b)?;
+    let open = |file: &Path| {
+        CastleService::open(ServiceOptions {
+            library_root: file.to_owned(),
+            repository_root: temp.path().to_owned(),
+            daemon_cache: None,
+        })
+    };
+    for (file, date, time) in [(&a, "", ""), (&b, "2026-12-23", "09:00")] {
+        let mut service = open(file)?;
+        let revision = service.read_source("task_report")?.revision;
+        let fields = TaskFields {
+            title: "Report".into(),
+            description: "File report".into(),
+            status: TaskStatus::Todo,
+            target_date: date.into(),
+            target_time: time.into(),
+            recurrence: None,
+            reminder_minutes: None,
+            estimate_minutes: 0,
+            tags: vec![],
+            people_ids: vec![],
+        };
+        let edit = service.mutate_task_at_revision(
+            MutateTaskInput {
+                task_id: "task_report".into(),
+                command: TaskCommand::Update { fields },
+            },
+            Some(&revision),
+        )?;
+        assert_eq!(
+            (
+                edit.task.target_date.as_str(),
+                edit.task.target_time.as_str()
+            ),
+            (date, time)
+        );
+        service.project_library.commit()?;
+        drop(service);
+        open(file)?;
+    }
+    for (file, client) in [(&a, &desktop), (&b, &phone), (&a, &desktop)] {
+        Project::open(file)?.exchange(client)?;
+    }
+    let conflicts = desktop.conflicts(&id)?;
+    assert_eq!(conflicts.len(), 1);
+    for file in [&a, &b] {
+        let source = open(file)?.read_source("task_report")?;
+        assert!(!source.markdown.contains("due_time:"));
+    }
+    desktop.resolve(&id, &conflicts[0], true)?;
+    for (file, client) in [(&a, &desktop), (&b, &phone)] {
+        Project::open(file)?.exchange(client)?;
+        let restored = open(file)?.publication_compilation();
+        let task = &restored.knowledge_base.tasks[0];
+        assert_eq!(task.target_date, "2026-12-23");
+        assert_eq!(task.target_time, "09:00");
+    }
+    assert!(desktop.conflicts(&id)?.is_empty());
+    Ok(())
+}

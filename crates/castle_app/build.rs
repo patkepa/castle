@@ -1,4 +1,16 @@
 fn main() {
+    if matches!(
+        std::env::var("CARGO_CFG_TARGET_OS").as_deref(),
+        Ok("ios" | "macos")
+    ) {
+        println!("cargo:rerun-if-changed=platform/task_notifications.m");
+        println!("cargo:rustc-link-lib=framework=UserNotifications");
+        cc::Build::new()
+            .file("platform/task_notifications.m")
+            .flag("-fobjc-arc")
+            .flag("-fblocks")
+            .compile("castle_task_notifications");
+    }
     match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
         Ok("ios") => {
             let sources = ["platform/ios/canvas_magnify.m", "platform/ios/haptics.m"];

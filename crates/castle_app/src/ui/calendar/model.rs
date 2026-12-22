@@ -113,11 +113,23 @@ pub(super) struct Item<'a> {
 pub(super) enum ItemKind {
     Event,
     Task,
+    TaskStart,
+    AllDayTask,
+    Deadline,
 }
 
 impl Item<'_> {
+    pub(super) fn all_day(&self) -> bool {
+        matches!(self.kind, ItemKind::AllDayTask | ItemKind::Deadline)
+    }
+
     pub(super) fn time(&self) -> String {
-        format!("{}–{}", minutes_label(self.start), minutes_label(self.end))
+        match self.kind {
+            ItemKind::TaskStart => minutes_label(self.start),
+            ItemKind::Deadline => "Deadline".to_owned(),
+            ItemKind::AllDayTask => "All day".to_owned(),
+            _ => format!("{}–{}", minutes_label(self.start), minutes_label(self.end)),
+        }
     }
 }
 
@@ -197,26 +209,42 @@ pub(super) fn scheduled_items<'a>(
         .iter()
         .filter_map(|event| event_item(event, day))
         .chain(tasks.iter().filter_map(|task| {
-            if task.target_date != date || task.estimate_minutes <= 0 {
+            let (kind, start, end) = if task.target_date == date {
+                if let Some(start) = minute(&task.target_time) {
+                    // A missing estimate needs a visible slot, not a fictional end time.
+                    if task.estimate_minutes <= 0 {
+                        (ItemKind::TaskStart, start, (start + 30).min(DAY_END))
+                    } else {
+                        let duration = task.estimate_minutes.min(i64::from(DAY_END)) as u32;
+                        (ItemKind::Task, start, (start + duration).min(DAY_END))
+                    }
+                } else {
+                    (ItemKind::AllDayTask, 0, 0)
+                }
+            } else if crate::ui::tasks::deadline_date(task) == Some(day) {
+                (ItemKind::Deadline, 0, 0)
+            } else {
                 return None;
-            }
-            let start = minute(&task.target_time)?;
-            let duration = task.estimate_minutes.min(i64::from(DAY_END)) as u32;
+            };
             Some(Item {
                 note_id: &task.note_id,
                 title: &task.title,
-                kind: ItemKind::Task,
+                kind,
                 start,
-                end: (start + duration).min(DAY_END),
+                end,
             })
         }))
         .collect::<Vec<_>>();
-    items.sort_by_key(|item| (item.start, item.end, item.title));
+    items.sort_by_key(|item| (!item.all_day(), item.start, item.end, item.title));
     items
 }
 
-pub(super) fn has_event(events: &[CalendarEvent], day: NaiveDate) -> bool {
+pub(super) fn has_items(events: &[CalendarEvent], tasks: &[Task], day: NaiveDate) -> bool {
+    let date = day.to_string();
     events.iter().any(|event| occurrence(event, day).is_some())
+        || tasks.iter().any(|task| {
+            task.target_date == date || crate::ui::tasks::deadline_date(task) == Some(day)
+        })
 }
 
 const UPCOMING_DAYS: u64 = 7;
@@ -328,6 +356,49 @@ mod tests {
         assert_eq!((start.start, start.end), (23 * 60 + 30, DAY_END));
         assert_eq!((continuation.start, continuation.end), (0, 30));
         assert!(event_item(&event, date("2026-12-21")).is_none());
+    }
+
+    #[test]
+    fn calendar_tasks_include_date_only_deadline_and_start_without_estimate() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 22).unwrap();
+        let tasks = [
+            Task {
+                title: "All day".into(),
+                target_date: day.to_string(),
+                ..Default::default()
+            },
+            Task {
+                title: "File".into(),
+                tags: vec![format!("deadline:{day}")],
+                ..Default::default()
+            },
+            Task {
+                title: "Call".into(),
+                tags: vec![format!("deadline:{day}")],
+                target_date: day.to_string(),
+                target_time: "09:30".into(),
+                ..Default::default()
+            },
+            Task {
+                title: "Write".into(),
+                tags: vec!["deadline:2026-12-23".into()],
+                target_date: day.to_string(),
+                target_time: "23:50".into(),
+                estimate_minutes: 30,
+                ..Default::default()
+            },
+        ];
+        let items = scheduled_items(&[], &tasks, day);
+        assert_eq!(
+            items.iter().map(Item::time).collect::<Vec<_>>(),
+            ["All day", "Deadline", "09:30", "23:50–24:00"]
+        );
+        let next = day.succ_opt().unwrap();
+        assert!(has_items(&[], &tasks, next));
+        let items = scheduled_items(&[], &tasks, next);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "Write");
+        assert!(items[0].all_day());
     }
 
     #[test]

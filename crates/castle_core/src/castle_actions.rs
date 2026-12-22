@@ -49,7 +49,6 @@ impl CastleService {
         let root = &compilation.library_root;
         if let CastleCreation::CreateTask(title) = action {
             let title = title_for_action(&title)?;
-            let parents = prepare_parent(root, "tasks/task.md")?;
             let result = self.create_task(CreateTaskInput {
                 fields: TaskFields {
                     title,
@@ -57,12 +56,13 @@ impl CastleService {
                     status: TaskStatus::Todo,
                     target_date: String::new(),
                     target_time: String::new(),
+                    recurrence: None,
+                    reminder_minutes: None,
                     estimate_minutes: 0,
                     people_ids: Vec::new(),
                     tags: Vec::new(),
                 },
             })?;
-            parents.keep();
             return Ok(CastleCreationResult {
                 note_id: result.source.note_id,
                 created: true,

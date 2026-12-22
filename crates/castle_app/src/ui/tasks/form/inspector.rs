@@ -6,7 +6,7 @@ use super::*;
 use crate::ui::tasks::{
     PanelLayout,
     browser::{due_color, progress},
-    presentation::due_label,
+    presentation::planned_label,
     relations::waiting_label,
     status_color,
 };
@@ -44,11 +44,7 @@ impl CastleApp {
         } else {
             format!("{} min", task.estimate_minutes)
         };
-        let date = if task.target_date.is_empty() {
-            "Set due date".to_owned()
-        } else {
-            due_label(task, today)
-        };
+        let date = planned_label(task, today);
         let open = Route::Note(task.note_id.clone());
         let tasks = self
             .library_state

@@ -385,3 +385,40 @@ fn a_dragged_task_keeps_its_look_and_shows_where_it_lands(cx: &mut gpui::TestApp
     };
     assert!(order("task_explore_castle") > order("task_next"));
 }
+
+#[gpui::test]
+fn task_form_recovers_partial_input_and_repeat_settings_before_save(cx: &mut gpui::TestAppContext) {
+    let saved = exercise_tasks(cx, |app, cx, _| {
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.start_task_form(None, FormMode::Full, window, cx);
+                let form = app.editable_task_form().unwrap();
+                form.inputs[0].update(cx, |field, cx| field.set_text("Water plants", cx));
+                form.inputs[2].update(cx, |field, cx| field.set_text("2027-01-", cx));
+                form.recurrence = Some(TaskRecurrence::Weekly);
+                form.reminder_minutes = Some(15);
+                app.journal_task_form(cx);
+                let project = app.library_state.snapshot().unwrap().project_path.clone();
+                app.tasks.form = None;
+                app.tasks.forms = Default::default();
+                app.load_task_forms(&project);
+                assert!(app.has_task_form_to_resume());
+                app.resume_task_form(window, cx);
+                let form = app.editable_task_form().unwrap();
+                assert_eq!(form.inputs[2].read(cx).text(), "2027-01-");
+                form.inputs[2].update(cx, |field, cx| field.set_text("2027-01-20", cx));
+                app.submit_task_form(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        app.read_with(cx, |app, _| assert!(app.tasks.form.is_none()));
+    });
+    let matching = saved
+        .tasks
+        .iter()
+        .filter(|task| task.title == "Water plants")
+        .collect::<Vec<_>>();
+    assert_eq!(matching.len(), 1);
+    assert_eq!(matching[0].recurrence, Some(TaskRecurrence::Weekly));
+    assert_eq!(matching[0].reminder_minutes, Some(15));
+}

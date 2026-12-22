@@ -1,5 +1,7 @@
 mod coordinates;
+mod recurrence;
 pub use coordinates::update_person_coordinates;
+pub(crate) use recurrence::reschedule_completion;
 
 use std::sync::LazyLock;
 
@@ -83,6 +85,16 @@ pub(crate) fn update_task_markdown(
         } else {
             optional_quoted(&fields.target_time)
         },
+    );
+    frontmatter = set_scalar(
+        &frontmatter,
+        "recurrence",
+        fields.recurrence.map(|r| r.as_str().to_owned()),
+    );
+    frontmatter = set_scalar(
+        &frontmatter,
+        "reminder_minutes",
+        fields.reminder_minutes.map(|n| n.to_string()),
     );
     frontmatter = set_scalar(
         &frontmatter,
@@ -192,6 +204,12 @@ pub(crate) fn create_task_markdown(
     push_optional(&mut rows, "due_date", &fields.target_date);
     if !fields.target_date.trim().is_empty() {
         push_optional(&mut rows, "due_time", &fields.target_time);
+    }
+    if let Some(recurrence) = fields.recurrence {
+        rows.push(format!("recurrence: {}", recurrence.as_str()));
+    }
+    if let Some(minutes) = fields.reminder_minutes {
+        rows.push(format!("reminder_minutes: {minutes}"));
     }
     if fields.estimate_minutes > 0 {
         rows.push(format!("estimate_minutes: {}", fields.estimate_minutes));
@@ -711,6 +729,8 @@ mod tests {
             status: TaskStatus::InProgress,
             target_date: "2026-08-05".to_owned(),
             target_time: "09:30".to_owned(),
+            recurrence: None,
+            reminder_minutes: None,
             estimate_minutes: 45,
             people_ids: vec!["person_alex".to_owned()],
             tags: vec!["important".to_owned()],

@@ -16,7 +16,7 @@ use gpui_kit::component::{
 
 use super::{
     super::{
-        form::{is_reserved, quick::date_choices},
+        form::{REMINDERS, REPEATS, is_reserved, quick::date_choices},
         presentation::{DEADLINE_TAG, GROUP_TAG},
     },
     detail::{DetailRow, TaskDetail, deadline, group, set_reserved},
@@ -71,6 +71,8 @@ fn set_due(fields: &mut TaskFields, date: Option<NaiveDate>) {
         None => {
             fields.target_date.clear();
             fields.target_time.clear();
+            fields.recurrence = None;
+            fields.reminder_minutes = None;
         }
     }
 }
@@ -91,6 +93,22 @@ impl CastleApp {
                 self.date_editor(DateField::Deadline, deadline(fields), detail, cx)
             }
             DetailRow::Time => self.time_editor(fields, cx),
+            DetailRow::Repeat => self.schedule_editor(
+                fields,
+                DetailRow::Repeat,
+                fields.recurrence,
+                REPEATS,
+                |f, r| f.recurrence = r,
+                cx,
+            ),
+            DetailRow::Reminder => self.schedule_editor(
+                fields,
+                DetailRow::Reminder,
+                fields.reminder_minutes,
+                REMINDERS,
+                |f, m| f.reminder_minutes = m,
+                cx,
+            ),
             DetailRow::Group => self.group_editor(fields, cx),
             DetailRow::Tags => self.tags_editor(detail, fields, library, cx),
             DetailRow::People => self.people_editor(fields, library, cx),
@@ -280,6 +298,50 @@ impl CastleApp {
             .gap_3()
             .child(div().flex().flex_wrap().gap_2().children(chips))
             .child(div().flex().flex_wrap().gap_2().children(nudges))
+    }
+
+    fn schedule_editor<T: Copy + Eq + 'static, const N: usize>(
+        &self,
+        fields: &TaskFields,
+        row: DetailRow,
+        selected: Option<T>,
+        options: [(Option<T>, &'static str); N],
+        set: fn(&mut TaskFields, Option<T>),
+        cx: &mut Context<Self>,
+    ) -> Div {
+        if fields.target_date.is_empty() {
+            return div()
+                .text_sm()
+                .text_color(rgb(MUTED))
+                .child("Choose a due date first.");
+        }
+        let choices = options
+            .into_iter()
+            .enumerate()
+            .map(|(index, (value, label))| {
+                list_chip(("phone-task-schedule", index), value == selected, cx)
+                    .label(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.close_detail_editor();
+                        this.edit_phone_detail(cx, |f| set(f, value));
+                    }))
+            });
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().flex().flex_wrap().gap_2().children(choices))
+            .when(
+                fields.target_time.is_empty() && row == DetailRow::Reminder,
+                |row| {
+                    row.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child("Without a time, reminders use 09:00."),
+                    )
+                },
+            )
     }
 
     fn group_editor(&self, fields: &TaskFields, cx: &mut Context<Self>) -> Div {
@@ -489,6 +551,8 @@ mod tests {
             status: castle_runtime::TaskStatus::Todo,
             target_date: "2026-12-05".into(),
             target_time: "09:00".into(),
+            recurrence: None,
+            reminder_minutes: None,
             estimate_minutes: 0,
             people_ids: Vec::new(),
             tags: Vec::new(),

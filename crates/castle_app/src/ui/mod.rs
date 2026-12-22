@@ -38,6 +38,7 @@ mod sidebar;
 mod stash;
 mod surface_touch;
 mod tasks;
+pub(crate) use tasks::install_task_notifications;
 mod text_input;
 pub(crate) mod top_bar;
 mod trash;
@@ -200,6 +201,7 @@ impl CastleApp {
         .detach();
 
         cx.on_app_quit(|this, cx| {
+            this.journal_task_form(cx);
             this.save_before_quitting(cx);
             this.stop_playback(cx);
             async {}
@@ -295,6 +297,7 @@ impl CastleApp {
         let content_changed = matches!(event, RuntimeEvent::ContentChanged { .. });
         if self.library_state.apply(event) {
             if opened_library.is_some() || content_changed {
+                self.sync_task_reminders(false, cx);
                 self.update_search_index(cx);
             }
             if content_changed {
@@ -311,6 +314,8 @@ impl CastleApp {
                     .scroll_to_item(self.library_selection / columns, ScrollStrategy::Center);
             }
             if let Some(library_root) = opened_library {
+                self.load_task_forms(&library_root);
+                self.recover_task_drafts(&library_root, cx);
                 self.restore_playlist_state(&library_root);
                 self.remember_library(library_root, cx);
             }

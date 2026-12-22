@@ -7,7 +7,7 @@ use super::{
     browser::{due_color, progress},
     form::readable_status,
     ordering::TaskFace,
-    presentation::due_label,
+    presentation::{due_label, task_date},
     relations::{parent_title, waiting_label},
     status_color,
 };
@@ -185,7 +185,7 @@ impl CastleApp {
                 )
             })
             .when(
-                !task.target_date.is_empty() || !task.subtasks.is_empty(),
+                task_date(task).is_some() || !task.subtasks.is_empty(),
                 |card| {
                     card.child(
                         div()
@@ -196,7 +196,7 @@ impl CastleApp {
                             .gap_2()
                             .text_xs()
                             .text_color(rgb(MUTED))
-                            .when(!task.target_date.is_empty(), |meta| {
+                            .when(task_date(task).is_some(), |meta| {
                                 let color = due_color(task, today);
                                 meta.child(
                                     div()

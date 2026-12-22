@@ -2,7 +2,7 @@
 //! such as moving a task to tomorrow or into another group. Each saves at
 //! once and offers Undo.
 
-use castle_runtime::{Task, TaskCommand, TaskFields};
+use castle_runtime::{Task, TaskFields};
 use chrono::NaiveDate;
 use gpui::Context;
 
@@ -23,6 +23,8 @@ pub(super) fn with_date(task: &Task, date: Option<NaiveDate>) -> TaskFields {
         None => {
             fields.target_date.clear();
             fields.target_time.clear();
+            fields.recurrence = None;
+            fields.reminder_minutes = None;
         }
     }
     fields
@@ -73,12 +75,19 @@ impl CastleApp {
             return;
         }
         let task_id = task.id.clone();
-        self.mutate_task(task_id.clone(), TaskCommand::Update { fields }, cx);
+        let Some(revision) = self.task_revision(task) else {
+            return;
+        };
+        if self.tasks.drafts.contains_key(&task.id) {
+            return;
+        }
+        self.queue_task_fields(task, fields, false, cx);
         self.show_task_toast(
             message,
             Some(TaskUndo::Fields {
                 task_id,
                 fields: Box::new(before),
+                revision,
             }),
             cx,
         );
@@ -123,6 +132,9 @@ impl CastleApp {
 
     /// A copy of the task with `id` in the open library.
     pub(super) fn find_task(&self, id: &str) -> Option<Task> {
+        if let Some(saved) = self.tasks.acknowledged.get(id) {
+            return Some(saved.task.clone());
+        }
         self.library_state
             .snapshot()?
             .tasks

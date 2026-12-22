@@ -174,13 +174,27 @@ pub(super) fn due_label(task: &Task, today: NaiveDate) -> String {
     let Some(date) = task_date(task) else {
         return "No date".into();
     };
-    let mut label = if date == today {
+    if deadline_date(task) == Some(date) && task.target_date != date.to_string() {
+        return format!("Deadline · {}", relative_date(date, today));
+    }
+    planned_label(task, today)
+}
+
+fn relative_date(date: NaiveDate, today: NaiveDate) -> String {
+    if date == today {
         "Today".into()
     } else if today.checked_add_days(Days::new(1)) == Some(date) {
         "Tomorrow".into()
     } else {
         date.format("%-d %b").to_string()
+    }
+}
+
+pub(super) fn planned_label(task: &Task, today: NaiveDate) -> String {
+    let Ok(date) = task.target_date.parse::<NaiveDate>() else {
+        return "Set due date".into();
     };
+    let mut label = relative_date(date, today);
     if !task.target_time.is_empty() {
         label.push_str(" · ");
         label.push_str(&task.target_time);
@@ -201,13 +215,36 @@ pub(super) fn due_count<'a>(tasks: impl IntoIterator<Item = &'a Task>, today: Na
         .count()
 }
 
-fn task_date(task: &Task) -> Option<NaiveDate> {
-    NaiveDate::parse_from_str(&task.target_date, "%Y-%m-%d").ok()
+pub(in crate::ui) fn deadline_date(task: &Task) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(tag_value(&task.tags, DEADLINE_TAG), "%Y-%m-%d").ok()
+}
+
+pub(super) fn task_date(task: &Task) -> Option<NaiveDate> {
+    let due = NaiveDate::parse_from_str(&task.target_date, "%Y-%m-%d").ok();
+    due.into_iter().chain(deadline_date(task)).min()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_final_deadline_alone_or_before_the_planned_date_is_actionable() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
+        let mut report = task("", TaskStatus::Todo, &["Deadline:2026-12-05"]);
+        assert!(TaskGroup::Today.matches(&report, today));
+        assert_eq!(due_count([&report], today), 1);
+        assert_eq!(due_label(&report, today), "Deadline · Today");
+        report.target_date = "2026-12-10".into();
+        report.target_time = "14:00".into();
+        assert_eq!(due_label(&report, today), "Deadline · Today");
+        assert!(!TaskGroup::Upcoming.matches(&report, today));
+        assert!(DateGroup::for_task(&report, today.succ_opt().unwrap()) == DateGroup::Overdue);
+        report.target_date = "2026-12-04".into();
+        assert_eq!(due_label(&report, today), "4 Dec · 14:00");
+        report.status = TaskStatus::Done;
+        assert_eq!(due_count([&report], today), 0);
+    }
 
     #[test]
     fn the_badge_counts_late_and_today_tasks_still_to_do() {

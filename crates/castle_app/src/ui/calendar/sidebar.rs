@@ -6,7 +6,7 @@ use gpui_kit::component::{
 };
 
 use super::{
-    model::{has_event, upcoming},
+    model::{has_items, upcoming},
     *,
 };
 use crate::ui::sidebar::{sidebar_label, sidebar_message};
@@ -116,7 +116,7 @@ impl CastleApp {
                     .children(month_days(month, true).into_iter().map(|date| {
                         let selected = date == anchor;
                         let in_month = date.month() == month.month();
-                        let busy = has_event(&library.calendar_events, date);
+                        let busy = has_items(&library.calendar_events, &library.tasks, date);
                         div()
                             .id(SharedString::from(format!("mini-day-{date}")))
                             .debug_selector(move || format!("mini-day-{date}"))

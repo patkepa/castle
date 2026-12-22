@@ -251,6 +251,24 @@ pub enum TaskStatus {
     Done,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskRecurrence {
+    Daily,
+    Weekly,
+    Monthly,
+}
+
+impl TaskRecurrence {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Daily => "daily",
+            Self::Weekly => "weekly",
+            Self::Monthly => "monthly",
+        }
+    }
+}
+
 impl TaskStatus {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -290,6 +308,11 @@ pub struct Task {
     pub status: TaskStatus,
     pub target_date: String,
     pub target_time: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recurrence: Option<TaskRecurrence>,
+    /// Minutes before the scheduled local time (09:00 for date-only tasks).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reminder_minutes: Option<u32>,
     pub estimate_minutes: i64,
     pub created_at: String,
     pub completed_at: String,
@@ -444,6 +467,11 @@ pub struct TaskFields {
     pub status: TaskStatus,
     pub target_date: String,
     pub target_time: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recurrence: Option<TaskRecurrence>,
+    /// Minutes before the scheduled local time (09:00 for date-only tasks).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reminder_minutes: Option<u32>,
     pub estimate_minutes: i64,
     pub people_ids: Vec<String>,
     pub tags: Vec<String>,

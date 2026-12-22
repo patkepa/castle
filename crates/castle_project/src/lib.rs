@@ -397,7 +397,6 @@ impl Project {
         new: &BTreeMap<String, Stamp>,
     ) -> Result<bool> {
         if old == new {
-            self.checkpoint()?;
             return Ok(false);
         }
         self.rt.block_on(async {
@@ -555,7 +554,6 @@ impl Project {
             }
             result
         })?;
-        self.checkpoint()?;
         Ok(true)
     }
 
@@ -866,12 +864,23 @@ impl Library {
         &self.project.path
     }
     pub fn commit(&mut self) -> Result<()> {
+        self.commit_changes()?;
+        self.checkpoint()
+    }
+
+    /// Commit the database transaction before checkpointing. Callers that
+    /// roll back working files must distinguish these two failure points.
+    pub fn commit_changes(&mut self) -> Result<()> {
         let current = scan(&self.root)?;
         if self.project.apply(&self.root, &self.known, &current)? && self.project.sync_enabled {
             self.upload_requested = true;
         }
         self.known = current;
         Ok(())
+    }
+
+    pub fn checkpoint(&self) -> Result<()> {
+        self.project.checkpoint()
     }
 }
 async fn copy_bytes(

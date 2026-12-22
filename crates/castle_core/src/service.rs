@@ -1,3 +1,4 @@
+mod task_writes;
 mod trash;
 pub use trash::TrashItem;
 
@@ -66,6 +67,7 @@ pub struct CastleService {
     publication_base: Option<Arc<CastleCompilation>>,
     source_files_by_note_id: BTreeMap<String, String>,
     fingerprint: Vec<u8>,
+    task_writes: Option<Vec<task_writes::TaskWrite>>,
 }
 
 impl CastleService {
@@ -108,6 +110,7 @@ impl CastleService {
             publication_base: None,
             source_files_by_note_id,
             fingerprint,
+            task_writes: None,
         })
     }
 
@@ -263,6 +266,13 @@ impl CastleService {
         assert_revision(&fs::read_to_string(&source_path)?, &input.expected_revision)?;
         let replace_started = Instant::now();
         atomic_replace(&source_path, input.markdown.as_bytes())?;
+        if let Some(writes) = &mut self.task_writes {
+            writes.push(task_writes::TaskWrite {
+                path: source_path,
+                original: Some(current),
+                written: source_revision(&input.markdown),
+            });
+        }
         log_mutation_phase("atomic_replace", replace_started);
         let install_started = Instant::now();
         self.install(compilation)?;
@@ -591,6 +601,13 @@ impl CastleService {
             .with_context(|| format!("Could not roll back note creation: {reason:#}"))?;
             sync_directory(source_path.parent().unwrap_or(&self.library_root));
             return Err(reason);
+        }
+        if let Some(writes) = &mut self.task_writes {
+            writes.push(task_writes::TaskWrite {
+                path: source_path,
+                original: None,
+                written: revision.clone(),
+            });
         }
         Ok(SaveSourceResult {
             note_id: input.note_id,
@@ -924,8 +941,20 @@ impl CastleService {
             assert_revision(&source.markdown, expected_revision)?;
         }
         let today = Local::now().date_naive().format("%Y-%m-%d").to_string();
+        let next =
+            crate::structured_mutations::reschedule_completion(&current, &input.command, &today)?;
         let markdown = match input.command {
-            TaskCommand::Update { fields } => {
+            TaskCommand::Update { mut fields } => {
+                // A task without explicit notes displays its Markdown excerpt.
+                // Saving another field must not turn that preview into notes.
+                if fields.description == current.description
+                    && parse_markdown(&source.markdown)?
+                        .frontmatter
+                        .get("description")
+                        .is_none()
+                {
+                    fields.description.clear();
+                }
                 let people_links = self.resolve_task_links(&fields)?;
                 update_task_markdown(
                     &source.markdown,
@@ -977,6 +1006,10 @@ impl CastleService {
                 target_task_id,
             } => return self.change_task_relation(&current, relation, &target_task_id, false),
         };
+        let markdown = match next {
+            Some(next) => next.apply(&markdown)?,
+            None => markdown,
+        };
         let result = self.save_source(SaveSourceInput {
             note_id: source.note_id,
             source_file: source.source_file,
@@ -1014,11 +1047,14 @@ impl CastleService {
         let sort_order = self.next_task_sort_order(&fields);
         let people_links = self.resolve_task_links(&fields)?;
         let markdown = create_task_markdown(&id, &fields, sort_order, &people_links, &today)?;
+        let source_file = format!("tasks/{slug}.md");
+        let parents = prepare_parent(&self.library_root, &source_file)?;
         let result = self.create_source(CreateSourceInput {
             note_id: id.clone(),
-            source_file: format!("tasks/{slug}.md"),
+            source_file,
             markdown,
         })?;
+        parents.keep();
         let task = self.current_task(&id)?;
         Ok(TaskMutationResult {
             source: result,
@@ -1637,6 +1673,8 @@ mod tests {
             status: castle_contracts::TaskStatus::Todo,
             target_date: String::new(),
             target_time: String::new(),
+            recurrence: None,
+            reminder_minutes: None,
             estimate_minutes: 0,
             people_ids: Vec::new(),
             tags: Vec::new(),

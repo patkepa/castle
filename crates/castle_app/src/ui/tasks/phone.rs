@@ -7,12 +7,14 @@ mod edits;
 mod list;
 mod pickers;
 mod row;
+mod saving;
 mod swipe;
 mod toast;
 
 pub(super) use detail::{DetailRow, TaskDetail};
 pub(super) use list::PhoneList;
 pub(super) use row::FreshTask;
+pub(super) use saving::TaskDraft;
 pub(super) use swipe::RowSwipe;
 pub(super) use toast::{TaskToast, TaskUndo};
 
@@ -67,7 +69,18 @@ impl CastleApp {
             selected.filter(|selection| library.tasks.iter().any(|task| task.id == selection.id));
         let listing = form.is_none() && selected.is_none();
         let bar = self.phone_task_top_bar(form, selected, cx);
-        if listing && !self.tasks.phone_search_open && self.tasks.notice.is_none() {
+        let failed = self
+            .tasks
+            .drafts
+            .iter()
+            .find_map(|(id, d)| d.error.as_ref().map(|error| (id, error)));
+        if listing
+            && !self.tasks.phone_search_open
+            && self.tasks.notice.is_none()
+            && !self.has_task_form_to_resume()
+            && self.tasks.reminders.notice.is_none()
+            && self.tasks.drafts.is_empty()
+        {
             return bar.over(self.render_phone_task_list(library, true, cx));
         }
         div()
@@ -79,8 +92,57 @@ impl CastleApp {
             .when(listing && self.tasks.phone_search_open, |page| {
                 page.child(self.phone_task_search(cx))
             })
+            .children(self.task_form_recovery(cx))
+            .children(self.task_reminder_notice(cx))
             .when_some(self.tasks.notice.clone(), |page, notice| {
                 page.child(self.phone_task_notice(notice, cx))
+            })
+            .when_some(failed, |page, (id, error)| {
+                let retry = id.clone();
+                let discard = id.clone();
+                let conflicts = self.draft_conflicts(id);
+                let name = &self.tasks.drafts[id].fields.title;
+                page.child(
+                    div()
+                        .px_4()
+                        .py_2()
+                        .bg(rgb(0x2a1517))
+                        .text_sm()
+                        .text_color(rgb(TEXT))
+                        .child(format!("Couldn’t save ‘{name}’. {error}"))
+                        .child(
+                            div()
+                                .flex()
+                                .gap_3()
+                                .child(
+                                    text_action(
+                                        "task-draft-retry",
+                                        if conflicts { "Use my edits" } else { "Retry" },
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.retry_task_draft(&retry, conflicts, cx)
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    text_action("task-draft-discard", "Discard edits").on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.discard_task_draft(&discard, cx)
+                                        }),
+                                    ),
+                                ),
+                        ),
+                )
+            })
+            .when(failed.is_none() && !self.tasks.drafts.is_empty(), |page| {
+                page.child(
+                    div()
+                        .px_4()
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .child("Saving…"),
+                )
             })
             .child(self.phone_task_body(library, form, selected, cx))
     }
