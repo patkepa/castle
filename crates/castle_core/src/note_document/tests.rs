@@ -5,7 +5,7 @@ use walkdir::WalkDir;
 
 use super::*;
 
-fn markdown_soup() -> impl Strategy<Value = String> {
+pub(super) fn markdown_soup() -> impl Strategy<Value = String> {
     const PIECES: &[&str] = &[
         "a",
         "b ",

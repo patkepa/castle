@@ -5,12 +5,14 @@
 
 use std::ops::Range;
 
+mod editing;
 mod read;
 #[cfg(test)]
 mod tests;
 mod text;
 mod write;
 
+pub use editing::{EditorState, Position, Selection, Unit};
 pub use text::{ATOM, Atom, Mark, MarkKind, Text};
 
 #[derive(Clone, Debug)]

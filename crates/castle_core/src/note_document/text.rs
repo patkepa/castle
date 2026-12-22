@@ -126,6 +126,65 @@ impl Text {
         self.normalize();
     }
 
+    /// Cuts off everything from `at` on.
+    pub(super) fn split_off(&mut self, at: usize) -> Self {
+        let mut rest = self.clone();
+        rest.replace(0..at, "");
+        self.replace(at..self.text.len(), "");
+        rest
+    }
+
+    pub(super) fn append(&mut self, mut other: Self) {
+        let length = self.text.len();
+        let shift = |range: &mut Range<usize>| *range = range.start + length..range.end + length;
+        other
+            .marks
+            .iter_mut()
+            .for_each(|mark| shift(&mut mark.range));
+        let spellings = &mut other.spellings.0;
+        spellings.iter_mut().for_each(|it| shift(&mut it.range));
+        self.text.push_str(&other.text);
+        self.marks.append(&mut other.marks);
+        self.atoms.append(&mut other.atoms);
+        self.spellings.0.append(&mut other.spellings.0);
+        self.normalize();
+    }
+
+    /// Puts everything on one line.
+    pub(super) fn join_lines(&mut self) {
+        self.text = self.text.replace('\n', " ");
+        self.marks.retain(|mark| mark.kind != MarkKind::HardBreak);
+    }
+
+    /// Sets or clears one kind of formatting on part of the text.
+    pub(super) fn set_mark(&mut self, range: Range<usize>, kind: &MarkKind, is_on: bool) {
+        let marks = std::mem::take(&mut self.marks);
+        for mark in marks {
+            if mark.kind != *kind || mark.range.end < range.start || mark.range.start > range.end {
+                self.marks.push(mark);
+                continue;
+            }
+            for part in [
+                mark.range.start..range.start.max(mark.range.start),
+                range.end.min(mark.range.end)..mark.range.end,
+            ] {
+                if part.start < part.end {
+                    self.marks.push(Mark {
+                        range: part,
+                        kind: mark.kind.clone(),
+                    });
+                }
+            }
+        }
+        if is_on && !range.is_empty() {
+            self.marks.push(Mark {
+                range,
+                kind: kind.clone(),
+            });
+        }
+        self.normalize();
+    }
+
     /// Writes out the atoms that `written` gives a text for.
     pub(super) fn write_out(&mut self, written: impl Fn(&Atom) -> Option<String>) {
         let mut from = 0;
