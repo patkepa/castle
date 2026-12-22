@@ -909,7 +909,7 @@ fn zz_bench_frames(cx: &mut TestAppContext) {
             n.y = (i / 15) * 260;
             n.width = 280;
             n.height = 220;
-            n.set_text("text", &format!("# Card {i}\n\nA paragraph with **bold** text and a [link](https://example.com) that wraps over lines.\n\n- first item {i}\n- second item\n- third item"));
+            n.set_text("text", format!("# Card {i}\n\nA paragraph with **bold** text and a [link](https://example.com) that wraps over lines.\n\n- first item {i}\n- second item\n- third item"));
             a.document.data.nodes.push(n);
             if i > 0 {
                 let mut e = e.clone();

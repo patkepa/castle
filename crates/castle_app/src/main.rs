@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use castle_app::{RunningLibrary, SessionLauncher};
 use castle_runtime::RecentLibrary;
 use gpui::{
-    AnyWindowHandle, App, AppContext, AsyncApp, Bounds, SharedString, TitlebarOptions,
+    AnyWindowHandle, App, AppContext, AsyncApp, Bounds, SharedString, TaskExt, TitlebarOptions,
     WindowBounds, WindowOptions, point, px, size,
 };
 use ui::{
@@ -71,7 +71,7 @@ fn main() {
                     window.activate_window();
                 });
             }
-            Ok(())
+            anyhow::Ok(())
         })
         .detach_and_log_err(cx);
     });
