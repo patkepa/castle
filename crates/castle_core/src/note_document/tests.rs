@@ -40,6 +40,14 @@ fn markdown_soup() -> impl Strategy<Value = String> {
         "```\n",
         "| a | b |\n|-|-|\n",
         "[foo]: /y\n",
+        "[t][foo]",
+        "https://e.com/a_b",
+        "[www.e.com](https://e.com/?q=1)",
+        "<tel:+1>",
+        "&lt;",
+        "\\$",
+        "&#x20;",
+        "\n\t- ",
         "[^1]: n\n",
     ];
     prop::collection::vec(prop::sample::select(PIECES), 0..=40).prop_map(|pieces| pieces.concat())
@@ -348,7 +356,7 @@ fn edit(source: &str, from: &str, to: &str) -> String {
     text.replace(at..at + from.len(), to);
     let written = document.write();
     assert!(
-        NoteDocument::read(&written).same_content(&document),
+        document.same_content(&NoteDocument::read(&written)),
         "{written:?}"
     );
     written
@@ -362,7 +370,7 @@ fn type_into(source: &str, block: usize, typed: &str) -> String {
     text.replace(0..0, typed);
     let written = document.write();
     assert!(
-        NoteDocument::read(&written).same_content(&document),
+        document.same_content(&NoteDocument::read(&written)),
         "{written:?}"
     );
     written
@@ -460,7 +468,8 @@ fn escapes_only_what_would_turn_into_formatting() {
         ("# no", r"\# no"),
         ("&copy;", r"\&copy;"),
         ("[[no]]", r"\[[no]]"),
-        ("https://e.com", r"https\://e.com"),
+        ("https://e.com", "https://e.com"),
+        ("me@e.com", "me@e.com"),
         ("50% & more", "50% & more"),
     ] {
         assert_eq!(edit("x\n", "x", typed), format!("{expected}\n"));
@@ -566,23 +575,26 @@ proptest! {
         text.replace(offset..offset, &typed);
         let written = document.write();
         prop_assert!(
-            NoteDocument::read(&written).same_content(&document),
+            document.same_content(&NoteDocument::read(&written)),
             "{written:?}"
         );
         // Blocks the parser misreads for reasons elsewhere are written again.
-        let plain = document.compose(&HashSet::new());
-        if !NoteDocument::read(&plain).same_content(&document) {
+        let plain = document.compose(&document.shown(), &HashSet::new()).text;
+        if !document.same_content(&NoteDocument::read(&plain)) {
             return Ok(());
         }
         let mut rest = written.as_str();
-        let mut before = None;
+        let mut may_move = false;
         for block in document.blocks() {
-            // An empty item that gets text would take in an indented block.
-            let after_new_item = was_empty && before.replace(block.id()) == Some(id);
             let Some(lines) = block.original() else {
+                // An empty item that gets text would take in indented blocks.
+                may_move |= was_empty && block.id() == id;
                 continue;
             };
-            if after_new_item && lines.starts_with([' ', '\t']) {
+            let goes_on = !block.containers().is_empty()
+                && !block.containers().iter().any(Container::is_first);
+            may_move &= goes_on || lines.starts_with([' ', '\t']);
+            if may_move {
                 continue;
             }
             let found = rest.find(lines);
@@ -793,15 +805,13 @@ fn some_document() -> impl Strategy<Value = NoteDocument> {
             open.truncate(keep);
             open.iter_mut()
                 .for_each(|container| container.set_first(false));
-            let paragraph = matches!(content, Content::Paragraph(_));
-            let last = containers.len().saturating_sub(1);
-            for (at, (kind, checked)) in containers.into_iter().enumerate() {
+            for (kind, checked) in containers {
                 if open.len() == 3 {
                     break;
                 }
                 let item = |marker, first| Container::Item {
                     marker,
-                    checked: (paragraph && checked && at == last).then_some(true),
+                    checked: checked.then_some(true),
                     first,
                 };
                 open.push(match kind {
@@ -832,7 +842,7 @@ proptest! {
     fn built_documents_read_back_the_same(document in some_document()) {
         let written = document.write();
         prop_assert!(
-            NoteDocument::read(&written).same_content(&document),
+            document.same_content(&NoteDocument::read(&written)),
             "wrote {written:?}\nread {:#?}",
             outline(&written)
         );
@@ -886,15 +896,442 @@ proptest! {
 
 #[test]
 #[ignore = "measures time"]
-fn reads_a_long_note() {
+fn reads_and_writes_a_long_note() {
     let part = "Alex and **Sofia** walked to the [[places/garden|garden]].\n\n- [ ] Send [photos](https://e.com)\n- Call\n\n";
     let source = part.repeat(10_000 / part.lines().count() + 1);
     let started = std::time::Instant::now();
-    let document = NoteDocument::read(&source);
+    let mut document = NoteDocument::read(&source);
     println!(
         "read {} lines into {} blocks in {:?}",
         source.lines().count(),
         document.blocks().len(),
         started.elapsed()
     );
+    let id = document.blocks()[3000].id();
+    let text = document.block_mut(id).unwrap().text_mut().unwrap();
+    text.replace(0..0, "x");
+    let started = std::time::Instant::now();
+    document.write();
+    println!("wrote one edit in {:?}", started.elapsed());
+    let started = std::time::Instant::now();
+    edit("x\n", "x", &"*a* ".repeat(1600));
+    println!("wrote pasted symbols in {:?}", started.elapsed());
+}
+
+#[test]
+fn an_edit_keeps_the_address_of_every_link() {
+    for source in [
+        "[www.example.com](https://www.example.com/page?x=1) x\n",
+        "Source: [https://e.com/a](https://e.com/a?token=1) x\n",
+        "[https://a.com](https://b.com/real) x\n",
+        "| [www.a.com](https://b.com) | x |\n|-|-|\n",
+        "See <obsidian://open?vault=q> and [Garden](notes/garden_plan.md) x\n",
+        "<tel:+123> <https://e.com> <me@e.com> you@e.com www.e.com x\n",
+        "[the docs][d] and [d] and ![pic][d] x\n\n[d]: https://e.com/docs 'T'\n",
+        "[d][] x\n\n[d]: https://e.com/docs\n",
+    ] {
+        let mut document = NoteDocument::read(source);
+        let id = document.blocks()[0].id();
+        let block = document.block_mut(id).unwrap();
+        let cell = matches!(block.content(), Content::Table(_)).then_some((0, 1));
+        let text = block.text_at_mut(cell).unwrap();
+        let at = text.text.rfind('x').unwrap();
+        text.replace(at..at + 1, "y");
+        assert_eq!(document.write(), source.replacen(" x", " y", 1));
+    }
+}
+
+#[test]
+fn an_edit_keeps_how_the_rest_of_the_text_is_spelled() {
+    for source in [
+        "\\$5 to \\$6 x\n",
+        "$$\\begin{cases} a \\\\ b \\end{cases}$$ x\n",
+        "\\<details> x\n",
+        "&lt;!-- x\n",
+        "&copy; a&nbsp;b &#36; &amp;lt; & x\n",
+        "**\\*a** \\_b\\_ [\\$c](/d) x\n",
+        "> a \\$1\n> b \\$2 x\n",
+        "a \\$1\r\nb \\$2 x\r\n",
+        "- a [[n]] \\$1 [[m|k]] \\$2 x\n",
+        "# \\$1 x\n",
+        "`\\$1` \\$2 x\n",
+    ] {
+        assert_eq!(edit(source, "x", "y"), source.replace('x', "y"));
+    }
+    let mut document = NoteDocument::read("| a \\| b | \\$5 | x |\n|-|-|-|\n");
+    let id = document.blocks()[0].id();
+    let cell = document.block_mut(id).unwrap().cell_mut(0, 2).unwrap();
+    *cell = Text::plain("y");
+    assert_eq!(document.write(), "| a \\| b | \\$5 | y |\n|-|-|-|\n");
+}
+
+#[test]
+fn reads_nested_lists_however_they_are_indented() {
+    for source in [
+        "- a\n\t- b\n",
+        "- a\n    - b\n",
+        "- a\n   - b\n",
+        "- a\n  - b\n",
+    ] {
+        assert_eq!(outline(source), [r#"I-! P "a""#, r#"I- I-! P "b""#]);
+    }
+    assert_eq!(
+        outline("1. a\n    - b\n"),
+        [r#"I1.! P "a""#, r#"I1. I-! P "b""#]
+    );
+    assert_eq!(outline(" - a\n - b\n"), [r#"I-! P "a""#, r#"I-! P "b""#]);
+    assert_eq!(
+        outline("- a\n\t- b\n\t\t- c\n"),
+        [r#"I-! P "a""#, r#"I- I-! P "b""#, r#"I- I- I-! P "c""#]
+    );
+}
+
+#[test]
+fn keeps_blocks_in_items_indented_with_tabs() {
+    let mut document = NoteDocument::read("- a\n\t- b\n");
+    let mut containers = document.blocks()[1].containers().to_vec();
+    containers
+        .iter_mut()
+        .for_each(|container| container.set_first(false));
+    document.insert(2, containers, p("more"));
+    assert_eq!(
+        outline(&document.write())[2],
+        r#"I- I- P "more""#,
+        "{:?}",
+        document.write()
+    );
+    assert_eq!(
+        edit("- a\n\t- b\n\n\t\tT x\n\t\t===\n", "x", "y"),
+        "- a\n\t- b\n\n\t\tT y\n      ===\n"
+    );
+}
+
+#[test]
+fn a_block_that_cannot_be_kept_leaves_the_others_alone() {
+    let mut document = NoteDocument::read(
+        "Hello, world (really).[^1] It's fine.\n\n> [!tip] Keep, me.\n\n[^1]: The note.\n",
+    );
+    document.remove(document.blocks()[2].id());
+    assert_eq!(
+        document.write(),
+        "Hello, world (really).[^1] It's fine.\n\n> [!tip] Keep, me.\n"
+    );
+
+    let mut document = NoteDocument::read(
+        "- a\n- b \\<x>\n\n<div>\nx\n</div>\n\n> [!note] c\n\n| a | b |\n|-|-|\na---\n_a",
+    );
+    let raw = document.blocks()[2].id();
+    let split = Content::Raw {
+        text: "<div>\n\nx\n</div>".into(),
+        hidden: false,
+    };
+    document.block_mut(raw).unwrap().set_content(split);
+    let last = document.blocks().last().unwrap().id();
+    let text = document.block_mut(last).unwrap().text_mut().unwrap();
+    text.replace(0..0, "[");
+    assert_eq!(
+        document.write(),
+        "- a\n- b \\<x>\n\n<div>\n\nx\n</div>\n\n> [!note] c\n\n| a | b |\n|-|-|\na---\n\n\\[_a"
+    );
+}
+
+#[test]
+fn says_when_a_file_would_not_show_the_same() {
+    let mut document = NoteDocument::read("a\n");
+    assert_eq!(document.try_write(), Ok("a\n".into()));
+    // Nothing in Markdown marks a heading that spans lines below level two.
+    document.insert(
+        1,
+        vec![],
+        Content::Code {
+            language: "a\nb".into(),
+            info: String::new(),
+            code: "c".into(),
+        },
+    );
+    assert!(matches!(document.try_write(), Err(text) if text.starts_with("a\n\n")));
+}
+
+#[test]
+fn keeps_children_of_a_checked_item_without_text() {
+    let without_first = |source: &str| {
+        let mut document = NoteDocument::read(source);
+        document.remove(document.blocks()[0].id());
+        let written = document.try_write().unwrap();
+        (outline(&written), written)
+    };
+    let (blocks, written) = without_first("- [x] Plan\n  - book hotel\n- next\n");
+    assert_eq!(written, "- [x]\n  - book hotel\n- next\n");
+    assert_eq!(
+        blocks,
+        [
+            r#"I-[x]! P """#,
+            r#"I-[x] I-! P "book hotel""#,
+            r#"I-! P "next""#
+        ]
+    );
+    let (blocks, _) = without_first("- [ ] Plan\n\n  > quote\n");
+    assert_eq!(blocks, [r#"I-[ ]! P """#, r#"I-[ ] Q! P "quote""#]);
+    let (blocks, _) = without_first("- [ ] Plan\n\n  2. two\n");
+    assert_eq!(blocks, [r#"I-[ ]! P """#, r#"I-[ ] I2.! P "two""#]);
+}
+
+#[test]
+fn checks_an_item_without_touching_anything_else() {
+    for source in [
+        "- [ ] Plan\n  - book hotel\n",
+        "- [ ] Plan\n\n\n  details\n",
+        ">  *   [ ] Plan \\$5\n>      - [ ] other\n",
+        "- [ ]\n- a\n",
+    ] {
+        let quoted = usize::from(source.starts_with('>'));
+        let mut document = NoteDocument::read(source);
+        let id = document.blocks()[0].id();
+        assert!(document.block_mut(id).unwrap().set_checked(quoted, true));
+        assert_eq!(document.write(), source.replacen("[ ]", "[x]", 1));
+        let block = document.block_mut(id).unwrap();
+        let mut containers = block.containers().to_vec();
+        if let Container::Item { checked, .. } = &mut containers[quoted] {
+            *checked = Some(false);
+        }
+        block.set_containers(containers);
+        let written = document.try_write().unwrap();
+        assert_eq!(outline(&written), outline(source));
+    }
+    let mut document = NoteDocument::read("- a\n");
+    let id = document.blocks()[0].id();
+    assert!(!document.block_mut(id).unwrap().set_checked(0, true));
+    assert!(!document.block_mut(id).unwrap().set_checked(1, true));
+}
+
+#[test]
+fn keeps_a_box_whose_text_starts_on_the_next_line() {
+    assert_eq!(outline("- [x]  \n  done x\n"), [r#"I-[x]! P "done x""#]);
+    assert_eq!(edit("- [x]  \n  done x\n", "x", "y"), "- [x]  \n  done y\n");
+}
+
+#[test]
+fn keeps_paragraphs_of_spelled_out_spaces() {
+    let source = "One x\n\n&#x20;\n\nTwo.\n\n&#32;\n";
+    assert_eq!(NoteDocument::read(source).write(), source);
+    assert_eq!(edit(source, "x", "y"), source.replacen('x', "y", 1));
+}
+
+#[test]
+fn opens_a_note_with_a_byte_order_mark_after_its_frontmatter() {
+    for source in [
+        "---\ntitle: x\n---\n\u{feff}- \n",
+        "\u{feff}- \n",
+        "\u{feff}\u{feff}- a\n",
+    ] {
+        assert_eq!(NoteDocument::read(source).write(), source);
+    }
+}
+
+#[test]
+fn keeps_a_wide_space_at_the_end_of_a_heading() {
+    assert_eq!(edit("# x\n", "x", "y\u{a0}"), "# y\u{a0}\n");
+}
+
+#[test]
+fn writes_pasted_symbols_quickly() {
+    let started = std::time::Instant::now();
+    let written = edit("x\n", "x", &"*a* ".repeat(800));
+    assert!(written.starts_with("\\*a\\* \\*a\\*"), "{written}");
+    let code = "int *a[3] = { &b[0], *c, d__e__f }; // <x> `y`\n".repeat(100);
+    edit("x\n", "x", &code);
+    let elapsed = started.elapsed();
+    assert!(elapsed < std::time::Duration::from_secs(5), "{elapsed:?}");
+}
+
+/// What the parser itself finds in a file, without its formatting characters:
+/// blocks, and visible characters with the marks and links around them.
+fn seen(source: &str) -> Vec<String> {
+    use markdown::{ParseOptions, mdast::Node, to_mdast};
+    fn walk(node: &Node, around: &[String], seen: &mut Vec<String>) {
+        let in_link = around.iter().any(|name| name.starts_with("link"));
+        let mut around = around.to_vec();
+        let mut add = |name: String| {
+            around.push(name);
+            around.sort();
+            around.dedup();
+        };
+        match node {
+            Node::Text(text) => {
+                let letters = text.value.chars().filter(|c| !c.is_whitespace());
+                seen.extend(letters.map(|letter| format!("{letter} {}", around.join(" "))));
+            }
+            Node::InlineCode(code) => seen.push(format!("`{}` {}", code.value, around.join(" "))),
+            Node::Html(html) => seen.push(format!("html {}", html.value)),
+            Node::Code(code) => seen.push(format!("code {:?} {}", code.lang, code.value)),
+            Node::Image(image) => seen.push(format!("image {} {}", image.alt, image.url)),
+            Node::ImageReference(image) => {
+                seen.push(format!("image {} {}", image.alt, image.identifier));
+            }
+            Node::Paragraph(_) => seen.push("paragraph".into()),
+            Node::Heading(heading) => seen.push(format!("heading {}", heading.depth)),
+            Node::Blockquote(_) => seen.push("quote".into()),
+            Node::ListItem(item) => seen.push(format!("item {:?}", item.checked)),
+            Node::TableCell(_) => seen.push("cell".into()),
+            Node::Definition(link) => seen.push(format!("{} {}", link.identifier, link.url)),
+            Node::Emphasis(_) => add("italic".into()),
+            Node::Strong(_) => add("bold".into()),
+            Node::Delete(_) => add("strike".into()),
+            Node::Link(link) if !in_link => add(format!("link {}", link.url)),
+            Node::LinkReference(link) => add(format!("link {}", link.identifier)),
+            _ => {}
+        }
+        for child in node.children().into_iter().flatten() {
+            walk(child, &around, seen);
+        }
+    }
+    let mut seen = Vec::new();
+    walk(
+        &to_mdast(source, &ParseOptions::gfm()).unwrap(),
+        &[],
+        &mut seen,
+    );
+    seen
+}
+
+/// Ordinary notes, as people write them.
+fn ordinary_note() -> impl Strategy<Value = String> {
+    const TEXT: &[&str] = &[
+        "Alex walked",
+        "**bold** and *slanted*",
+        "[www.e.com](https://e.com/?q=1)",
+        "https://e.com/a_b",
+        "[docs][d]",
+        "<https://e.com>",
+        "see [[places/garden|the garden]]",
+        "\\$5 or \\*6\\*",
+        "&lt;b> &amp; co",
+        "`code_x`",
+        "~~old~~ new",
+        "me@e.com",
+        "é日本",
+        "2 * 3 * 4",
+        "[x](notes/a_b.md \"T\")",
+    ];
+    const LEAD: &[&str] = &[
+        "\n",
+        "\n\n",
+        "\n\n# ",
+        "\n\n> ",
+        "\n\n- ",
+        "\n- ",
+        "\n- [ ] ",
+        "\n\t- ",
+        "\n    - ",
+        "\n  - [x] ",
+        "\n\n1. ",
+        "\n2. ",
+        " ",
+        " ",
+        ", ",
+    ];
+    let part = (prop::sample::select(LEAD), prop::sample::select(TEXT));
+    prop::collection::vec(part, 1..=14).prop_map(|parts| {
+        let body = parts
+            .into_iter()
+            .map(|(lead, text)| format!("{lead}{text}"))
+            .collect::<String>();
+        format!("Start{body}\n\n[d]: https://e.com/docs\n")
+    })
+}
+
+proptest! {
+    #[test]
+    fn a_typed_letter_changes_nothing_else(
+        source in ordinary_note(),
+        block in any::<Index>(),
+        at in any::<Index>(),
+    ) {
+        let mut document = NoteDocument::read(&source);
+        let raw = document.blocks().iter().any(|block| block.shape() == Shape::Raw);
+        prop_assert!(!raw, "shown as written: {:#?}", outline(&source));
+        let ids = document
+            .blocks()
+            .iter()
+            .filter(|block| block.text().is_some())
+            .map(Block::id)
+            .collect::<Vec<_>>();
+        let text = document.block_mut(*block.get(&ids)).unwrap().text_mut().unwrap();
+        let ends = text
+            .text
+            .char_indices()
+            .map(|(offset, _)| offset)
+            .chain([text.text.len()])
+            .collect::<Vec<_>>();
+        let offset = *at.get(&ends);
+        text.replace(offset..offset, "ж");
+        let written = match document.try_write() {
+            Ok(written) => written,
+            Err(written) => return Err(TestCaseError::fail(format!("inexact {written:?}"))),
+        };
+        // Alone at the edge of a link's text, the letter makes the address
+        // that the parser finds in it longer or shorter.
+        let without = seen(&written)
+            .into_iter()
+            .filter(|seen| !seen.starts_with('ж'))
+            .map(|seen| seen.replace('ж', ""))
+            .collect::<Vec<_>>();
+        prop_assert_eq!(without, seen(&source), "{:?}", written);
+    }
+
+    #[test]
+    fn restructured_notes_read_back_the_same(
+        source in markdown_soup(),
+        changes in prop::collection::vec((any::<Index>(), 0..5usize), 1..=4),
+    ) {
+        let mut document = NoteDocument::read(&source);
+        for (block, change) in changes {
+            if document.blocks().is_empty() {
+                break;
+            }
+            let block = &document.blocks()[block.index(document.blocks().len())];
+            let (id, mut containers) = (block.id(), block.containers().to_vec());
+            let level = containers.len().saturating_sub(1);
+            let first = containers.last().is_some_and(Container::is_first);
+            match change {
+                0 => drop(document.remove(id)),
+                1 => document.block_mut(id).unwrap().set_content(p("x")),
+                2 => {
+                    document.block_mut(id).unwrap().set_checked(level, true);
+                }
+                3 => {
+                    if let Some(Container::Item { checked, .. }) =
+                        containers.last_mut().filter(|_| first)
+                    {
+                        *checked = checked.map_or(Some(false), |_| None);
+                        document.block_mut(id).unwrap().set_containers(containers);
+                    }
+                }
+                _ => {
+                    if let Some(text) = block.text().cloned() {
+                        let heading = Content::Heading { level: 2, text };
+                        document.block_mut(id).unwrap().set_content(heading);
+                    }
+                }
+            }
+        }
+        // What the parser gives up on can depend on what comes before it.
+        let is_odd = |block: &Block| match block.content() {
+            Content::Raw { text, hidden } => !hidden || text.starts_with("[^"),
+            // A line that ends in a bar hides later tables from it.
+            Content::Paragraph(text) => text.text.contains('|'),
+            _ => block.style.unclosed,
+        };
+        let is_odd = document.blocks().iter().any(is_odd);
+        let written = match document.try_write() {
+            Ok(written) => written,
+            Err(_) if is_odd => return Ok(()),
+            Err(written) => written,
+        };
+        prop_assert!(
+            document.same_content(&NoteDocument::read(&written)),
+            "{written:?}\n{:#?}",
+            document.blocks().iter().map(describe).collect::<Vec<_>>()
+        );
+    }
 }

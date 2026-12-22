@@ -11,6 +11,27 @@ pub struct Text {
     pub marks: Vec<Mark>,
     /// One for every [`ATOM`] in the text, in the same order.
     pub atoms: Vec<Atom>,
+    pub(super) spellings: Spellings,
+}
+
+/// How the file spells characters that have more than one spelling, such as
+/// `\$` and `&amp;`. Texts that differ only in this are equal.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Spellings(pub Vec<Spelling>);
+
+impl PartialEq for Spellings {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Spellings {}
+
+/// One character, by its place in the text.
+#[derive(Clone, Debug)]
+pub(super) struct Spelling {
+    pub range: Range<usize>,
+    pub source: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,7 +116,44 @@ impl Text {
             };
             mark.range.start < mark.range.end
         });
+        self.spellings.0.retain_mut(|spelling| {
+            let Range { start, end } = spelling.range;
+            if start >= range.end {
+                spelling.range = shift(start)..shift(end);
+            }
+            start >= range.end || end <= range.start
+        });
         self.normalize();
+    }
+
+    /// Writes out the atoms that `written` gives a text for.
+    pub(super) fn write_out(&mut self, written: impl Fn(&Atom) -> Option<String>) {
+        let mut from = 0;
+        let mut kept = 0;
+        while let Some(at) = self.text[from..].find(ATOM) {
+            let at = from + at;
+            let Some(text) = written(&self.atoms[kept]) else {
+                from = at + ATOM.len_utf8();
+                kept += 1;
+                continue;
+            };
+            self.atoms.remove(kept);
+            self.text.replace_range(at..at + ATOM.len_utf8(), &text);
+            from = at + text.len();
+            let shift = |offset: &mut usize| {
+                if *offset > at {
+                    *offset = *offset - ATOM.len_utf8() + text.len();
+                }
+            };
+            for mark in &mut self.marks {
+                shift(&mut mark.range.start);
+                shift(&mut mark.range.end);
+            }
+            for spelling in &mut self.spellings.0 {
+                shift(&mut spelling.range.start);
+                shift(&mut spelling.range.end);
+            }
+        }
     }
 
     /// Whether nothing would be left of it in a file.

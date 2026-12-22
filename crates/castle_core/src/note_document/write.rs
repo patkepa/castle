@@ -2,57 +2,111 @@
 
 mod inline;
 
-use std::{borrow::Cow, collections::HashSet};
+use std::{borrow::Cow, collections::HashSet, ops::Range, sync::LazyLock};
 
 use self::inline::{Cells, Inline, Place, escape_all};
 use super::{
-    Alignment, Block, BlockId, Container, Content, Marker, NoteDocument, Shape, Table, Text,
+    Alignment, Atom, Block, BlockId, Container, Content, Marker, NoteDocument, Shape, Style, Table,
+    Text,
     read::{Parsed, unix},
     take_over,
 };
 
+/// Stands beside a checkbox that has no text of its own.
+static EMPTY: LazyLock<Block> = LazyLock::new(|| Block {
+    id: BlockId(u64::MAX),
+    containers: Vec::new(),
+    content: Content::Paragraph(Text::default()),
+    origin: None,
+    style: Style::default(),
+});
+
+/// How much to parse while looking for a spelling, in bytes.
+const PATIENCE: usize = 4_000_000;
+
 impl NoteDocument {
-    /// Blocks that were not edited keep their bytes. After an edit, the result
-    /// is read back: the parser sometimes sees a block differently because of
-    /// something earlier in the file, and then that block is spelled out more
-    /// carefully.
+    /// Blocks that were not edited keep their bytes.
     pub fn write(&self) -> String {
-        let mut careful = HashSet::new();
-        let mut written = self.compose(&careful);
-        // Reading numbers the blocks from zero without leaving any out.
-        let is_edited = self.next_id != self.blocks.len() as u64
-            || self.blocks.iter().any(|block| block.original().is_none());
-        if !is_edited {
-            return written;
-        }
-        let shown = self.shown();
-        while let Some(index) = first_difference(&shown, &Self::read(&written).shown()) {
-            let around = [Some(index), Some(index + 1), index.checked_sub(1)];
-            let Some(next) = around
-                .into_iter()
-                .flatten()
-                .filter_map(|index| Some(shown.get(index)?.block.id))
-                .find(|id| !careful.contains(id))
-            else {
-                break;
-            };
-            careful.insert(next);
-            written = self.compose(&careful);
-        }
-        written
+        self.try_write().unwrap_or_else(|inexact| inexact)
     }
 
-    pub(super) fn compose(&self, careful: &HashSet<BlockId>) -> String {
+    /// Returns the file as an error if it would not show the same as this
+    /// document. It still has all the text.
+    ///
+    /// After an edit, the result is read back: the parser sometimes sees a
+    /// block differently because of something earlier in the file. Then that
+    /// block, or one beside it, is spelled out more carefully, as long as that
+    /// helps.
+    pub fn try_write(&self) -> Result<String, String> {
         let shown = self.shown();
-        let inline = Inline::new(&shown);
+        let mut careful = HashSet::new();
+        let mut written = self.compose(&shown, &careful);
+        // Reading numbers the blocks from zero.
+        let is_edited = self.next_id != self.blocks.len() as u64
+            || self
+                .blocks
+                .iter()
+                .enumerate()
+                .any(|(index, block)| block.id.0 != index as u64 || block.original().is_none());
+        if !is_edited {
+            return Ok(written.text);
+        }
+        let mut misread = written.misread(&shown);
+        let mut best = (misread.len(), written.text.clone());
+        let mut hopeless = HashSet::new();
+        let mut attempts = (PATIENCE / written.text.len().max(1)).clamp(8, 400);
+        while let Some(index) = misread
+            .iter()
+            .copied()
+            .find(|index| !hopeless.contains(index))
+        {
+            let (next, before) = (index + 1, index.wrapping_sub(1));
+            let helpful = [&[index][..], &[next], &[before], &[index, next, before]]
+                .into_iter()
+                .find_map(|around| {
+                    let ids = around
+                        .iter()
+                        .filter_map(|index| Some(shown.get(*index)?.block.id));
+                    let more = careful.iter().copied().chain(ids).collect::<HashSet<_>>();
+                    if more.len() == careful.len() || attempts == 0 {
+                        return None;
+                    }
+                    attempts -= 1;
+                    let written = self.compose(&shown, &more);
+                    let misread = written.misread(&shown);
+                    let is_better = misread
+                        .iter()
+                        .find(|index| !hopeless.contains(*index))
+                        .is_none_or(|first| *first > index);
+                    is_better.then_some((more, written, misread))
+                });
+            let Some(helpful) = helpful else {
+                hopeless.insert(index);
+                continue;
+            };
+            (careful, written, misread) = helpful;
+            if misread.len() < best.0 {
+                best = (misread.len(), written.text.clone());
+            }
+        }
+        match best {
+            (0, text) => Ok(text),
+            (_, text) => Err(text),
+        }
+    }
+
+    pub(super) fn compose(&self, shown: &[Shown], careful: &HashSet<BlockId>) -> Composed {
+        let inline = Inline::new(shown);
+        let mut spans = Vec::with_capacity(shown.len());
         let mut written = self.head.clone();
         let mut indents = Vec::new();
         let mut rewritten = false;
         for (index, block) in shown.iter().enumerate() {
             let is_careful = careful.contains(&block.block.id);
-            let in_place = block.in_place(before(&shown, index));
+            let in_place = block.in_place(before(shown, index));
             self.end_line(&mut written);
-            let gap = self.gap(&shown, index, &indents, is_careful);
+            let start = written.len();
+            let gap = self.gap(shown, index, &indents, is_careful);
             written.push_str(&gap);
             let next_in_place = shown
                 .get(index + 1)
@@ -60,8 +114,17 @@ impl NoteDocument {
             // An item that was empty takes in indented lines after a blank one
             // once it has text.
             let aligned = in_place
-                && before(&shown, index).is_none_or(|before| {
-                    before.keeps_shape() || before.block.origin_shape() != Some(Shape::Empty)
+                && block
+                    .block
+                    .origin
+                    .as_ref()
+                    .is_some_and(|origin| origin.gap == gap)
+                && before(shown, index).is_none_or(|before| {
+                    let origin = before.block.origin.as_ref();
+                    origin.is_some_and(|origin| origin.indents == indents)
+                        && (gap.is_empty()
+                            || before.keeps_shape()
+                            || origin.is_some_and(|origin| origin.shape != Shape::Empty))
                 });
             let lines = block
                 .kept_lines(&indents, aligned)
@@ -70,12 +133,22 @@ impl NoteDocument {
             rewritten = lines.is_none();
             if let (Some(lines), Some(origin)) = (lines, &block.block.origin) {
                 written.push_str(lines);
+                spans.push(start..written.len());
                 indents = self::indents(&origin.lead, &block.containers, &indents);
                 continue;
             }
-            let lead = block.lead(&indents, aligned);
+            let mut lead = block.lead(&indents, aligned, is_careful);
             indents = self::indents(&lead, &block.containers, &indents);
-            let content = block.content(&inline, &indents.concat(), !gap.is_empty(), is_careful);
+            if lead.ends_with('\n') {
+                // Indented code left its indentation out of the lead.
+                lead.push_str(&indents.concat());
+            }
+            let mut content =
+                block.content(&inline, &indents.concat(), !gap.is_empty(), is_careful);
+            if content.is_empty() && block.first() == block.containers.len() {
+                // Nothing else would hold its place.
+                "&#x20;".clone_into(&mut content);
+            }
             let mut lines = if content.is_empty() {
                 bare_lead(&lead)
             } else if lead.is_empty() || lead.ends_with([' ', '\t']) {
@@ -85,25 +158,58 @@ impl NoteDocument {
             };
             lines.push('\n');
             written.push_str(&lines.replace('\n', self.ending));
+            spans.push(start..written.len());
         }
         if rewritten && self.ends_open && self.tail.is_empty() {
             written.truncate(written.len() - self.ending.len());
         }
-        written.push_str(&self.tail);
-        written
+        // Marks of a quote that is gone would open another one.
+        let quotes = |block: &Shown| {
+            let quotes = |container: &&Container| matches!(container, Container::Quote { .. });
+            block.containers.iter().filter(quotes).count()
+        };
+        let open = shown.last().map_or(0, quotes);
+        if self
+            .tail
+            .lines()
+            .any(|line| line.matches('>').count() > open)
+        {
+            written.push_str(&self.tail.replace(['>', ' ', '\t'], ""));
+        } else {
+            written.push_str(&self.tail);
+        }
+        Composed {
+            text: written,
+            spans,
+        }
     }
 
-    /// Whether both show the same thing. Markdown can spell one document in
-    /// several ways: bullets, emphasis characters and item numbers after a
-    /// list's first are ignored, and so is what writing cannot keep.
-    pub fn same_content(&self, other: &Self) -> bool {
-        let (ours, theirs) = (self.shown(), other.shown());
-        first_difference(&ours, &theirs).is_none()
+    /// Whether `written`, read from a file, shows what this document does.
+    /// Markdown can spell one document in several ways: bullets, emphasis
+    /// characters and item numbers after a list's first are ignored, and so is
+    /// what writing cannot keep. Web addresses may have become links.
+    pub fn same_content(&self, written: &Self) -> bool {
+        let (ours, theirs) = (self.shown(), written.shown());
+        ours.len() == theirs.len()
+            && theirs
+                .iter()
+                .enumerate()
+                .all(|(index, theirs)| shows(&ours, index, theirs))
     }
 
     /// The blocks a file can hold. Empty paragraphs are left out, unless they
-    /// are all there is of an item or quote.
-    fn shown(&self) -> Vec<Shown<'_>> {
+    /// are all there is of an item or quote. A checkbox always has a paragraph
+    /// beside it.
+    pub(super) fn shown(&self) -> Vec<Shown<'_>> {
+        let notes = self
+            .blocks
+            .iter()
+            .flat_map(|block| &block.containers)
+            .filter_map(|container| match container {
+                Container::Footnote { label, .. } => Some(footnote_key(label)),
+                _ => None,
+            })
+            .collect::<HashSet<_>>();
         let mut shown: Vec<Shown> = Vec::with_capacity(self.blocks.len());
         let mut left_out: Option<Vec<Container>> = None;
         for (index, block) in self.blocks.iter().enumerate() {
@@ -127,7 +233,13 @@ impl NoteDocument {
                     container.set_first(true);
                 }
             }
-            if block.shape() == Shape::Empty {
+            let shape = block.shape();
+            // A file can hold spaces that are spelled out.
+            let is_spelled_out = block.origin.as_ref().is_some_and(|origin| {
+                let lines = origin.lines.as_deref().unwrap_or_default();
+                lines.trim_end().len() > origin.lead.len()
+            });
+            if shape == Shape::Empty && !is_spelled_out {
                 if continued == containers.len() {
                     continue;
                 }
@@ -151,13 +263,40 @@ impl NoteDocument {
                     continue;
                 }
             }
-            shown.push(Shown { block, containers });
+            for level in continued..containers.len() {
+                let is_alone = level + 1 < containers.len()
+                    || !matches!(shape, Shape::Paragraph | Shape::Empty);
+                let has_box = matches!(
+                    containers[level],
+                    Container::Item {
+                        checked: Some(_),
+                        first: true,
+                        ..
+                    }
+                );
+                if has_box && is_alone {
+                    shown.push(Shown {
+                        block: &EMPTY,
+                        containers: Cow::Owned(containers[..=level].to_vec()),
+                        content: Cow::Borrowed(&EMPTY.content),
+                    });
+                    for container in &mut containers.to_mut()[..=level] {
+                        container.set_first(false);
+                    }
+                }
+            }
+            shown.push(Shown {
+                block,
+                containers,
+                content: with_footnotes(&block.content, &notes),
+            });
         }
         shown
     }
 
     fn end_line(&self, written: &mut String) {
-        if !matches!(written.as_str(), "" | "\u{feff}") && !written.ends_with(['\r', '\n']) {
+        let line = written.trim_end_matches('\u{feff}');
+        if !line.is_empty() && !line.ends_with(['\r', '\n']) {
             written.push_str(self.ending);
         }
     }
@@ -190,9 +329,96 @@ impl NoteDocument {
 }
 
 /// A block as it goes into the file.
-struct Shown<'a> {
+pub(super) struct Shown<'a> {
     block: &'a Block,
     containers: Cow<'a, [Container]>,
+    content: Cow<'a, Content>,
+}
+
+/// A file, and the lines of each block with the gap before it.
+pub(super) struct Composed {
+    pub text: String,
+    spans: Vec<Range<usize>>,
+}
+
+impl Composed {
+    /// The blocks that the file would show differently.
+    fn misread(&self, shown: &[Shown]) -> Vec<usize> {
+        let read = NoteDocument::read(&self.text);
+        let mut at = read.head.len();
+        let starts = read
+            .blocks
+            .iter()
+            .filter_map(|block| block.origin.as_ref())
+            .map(|origin| {
+                let start = at + origin.gap.len();
+                at = start + origin.lines.as_ref().map_or(0, String::len);
+                start
+            })
+            .collect::<Vec<_>>();
+        let start = |block: &Shown| starts.get(block.block.id.0 as usize).copied();
+        let read = read.shown();
+        let mut rest = &read[..];
+        let mut misread = Vec::new();
+        for (index, span) in self.spans.iter().enumerate() {
+            let count = rest
+                .iter()
+                .take_while(|block| start(block) < Some(span.end))
+                .count();
+            let (here, later) = rest.split_at(count);
+            rest = later;
+            let is_same = match here {
+                [block] => shows(shown, index, block),
+                _ => false,
+            };
+            if !is_same && !shown[index].is_loose_source() {
+                misread.push(index);
+            }
+        }
+        if !rest.is_empty() {
+            misread.push(shown.len());
+        }
+        misread
+    }
+}
+
+/// Footnotes that nothing defines are only text to Markdown.
+fn with_footnotes<'a>(content: &'a Content, notes: &HashSet<String>) -> Cow<'a, Content> {
+    let undefined = |atom: &Atom| match atom {
+        Atom::Footnote { label } if !notes.contains(&footnote_key(label)) => {
+            Some(format!("[^{label}]"))
+        }
+        _ => None,
+    };
+    let needs_change = |text: &Text| text.atoms.iter().any(|atom| undefined(atom).is_some());
+    let mut content = Cow::Borrowed(content);
+    match content.as_ref() {
+        Content::Paragraph(text) | Content::Heading { text, .. } if needs_change(text) => {
+            if let Content::Paragraph(text) | Content::Heading { text, .. } = content.to_mut() {
+                text.write_out(undefined);
+            }
+        }
+        Content::Table(table)
+            if table
+                .rows
+                .iter()
+                .any(|row| row.cells.iter().any(needs_change)) =>
+        {
+            if let Content::Table(table) = content.to_mut() {
+                for cell in table.rows.iter_mut().flat_map(|row| &mut row.cells) {
+                    cell.write_out(undefined);
+                }
+            }
+        }
+        _ => {}
+    }
+    content
+}
+
+/// Labels match whatever their case and spacing.
+fn footnote_key(label: &str) -> String {
+    let words = label.split_whitespace().collect::<Vec<_>>();
+    words.join(" ").to_lowercase()
 }
 
 fn before<'a, 'b>(shown: &'a [Shown<'b>], index: usize) -> Option<&'a Shown<'b>> {
@@ -203,6 +429,36 @@ impl Shown<'_> {
     /// How many containers continue from the block before.
     fn first(&self) -> usize {
         first(&self.containers)
+    }
+
+    /// Markdown shown as it is written, whose edited source reads as something
+    /// else on its own. That is what was asked for.
+    fn is_loose_source(&self) -> bool {
+        let Content::Raw {
+            text,
+            hidden: false,
+        } = self.content.as_ref()
+        else {
+            return false;
+        };
+        self.block.original().is_none()
+            && !matches!(
+                &NoteDocument::read_fragment(text).blocks[..],
+                [block] if block.content == *self.content
+            )
+    }
+
+    /// A checkbox without text.
+    fn is_lone_box(&self) -> bool {
+        self.block.shape() == Shape::Empty
+            && matches!(
+                self.containers.last(),
+                Some(Container::Item {
+                    checked: Some(_),
+                    first: true,
+                    ..
+                })
+            )
     }
 
     fn keeps_containers(&self) -> bool {
@@ -240,8 +496,19 @@ impl Shown<'_> {
                 return None;
             }
         }
-        // Spaces in front could put it into the item before it.
-        (aligned || !cursor.rest.starts_with([' ', '\t'])).then_some(&origin.lead)
+        if aligned {
+            return Some(&origin.lead);
+        }
+        // Spaces in front could put it into the item before it, or make it
+        // indented code.
+        let mut is_indented = cursor.is_at_space();
+        if self.block.shape() != Shape::Code || self.block.style.fence.is_some() {
+            for container in &self.containers[self.first()..] {
+                cursor.open(container);
+            }
+            is_indented |= cursor.is_at_space();
+        }
+        (!is_indented).then_some(&origin.lead)
     }
 
     fn kept_lines(&self, indents: &[String], aligned: bool) -> Option<&str> {
@@ -253,22 +520,11 @@ impl Shown<'_> {
         (aligned || !indented_code).then_some(lines)
     }
 
-    fn lead(&self, indents: &[String], aligned: bool) -> String {
-        let shape = self.block.shape();
+    fn lead(&self, indents: &[String], aligned: bool, is_careful: bool) -> String {
         let was_indented_code = self.block.style.fence.is_none();
-        // A checkbox needs a paragraph beside it.
-        let box_alone = !matches!(shape, Shape::Paragraph | Shape::Empty)
-            && matches!(
-                self.containers.last(),
-                Some(Container::Item {
-                    checked: Some(_),
-                    first: true,
-                    ..
-                })
-            );
         if let Some(lead) = self.kept_lead(indents, aligned, false)
             && !was_indented_code
-            && !box_alone
+            && !(is_careful && lead.contains(['\r', '\n']))
         {
             return unix(lead);
         }
@@ -295,10 +551,6 @@ impl Shown<'_> {
                 Container::Footnote { label, .. } => lead.push_str(&format!("[^{label}]: ")),
             }
         }
-        if box_alone {
-            let indent = self::indents(&lead, &self.containers, indents).concat();
-            lead = format!("{}\n{indent}", lead.trim_end());
-        }
         lead
     }
 
@@ -310,7 +562,7 @@ impl Shown<'_> {
         is_careful: bool,
     ) -> String {
         let style = &self.block.style;
-        match &self.block.content {
+        match self.content.as_ref() {
             Content::Paragraph(text) => {
                 let item = self.containers.last().filter(|last| last.is_first());
                 inline.write(text, style, &Place::Paragraph(item), indent, is_careful)
@@ -391,6 +643,7 @@ impl Shown<'_> {
             .enumerate()
             .map(|(index, row)| {
                 if let Some(line) = &row.line
+                    && !is_careful
                     && (index > 0 || row.cells.len() == columns)
                 {
                     return line.clone();
@@ -436,6 +689,12 @@ impl Shown<'_> {
     /// Whether it can follow `before` without a blank line.
     fn is_tight(&self, shown: &[Shown], index: usize, before: &Shown) -> bool {
         let level = self.first();
+        if level == self.containers.len()
+            && before.containers.len() == level
+            && before.is_lone_box()
+        {
+            return matches!(self.block.shape(), Shape::Heading | Shape::Code);
+        }
         if self.block.shape() == Shape::Hidden && before.block.shape() == Shape::Hidden {
             return level == self.containers.len() && level == before.containers.len();
         }
@@ -564,6 +823,8 @@ pub(super) fn indents(lead: &str, containers: &[Container], open: &[String]) -> 
 struct Cursor<'a> {
     rest: &'a str,
     column: usize,
+    /// Columns left of a tab that belongs to two containers.
+    pending: usize,
 }
 
 impl<'a> Cursor<'a> {
@@ -571,7 +832,12 @@ impl<'a> Cursor<'a> {
         Self {
             rest: lead,
             column: 0,
+            pending: 0,
         }
+    }
+
+    fn is_at_space(&self) -> bool {
+        self.pending > 0 || self.rest.starts_with([' ', '\t'])
     }
 
     fn skip(&mut self, text: usize) {
@@ -582,13 +848,16 @@ impl<'a> Cursor<'a> {
     /// Returns how many columns of space it passed.
     fn skip_space(&mut self, most: usize) -> usize {
         let start = self.column;
-        while self.column - start < most {
-            match self.rest.as_bytes().first() {
-                Some(b' ') => self.column += 1,
-                Some(b'\t') => self.column += 4 - self.column % 4,
-                _ => break,
+        while self.column - start < most && self.is_at_space() {
+            if self.pending == 0 {
+                self.pending = match self.rest.as_bytes()[0] {
+                    b'\t' => 4 - self.column % 4,
+                    _ => 1,
+                };
+                self.rest = &self.rest[1..];
             }
-            self.rest = &self.rest[1..];
+            self.pending -= 1;
+            self.column += 1;
         }
         self.column - start
     }
@@ -661,6 +930,7 @@ impl<'a> Cursor<'a> {
         {
             self.rest = line;
             self.column = 0;
+            self.pending = 0;
             for (container, indent) in containers.iter().zip(indents) {
                 self.pass(container, indent);
             }
@@ -668,18 +938,10 @@ impl<'a> Cursor<'a> {
     }
 }
 
-/// Where two notes stop showing the same.
-fn first_difference(ours: &[Shown], theirs: &[Shown]) -> Option<usize> {
-    let same = ours
-        .iter()
-        .zip(theirs)
-        .enumerate()
-        .take_while(|(index, (one, other))| {
-            same_containers(one, other, before(ours, *index))
-                && same_content(&one.block.content, &other.block.content)
-        })
-        .count();
-    (same < ours.len().max(theirs.len())).then_some(same)
+/// Whether `theirs`, read from a file, shows the block at `index` of `ours`.
+fn shows(ours: &[Shown], index: usize, theirs: &Shown) -> bool {
+    let one = &ours[index];
+    same_containers(one, theirs, before(ours, index)) && same_content(&one.content, &theirs.content)
 }
 
 fn same_containers(ours: &Shown, theirs: &Shown, before: Option<&Shown>) -> bool {
@@ -717,7 +979,7 @@ fn same_containers(ours: &Shown, theirs: &Shown, before: Option<&Shown>) -> bool
                         ) => delimiter == other_delimiter && (numbered || value == other),
                         _ => false,
                     };
-                    same_marker && checked == other_checked && first == other_first
+                    same_marker && (!first || checked == other_checked) && first == other_first
                 }
                 _ => ours == theirs,
             })
@@ -726,7 +988,7 @@ fn same_containers(ours: &Shown, theirs: &Shown, before: Option<&Shown>) -> bool
 fn same_content(ours: &Content, theirs: &Content) -> bool {
     match (ours, theirs) {
         (Content::Paragraph(ours), Content::Paragraph(theirs)) => {
-            Cells::new(ours, false) == Cells::new(theirs, false)
+            Cells::new(ours, false).shown_by(&Cells::new(theirs, false))
         }
         (
             Content::Heading { level, text },
@@ -737,7 +999,7 @@ fn same_content(ours: &Content, theirs: &Content) -> bool {
         ) => {
             // Only the first two levels can span lines.
             let single = *level > 2;
-            level == other && Cells::new(text, single) == Cells::new(theirs, single)
+            level == other && Cells::new(text, single).shown_by(&Cells::new(theirs, single))
         }
         (Content::Table(ours), Content::Table(theirs)) => {
             let empty = Text::default();
@@ -747,7 +1009,7 @@ fn same_content(ours: &Content, theirs: &Content) -> bool {
                     (0..ours.cells.len().max(theirs.cells.len())).all(|column| {
                         let ours = ours.cells.get(column).unwrap_or(&empty);
                         let theirs = theirs.cells.get(column).unwrap_or(&empty);
-                        Cells::new(ours, true) == Cells::new(theirs, true)
+                        Cells::new(ours, true).shown_by(&Cells::new(theirs, true))
                     })
                 })
         }

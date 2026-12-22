@@ -143,7 +143,7 @@ enum Shape {
 }
 
 /// Choices between ways to write the same thing.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Style {
     italic: char,
     bold: char,
@@ -155,6 +155,23 @@ struct Style {
     fence: Option<(char, usize)>,
     /// The code reaches the end of the note without a closing fence.
     unclosed: bool,
+    links: Vec<LinkStyle>,
+}
+
+/// How links and images with this address are written, if not in full.
+#[derive(Clone, Debug)]
+struct LinkStyle {
+    address: String,
+    title: Option<String>,
+    form: LinkForm,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LinkForm {
+    /// `<address>`
+    Angled,
+    /// `[text][label]`. Where the text is the label, `ending` is enough.
+    Reference { label: String, ending: &'static str },
 }
 
 impl Default for Style {
@@ -166,6 +183,7 @@ impl Default for Style {
             underlined: false,
             fence: Some(('`', 3)),
             unclosed: false,
+            links: Vec::new(),
         }
     }
 }
@@ -227,6 +245,48 @@ impl Block {
         self.forget_lines();
     }
 
+    /// Ticks or clears the box of an item this block begins. Nothing else in
+    /// the file changes.
+    pub fn set_checked(&mut self, level: usize, value: bool) -> bool {
+        fn has_box(container: &Container) -> bool {
+            matches!(
+                container,
+                Container::Item {
+                    checked: Some(_),
+                    first: true,
+                    ..
+                }
+            )
+        }
+        if !self.containers.get(level).is_some_and(has_box) {
+            return false;
+        }
+        let earlier = self.containers[..level]
+            .iter()
+            .filter(|container| has_box(container))
+            .count();
+        if let Some(origin) = &mut self.origin
+            && origin.containers == self.containers
+        {
+            let mut boxes = (0..origin.lead.len()).filter(|at| {
+                let rest = &origin.lead.as_bytes()[*at..];
+                [&b"[ ]"[..], b"[x]", b"[X]"]
+                    .iter()
+                    .any(|checkbox| rest.starts_with(checkbox))
+            });
+            if let Some(at) = boxes.nth(earlier) {
+                let sign = if value { "x" } else { " " };
+                origin.lead.replace_range(at + 1..at + 2, sign);
+                if let Some(lines) = &mut origin.lines {
+                    lines.replace_range(at + 1..at + 2, sign);
+                }
+                origin.containers[level].check(value);
+            }
+        }
+        self.containers[level].check(value);
+        true
+    }
+
     pub fn set_containers(&mut self, containers: Vec<Container>) {
         self.containers = containers;
         self.forget_lines();
@@ -249,10 +309,6 @@ impl Block {
     /// Its lines in the file, unless it was edited.
     fn original(&self) -> Option<&str> {
         self.origin.as_ref()?.lines.as_deref()
-    }
-
-    fn origin_shape(&self) -> Option<Shape> {
-        self.origin.as_ref().map(|origin| origin.shape)
     }
 
     fn forget_lines(&mut self) {
@@ -281,6 +337,9 @@ fn take_over(containers: &mut [Container], before: &[Container]) {
         if container.is_first() {
             break;
         }
+        if before.is_first() && container.continues(before) {
+            container.clone_from(before);
+        }
         container.set_first(before.is_first());
     }
 }
@@ -295,6 +354,8 @@ pub enum Container {
     /// after their numbers, match.
     Item {
         marker: Marker,
+        /// Counts only for the block that begins the item, as the marker's
+        /// number does.
         checked: Option<bool>,
         first: bool,
     },
@@ -317,9 +378,7 @@ impl Container {
     fn continues(&self, before: &Self) -> bool {
         match (self, before) {
             (Self::Quote { .. }, Self::Quote { .. }) => true,
-            (Self::Item { checked, .. }, Self::Item { checked: other, .. }) => {
-                checked == other && self.continues_list(before)
-            }
+            (Self::Item { .. }, Self::Item { .. }) => self.continues_list(before),
             (Self::Footnote { label, .. }, Self::Footnote { label: other, .. }) => label == other,
             _ => false,
         }
@@ -335,6 +394,12 @@ impl Container {
             _ => None,
         };
         family(self).is_some() && family(self) == family(before)
+    }
+
+    fn check(&mut self, value: bool) {
+        if let Self::Item { checked, .. } = self {
+            *checked = Some(value);
+        }
     }
 
     fn set_first(&mut self, value: bool) {

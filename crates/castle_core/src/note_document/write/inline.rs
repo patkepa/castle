@@ -3,19 +3,25 @@
 //! What is written is read back. Characters that turned into formatting are
 //! escaped, one construct at a time, until the text comes back unchanged.
 
-use std::{collections::HashSet, ops::Range, sync::LazyLock};
+use std::{cell::OnceCell, collections::HashSet, ops::Range, sync::LazyLock};
 
 use markdown::mdast::Node;
 use regex::Regex;
 
 use super::Shown;
 use crate::note_document::{
-    ATOM, Atom, Container, Content, MarkKind, Marker, Style, Text,
-    read::{Parsed, span},
+    ATOM, Atom, Container, Content, LinkForm, MarkKind, Marker, Style, Text,
+    read::{ENTITY, Parsed, span},
+    text::Spelling,
 };
 
-static ENTITY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z0-9]+);").unwrap());
+/// An address that works between `<` and `>`.
+static ANGLED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>\x00-\x1f]*$").unwrap());
+
+/// Constructs that are escaped one by one, to escape no more than needed.
+/// After these, everything found is escaped at once.
+const SINGLE_ROUNDS: usize = 8;
 
 /// Where text is written, which decides what it could turn into.
 pub(super) enum Place<'a> {
@@ -32,34 +38,45 @@ impl Place<'_> {
     }
 }
 
-pub(super) struct Inline {
-    /// The note's link and footnote definitions, which decide what text in
-    /// brackets means.
-    definitions: String,
-    /// How many blocks they read as.
-    known: usize,
+pub(super) struct Inline<'a> {
+    shown: &'a [Shown<'a>],
+    definitions: OnceCell<Definitions>,
 }
 
-impl Inline {
-    pub(super) fn new(shown: &[Shown]) -> Self {
-        let mut definitions = String::new();
-        // Only text that is written again is read back.
-        if shown.iter().any(|block| block.block.original().is_none()) {
-            for block in shown {
+/// The note's link and footnote definitions, which decide what text in
+/// brackets means.
+struct Definitions {
+    source: String,
+    /// How many blocks they read as.
+    count: usize,
+}
+
+impl<'a> Inline<'a> {
+    pub(super) fn new(shown: &'a [Shown<'a>]) -> Self {
+        Self {
+            shown,
+            definitions: OnceCell::new(),
+        }
+    }
+
+    fn definitions(&self) -> &Definitions {
+        self.definitions.get_or_init(|| {
+            let mut source = String::new();
+            for block in self.shown {
                 for container in &block.containers[block.first()..] {
                     if let Container::Footnote { label, .. } = container {
-                        definitions.push_str(&format!("[^{label}]: x\n\n"));
+                        source.push_str(&format!("[^{label}]: x\n\n"));
                     }
                 }
-                if let Content::Raw { text, hidden: true } = &block.block.content {
-                    definitions.push_str(&format!("{text}\n\n"));
+                if let Content::Raw { text, hidden: true } = block.content.as_ref() {
+                    source.push_str(&format!("{text}\n\n"));
                 }
             }
-        }
-        let known = Parsed::parse(&definitions)
-            .and_then(|parsed| parsed.pieces())
-            .map_or(0, |pieces| pieces.len());
-        Self { definitions, known }
+            let count = Parsed::parse(&source)
+                .and_then(|parsed| parsed.pieces())
+                .map_or(0, |pieces| pieces.len());
+            Definitions { source, count }
+        })
     }
 
     pub(super) fn heading(
@@ -84,7 +101,9 @@ impl Inline {
         }
         let marker = "#".repeat(level.into());
         let written = self.write(text, style, &Place::Heading(level), indent, is_careful);
-        format!("{marker} {written}").trim_end().to_owned()
+        format!("{marker} {written}")
+            .trim_end_matches([' ', '\t'])
+            .to_owned()
     }
 
     /// Later lines start with `indent`. A careful spelling escapes whatever
@@ -102,11 +121,9 @@ impl Inline {
             return String::new();
         }
         let plan = self.plan(&cells, style, place, is_careful);
-        let plan = plan.unwrap_or_else(|| {
-            let mut plan = Plan::new(style);
-            plan.strict = true;
-            plan.coded = cells.symbols().collect();
-            plan
+        let plan = plan.unwrap_or_else(|| Plan {
+            escaped: cells.risky().collect(),
+            ..Plan::new(style)
         });
         cells.emit(&plan, style, place, "", indent).text
     }
@@ -131,7 +148,7 @@ impl Inline {
         });
         let fixed = plan.coded.clone();
         // Each round escapes at least one more character.
-        for _ in 0..=cells.cells.len() {
+        for round in 0..=cells.cells.len() {
             plan.coded.clone_from(&fixed);
             let mut written = cells.emit(&plan, style, place, &lead, &indent);
             while plan.split_words {
@@ -147,7 +164,7 @@ impl Inline {
                 "{}{}\n\n{}",
                 written.text,
                 place.suffix(&indent),
-                self.definitions
+                self.definitions().source
             );
             let parsed = Parsed::parse(&source)?;
             if self.reads_as(&parsed, cells, place) {
@@ -158,6 +175,7 @@ impl Inline {
                 literal: &written.literal,
                 plan: &plan,
                 place,
+                only_first: round < SINGLE_ROUNDS,
             }
             .find(&parsed, lead.len());
             if found.is_empty() {
@@ -172,7 +190,8 @@ impl Inline {
         let Some(pieces) = parsed.pieces() else {
             return false;
         };
-        let Some(piece) = pieces.first().filter(|_| pieces.len() == self.known + 1) else {
+        let count = self.definitions().count + 1;
+        let Some(piece) = pieces.first().filter(|_| pieces.len() == count) else {
             return false;
         };
         let item = match (place, &piece.containers[..]) {
@@ -193,7 +212,7 @@ impl Inline {
             },
             _ => return false,
         };
-        item && Cells::new(text, place.is_single_line()) == *cells
+        item && cells.shown_by(&Cells::new(text, place.is_single_line()))
     }
 }
 
@@ -245,6 +264,9 @@ struct Plan {
     bold: char,
     /// Links that show their own address are written without brackets.
     bare: bool,
+    /// Links and characters are written as they were in the file.
+    kept_links: bool,
+    kept_spellings: bool,
     /// Escape everything in addresses, titles and descriptions of images.
     strict: bool,
     /// Write letters that touch a mark as `&#97;` where Markdown would
@@ -261,6 +283,8 @@ impl Plan {
             italic: style.italic,
             bold: style.bold,
             bare: true,
+            kept_links: true,
+            kept_spellings: true,
             strict: false,
             split_words: false,
             escaped: HashSet::new(),
@@ -290,31 +314,36 @@ fn plans<'a>(cells: &'a Cells, style: &'a Style) -> impl Iterator<Item = Plan> +
         escaped: cells.risky().collect(),
         ..Plan::new(style)
     };
-    let strict = Plan {
+    let bracketed = Plan {
         bare: false,
-        strict: true,
         ..careful.clone()
+    };
+    let strict = Plan {
+        kept_links: false,
+        strict: true,
+        ..bracketed.clone()
     };
     let escaped = Plan {
         escaped: cells.symbols().collect(),
         ..strict.clone()
     };
-    let coded = Plan {
-        escaped: HashSet::new(),
-        coded: cells.symbols().collect(),
-        ..strict.clone()
+    let respelled = Plan {
+        kept_spellings: false,
+        ..escaped.clone()
     };
-    std::iter::once(Plan::new(style)).chain([careful, strict, escaped, coded].into_iter().flat_map(
-        move |base| {
-            let flips = flips.clone();
-            splits.clone().flat_map(move |split| {
-                let base = base.clone();
-                flips
-                    .clone()
-                    .map(move |flip| spelled(base.clone(), split, flip))
-            })
-        },
-    ))
+    let has_spellings = !cells.spellings.is_empty();
+    let bases = [careful, bracketed, strict, escaped]
+        .into_iter()
+        .chain(has_spellings.then_some(respelled));
+    std::iter::once(Plan::new(style)).chain(bases.flat_map(move |base| {
+        let flips = flips.clone();
+        splits.clone().flat_map(move |split| {
+            let base = base.clone();
+            flips
+                .clone()
+                .map(move |flip| spelled(base.clone(), split, flip))
+        })
+    }))
 }
 
 const BOLD: u8 = 1;
@@ -323,12 +352,14 @@ const STRIKE: u8 = 4;
 const CODE: u8 = 8;
 const HARD_BREAK: u8 = 16;
 
-/// A character with its formatting. `link` points into [`Cells::links`].
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// A character with its formatting. `link` points into [`Cells::links`], and
+/// `spelling` into [`Cells::spellings`].
+#[derive(Clone, Copy)]
 struct Cell {
     character: char,
     marks: u8,
     link: Option<usize>,
+    spelling: Option<usize>,
 }
 
 impl Cell {
@@ -352,25 +383,43 @@ pub(super) struct Cells<'a> {
     cells: Vec<Cell>,
     links: Vec<(&'a str, Option<&'a str>)>,
     atoms: &'a [Atom],
-}
-
-impl PartialEq for Cells<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        let link = |cells: &Self, cell: &Cell| cell.link.map(|link| cells.links[link]);
-        self.atoms == other.atoms
-            && self.cells.len() == other.cells.len()
-            && self.cells.iter().zip(&other.cells).all(|(ours, theirs)| {
-                // Where marks overlap, a space between their parts may lose
-                // formatting that nobody would see on it.
-                let seen = if ours.is_soft() { HARD_BREAK } else { u8::MAX };
-                ours.character == theirs.character
-                    && ours.marks & seen == theirs.marks & seen
-                    && link(self, ours) == link(other, theirs)
-            })
-    }
+    spellings: &'a [Spelling],
 }
 
 impl<'a> Cells<'a> {
+    /// Whether `written`, read from a file, shows this text. Markdown makes
+    /// links of web addresses, which is what people expect of them.
+    pub(super) fn shown_by(&self, written: &Cells) -> bool {
+        // Where an address that became a link ends.
+        let mut linked = 0;
+        self.atoms == written.atoms
+            && self.cells.len() == written.cells.len()
+            && self
+                .cells
+                .iter()
+                .zip(&written.cells)
+                .enumerate()
+                .all(|(index, (ours, theirs))| {
+                    // Where marks overlap, a space between their parts may lose
+                    // formatting that nobody would see on it.
+                    let seen = if ours.is_soft() { HARD_BREAK } else { u8::MAX };
+                    let same_link = match (ours.link, theirs.link) {
+                        (Some(ours), Some(theirs)) => self.links[ours] == written.links[theirs],
+                        (None, None) => true,
+                        (None, Some(_)) if index < linked => true,
+                        (None, Some(_)) => written.own_address(index).is_some_and(|run| {
+                            let is_whole = run.start == index;
+                            linked = run.end;
+                            is_whole && self.cells[run].iter().all(|cell| cell.link.is_none())
+                        }),
+                        (Some(_), None) => false,
+                    };
+                    same_link
+                        && ours.character == theirs.character
+                        && ours.marks & seen == theirs.marks & seen
+                })
+    }
+
     pub(super) fn new(text: &'a Text, single_line: bool) -> Self {
         let offsets = text
             .text
@@ -388,8 +437,14 @@ impl<'a> Cells<'a> {
                 },
                 marks: 0,
                 link: None,
+                spelling: None,
             })
             .collect::<Vec<_>>();
+        for (index, spelling) in text.spellings.0.iter().enumerate() {
+            if let Ok(at) = offsets.binary_search(&spelling.range.start) {
+                cells[at].spelling = Some(index);
+            }
+        }
         let mut links: Vec<(&str, Option<&str>)> = Vec::new();
         for mark in &text.marks {
             let start = offsets.partition_point(|at| *at < mark.range.start);
@@ -428,6 +483,7 @@ impl<'a> Cells<'a> {
             cells: trim(cells),
             links,
             atoms: &text.atoms,
+            spellings: &text.spellings.0,
         };
         cells.tidy();
         cells
@@ -548,6 +604,7 @@ impl<'a> Cells<'a> {
                 ..Written::default()
             },
             open: Vec::new(),
+            link_text: 0,
             atoms: self.atoms.iter(),
         };
         writer.write();
@@ -568,8 +625,8 @@ impl<'a> Cells<'a> {
         start..end
     }
 
-    /// The link that starts at `index`, if its text is its own address.
-    fn bare_link(&self, index: usize) -> Option<Range<usize>> {
+    /// The link around `index`, if its text is its own address.
+    fn own_address(&self, index: usize) -> Option<Range<usize>> {
         let link = self.cells[index].link?;
         let run = self.run(index, |cell| cell.link == Some(link));
         let cells = &self.cells[run.clone()];
@@ -614,7 +671,7 @@ fn trim(cells: Vec<Cell>) -> Vec<Cell> {
 #[derive(Default)]
 struct Written {
     text: String,
-    /// Where characters of the text itself stand, and which ones.
+    /// Where characters stand that could still be escaped, and which ones.
     literal: Vec<(usize, usize)>,
     /// Emphasis and strikethrough delimiters, and whether they open.
     delimiters: Vec<(Range<usize>, bool)>,
@@ -663,6 +720,13 @@ enum Open {
     Mark(u8),
 }
 
+/// How a link is written that shows its own address.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Address {
+    Bare,
+    Angled,
+}
+
 struct Writer<'a> {
     cells: &'a Cells<'a>,
     plan: &'a Plan,
@@ -671,6 +735,8 @@ struct Writer<'a> {
     indent: &'a str,
     written: Written,
     open: Vec<Open>,
+    /// Where the text of the open link or image starts.
+    link_text: usize,
     atoms: std::slice::Iter<'a, Atom>,
 }
 
@@ -679,20 +745,22 @@ impl Writer<'_> {
         let cells = &self.cells.cells;
         let mut index = 0;
         while let Some(cell) = cells.get(index) {
-            let bare = self
-                .plan
-                .bare
-                .then(|| self.cells.bare_link(index))
-                .flatten();
+            let address = self.address(index);
             let changes = |before: &Cell| {
                 before.style() != cell.style() || before.is_soft() != cell.is_soft()
             };
             if index == 0 || changes(&cells[index - 1]) {
-                self.switch(self.wanted(index, bare.is_some()));
+                self.switch(self.wanted(index, address.is_some()));
             }
-            if let Some(link) = bare {
+            if let Some((link, form)) = address {
+                if form == Address::Angled {
+                    self.written.text.push('<');
+                }
                 for cell in &cells[link.clone()] {
                     self.push(cell.character);
+                }
+                if form == Address::Angled {
+                    self.written.text.push('>');
                 }
                 index = link.end;
             } else if cell.marks & CODE != 0 {
@@ -708,6 +776,40 @@ impl Writer<'_> {
             }
         }
         self.switch(Vec::new());
+    }
+
+    /// The link that starts at `index`, if it can go without brackets.
+    fn address(&self, index: usize) -> Option<(Range<usize>, Address)> {
+        let (address, title) = self.cells.links[self.cells.cells[index].link?];
+        let run = self.cells.own_address(index)?;
+        if !self.plan.bare || run.start != index {
+            return None;
+        }
+        match self.forms(address, title).next() {
+            Some(LinkForm::Angled) => return Some((run, Address::Angled)),
+            Some(LinkForm::Reference { .. }) => return None,
+            None => {}
+        }
+        let starts = |scheme: &str| {
+            let start = address.get(..scheme.len());
+            start.is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+        };
+        if ["http://", "https://", "mailto:"].into_iter().any(starts) {
+            Some((run, Address::Bare))
+        } else {
+            ANGLED.is_match(address).then_some((run, Address::Angled))
+        }
+    }
+
+    /// How the file wrote links to this address.
+    fn forms(&self, address: &str, title: Option<&str>) -> impl Iterator<Item = &LinkForm> {
+        self.style
+            .links
+            .iter()
+            .filter(move |link| {
+                self.plan.kept_links && link.address == address && link.title.as_deref() == title
+            })
+            .map(|link| &link.form)
     }
 
     /// The marks around a cell, outermost first. Links stay whole, and longer
@@ -771,7 +873,10 @@ impl Writer<'_> {
         }
         for open in &wanted[kept..] {
             match open {
-                Open::Link(_) => self.written.text.push('['),
+                Open::Link(_) => {
+                    self.written.text.push('[');
+                    self.link_text = self.written.text.len();
+                }
                 Open::Mark(mark) => self.delimiter(*mark, true),
             }
             self.open.push(*open);
@@ -791,6 +896,21 @@ impl Writer<'_> {
 
     /// Closes a link or image that opened with a bracket.
     fn target(&mut self, address: &str, title: Option<&str>) {
+        let text = &self.written.text[self.link_text..];
+        let mut full = None;
+        let mut short = None;
+        for form in self.forms(address, title) {
+            if let LinkForm::Reference { label, ending } = form {
+                full.get_or_insert_with(|| format!("][{label}]"));
+                if !ending.is_empty() && text == label {
+                    short.get_or_insert_with(|| (*ending).to_owned());
+                }
+            }
+        }
+        if let Some(ending) = short.or(full) {
+            self.written.text.push_str(&ending);
+            return;
+        }
         self.written.text.push_str("](");
         let plain = !address.is_empty()
             && !address
@@ -841,7 +961,8 @@ impl Writer<'_> {
             .max()
             .unwrap_or_default();
         let fence = "`".repeat(longest + 1);
-        let spaced = code.starts_with(' ') && code.ends_with(' ') && !code.trim().is_empty();
+        let spaced =
+            code.starts_with(' ') && code.ends_with(' ') && !code.trim_matches(' ').is_empty();
         let pad = spaced || code.starts_with('`') || code.ends_with('`');
         let pad = if pad { " " } else { "" };
         self.written.text.push_str(&fence);
@@ -854,6 +975,12 @@ impl Writer<'_> {
     }
 
     fn character(&mut self, index: usize, cell: &Cell) {
+        let spelling = cell.spelling.filter(|_| self.plan.kept_spellings);
+        if let Some(spelling) = spelling {
+            let source = &self.cells.spellings[spelling].source;
+            self.written.text.push_str(source);
+            return;
+        }
         match cell.character {
             ATOM => {
                 if let Some(atom) = self.atoms.next() {
@@ -903,6 +1030,7 @@ impl Writer<'_> {
                 title,
             } => {
                 self.written.text.push_str("![");
+                self.link_text = self.written.text.len();
                 for (index, line) in alt.split('\n').enumerate() {
                     if index > 0 && self.in_cell {
                         self.written.text.push(' ');
@@ -942,13 +1070,19 @@ struct Unwanted<'a> {
     literal: &'a [(usize, usize)],
     plan: &'a Plan,
     place: &'a Place<'a>,
+    only_first: bool,
 }
 
 impl Unwanted<'_> {
-    /// The characters to escape so that the first such thing stays text.
+    /// The characters to escape so that such things stay text.
     fn find(&self, parsed: &Parsed, start: usize) -> Vec<usize> {
-        if let Some(found) = parsed.note_links().find_map(|at| self.literal(at)) {
-            return vec![found];
+        let mut found = parsed
+            .note_links()
+            .filter_map(|at| self.literal(at))
+            .collect::<Vec<_>>();
+        if self.only_first && !found.is_empty() {
+            found.truncate(1);
+            return found;
         }
         let text = &self.source[start..];
         if matches!(
@@ -958,19 +1092,31 @@ impl Unwanted<'_> {
             .iter()
             .any(|checkbox| text.starts_with(checkbox))
             && text[3..].starts_with(char::is_whitespace)
-            && let Some(found) = self.literal(start)
+            && let Some(at) = self.literal(start)
         {
-            return vec![found];
+            found.push(at);
+            if self.only_first {
+                return found;
+            }
         }
+        // Web addresses may stay links, unless they take in more than that.
+        let mut addresses = Vec::new();
         let mut stack = vec![(parsed.nodes.iter(), true)];
         while let Some((nodes, is_flow)) = stack.last_mut() {
             let Some(node) = nodes.next() else {
                 stack.pop();
                 continue;
             };
-            let found = self.at(node, *is_flow);
-            if !found.is_empty() {
-                return found;
+            let here = self.at(node, *is_flow);
+            let is_address = matches!(node, Node::Link(_))
+                && !span(node).is_some_and(|span| self.source[span].starts_with(['[', '<']));
+            if is_address {
+                addresses.extend(here);
+            } else {
+                found.extend(here);
+                if self.only_first && !found.is_empty() {
+                    return found;
+                }
             }
             if let Some(children) = node.children() {
                 let is_flow = matches!(
@@ -983,7 +1129,7 @@ impl Unwanted<'_> {
                 stack.push((children.iter(), is_flow));
             }
         }
-        Vec::new()
+        if found.is_empty() { addresses } else { found }
     }
 
     /// The character at an offset, if it is text that can still be escaped.

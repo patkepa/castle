@@ -1,22 +1,26 @@
 //! Markdown to blocks.
 
-use std::{collections::HashMap, ops::Range, panic::catch_unwind};
+use std::{collections::HashMap, ops::Range, panic::catch_unwind, sync::LazyLock};
 
 use markdown::{
     ParseOptions,
     mdast::{self, AlignKind, Node},
     to_mdast,
 };
+use regex::Regex;
 
 use super::{
-    ATOM, Alignment, Atom, Block, BlockId, Container, Content, Mark, MarkKind, Marker,
-    NoteDocument, Origin, Style, Table, TableRow, Text, write,
+    ATOM, Alignment, Atom, Block, BlockId, Container, Content, LinkForm, LinkStyle, Mark, MarkKind,
+    Marker, NoteDocument, Origin, Style, Table, TableRow, Text, text::Spelling, write,
 };
 use crate::{
     frontmatter::split_frontmatter,
     note_links::{NoteLinkSpan, note_link_spans},
     obsidian::parse_target,
 };
+
+pub(super) static ENTITY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z0-9]+);").unwrap());
 
 /// Anything nested deeper is shown as it is written.
 const MAX_DEPTH: usize = 64;
@@ -33,6 +37,8 @@ pub(super) fn read(source: &str) -> NoteDocument {
 
 /// `body` is the end of `source`.
 pub(super) fn read_body(source: &str, body: &str) -> NoteDocument {
+    // The parser would leave out a byte order mark without saying so.
+    let body = body.trim_start_matches('\u{feff}');
     let pieces = Parsed::parse(body)
         .and_then(|parsed| parsed.pieces())
         .unwrap_or_else(|| whole(body));
@@ -138,10 +144,9 @@ impl<'a> Parsed<'a> {
             return None;
         }
         let links = Links::find(body);
-        let masked = links.mask(body);
         // The parser panics on some files, such as an unclosed code fence in a
         // list followed by a list of the other kind.
-        let parsed = catch_unwind(|| to_mdast(&masked, &ParseOptions::gfm()));
+        let parsed = catch_unwind(|| to_mdast(&links.masked, &ParseOptions::gfm()));
         let Ok(Ok(Node::Root(root))) = parsed else {
             return None;
         };
@@ -285,7 +290,7 @@ impl Walk<'_> {
                 hidden: false,
             },
             Node::Definition(_) => Content::Raw {
-                text: unix(&body[node_span.clone()]),
+                text: unix(body[node_span.clone()].trim_start_matches(['\t', ' '])),
                 hidden: true,
             },
             _ => return Err(Unsupported),
@@ -294,11 +299,39 @@ impl Walk<'_> {
             return Err(Unsupported);
         }
         let mut start = node_span.start;
-        if matches!(content, Content::Paragraph(_) | Content::Heading { .. }) {
+        if matches!(
+            content,
+            Content::Paragraph(_) | Content::Heading { .. } | Content::Raw { hidden: true, .. }
+        ) {
             let source = &body[node_span.clone()];
             start += source.len() - source.trim_start_matches(['\t', ' ']).len();
+            if self.begins_after_box(node, start) {
+                let rest = &body[start + 3..];
+                let text = rest.trim_start_matches([' ', '\t', '\r', '\n', '>']);
+                start += 3 + rest.len() - text.len();
+            }
         }
         self.push(content, style, start, node_span)
+    }
+
+    /// Whether the text begins on the line after its checkbox. Only then does
+    /// the parser count the box as part of the paragraph.
+    fn begins_after_box(&self, node: &Node, start: usize) -> bool {
+        let is_checked = matches!(
+            self.containers.last(),
+            Some(Container::Item {
+                checked: Some(_),
+                ..
+            })
+        );
+        let child = node.children().and_then(|children| span(children.first()?));
+        let source = &self.reader.body[start..];
+        self.opened.is_some()
+            && is_checked
+            && child.is_some_and(|child| child.start >= start + 3)
+            && ["[ ]", "[x]", "[X]"]
+                .iter()
+                .any(|checkbox| source.starts_with(checkbox))
     }
 
     fn container(
@@ -325,7 +358,8 @@ impl Walk<'_> {
     /// An item or quote with nothing in it.
     fn empty(&mut self, start: usize) -> Result<(), Unsupported> {
         let body = self.reader.body;
-        let line = &body[start..line_end(body, start + 1)];
+        let marker = body[start..].chars().next().map_or(0, char::len_utf8);
+        let line = &body[start..line_end(body, start + marker)];
         let end = start + line.trim_end().len();
         let content = Content::Paragraph(Text::default());
         self.push(content, Style::default(), end, start..end)
@@ -343,29 +377,36 @@ impl Walk<'_> {
             return Err(Unsupported);
         }
         // Markdown reads a checkbox with nothing after it as text.
-        let box_only = children.first().and_then(|child| match child {
-            Node::Paragraph(_) => match self.reader.body[span(child)?].trim_end() {
-                "[ ]" => Some(false),
-                "[x]" | "[X]" => Some(true),
-                _ => None,
-            },
-            _ => None,
+        let box_only = children.first().filter(|_| checked.is_none());
+        let box_only = box_only.and_then(|child| {
+            let span = span(child).filter(|_| matches!(child, Node::Paragraph(_)))?;
+            let value = match self.reader.body[span.clone()].trim_end() {
+                "[ ]" => false,
+                "[x]" | "[X]" => true,
+                _ => return None,
+            };
+            Some((value, span.start + 3))
         });
-        if checked.is_none() && box_only.is_some() {
-            checked = box_only;
+        if let Some((value, _)) = box_only {
+            checked = Some(value);
             children = &children[1..];
         }
         let container = Container::Item {
-            marker: marker(&self.reader.body[start..]).ok_or(Unsupported)?,
+            marker: marker(self.reader.body[start..].trim_start_matches([' ', '\t']))
+                .ok_or(Unsupported)?,
             checked,
             first: true,
         };
-        if box_only.is_none() || children.is_empty() {
+        let Some((_, end)) = box_only else {
             return self.container(container, start, children);
+        };
+        if self.containers.len() == MAX_DEPTH {
+            return Err(Unsupported);
         }
         self.containers.push(container);
         self.opened.get_or_insert(start);
-        self.empty(start)?;
+        let nothing = Content::Paragraph(Text::default());
+        self.push(nothing, Style::default(), end, start..end)?;
         for child in children {
             self.block(child)?;
         }
@@ -466,9 +507,11 @@ impl Reader<'_> {
     fn text(&self, nodes: &[Node], style: &mut Style) -> Result<Text, Unsupported> {
         let mut text = Text::default();
         self.inline(nodes, 0, &mut text, style)?;
-        // The parser leaves part of the indentation when it is a tab.
-        let indent = text.text.len() - text.text.trim_start_matches(['\t', ' ']).len();
-        if !text.marks.iter().any(|mark| mark.range.start < indent) {
+        // The parser leaves part of the indentation when it is a tab, and the
+        // line break after a checkbox.
+        let indent = text.text.len() - text.text.trim_start_matches(['\t', ' ', '\n']).len();
+        let is_marked = |mark: &Mark| mark.kind != MarkKind::HardBreak && mark.range.start < indent;
+        if !text.marks.iter().any(is_marked) {
             text.replace(0..indent, "");
         }
         text.normalize();
@@ -490,7 +533,7 @@ impl Reader<'_> {
             let start = text.text.len();
             let kind = match node {
                 Node::Text(value) => {
-                    self.links.append(&value.value, at.start, text)?;
+                    self.links.append(&value.value, at, text)?;
                     continue;
                 }
                 Node::Html(html) => {
@@ -523,15 +566,24 @@ impl Reader<'_> {
                     MarkKind::Strike
                 }
                 Node::Link(link) => {
-                    self.inline(&link.children, depth + 1, text, style)?;
+                    self.link_text(&link.children, depth + 1, text, style)?;
                     let end = link.children.last().and_then(span);
-                    self.link(&link.url, &link.title, end.map_or(at.start, |end| end.end))?
+                    let from = end.map_or(at.start, |end| end.end);
+                    let kind = self.link(&link.url, &link.title, from)?;
+                    if self.body[at.start..].starts_with('<') {
+                        style.write_link(&kind, LinkForm::Angled);
+                    }
+                    kind
                 }
                 Node::LinkReference(link) => {
-                    self.inline(&link.children, depth + 1, text, style)?;
+                    self.link_text(&link.children, depth + 1, text, style)?;
                     let definition = self.definition(&link.identifier)?;
                     let from = definition.position.as_ref().ok_or(Unsupported)?;
-                    self.link(&definition.url, &definition.title, from.start.offset)?
+                    let kind = self.link(&definition.url, &definition.title, from.start.offset)?;
+                    if let Some(form) = reference(&self.body[at.clone()], link.reference_kind) {
+                        style.write_link(&kind, form);
+                    }
+                    kind
                 }
                 Node::Image(image) => {
                     let alt = self.links.restore(&image.alt, at.start)?;
@@ -542,12 +594,13 @@ impl Reader<'_> {
                     let alt = self.links.restore(&image.alt, at.start)?;
                     let definition = self.definition(&image.identifier)?;
                     let from = definition.position.as_ref().ok_or(Unsupported)?;
-                    text.push_atom(self.image(
-                        alt,
-                        &definition.url,
-                        &definition.title,
-                        from.start.offset,
-                    )?);
+                    let from = from.start.offset;
+                    if let Some(form) = reference(&self.body[at], image.reference_kind) {
+                        let link = self.link(&definition.url, &definition.title, from)?;
+                        style.write_link(&link, form);
+                    }
+                    let image = self.image(alt, &definition.url, &definition.title, from)?;
+                    text.push_atom(image);
                     continue;
                 }
                 Node::FootnoteReference(note) => {
@@ -572,6 +625,9 @@ impl Reader<'_> {
                     return Err(Unsupported);
                 }
                 text.text.truncate(start);
+                text.spellings
+                    .0
+                    .retain(|spelling| spelling.range.end <= start);
                 text.text.push_str(source);
                 continue;
             }
@@ -580,6 +636,26 @@ impl Reader<'_> {
                 kind,
             });
         }
+        Ok(())
+    }
+
+    /// The parser also finds web addresses inside the text of a link, which
+    /// leads only where the link does.
+    fn link_text(
+        &self,
+        nodes: &[Node],
+        depth: usize,
+        text: &mut Text,
+        style: &mut Style,
+    ) -> Result<(), Unsupported> {
+        let before = text.marks.len();
+        self.inline(nodes, depth, text, style)?;
+        let inside = text.marks.split_off(before);
+        text.marks.extend(
+            inside
+                .into_iter()
+                .filter(|mark| !matches!(mark.kind, MarkKind::Link { .. })),
+        );
         Ok(())
     }
 
@@ -629,6 +705,97 @@ impl Reader<'_> {
     }
 }
 
+impl Style {
+    fn write_link(&mut self, link: &MarkKind, form: LinkForm) {
+        if let MarkKind::Link { address, title } = link {
+            self.links.push(LinkStyle {
+                address: address.clone(),
+                title: title.clone(),
+                form,
+            });
+        }
+    }
+}
+
+/// How `[text][label]`, `[label][]` or `[label]` was written.
+fn reference(source: &str, kind: mdast::ReferenceKind) -> Option<LinkForm> {
+    let (label, ending) = match kind {
+        mdast::ReferenceKind::Full => (source.strip_suffix(']')?.rsplit_once("][")?.1, ""),
+        mdast::ReferenceKind::Collapsed => (source.strip_suffix("][]")?, "][]"),
+        mdast::ReferenceKind::Shortcut => (source.strip_suffix(']')?, "]"),
+    };
+    let label = if ending.is_empty() {
+        label
+    } else {
+        label.trim_start_matches('!').strip_prefix('[')?
+    };
+    (!label.contains(['\r', '\n'])).then(|| LinkForm::Reference {
+        label: label.to_owned(),
+        ending,
+    })
+}
+
+/// The characters of `value`, a parsed text, that `source` spells differently.
+fn spellings(value: &str, source: &str) -> Vec<Spelling> {
+    let mut found = Vec::new();
+    let mut rest = source;
+    let mut at = 0;
+    while let Some(character) = value[at..].chars().next() {
+        let end = at + character.len_utf8();
+        let is_escaped = character.is_ascii_punctuation()
+            && rest
+                .strip_prefix('\\')
+                .is_some_and(|rest| rest.starts_with(character));
+        let spelled = if is_escaped {
+            2
+        } else if rest.starts_with('&') {
+            ENTITY
+                .find(rest)
+                .filter(|entity| decode(entity.as_str()) == Some(character))
+                .map_or(0, |entity| entity.len())
+        } else {
+            0
+        };
+        if spelled > 0 {
+            if character != '\n' {
+                found.push(Spelling {
+                    range: at..end,
+                    source: rest[..spelled].to_owned(),
+                });
+            }
+            rest = &rest[spelled..];
+        } else if character == '\n' {
+            let line = rest.trim_start_matches([' ', '\t']);
+            let Some(next) = line
+                .strip_prefix("\r\n")
+                .or_else(|| line.strip_prefix(['\r', '\n']))
+            else {
+                break;
+            };
+            // Text cannot start with a `>` that is not spelled out.
+            rest = next.trim_start_matches([' ', '\t', '>']);
+        } else if let Some(next) = rest.strip_prefix(character) {
+            rest = next;
+        } else {
+            break;
+        }
+        at = end;
+    }
+    found
+}
+
+/// The character an entity such as `&amp;` stands for.
+fn decode(entity: &str) -> Option<char> {
+    let Ok(Node::Root(root)) = to_mdast(&format!("a{entity}b"), &ParseOptions::gfm()) else {
+        return None;
+    };
+    let Node::Text(text) = root.children.first()?.children()?.first()? else {
+        return None;
+    };
+    let mut decoded = text.value.strip_prefix('a')?.strip_suffix('b')?.chars();
+    decoded.next().filter(|_| decoded.next().is_none())
+}
+
 impl Text {
     fn push_atom(&mut self, atom: Atom) {
         self.text.push(ATOM);
@@ -642,6 +809,7 @@ impl Text {
 /// the source. Those the parser finds inside code are put back as text.
 struct Links<'a> {
     source: &'a str,
+    masked: String,
     found: Vec<(NoteLinkSpan<'a>, String)>,
     /// A character the source does not use. It starts every stand-in, and is
     /// punctuation, as the brackets of a link are.
@@ -651,7 +819,7 @@ struct Links<'a> {
 impl<'a> Links<'a> {
     fn find(source: &'a str) -> Self {
         let sign = ('\u{2e00}'..='\u{2e2e}').find(|sign| !source.contains(*sign));
-        let found = sign
+        let found: Vec<(NoteLinkSpan, String)> = sign
             .into_iter()
             .flat_map(|sign| {
                 note_link_spans(source)
@@ -670,19 +838,16 @@ impl<'a> Links<'a> {
                     })
             })
             .collect();
+        let mut masked = source.to_owned();
+        for (link, stand_in) in &found {
+            masked.replace_range(link.span.clone(), stand_in);
+        }
         Self {
             source,
+            masked,
             found,
             sign: sign.unwrap_or_default(),
         }
-    }
-
-    fn mask(&self, source: &str) -> String {
-        let mut masked = source.to_owned();
-        for (link, stand_in) in &self.found {
-            masked.replace_range(link.span.clone(), stand_in);
-        }
-        masked
     }
 
     /// Splits `value`, which starts at `from` in the source, at its links.
@@ -720,12 +885,30 @@ impl<'a> Links<'a> {
         Ok(restored)
     }
 
-    fn append(&self, value: &str, from: usize, text: &mut Text) -> Result<(), Unsupported> {
-        self.split(value, from, |before, link| {
-            text.text.push_str(&unix(before));
+    /// Adds a parsed text, which stands at `span` in the source.
+    fn append(&self, value: &str, span: Range<usize>, text: &mut Text) -> Result<(), Unsupported> {
+        let value = unix(value);
+        // The parser starts a text after the backslash of its first character.
+        let masked = self.masked.as_bytes();
+        let is_escaped = span.start > 0
+            && masked[span.start - 1] == b'\\'
+            && masked.get(span.start).is_some_and(u8::is_ascii_punctuation);
+        let source = &self.masked[span.start - usize::from(is_escaped)..span.end];
+        let mut spellings = spellings(&value, source).into_iter().peekable();
+        let mut at = 0;
+        self.split(&value, span.start, |before, link| {
+            let start = text.text.len();
+            text.text.push_str(before);
+            let is_here = |spelling: &Spelling| spelling.range.start < at + before.len();
+            while let Some(mut spelling) = spellings.next_if(is_here) {
+                let range = spelling.range;
+                spelling.range = range.start - at + start..range.end - at + start;
+                text.spellings.0.push(spelling);
+            }
             let Some(link) = link else {
                 return;
             };
+            at += before.len() + link.span.len();
             let parsed = parse_target(link.contents);
             let heading = if parsed.heading.is_empty() {
                 String::new()

@@ -126,7 +126,8 @@ This is the part that must not go wrong.
 - An edit rewrites only the smallest unit it touches: a paragraph, heading, list item, table row, code block or property. Everything else is written back byte for byte, including blank lines, line endings, list markers, table spacing and a byte order mark. Adding or removing a numbered item may renumber the items after it.
 - A rewritten unit keeps the style it had: its list marker, code fence, and `*` or `_` for emphasis. New content uses `-` lists, `*italic*`, `**bold**`, `#` headings and backtick fences.
 - What you see is what you get back. Reading a saved file must produce the same document that was on screen, with these exceptions: empty paragraphs are not kept, and spaces at the edges of formatted text move outside it.
-- Symbols that are meant literally are escaped, so they do not become formatting when the note is reopened.
+- Symbols that are meant literally are escaped, so they do not become formatting when the note is reopened. Web and email addresses are not escaped and become links. **(call)**
+- What is written is read back before it is saved. If it would not look the same, which takes an unusual mix of blocks, the bar says so and the last good file stays until you choose to save anyway. **(call)**
 - A single line break in the file shows as a line break, as it does today, and is saved as one.
 
 ## Saving
