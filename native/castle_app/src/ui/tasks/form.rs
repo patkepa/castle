@@ -1065,6 +1065,3 @@ mod tests {
         );
     }
 }
-
-#[cfg(all(test, target_os = "macos"))]
-include!("/private/tmp/castle-task-ui.9HllWkIf/screens.rs");

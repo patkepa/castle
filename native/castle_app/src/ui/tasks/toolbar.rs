@@ -4,7 +4,7 @@ use gpui::{
     App, Context, Div, Entity, Focusable, Role, SharedString, Window, div, prelude::*, px, rgb,
 };
 use gpui_kit::component::{
-    Disableable, Sizable,
+    Disableable, Icon, Selectable, Sizable,
     button::{Button, ButtonCustomVariant, ButtonVariants},
     menu::{DropdownMenu, PopupMenuItem},
 };
@@ -20,13 +20,18 @@ use crate::{
 };
 
 pub(super) fn primary_action(id: &'static str, label: &'static str, cx: &App) -> Button {
-    Button::new(id).small().label(label).custom(
-        ButtonCustomVariant::new(cx)
-            .color(rgb(ACCENT).into())
-            .hover(rgb(ACCENT_HOVER).into())
-            .active(rgb(ACCENT_HOVER).into())
-            .foreground(rgb(CANVAS).into()),
-    )
+    // Kit tints a custom variant at rest. Keep the solid fill behind the dark label.
+    Button::new(id)
+        .small()
+        .label(label)
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .color(rgb(ACCENT).into())
+                .hover(rgb(ACCENT_HOVER).into())
+                .active(rgb(ACCENT).into())
+                .foreground(rgb(CANVAS).into()),
+        )
+        .bg(rgb(ACCENT))
 }
 
 impl CastleApp {
@@ -114,7 +119,7 @@ impl CastleApp {
                         Button::new("new-task-group")
                             .ghost()
                             .small()
-                            .child(icon("small-plus", 14, MUTED))
+                            .icon(Icon::default().path("16/small-plus"))
                             .label("New group")
                             .disabled(self.client.is_none())
                             .on_click(
@@ -297,6 +302,7 @@ impl CastleApp {
                             .small()
                             .label(label)
                             .toggled(active == status)
+                            .selected(active == status)
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.filter_tasks(status, cx)),
                             ),
@@ -348,6 +354,7 @@ impl CastleApp {
                         .small()
                         .label(label)
                         .toggled(mode == value)
+                        .selected(mode == value)
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.switch_task_view(value, cx)),
                         )
@@ -355,7 +362,7 @@ impl CastleApp {
             )
             .child(
                 primary_action("new-task", "New task", cx)
-                    .child(icon("small-plus", 14, CANVAS))
+                    .icon(Icon::default().path("16/small-plus"))
                     .disabled(self.client.is_none())
                     .on_click(
                         cx.listener(|this, _, window, cx| this.open_task_form(None, window, cx)),
