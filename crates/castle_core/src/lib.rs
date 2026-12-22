@@ -57,6 +57,7 @@ pub use note_document::{
 };
 pub use note_links::{NoteLinkIndex, ResolvedNoteLink};
 pub use properties::{Property, PropertyValue, read_properties, set_property};
+pub use records::NoteForm;
 pub use service::{
     CastleService, CompilationDelta, CreateFolderInput, CreateFolderResult, CreateSourceInput,
     DeleteFolderInput, DeleteFolderResult, DeleteSourceInput, DeleteSourceResult, MoveSourceInput,

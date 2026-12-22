@@ -1,11 +1,14 @@
 //! The first row of the note. Input entities live as long as the note, even
 //! when the list scrolls the row out of view.
 
-use castle_runtime::{Selection, Unit};
+use castle_runtime::{NoteForm, Selection, Unit};
 use gpui::{
     AnyElement, Context, Entity, Focusable, FontWeight, Subscription, Window, div, prelude::*, rgb,
 };
-use gpui_kit::component::input::{self, InputEvent, Textarea, TextareaState};
+use gpui_kit::component::{
+    Sizable, Size,
+    input::{self, InputEvent, Textarea, TextareaState},
+};
 
 use super::{FormFactor, NoteEditor, NoteEvent};
 use crate::theme::*;
@@ -75,7 +78,12 @@ impl NoteEditor {
             }
         });
         self.header = Some(Header {
-            fields: fields::Fields::new(&self.state, window, cx),
+            fields: fields::Fields::new(
+                &self.state,
+                NoteForm::for_file(&self.host.source_file),
+                window,
+                cx,
+            ),
             title,
             refresh: false,
             problem: None,
@@ -91,6 +99,13 @@ impl NoteEditor {
     }
 
     fn change_title(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self
+            .header
+            .as_ref()
+            .is_some_and(|header| header.fields.form.is_some())
+        {
+            return;
+        }
         let old = self.state.title().0;
         let alias = self.host.snapshot.as_ref().and_then(|library| {
             let note = library.note_by_id(&self.host.note_id)?;
@@ -138,6 +153,9 @@ impl NoteEditor {
         let Some(header) = &self.header else {
             return false;
         };
+        if header.fields.form.is_some() {
+            return false;
+        }
         let title = header.title.clone();
         self.stop_composing();
         self.show_row(0, cx);
@@ -162,36 +180,71 @@ impl NoteEditor {
         let library = self.host.snapshot.as_ref();
         let note = library.and_then(|library| library.note_by_id(&self.host.note_id));
         let title = header.title.clone();
-        let title_input = div()
-            .debug_selector(|| "note-title".into())
+        let title_row = div()
             .mt_3()
             .w_full()
             .text_size(metrics.note_title_size)
             .line_height(metrics.note_title_line_height)
             .font_weight(FontWeight::BOLD)
-            .text_color(rgb(TEXT))
-            .capture_action(cx.listener(|view, _: &input::MoveDown, window, cx| {
-                let Some(header) = &view.header else {
-                    return;
-                };
-                let input = header.title.read(cx);
-                if !input.is_composing()
-                    && input.selected_range().is_empty()
-                    && input.cursor() == input.value().len()
-                {
-                    cx.stop_propagation();
-                    view.enter_body(window, cx);
-                }
-            }))
-            .child(
-                Textarea::new(&title)
-                    .appearance(false)
-                    .bordered(false)
-                    .w_full()
-                    .text_size(metrics.note_title_size)
-                    .line_height(metrics.note_title_line_height)
-                    .aria_label("Note title"),
-            );
+            .text_color(rgb(TEXT));
+        let title_input = if let Some(form) = header.fields.form {
+            let label = match form {
+                NoteForm::Person => "Edit person",
+                NoteForm::Task => "Edit task",
+                NoteForm::Event => "Edit event",
+            };
+            let app = self.host.app.clone();
+            let button =
+                fields::control("note-record-form", label, label).on_click(move |_, window, cx| {
+                    let app = app.clone();
+                    window.defer(cx, move |window, cx| {
+                        let _ = app.update(cx, |app, cx| app.open_note_form(form, window, cx));
+                    });
+                });
+            div()
+                .child(
+                    title_row
+                        .debug_selector(|| "note-locked-title".into())
+                        .child(self.state.title().0.to_owned()),
+                )
+                .child(
+                    div().mt_1().flex().child(
+                        div()
+                            .debug_selector(|| "note-record-form".into())
+                            .child(button),
+                    ),
+                )
+        } else {
+            // Textarea keeps an internal text inset even without its frame.
+            let size = Size::XSmall;
+            title_row
+                .debug_selector(|| "note-title".into())
+                .capture_action(cx.listener(|view, _: &input::MoveDown, window, cx| {
+                    let Some(header) = &view.header else {
+                        return;
+                    };
+                    let input = header.title.read(cx);
+                    if !input.is_composing()
+                        && input.selected_range().is_empty()
+                        && input.cursor() == input.value().len()
+                    {
+                        cx.stop_propagation();
+                        view.enter_body(window, cx);
+                    }
+                }))
+                .child(
+                    div().mx(-size.input_px()).child(
+                        Textarea::new(&title)
+                            .with_size(size)
+                            .appearance(false)
+                            .bordered(false)
+                            .w_full()
+                            .text_size(metrics.note_title_size)
+                            .line_height(metrics.note_title_line_height)
+                            .aria_label("Note title"),
+                    ),
+                )
+        };
         top.w_full()
             .key_context("CastleNoteHeader")
             // Kit propagates submit so a containing form can accept it.

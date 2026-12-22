@@ -154,7 +154,7 @@ fn first_markdown_heading(content: &str) -> String {
         .find_map(|line| line.strip_prefix("# ").map(clean_inline_markdown))
         .unwrap_or_default()
 }
-fn markdown_description(content: &str) -> String {
+pub(crate) fn markdown_description(content: &str) -> String {
     let mut lines = content
         .trim()
         .split('\n')

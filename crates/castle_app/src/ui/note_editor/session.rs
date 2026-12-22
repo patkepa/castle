@@ -7,7 +7,7 @@ use std::{
 };
 
 use castle_runtime::{
-    AppSnapshot, CatalogNote, LibraryClient, NoteDocument, SaveSourceInput, SessionEpoch,
+    AppSnapshot, CatalogNote, LibraryClient, NoteDocument, NoteForm, SaveSourceInput, SessionEpoch,
     SourceConflict, SourceDocument,
 };
 use gpui::{
@@ -34,6 +34,7 @@ pub(in crate::ui) struct OpenNote {
 /// What waits for the open note to be saved.
 pub(in crate::ui) enum Leave {
     Navigate(Navigation),
+    Form(NoteForm),
     Library(PathBuf),
     Close { quit: bool },
     Place(PlacementKind, String),
@@ -553,6 +554,72 @@ impl CastleApp {
         cx.notify();
     }
 
+    pub(super) fn open_note_form(
+        &mut self,
+        form: NoteForm,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.save_then(Leave::Form(form), cx) {
+            return;
+        }
+        let Route::Note(id) = self.route.clone() else {
+            return;
+        };
+        let Some(library) = self.library_state.snapshot() else {
+            return;
+        };
+        match form {
+            NoteForm::Person => {
+                let Some(note) = library.note_by_id(&id) else {
+                    return;
+                };
+                let title = note.title.clone();
+                self.navigate(Route::RelationshipGraph, cx);
+                if self.route == Route::RelationshipGraph && self.open_person_profile(&id, cx) {
+                    self.open_person_editor(id, title, window, cx);
+                }
+            }
+            NoteForm::Task => {
+                // The task form takes its revision from the catalog. A save
+                // can finish before its ContentChanged event reaches the UI.
+                // check_open_note resumes this action when that event arrives.
+                if let Some(ready) = self.open_note.as_mut().and_then(OpenNote::ready)
+                    && library
+                        .task_source_revision(&id)
+                        .is_some_and(|revision| revision != ready.saving.revision())
+                {
+                    ready.then = Some(Leave::Form(form));
+                    return;
+                }
+                let Some(task) = library.tasks.iter().find(|task| task.note_id == id) else {
+                    return;
+                };
+                let task_id = task.id.clone();
+                self.show_task_in_tasks(&task_id, window, cx);
+                if self.route.is_tasks() {
+                    self.open_task_form(Some(&task_id), window, cx);
+                }
+            }
+            NoteForm::Event => {
+                let Some(event) = library
+                    .calendar_events
+                    .iter()
+                    .find(|event| event.note_id == id)
+                else {
+                    return;
+                };
+                self.navigate(
+                    Route::Calendar {
+                        date: event.date.parse().ok(),
+                        event: Some(id),
+                    },
+                    cx,
+                );
+            }
+        }
+    }
+
     /// Returns whether nothing has to be saved before `then`. Otherwise it is
     /// saved, and `then` follows by itself. It does not if the save fails.
     pub(in crate::ui) fn save_then(&mut self, then: Leave, cx: &mut Context<Self>) -> bool {
@@ -623,6 +690,7 @@ impl CastleApp {
                 }
             }
             (Leave::Library(path), _) => self.begin_library_switch(path, cx),
+            (Leave::Form(form), Some(window)) => self.open_note_form(form, window, cx),
             (Leave::Place(kind, note_id), Some(window)) => {
                 self.begin_note_placement(kind, note_id, window, cx);
             }

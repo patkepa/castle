@@ -43,7 +43,7 @@ pub use castle_core::{
     MarkKind, Marker, NoteDocument, Position, ResolvedNoteLink, Selection, SourceConflict, Table,
     TableRow, Text, TitleSource, Unit,
 };
-pub use castle_core::{Property, PropertyValue};
+pub use castle_core::{NoteForm, Property, PropertyValue};
 pub use castle_core::{
     BacklinkGroup, BacklinkOccurrence, Heading, NoteContent, TrashItem, github_slug,
 };

@@ -169,6 +169,52 @@ pub(crate) fn validate_record_frontmatter(
     Ok(())
 }
 
+/// The form that owns a record's title and structured fields.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NoteForm {
+    Person,
+    Task,
+    Event,
+}
+
+impl NoteForm {
+    pub fn for_file(source_file: &str) -> Option<Self> {
+        match required_record_type(source_file)? {
+            "person" => Some(Self::Person),
+            "task" => Some(Self::Task),
+            "calendar_event" => Some(Self::Event),
+            _ => None,
+        }
+    }
+
+    pub fn owns(self, key: &str) -> bool {
+        let fields = match self {
+            Self::Person => crate::structured_mutations::PERSON_FORM_FIELDS,
+            Self::Task => crate::structured_mutations::TASK_FORM_FIELDS,
+            Self::Event => crate::calendar_mutations::EVENT_FORM_FIELDS,
+        };
+        fields.contains(&key)
+    }
+
+    /// Record schemas reject unknown keys and some fields require a list or
+    /// number. The note's Add property control creates a text value.
+    pub fn allows_new_text(self, key: &str) -> bool {
+        let record_type = match self {
+            Self::Person => "person",
+            Self::Task => "task",
+            Self::Event => "calendar_event",
+        };
+        let Some((_, _, schema)) = SCHEMAS.iter().find(|(kind, _, _)| *kind == record_type) else {
+            return false;
+        };
+        let schema: Value = serde_json::from_str(schema).expect("valid record schema");
+        !self.owns(key)
+            && schema["properties"]
+                .get(key)
+                .is_some_and(|field| field["type"] == "string" && field.get("const").is_none())
+    }
+}
+
 pub(crate) fn required_record_type(source_file: &str) -> Option<&'static str> {
     let source = without_extension(source_file);
     let segments = source.split('/').collect::<Vec<_>>();

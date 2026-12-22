@@ -17,6 +17,7 @@ use crate::{route::Route, ui::CastleApp};
 
 mod header;
 mod input;
+mod records;
 mod saving;
 
 fn repository() -> PathBuf {
@@ -244,11 +245,23 @@ pub(super) fn open_in_app<'a>(
     is_unified: bool,
     cx: &'a mut TestAppContext,
 ) -> (Library, &'a mut VisualTestContext) {
+    open_file("notes/walk.md", "notes/walk", source, is_unified, cx)
+}
+
+fn open_file<'a>(
+    path: &str,
+    id: &str,
+    source: &str,
+    is_unified: bool,
+    cx: &'a mut TestAppContext,
+) -> (Library, &'a mut VisualTestContext) {
     let temp = tempfile::tempdir().unwrap();
     let library = temp.path().join("library");
     let cache = temp.path().join("cache");
     std::fs::create_dir_all(library.join("notes")).unwrap();
-    std::fs::write(library.join("notes/walk.md"), source).unwrap();
+    let file = library.join(path);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, source).unwrap();
     std::fs::write(library.join("notes/harbor.md"), "# Harbor\n\nBoats.\n").unwrap();
     let project = crate::ui::import_test_project(&library);
     let (session, events) =
@@ -277,7 +290,7 @@ pub(super) fn open_in_app<'a>(
             app.library_state.activate(session.epoch());
             app.library_state.apply(ready);
             app.client = Some(session.client());
-            app.route = Route::Note("notes/walk".into());
+            app.route = Route::Note(id.into());
             app
         });
         content = Some(app.clone());

@@ -1,20 +1,37 @@
 use std::sync::LazyLock;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use castle_contracts::{CalendarEvent, CalendarEventKind, CalendarEventRecurrence};
 use chrono::NaiveDate;
 use regex::Regex;
 use unicode_normalization::UnicodeNormalization;
 
-use crate::{library_creation::snake_case, tasks::assert_time};
+use crate::{
+    PropertyValue,
+    calendar::markdown_description,
+    compiler::first_heading,
+    frontmatter::{parse_markdown, split_frontmatter},
+    library_creation::snake_case,
+    normalization::{first_string, normalize_lookup},
+    read_properties, set_property,
+    tasks::assert_time,
+};
 
 static FILENAME_DATE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[0-9]{4}_[0-9]{2}_[0-9]{2}_").unwrap());
-static FRONTMATTER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?s)^\x{FEFF}?---[\t ]*\r?\n(.*?)\r?\n---[\t ]*(?:\r?\n|$)").unwrap()
-});
-static FRONTMATTER_KEY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^([a-zA-Z_][a-zA-Z0-9_-]*)\s*:").unwrap());
+
+pub(crate) const EVENT_FORM_FIELDS: &[&str] = &[
+    "title",
+    "date",
+    "start",
+    "end",
+    "end_date",
+    "recurrence",
+    "repeat_until",
+    "kind",
+    "people",
+    "description",
+];
 
 #[derive(Debug, Clone)]
 pub struct CalendarEventFields {
@@ -174,13 +191,14 @@ impl CalendarEventFields {
             CalendarEventKind::Social => "social",
         };
         rows.push(format!("kind: {kind}"));
-        rows.extend(preserved_block(original, "timezone"));
         if !people.is_empty() {
             rows.push(format!("people: {}", serde_json::to_string(people)?));
         }
-        rows.extend(preserved_block(original, "tags"));
 
         let description = self.description.trim();
+        if !original.is_empty() {
+            return edit_event(original, &rows.join("\n"), title, description);
+        }
         let body = if description.is_empty() {
             String::new()
         } else {
@@ -193,18 +211,107 @@ impl CalendarEventFields {
     }
 }
 
-fn preserved_block(markdown: &str, key: &str) -> Option<String> {
-    let frontmatter = FRONTMATTER.captures(markdown)?.get(1)?.as_str();
-    let mut lines = frontmatter.lines();
-    let start = lines.find(|line| {
-        FRONTMATTER_KEY
-            .captures(line)
-            .is_some_and(|captures| &captures[1] == key)
-    })?;
-    Some(
-        std::iter::once(start)
-            .chain(lines.take_while(|line| !FRONTMATTER_KEY.is_match(line)))
-            .collect::<Vec<_>>()
-            .join("\n"),
-    )
+/// Preserve the rest of the record, including the distinction between an
+/// explicit description and one that the calendar reads from the body.
+fn edit_event(original: &str, fields: &str, title: &str, description: &str) -> Result<String> {
+    let source = original.strip_prefix('\u{feff}').unwrap_or(original);
+    let (yaml, body) = split_frontmatter(source).context("This event has no properties.")?;
+    let old = parse_markdown(original)?.frontmatter;
+    let old_title = first_string(old.get("title"));
+    let separate = !first_string(old.get("description")).is_empty();
+    let before = read_properties(yaml).context("This event's properties cannot be read.")?;
+    let mut desired = read_properties(fields).context("Invalid event properties.")?;
+    if separate && !description.is_empty() {
+        desired.push(crate::Property {
+            key: "description".to_owned(),
+            value: PropertyValue::Text(description.to_owned()),
+        });
+    }
+    let mut updated = yaml.to_owned();
+    for &key in EVENT_FORM_FIELDS {
+        let current = before.iter().find(|field| field.key == key);
+        let next = desired.iter().find(|field| field.key == key);
+        if current == next {
+            continue;
+        }
+        let value = next.map(|field| match &field.value {
+            // Bare dates are converted to timestamps when loading the catalog.
+            PropertyValue::Date(date) => PropertyValue::Text(date.clone()),
+            value => value.clone(),
+        });
+        updated = set_property(&updated, key, value.as_ref())?;
+    }
+
+    let start = original.find('\n').unwrap() + 1;
+    let mut text = original[..start].to_owned();
+    text.push_str(&updated);
+    text.push_str(&original[start + yaml.len()..original.len() - body.len()]);
+
+    let heading = first_heading(body);
+    let has_heading = body.trim_start().starts_with("# ");
+    let mut rest = body;
+    if has_heading {
+        let first = body.trim_start();
+        let end = first.find(['\r', '\n']).unwrap_or(first.len());
+        let repeated =
+            old_title.is_empty() || normalize_lookup(&old_title) == normalize_lookup(&heading);
+        if title != old_title && repeated {
+            text.push_str(&body[..body.len() - first.len()]);
+            text.push_str("# ");
+            text.push_str(title);
+        } else {
+            text.push_str(&body[..body.len() - first.len() + end]);
+        }
+        rest = &first[end..];
+    }
+    if separate || markdown_description(body) == description {
+        text.push_str(rest);
+    } else {
+        let newline = if original[..start].ends_with("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        if !description.is_empty() {
+            if has_heading {
+                text.push_str(newline);
+            }
+            text.push_str(newline);
+            text.push_str(&description.replace("\r\n", "\n").replace('\n', newline));
+        }
+        text.push_str(newline);
+    }
+    Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn editing_an_event_preserves_a_separate_body_and_unmanaged_properties() {
+        let fields = "type: calendar_event\nschema_version: 1\nid: event_trip\ntitle: New\ndate: \"2026-09-10\"\nstart: \"09:00\"\nkind: work";
+        let original = format!("\u{feff}---\n{fields} # keep\nproject: Travel\ntimezone: Europe/Warsaw\ndescription: Meet here\n---\n\n# New\n\n## Notes\n\n- [x] Send details\n")
+            .replace("New", "Old").replace('\n', "\r\n");
+        assert_eq!(
+            edit_event(&original, fields, "New", "Meet there").unwrap(),
+            original
+                .replace("Old", "New")
+                .replace("Meet here", "Meet there")
+        );
+    }
+
+    #[test]
+    fn an_event_description_from_the_body_leaves_a_distinct_heading_alone() {
+        let original = "---\ntitle: Old\n---\n\n# Agenda\n\nKeep me  \n";
+        let fields = "title: New";
+        assert_eq!(
+            edit_event(original, fields, "New", "Keep me").unwrap(),
+            original.replace("Old", "New")
+        );
+        assert_eq!(
+            edit_event(original, fields, "New", "Updated").unwrap(),
+            "---\ntitle: New\n---\n\n# Agenda\n\nUpdated\n"
+        );
+    }
 }

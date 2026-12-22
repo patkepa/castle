@@ -29,6 +29,24 @@ pub(crate) struct ResolvedTaskFields<'a> {
     pub people_links: Vec<String>,
 }
 
+pub(crate) const TASK_FORM_FIELDS: &[&str] = &[
+    "title",
+    "description",
+    "status",
+    "due_date",
+    "due_time",
+    "recurrence",
+    "reminder_minutes",
+    "estimate_minutes",
+    "sort_order",
+    "people",
+    "tags",
+    "completed_at",
+    "parent",
+    "blocked_by",
+    "related",
+];
+
 pub(crate) fn update_task_markdown(
     markdown: &str,
     resolved: ResolvedTaskFields<'_>,
@@ -419,6 +437,27 @@ fn primary_location(fields: &Yaml) -> Option<&str> {
     }
     fields["location"].as_str()
 }
+
+pub(crate) const PERSON_FORM_FIELDS: &[&str] = &[
+    "name",
+    "nickname",
+    "birthday",
+    "birthplace",
+    "nationality",
+    "company",
+    "avatar",
+    "met",
+    "met_through",
+    "status",
+    "alignment",
+    "relation",
+    "known_from",
+    "department",
+    "tags",
+    "location",
+    "locations",
+    "coordinates",
+];
 
 pub(crate) fn update_person_markdown(markdown: &str, fields: &PersonFields) -> Result<String> {
     let source = split_source(markdown, "person")?;

@@ -119,6 +119,10 @@ impl Saving {
         &self.source_file
     }
 
+    pub(super) fn revision(&self) -> &str {
+        &self.revision
+    }
+
     /// Counts up with every edit.
     pub(super) fn edits(&self) -> u64 {
         self.edits

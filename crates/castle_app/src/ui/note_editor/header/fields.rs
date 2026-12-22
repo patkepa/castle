@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use castle_runtime::{EditorState, Property, PropertyValue, TitleSource};
+use castle_runtime::{EditorState, NoteForm, Property, PropertyValue, TitleSource};
 use gpui::{
     AnyElement, App, Context, Div, Entity, Focusable, SharedString, Window, div, prelude::*, px,
     rgb,
@@ -26,6 +26,7 @@ struct Slot {
 }
 
 pub(super) struct Fields {
+    pub(super) form: Option<NoteForm>,
     values: Option<Vec<Property>>,
     tags: Vec<String>,
     expanded: bool,
@@ -39,6 +40,7 @@ pub(super) struct Fields {
 impl Fields {
     pub(super) fn new(
         state: &EditorState,
+        form: Option<NoteForm>,
         window: &mut Window,
         cx: &mut Context<NoteEditor>,
     ) -> Self {
@@ -70,6 +72,7 @@ impl Fields {
         })
         .detach();
         let mut fields = Self {
+            form,
             values: None,
             tags: Vec::new(),
             expanded: false,
@@ -104,11 +107,17 @@ impl Fields {
     }
 
     fn editable_tags(&self) -> bool {
-        self.values.is_some()
+        !self.locked("tags")
+            && self.values.is_some()
             && matches!(
                 self.value("tags"),
                 None | Some(PropertyValue::List(_) | PropertyValue::Text(_) | PropertyValue::Empty)
             )
+    }
+
+    fn locked(&self, key: &str) -> bool {
+        matches!(key, "id" | "type" | "schema_version")
+            || self.form.is_some_and(|form| form.owns(key))
     }
 
     pub(super) fn reset(
@@ -186,7 +195,7 @@ impl Fields {
                         )
                         .child(
                             div()
-                                .debug_selector(move || format!("note-remove-tag-{index}").into())
+                                .debug_selector(move || format!("note-remove-tag-{index}"))
                                 .child(remove),
                         ),
                 );
@@ -196,9 +205,21 @@ impl Fields {
                     control(
                         "note-add-tag",
                         if self.adding_tag { "Done" } else { "+ Tag" },
-                        "Add a tag",
+                        if self.adding_tag {
+                            "Finish adding tags"
+                        } else {
+                            "Add a tag"
+                        },
                     )
                     .on_click(cx.listener(|view, _, window, cx| {
+                        if let Some(header) = &view.header
+                            && header.fields.adding_tag
+                        {
+                            let text = header.fields.tag.read(cx).value().to_string();
+                            if !text.trim().is_empty() {
+                                view.add_tags(&text, window, cx);
+                            }
+                        }
                         if let Some(header) = &mut view.header {
                             let fields = &mut header.fields;
                             fields.adding_tag = !fields.adding_tag;
@@ -259,7 +280,7 @@ impl Fields {
                     );
                 tags = tags.child(
                     div()
-                        .debug_selector(move || selector.clone().into())
+                        .debug_selector(move || selector.clone())
                         .child(suggestion),
                 );
             }
@@ -291,21 +312,32 @@ impl Fields {
             }
             let key = property.key;
             let name = key.clone();
-            let locked = locked_key(&key) || matches!(property.value, PropertyValue::Nested(_));
+            let locked = self.locked(&key) || matches!(property.value, PropertyValue::Nested(_));
+            let list = matches!(property.value, PropertyValue::List(_));
             let value = if locked {
                 let label = format!("{} (read only)", key);
+                let mut text = displayed(&property.value, None);
+                if matches!(property.value, PropertyValue::Nested(_))
+                    && let Some(nested) = text.strip_prefix(&format!("{key}:"))
+                {
+                    text = nested
+                        .trim_start_matches(['\r', '\n'])
+                        .trim_end()
+                        .to_owned();
+                }
                 div()
                     .id(SharedString::from(format!("note-locked-{key}")))
                     .aria_label(label)
+                    .pt_1()
                     .text_color(rgb(MUTED))
-                    .child(displayed(&property.value, None))
+                    .child(text)
                     .into_any_element()
             } else {
                 self.value_control(&key, &property.value, window, cx)
             };
             let selector = format!("note-field-{key}");
             let key_label = if locked {
-                format!("{key} · read only")
+                key.replace('_', " ")
             } else {
                 key.clone()
             };
@@ -326,20 +358,20 @@ impl Fields {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .debug_selector(move || selector.clone().into())
+                        .debug_selector(move || selector.clone())
                         .child(value),
                 )
-                .when(!locked, |row| {
-                    let selector = format!("note-remove-{name}");
-                    let button = control(selector.clone(), "×", format!("Remove property {name}"))
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.change_property(&name, None, cx);
-                        }));
+                .when(locked, |row| {
                     row.child(
                         div()
-                            .debug_selector(move || selector.clone().into())
-                            .child(button),
+                            .pt_1()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child("Locked"),
                     )
+                })
+                .when(!locked && !list, |row| {
+                    row.child(remove_property(name, "×", cx))
                 });
             panel = panel.child(field);
         }
@@ -383,7 +415,7 @@ impl Fields {
                 div()
                     .flex()
                     .child(
-                        div().debug_selector(move || selector.clone().into()).child(
+                        div().debug_selector(move || selector.clone()).child(
                             Switch::new(SharedString::from(format!("switch-{key}")))
                                 .small()
                                 .checked(*checked)
@@ -428,16 +460,23 @@ impl Fields {
                     );
                 }
                 list.child(
-                    div().child(
-                        control(
-                            format!("add-item-{key}"),
-                            "+ Item",
-                            format!("Add {key} item"),
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .child(
+                            control(
+                                format!("add-item-{key}"),
+                                "+ Item",
+                                format!("Add {key} item"),
+                            )
+                            .on_click(
+                                cx.listener(move |view, _, _, cx| {
+                                    view.change_list(&name, None, cx)
+                                }),
+                            ),
                         )
-                        .on_click(
-                            cx.listener(move |view, _, _, cx| view.change_list(&name, None, cx)),
-                        ),
-                    ),
+                        .child(remove_property(key.to_owned(), "Remove list", cx)),
                 )
                 .into_any_element()
             }
@@ -519,13 +558,23 @@ impl Fields {
         );
         let selector = format!("note-input-{label}");
         div()
-            .debug_selector(move || selector.clone().into())
+            .debug_selector(move || selector.clone())
             .child(Textarea::new(input).small().w_full().aria_label(label))
             .into_any_element()
     }
 }
 
-fn control(
+fn remove_property(name: String, label: &'static str, cx: &mut Context<NoteEditor>) -> Div {
+    let selector = format!("note-remove-{name}");
+    let button = control(selector.clone(), label, format!("Remove property {name}")).on_click(
+        cx.listener(move |view, _, _, cx| {
+            view.change_property(&name, None, cx);
+        }),
+    );
+    div().debug_selector(move || selector.clone()).child(button)
+}
+
+pub(super) fn control(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     accessible: impl Into<SharedString>,
@@ -536,10 +585,6 @@ fn control(
         .label(label)
         .accessibility_label(accessible)
         .tab_stop(true)
-}
-
-fn locked_key(key: &str) -> bool {
-    matches!(key, "id" | "type" | "schema_version")
 }
 
 fn displayed(value: &PropertyValue, item: Option<usize>) -> String {
@@ -569,6 +614,13 @@ impl NoteEditor {
         value: Option<PropertyValue>,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self
+            .header
+            .as_ref()
+            .is_some_and(|header| header.fields.locked(key))
+        {
+            return false;
+        }
         let result = self.state.set_property(key, value);
         let changed = matches!(result, Ok(true));
         self.header_result(result, cx);
@@ -587,9 +639,21 @@ impl NoteEditor {
                 cx,
             );
         }
-        if key == "tags" || locked_key(&key) {
+        if key == "tags" || header.fields.locked(&key) {
             return self.header_result(
                 Err(anyhow::anyhow!("This property is managed by Castle.")),
+                cx,
+            );
+        }
+        if header
+            .fields
+            .form
+            .is_some_and(|form| !form.allows_new_text(&key))
+        {
+            return self.header_result(
+                Err(anyhow::anyhow!(
+                    "“{key}” cannot be added as text to this record."
+                )),
                 cx,
             );
         }

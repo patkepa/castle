@@ -1,0 +1,126 @@
+use castle_runtime::{CalendarEventEdit, CalendarEventFields};
+use gpui::{Focusable, TestAppContext, VisualTestContext};
+
+use super::{
+    Library, Route,
+    header::{press, replace},
+    input::written,
+    open_file,
+};
+
+const PERSON: &str = "---\ntype: person\nschema_version: 1\nid: person_alex\nname: Alex\nlocation: Unknown\nalignment: [friend]\nrelation: positive\nknown_from: [community]\nprofession: Guide\ntags: [fieldwork]\n---\n\n# Alex\n\nBody\n";
+const TASK: &str = "---\ntype: task\nschema_version: 1\nid: task_walk\ntitle: Walk\nstatus: todo\ncreated: \"2026-09-10\"\n---\n\n# Walk\n\nBody\n";
+const EVENT: &str = "---\ntype: calendar_event\nschema_version: 1\nid: event_walk\ntitle: Walk\ndate: \"2026-09-10\"\nstart: \"17:30\"\nkind: work\ntimezone: UTC\ndescription: Meet outside\n---\n\n# Walk\n\nBody\n";
+const EVENT_FILE: &str = "events/2026/2026_09_10_walk.md";
+
+fn edit_body_and_open_form(library: &Library, cx: &mut VisualTestContext) {
+    let editor = library.editor(cx);
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
+    cx.simulate_input("New ");
+    assert!(written(&editor, cx).ends_with("New Body\n"));
+    press("note-record-form", cx);
+    library.settle(cx);
+}
+
+#[gpui::test]
+fn the_person_form_owns_the_name_and_tags_but_not_the_profession(cx: &mut TestAppContext) {
+    let (library, cx) = open_file("people/alex.md", "person_alex", PERSON, true, cx);
+    assert!(cx.debug_bounds("note-locked-title").is_some());
+    assert!(cx.debug_bounds("note-title").is_none());
+    assert!(cx.debug_bounds("note-add-tag").is_none());
+    press("note-properties", cx);
+    assert!(cx.debug_bounds("note-field-relation").is_some());
+    assert!(cx.debug_bounds("note-input-relation").is_none());
+    assert!(cx.debug_bounds("note-remove-tags").is_none());
+    replace("note-property-name", "unrecognized", cx);
+    cx.simulate_keystrokes("enter");
+    assert!(!written(&library.editor(cx), cx).contains("unrecognized"));
+    replace("note-input-profession", "Writer", cx);
+    edit_body_and_open_form(&library, cx);
+    library.app.read_with(cx, |app, _| {
+        assert_eq!(app.route, Route::RelationshipGraph);
+        assert!(app.people_has_editor());
+    });
+    let text = library.read("people/alex.md", cx);
+    assert_eq!(
+        text,
+        PERSON
+            .replace("Guide", "Writer")
+            .replace("Body", "New Body")
+    );
+}
+
+#[gpui::test]
+fn the_task_form_can_save_after_opening_from_an_edited_note(cx: &mut TestAppContext) {
+    let (library, cx) = open_file("tasks/walk.md", "task_walk", TASK, true, cx);
+    press("note-properties", cx);
+    assert!(cx.debug_bounds("note-input-status").is_none());
+    assert!(cx.debug_bounds("note-input-created").is_some());
+    assert!(cx.debug_bounds("note-add-tag").is_none());
+    edit_body_and_open_form(&library, cx);
+    library
+        .app
+        .read_with(cx, |app, _| assert_eq!(app.route, Route::Tasks));
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("Walk further");
+    cx.update(|window, cx| {
+        library
+            .app
+            .update(cx, |app, cx| app.submit_task_form(window, cx))
+    });
+    library.settle(cx);
+    let text = library.read("tasks/walk.md", cx);
+    assert!(text.contains("Walk further"), "{text}");
+    assert!(text.ends_with("New Body\n"), "{text}");
+}
+
+#[gpui::test]
+fn the_calendar_form_keeps_the_edited_note_and_its_other_properties(cx: &mut TestAppContext) {
+    let (library, cx) = open_file(EVENT_FILE, "event_walk", EVENT, true, cx);
+    press("note-properties", cx);
+    assert!(cx.debug_bounds("note-input-date").is_none());
+    assert!(cx.debug_bounds("note-add-tag").is_some());
+    replace("note-input-timezone", "Europe/Warsaw", cx);
+    edit_body_and_open_form(&library, cx);
+    library.app.read_with(cx, |app, _| {
+        assert!(matches!(app.route, Route::Calendar { .. }))
+    });
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("Evening walk");
+    cx.update(|window, cx| {
+        library
+            .app
+            .update(cx, |app, cx| app.save_calendar_form(window, cx))
+    });
+    library.settle(cx);
+    let text = library.read(EVENT_FILE, cx);
+    assert!(text.contains("Evening walk"), "{text}");
+    assert!(text.contains("Europe/Warsaw"), "{text}");
+    assert!(text.ends_with("New Body\n"), "{text}");
+}
+
+#[gpui::test]
+fn a_form_save_refreshes_the_open_note_in_place(cx: &mut TestAppContext) {
+    let (library, cx) = open_file(EVENT_FILE, "event_walk", EVENT, true, cx);
+    let editor = library.editor(cx);
+    let client = library.session.client();
+    let (event, source) = client.read_calendar_event("event_walk".into()).unwrap();
+    let mut fields = CalendarEventFields::from(&event);
+    fields.title = "Evening walk".into();
+    client
+        .save_calendar_event(
+            fields,
+            Some(CalendarEventEdit {
+                note_id: source.note_id,
+                expected_revision: source.revision,
+            }),
+        )
+        .unwrap();
+    library.settle(cx);
+    assert_eq!(editor, library.editor(cx));
+    assert_eq!(
+        editor.read_with(cx, |v, _| v.state.title().0.to_owned()),
+        "Evening walk"
+    );
+    assert!(written(&editor, cx).ends_with("\nBody\n"));
+}
