@@ -1,5 +1,6 @@
 use std::{
     path::{Path, PathBuf},
+    sync::mpsc::Receiver,
     time::Duration,
 };
 
@@ -14,12 +15,8 @@ use super::{
 };
 use crate::{route::Route, ui::CastleApp};
 
-pub(super) mod input;
-
-/// The note that was last opened in the app.
-pub(super) struct Opened(pub(super) Entity<NoteEditor>);
-
-impl gpui::Global for Opened {}
+mod input;
+mod saving;
 
 fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -194,15 +191,56 @@ fn lists_and_footnotes_are_numbered_as_markdown_counts_them(cx: &mut TestAppCont
     });
 }
 
-/// Opens a library with one note, and that note in it.
-fn open_in_app<'a>(
+/// A library with `notes/walk.md` and `notes/harbor.md`, open in the app.
+pub(super) struct Library {
+    pub(super) app: Entity<CastleApp>,
+    pub(super) session: LibrarySession,
+    pub(super) events: Receiver<RuntimeEvent>,
+    _files: tempfile::TempDir,
+}
+
+impl Library {
+    /// Where a file of the library is.
+    pub(super) fn path(&self, file: &str, cx: &mut VisualTestContext) -> PathBuf {
+        self.app.read_with(cx, |app, _| {
+            app.library_state
+                .snapshot()
+                .unwrap()
+                .library_root()
+                .join(file)
+        })
+    }
+
+    pub(super) fn read(&self, file: &str, cx: &mut VisualTestContext) -> String {
+        std::fs::read_to_string(self.path(file, cx)).unwrap()
+    }
+
+    /// Lets everything finish that was started, and draws.
+    pub(super) fn settle(&self, cx: &mut VisualTestContext) {
+        for _ in 0..4 {
+            cx.run_until_parked();
+            while let Ok(event) = self.events.try_recv() {
+                self.app
+                    .update(cx, |app, cx| app.apply_runtime_event(event, cx));
+            }
+            draw(cx);
+        }
+    }
+
+    pub(super) fn editor(&self, cx: &mut VisualTestContext) -> Entity<NoteEditor> {
+        self.app.read_with(cx, |app, _| {
+            let open = app.open_note.as_ref().expect("an open note");
+            open.editor().expect("a note that was read").clone()
+        })
+    }
+}
+
+/// Opens `notes/walk.md`, in the new view if that is asked for.
+pub(super) fn open_in_app<'a>(
     source: &str,
+    is_unified: bool,
     cx: &'a mut TestAppContext,
-) -> (
-    Entity<CastleApp>,
-    &'a mut VisualTestContext,
-    (tempfile::TempDir, LibrarySession),
-) {
+) -> (Library, &'a mut VisualTestContext) {
     let temp = tempfile::tempdir().unwrap();
     let library = temp.path().join("library");
     let cache = temp.path().join("cache");
@@ -220,6 +258,9 @@ fn open_in_app<'a>(
     };
     cx.update(crate::theme::init_kit);
     cx.update(crate::ui::bind_keys);
+    if is_unified {
+        cx.update(|cx| cx.set_global(UnifiedNotes));
+    }
     let mut content = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
         let app = cx.new(|cx| {
@@ -240,17 +281,22 @@ fn open_in_app<'a>(
         gpui_kit::base::Root::new(app, window, cx)
     });
     cx.simulate_resize(size(px(1240.), px(1000.)));
-    draw(cx);
-    draw(cx);
-    (content.unwrap(), cx, (temp, session))
+    let library = Library {
+        app: content.unwrap(),
+        session,
+        events,
+        _files: temp,
+    };
+    library.settle(cx);
+    (library, cx)
 }
 
 #[gpui::test]
 fn the_new_view_shows_only_when_asked_for(cx: &mut TestAppContext) {
-    let (app, cx, _library) = open_in_app("# Walk\n\nTo the [[harbor]].\n", cx);
+    let (library, cx) = open_in_app("# Walk\n\nTo the [[harbor]].\n", false, cx);
     assert!(cx.debug_bounds("note-editor").is_none());
     cx.update(|_, cx| cx.set_global(UnifiedNotes));
-    app.update(cx, |_, cx| cx.notify());
-    draw(cx);
+    library.app.update(cx, |_, cx| cx.notify());
+    library.settle(cx);
     assert!(cx.debug_bounds("note-editor").is_some());
 }

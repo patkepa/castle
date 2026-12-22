@@ -7,8 +7,8 @@ use gpui::{
 };
 use gpui_kit::base::text::editor_host::Caret;
 
-use super::{NoteEditor, Opened, draw, leaf_key, open_in_app, open_sized};
-use crate::{route::Route, ui::note_editor::UnifiedNotes};
+use super::{NoteEditor, draw, leaf_key, open_in_app, open_sized};
+use crate::route::Route;
 
 /// Opens a note 400 px wide, with the keyboard in it.
 fn open<'a>(
@@ -25,7 +25,7 @@ fn open<'a>(
 }
 
 /// Every place where a text contains `part`, and its start.
-pub(in crate::ui::note_editor) fn find(editor: &NoteEditor, part: &str) -> Position {
+pub(super) fn find(editor: &NoteEditor, part: &str) -> Position {
     let blocks = editor.state.document().blocks();
     let found = blocks.iter().find_map(|block| {
         block.leaves().find_map(|(cell, text)| {
@@ -40,7 +40,7 @@ pub(in crate::ui::note_editor) fn find(editor: &NoteEditor, part: &str) -> Posit
 }
 
 /// Puts the caret where `|` stands in `text`, or selects between two of them.
-fn place(editor: &Entity<NoteEditor>, text: &str, cx: &mut VisualTestContext) {
+pub(super) fn place(editor: &Entity<NoteEditor>, text: &str, cx: &mut VisualTestContext) {
     editor.update(cx, |editor, cx| {
         let start = find(editor, &text.replace('|', ""));
         let mut carets = text
@@ -61,7 +61,7 @@ fn place(editor: &Entity<NoteEditor>, text: &str, cx: &mut VisualTestContext) {
 
 /// The text the caret is in, with `|` for the caret and `^` for the other end
 /// of the selection.
-fn shown(editor: &Entity<NoteEditor>, cx: &mut VisualTestContext) -> String {
+pub(super) fn shown(editor: &Entity<NoteEditor>, cx: &mut VisualTestContext) -> String {
     editor.read_with(cx, |editor, _| {
         let Selection { anchor, head } = editor.state.selection();
         let mut text = editor.state.text_of(head).to_owned();
@@ -82,12 +82,16 @@ fn shown(editor: &Entity<NoteEditor>, cx: &mut VisualTestContext) -> String {
     })
 }
 
-fn written(editor: &Entity<NoteEditor>, cx: &mut VisualTestContext) -> String {
+pub(super) fn written(editor: &Entity<NoteEditor>, cx: &mut VisualTestContext) -> String {
     editor.read_with(cx, |editor, _| editor.state.document().write())
 }
 
 /// The middle of the character that starts `part`.
-fn point_at(editor: &Entity<NoteEditor>, part: &str, cx: &mut VisualTestContext) -> Point<Pixels> {
+pub(super) fn point_at(
+    editor: &Entity<NoteEditor>,
+    part: &str,
+    cx: &mut VisualTestContext,
+) -> Point<Pixels> {
     editor.read_with(cx, |editor, _| {
         let at = find(editor, part);
         let geometry = &editor.geometry[&leaf_key(at.block, at.cell)];
@@ -101,7 +105,12 @@ fn point_at(editor: &Entity<NoteEditor>, part: &str, cx: &mut VisualTestContext)
     })
 }
 
-fn click(at: Point<Pixels>, count: usize, modifiers: Modifiers, cx: &mut VisualTestContext) {
+pub(super) fn click(
+    at: Point<Pixels>,
+    count: usize,
+    modifiers: Modifiers,
+    cx: &mut VisualTestContext,
+) {
     for click_count in 1..=count {
         cx.simulate_event(MouseDownEvent {
             position: at,
@@ -500,19 +509,17 @@ fn an_empty_note_can_be_clicked_and_typed_into(cx: &mut TestAppContext) {
 #[gpui::test]
 fn clicking_a_link_follows_it(cx: &mut TestAppContext) {
     let source = "# Walk\n\nTo the [[harbor]] and [back](harbor.md) again.\n";
-    let (app, cx, _library) = open_in_app(source, cx);
-    cx.update(|_, cx| cx.set_global(UnifiedNotes));
+    let (library, cx) = open_in_app(source, true, cx);
     for part in ["\u{fffc}", "back"] {
-        app.update(cx, |app, cx| {
+        library.app.update(cx, |app, cx| {
             app.route = Route::Note("notes/walk".into());
             cx.notify();
         });
-        draw(cx);
-        draw(cx);
-        let editor = cx.update(|_, cx| cx.global::<Opened>().0.clone());
+        library.settle(cx);
+        let editor = library.editor(cx);
         let link = point_at(&editor, part, cx);
         click(link, 1, Modifiers::default(), cx);
-        app.read_with(cx, |app, _| {
+        library.app.read_with(cx, |app, _| {
             assert_eq!(app.route, Route::Note("notes/harbor".into()), "{part:?}");
         });
     }

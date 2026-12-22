@@ -73,7 +73,7 @@ impl CastleApp {
                 .child("Note content is unavailable")
                 .into_any_element();
         };
-        if let Some(editor) = self.render_note_editor(library, note, window, cx) {
+        if let Some(editor) = self.render_open_note(library, note, cx) {
             return editor;
         }
 

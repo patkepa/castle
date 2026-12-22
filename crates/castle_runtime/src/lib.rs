@@ -40,8 +40,8 @@ use serde::Deserialize;
 pub use castle_contracts::{CalendarEvent, CalendarEventKind, CalendarEventRecurrence};
 pub use castle_core::{
     ATOM, Alignment, Atom, Block, BlockId, BlockKind, Container, Content, EditorState, Mark,
-    MarkKind, Marker, NoteDocument, Position, ResolvedNoteLink, Selection, Table, TableRow, Text,
-    Unit,
+    MarkKind, Marker, NoteDocument, Position, ResolvedNoteLink, Selection, SourceConflict, Table,
+    TableRow, Text, Unit,
 };
 pub use castle_core::{
     BacklinkGroup, BacklinkOccurrence, Heading, NoteContent, TrashItem, github_slug,

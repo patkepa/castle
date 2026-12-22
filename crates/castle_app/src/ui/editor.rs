@@ -73,7 +73,7 @@ impl CastleApp {
     }
 
     pub(super) fn start_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.note_placement.is_some() || self.removal_pending {
+        if self.note_placement.is_some() || self.removal_pending || self.open_note.is_some() {
             return;
         }
         let Route::Note(note_id) = &self.route else {
@@ -483,6 +483,8 @@ impl CastleApp {
             self.save_sheet_action(cx);
         } else if self.route.is_tasks() {
             self.submit_task_form(window, cx);
+        } else if self.open_note.is_some() {
+            self.save_open_note(cx);
         } else {
             self.save_editor(cx);
         }

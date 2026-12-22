@@ -2,13 +2,11 @@
 
 use std::{collections::HashMap, ops::Range, rc::Rc, sync::Arc, time::Instant};
 
-use castle_runtime::{
-    AppSnapshot, Block, BlockId, CatalogNote, EditorState, MarkKind, NoteDocument, Unit,
-};
+use castle_runtime::{AppSnapshot, Block, BlockId, EditorState, MarkKind, NoteDocument, Unit};
 use gpui::{
-    Action, AnyElement, App, ClipboardItem, Context, CursorStyle, FocusHandle, Focusable, Global,
-    IntoElement, KeyBinding, ListAlignment, ListState, MouseButton, Pixels, Render, Role,
-    SharedString, Window, actions, div, list, prelude::*, px, rgb,
+    Action, AnyElement, App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle,
+    Focusable, Global, IntoElement, KeyBinding, ListAlignment, ListState, MouseButton, Pixels,
+    Render, Role, Subscription, Window, actions, div, list, prelude::*, px, rgb,
 };
 use gpui_kit::base::text::editor_host::{BlockNode, LeafGeometry, RenderContext};
 
@@ -18,19 +16,18 @@ use self::{
     surface::{Composing, Drag, PressedLink, Surface},
 };
 use super::{
-    CastleApp,
     actions::Cancel,
     form_factor::FormFactor,
-    markdown_help,
     text_input::{Copy, Cut, Newline, Paste, Redo, SelectAll, Undo},
 };
 use crate::theme::*;
 
 mod blocks;
 mod movement;
-// The app starts using it with the next task of the plan.
+// The bar above the note uses the rest of it, in the next step.
 #[cfg_attr(not(test), expect(dead_code))]
 mod saving;
+pub(super) mod session;
 mod surface;
 #[cfg(test)]
 mod tests;
@@ -136,6 +133,12 @@ const PAGE_WIDTH: Pixels = px(780.);
 /// Rows of the list above the first block.
 const HEADER_ROWS: usize = 1;
 
+pub(super) enum NoteEvent {
+    Edited,
+    /// Another window or app has the keyboard now.
+    Left,
+}
+
 pub(super) struct NoteEditor {
     focus: FocusHandle,
     state: EditorState,
@@ -159,6 +162,7 @@ pub(super) struct NoteEditor {
     reveal: usize,
     /// Whether the keyboard was here when the pointer was pressed.
     had_focus: bool,
+    activation: Option<Subscription>,
 }
 
 impl NoteEditor {
@@ -182,9 +186,23 @@ impl NoteEditor {
             pressed_link: None,
             reveal: 0,
             had_focus: false,
+            activation: None,
             state,
             host,
         }
+    }
+
+    fn document(&self) -> &NoteDocument {
+        self.state.document()
+    }
+
+    /// Shows another version of the note's file.
+    fn take_in(&mut self, markdown: &str, cx: &mut Context<Self>) {
+        self.composing = None;
+        self.drag = None;
+        self.state.take_in(NoteDocument::read(markdown));
+        self.follow_document();
+        cx.notify();
     }
 
     /// Links can lead elsewhere when the library changes.
@@ -199,11 +217,19 @@ impl NoteEditor {
         cx.notify();
     }
 
-    /// Follows the document after an edit.
     fn edited(&mut self, cx: &mut Context<Self>) {
+        if self.follow_document() {
+            cx.emit(NoteEvent::Edited);
+            cx.notify();
+        }
+    }
+
+    /// Brings everything beside the document in line with it. Returns whether
+    /// it changed.
+    fn follow_document(&mut self) -> bool {
         let changes = self.state.take_changes();
         if changes.is_empty() {
-            return;
+            return false;
         }
         for (range, count) in changes {
             self.replace_rows(range, count);
@@ -213,7 +239,7 @@ impl NoteEditor {
             self.rows.fill(None);
         }
         self.numbering = numbering;
-        cx.notify();
+        true
     }
 
     fn replace_rows(&mut self, range: Range<usize>, count: usize) {
@@ -248,6 +274,20 @@ impl NoteEditor {
     fn edit(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut EditorState)) {
         change(&mut self.state);
         self.after_edit(cx);
+    }
+
+    /// Undoes, or does again.
+    fn undo(&mut self, is_undo: bool, cx: &mut Context<Self>) {
+        let is_done = if is_undo {
+            self.state.undo()
+        } else {
+            self.state.redo()
+        };
+        if is_done {
+            // It can be the frontmatter alone that changed.
+            cx.emit(NoteEvent::Edited);
+            self.after_edit(cx);
+        }
     }
 
     fn erase(&mut self, step: Step, cx: &mut Context<Self>) {
@@ -355,51 +395,12 @@ impl NoteEditor {
         });
         div()
             .pt(FormFactor::current().metrics().reader_inset_y)
-            .child(
-                div()
-                    .id("note-editor-unsaved")
-                    .mb_5()
-                    .text_sm()
-                    .text_color(rgb(WAITING))
-                    .child("New editor preview: changes here are not saved yet."),
-            )
             .children(header)
             .into_any_element()
     }
 }
 
-impl CastleApp {
-    /// The note in this view, if notes open in it.
-    pub(super) fn render_note_editor(
-        &self,
-        library: &AppSnapshot,
-        note: &CatalogNote,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let is_editable =
-            note.content_path != markdown_help::CONTENT_PATH && note.source_file.ends_with(".md");
-        if !cx.has_global::<UnifiedNotes>() || !is_editable {
-            return None;
-        }
-        let snapshot = self.library_state.snapshot()?.clone();
-        let path = library.library_root().join(&note.source_file);
-        let app = cx.weak_entity();
-        let editor = window.use_keyed_state(
-            SharedString::from(format!("note-editor-{}", note.id)),
-            cx,
-            |_, cx| {
-                let source = std::fs::read_to_string(&path).unwrap_or_default();
-                let host = Host::new(app, note.id.clone(), note.source_file.clone(), None);
-                NoteEditor::new(&source, host, cx)
-            },
-        );
-        editor.update(cx, |editor, cx| editor.set_snapshot(&snapshot, cx));
-        #[cfg(test)]
-        cx.set_global(tests::Opened(editor.clone()));
-        Some(editor.into_any_element())
-    }
-}
+impl EventEmitter<NoteEvent> for NoteEditor {}
 
 impl Focusable for NoteEditor {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -408,7 +409,14 @@ impl Focusable for NoteEditor {
 }
 
 impl Render for NoteEditor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.activation.get_or_insert_with(|| {
+            cx.observe_window_activation(window, |_, window, cx| {
+                if !window.is_window_active() {
+                    cx.emit(NoteEvent::Left);
+                }
+            })
+        });
         let view = cx.entity();
         let inset = FormFactor::current().metrics().reader_inset_x;
         let rows = list(self.list.clone(), {
@@ -472,16 +480,8 @@ impl Render for NoteEditor {
             .on_action(cx.listener(|this, _: &Cut, _, cx| this.cut(cx)))
             .on_action(cx.listener(|this, _: &Paste, _, cx| this.paste(false, cx)))
             .on_action(cx.listener(|this, _: &PasteLiteral, _, cx| this.paste(true, cx)))
-            .on_action(cx.listener(|this, _: &Undo, _, cx| {
-                this.edit(cx, |state| {
-                    state.undo();
-                });
-            }))
-            .on_action(cx.listener(|this, _: &Redo, _, cx| {
-                this.edit(cx, |state| {
-                    state.redo();
-                });
-            }))
+            .on_action(cx.listener(|this, _: &Undo, _, cx| this.undo(true, cx)))
+            .on_action(cx.listener(|this, _: &Redo, _, cx| this.undo(false, cx)))
             .on_action(cx.listener(|this, _: &Cancel, window, cx| this.leave(window, cx)))
             .size_full()
             .min_h_0()
