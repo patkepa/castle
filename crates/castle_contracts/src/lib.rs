@@ -224,14 +224,10 @@ pub struct CatalogNote {
     pub route: String,
     pub title: String,
     pub excerpt: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub preview: Option<String>,
     pub tags: Vec<String>,
     pub aliases: Vec<String>,
     pub status: String,
     pub avatar_url: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub created_at: Option<String>,
     pub modified_at: String,
     pub content_path: String,
     pub word_count: usize,

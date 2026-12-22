@@ -35,7 +35,7 @@ pub use canvas_media::{CanvasMediaKind, import_canvas_media, resolve_canvas_medi
 pub use castle_actions::{CastleCreation, CastleCreationResult};
 pub use compiler::{
     CompileOptions, TitleSource, compile_changed_sources, compile_library,
-    compile_source_overrides, is_library_section, load_stash_created_at,
+    compile_source_overrides, is_library_section,
 };
 pub use configuration::{CastleConfiguration, load_castle_configuration};
 pub use index_projection::{

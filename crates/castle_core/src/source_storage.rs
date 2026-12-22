@@ -230,7 +230,6 @@ pub(crate) fn validate_source_directory(source_directory: &str) -> Result<()> {
                     | "journal"
                     | "events"
                     | "notes"
-                    | "stash"
                     | "playlists"
                     | "projects"
                     | "tasks"

@@ -59,7 +59,7 @@ pub(in crate::ui) struct Metrics {
     /// bar and lists edge to edge.
     pub library_page: Rems,
     pub library_page_bottom: Rems,
-    /// Inset of the playlist controls and the stash within a library page.
+    /// Inset of the playlist controls within a library page.
     pub library_inset_x: Rems,
     pub library_inset_top: Rems,
     /// Whether lists and empty states sit inside a bordered frame.

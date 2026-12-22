@@ -31,8 +31,6 @@ pub struct Change {
     pub parent: Option<String>,
     pub parent_pending: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stash_date: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolves: Option<String>,
     pub entry: Option<Entry>,
 }

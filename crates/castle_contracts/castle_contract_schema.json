@@ -619,12 +619,6 @@
         "excerpt": {
           "type": "string"
         },
-        "preview": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "tags": {
           "type": "array",
           "items": {
@@ -642,12 +636,6 @@
         },
         "avatarUrl": {
           "type": "string"
-        },
-        "createdAt": {
-          "type": [
-            "string",
-            "null"
-          ]
         },
         "modifiedAt": {
           "type": "string"

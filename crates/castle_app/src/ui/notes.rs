@@ -1210,12 +1210,7 @@ fn note_link_element(
     jump: Option<ScrollHandle>,
 ) -> AnyElement {
     let preview = note.map(|note| {
-        let excerpt = note
-            .preview
-            .as_deref()
-            .filter(|text| !text.is_empty())
-            .unwrap_or(&note.excerpt)
-            .trim();
+        let excerpt = note.excerpt.trim();
         NoteLinkPreview {
             title: note.title.clone().into(),
             section_label: note.section_label.clone().into(),

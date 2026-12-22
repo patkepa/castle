@@ -87,7 +87,7 @@ impl CastleService {
         let compilation = compile_library(&CompileOptions::for_library(
             &project_library,
             &repository_root,
-        )?)?;
+        ))?;
         let snapshots = if let Some(cache) = options.daemon_cache {
             fs::create_dir_all(&cache)?;
             let snapshots = SnapshotOptions {
@@ -150,7 +150,6 @@ impl CastleService {
 
     pub fn compile_options(&self) -> CompileOptions {
         CompileOptions::new(&self.library_root, &self.repository_root)
-            .with_cached_stash_created_at(&self.compilation.stash_created_at)
     }
 
     pub fn adopt_publication(&mut self, compilation: CastleCompilation) -> Result<ServiceState> {
@@ -213,7 +212,7 @@ impl CastleService {
         let compilation = compile_library(&CompileOptions::for_library(
             &self.project_library,
             &self.repository_root,
-        )?)?;
+        ))?;
         self.install(compilation)
     }
 
@@ -391,7 +390,7 @@ impl CastleService {
                 let compilation = compile_library(&CompileOptions::for_library(
                     &self.project_library,
                     &self.repository_root,
-                )?)?;
+                ))?;
                 if compilation.source_files_by_note_id.get(&input.note_id)
                     != Some(&destination_source_file)
                 {
@@ -628,7 +627,7 @@ impl CastleService {
         let compilation = match compile_library(&CompileOptions::for_library(
             &self.project_library,
             &self.repository_root,
-        )?) {
+        )) {
             Ok(compilation) => compilation,
             Err(reason) => {
                 let _ = fs::remove_dir(&folder_path);

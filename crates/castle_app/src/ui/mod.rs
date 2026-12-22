@@ -37,7 +37,6 @@ mod search_palette;
 mod sheets;
 mod shell;
 mod sidebar;
-mod stash;
 mod surface_touch;
 mod tasks;
 pub(crate) use tasks::install_task_notifications;
@@ -142,7 +141,6 @@ pub struct CastleApp {
     playback: playback::PlaybackState,
     note_media_error: Option<String>,
     people: people::PeopleState,
-    stash: stash::StashState,
 }
 
 impl CastleApp {
@@ -188,9 +186,8 @@ impl CastleApp {
         let client = session.as_ref().map(LibrarySession::client);
         let search_input =
             cx.new(|cx| TextInput::new(cx, TextInputKind::Search, "Filter collections"));
-        cx.observe(&search_input, |this, input, cx| {
+        cx.observe(&search_input, |this, _, cx| {
             this.library_selection = 0;
-            this.stash.set_filter(input.read(cx).text());
             cx.notify();
         })
         .detach();
@@ -286,7 +283,6 @@ impl CastleApp {
             playback: playback::PlaybackState::default(),
             note_media_error: None,
             people: people::PeopleState::new(form_factor, cx),
-            stash: stash::StashState::new(cx),
         }
     }
 
@@ -519,7 +515,6 @@ impl CastleApp {
         self.playlists = playlists::PlaylistsState::default();
         self.note_media_error = None;
         self.people.reset(cx);
-        self.stash.reset(cx);
         self.ai_chat.reset(cx);
         self.knowledge_insights = knowledge_insights::InsightsState::default();
         self.search_index_update = None;
@@ -715,7 +710,6 @@ impl CastleApp {
         if was_canvas || self.route == Route::Canvas {
             self.refresh_canvas_web_previews(cx);
         }
-        self.stash.reset_list();
         self.library_selection = 0;
         self.search_input.update(cx, |input, cx| input.clear(cx));
         cx.notify();
@@ -778,12 +772,6 @@ impl CastleApp {
                     .when_some(self.library_creation.as_ref(), |main, form| {
                         main.child(self.render_library_creation(form, cx))
                     })
-                    .when_some(
-                        self.note_placement
-                            .as_ref()
-                            .filter(|_| self.route.is_stash()),
-                        |main, form| main.child(self.render_note_placement(form, cx)),
-                    )
                     .when_some(self.folder_removal_error.as_ref(), |main, error| {
                         main.child(
                             div()
@@ -1002,17 +990,15 @@ impl CastleApp {
             .children(self.remove_folder_button(cx))
             .children(self.pin_folder_button(cx))
             .child(self.search_input.clone())
-            .when(!self.route.is_stash(), |toolbar| {
-                toolbar.child(
-                    div()
-                        .h(px(28.0))
-                        .flex()
-                        .border_1()
-                        .border_color(rgb(LINE))
-                        .child(self.view_toggle("list-view", "list", ViewMode::List, cx))
-                        .child(self.view_toggle("grid-view", "grid-view", ViewMode::Grid, cx)),
-                )
-            })
+            .child(
+                div()
+                    .h(px(28.0))
+                    .flex()
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .child(self.view_toggle("list-view", "list", ViewMode::List, cx))
+                    .child(self.view_toggle("grid-view", "grid-view", ViewMode::Grid, cx)),
+            )
     }
 
     fn view_toggle(

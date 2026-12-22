@@ -289,7 +289,6 @@ fn invalid_archives_do_not_publish_any_files() -> Result<()> {
             identity: "2".repeat(32),
             parent: None,
             parent_pending: false,
-            stash_date: None,
             resolves: None,
             entry: Some(Entry {
                 path: path.to_string(),

@@ -49,7 +49,7 @@ It fails if it looks busier than today, if the five sidebars look unrelated, or 
 - Chat and Search are icon buttons with tooltips. They open the existing chat panel and search palette. The chat icon is highlighted while chat is open.
 - Clicking an app opens its start page, as the sidebar does today.
 - Every item can be reached with Tab, shows focus, and has an accessibility label.
-- **(call)** Notes, Stash, Sheets and Knowledge Insights highlight Library. The full-page Agents Chat highlights the chat icon and no app.
+- **(call)** Notes, Sheets and Knowledge Insights highlight Library. The full-page Agents Chat highlights the chat icon and no app.
 - **(call)** On macOS the bar merges with the window's title bar, with the traffic lights to the left of the Castle icon. Empty space in the bar drags the window, and double-clicking it zooms. In full screen the space for the traffic lights closes up. Without this, there would be two bars stacked.
 - **(call)** Below 640px, as in iPad Split View, app names become icons with tooltips.
 
@@ -76,7 +76,7 @@ Removed: the "Sidebar tabs" section, because the top bar is fixed. Saved `hidden
 - A panel button at the left of each app's toolbar shows or hides the sidebar. ⌘B, the View menu, the settings row and the search palette command do the same, for the current app.
 - Auto-hide stays one setting for all apps. When on, it overrides the saved visibility, and moving the pointer to the left edge reveals the sidebar. The top bar does not trigger it.
 - F6 and Shift+Left/Right move focus between sidebar and content as today. F6 goes to the selected row, or the first row if none is selected. With the sidebar hidden, both do nothing.
-- Pages outside the five apps, such as Agents Chat, have no sidebar or panel button. Notes, Stash, Sheets and Knowledge Insights use Library's.
+- Pages outside the five apps, such as Agents Chat, have no sidebar or panel button. Notes, Sheets and Knowledge Insights use Library's.
 
 ### Saved visibility
 

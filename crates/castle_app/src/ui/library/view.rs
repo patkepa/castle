@@ -45,9 +45,7 @@ impl CastleApp {
         let query = self.search_input.read(cx).text().trim().to_lowercase();
 
         if let Some(section_id) = section_id {
-            if !route.is_stash() {
-                page = self.library_context_target(page, route.clone(), true, cx);
-            }
+            page = self.library_context_target(page, route.clone(), true, cx);
             let section = library.section(section_id);
             let current_label = directory
                 .last()
@@ -100,20 +98,7 @@ impl CastleApp {
                     return page.child(body);
                 }
             }
-            if section_id == "stash" {
-                page = page.child(
-                    self.render_stash(
-                        library,
-                        &folders,
-                        &notes,
-                        directory.is_empty(),
-                        !query.is_empty(),
-                        cx,
-                    )
-                    .px(metrics.library_inset_x)
-                    .pt(metrics.library_inset_top),
-                );
-            } else if folders.is_empty() && notes.is_empty() {
+            if folders.is_empty() && notes.is_empty() {
                 page = page.child(self.empty_library());
             } else {
                 page = page
@@ -368,7 +353,7 @@ impl CastleApp {
         .pb(self.scroll_clearance())
     }
 
-    pub(in crate::ui) fn folder_tile(
+    fn folder_tile(
         &self,
         section_id: &str,
         folder: &LibraryFolder,
@@ -450,7 +435,6 @@ impl CastleApp {
         let grid = self.view_mode() == ViewMode::Grid;
         self.library_context_target(div().id(id.clone()), destination.clone(), false, cx)
             .debug_selector(|| id.to_string())
-            .when(self.route.is_stash(), |tile| tile.tab_index(0))
             .min_h(px(self.library_row_height(if grid { 3 } else { 1 })))
             .flex()
             .when(grid, |tile| tile.flex_col().items_start())

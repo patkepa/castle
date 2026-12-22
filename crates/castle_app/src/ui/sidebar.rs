@@ -361,7 +361,7 @@ mod tests {
         for route in [
             Route::Note("notes/a".into()),
             Route::Library {
-                section: Some("stash".into()),
+                section: Some("notes".into()),
                 directory: Vec::new(),
             },
             Route::Sheet(vec!["a.csv".into()]),

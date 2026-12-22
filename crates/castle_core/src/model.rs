@@ -1,7 +1,4 @@
-use std::{
-    collections::{BTreeMap, HashMap},
-    path::PathBuf,
-};
+use std::{collections::BTreeMap, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -81,13 +78,11 @@ pub(crate) struct SourceNote {
     pub title: String,
     pub content: String,
     pub excerpt: String,
-    pub preview: Option<String>,
     pub headings: Vec<Heading>,
     pub tags: Vec<String>,
     pub aliases: Vec<String>,
     pub status: String,
     pub avatar_url: String,
-    pub created_at: Option<String>,
     pub modified_at: String,
     pub word_count: usize,
     pub reading_minutes: usize,
@@ -138,7 +133,6 @@ pub struct CastleCompilation {
     pub stats: CompilationStats,
     pub(crate) source_notes: Vec<SourceNote>,
     pub(crate) compiled_notes: Vec<SourceNote>,
-    pub(crate) stash_created_at: HashMap<String, String>,
 }
 
 impl CastleCompilation {

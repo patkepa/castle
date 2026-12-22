@@ -247,7 +247,7 @@ impl CastleApp {
 
     pub(super) fn playing_playlist(&self) -> Option<(&PlaylistFolder, &str)> {
         if let Some(provider) = &self.playback.provider {
-            return provider.playlist();
+            return Some(provider.playlist());
         }
         let PlaybackOwner::Playlist { folder, entry } = &self.playback.session.as_ref()?.owner
         else {

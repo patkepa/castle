@@ -430,7 +430,6 @@ async fn run(db: &Connection, credential: &str, request: Request) -> Result<Valu
                     operation,
                     parent: Some(head),
                     parent_pending: false,
-                    stash_date: rev.change.stash_date,
                     resolves: Some(conflict),
                     entry,
                 },

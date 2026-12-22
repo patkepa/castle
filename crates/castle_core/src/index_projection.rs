@@ -15,7 +15,7 @@ use crate::model::{
     CatalogNote, KnowledgeBase, NoteContent, NoteResource, SearchEntry, SearchIndex,
 };
 
-pub const INDEX_PROJECTION_SCHEMA_VERSION: u32 = 4;
+pub const INDEX_PROJECTION_SCHEMA_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,12 +43,10 @@ pub struct IndexNote {
     pub route: String,
     pub title: String,
     pub excerpt: String,
-    pub preview: Option<String>,
     pub compiled_markdown: String,
     pub search_text: String,
     pub source_revision: String,
     pub source_line_offset: usize,
-    pub created_at: Option<String>,
     pub modified_at: String,
     pub word_count: usize,
     pub reading_minutes: usize,
@@ -167,7 +165,6 @@ pub fn build_index_projection(compilation: &CastleCompilation) -> IndexProjectio
                 route: catalog.route.clone(),
                 title: catalog.title.clone(),
                 excerpt: catalog.excerpt.clone(),
-                preview: catalog.preview.clone(),
                 compiled_markdown: content.content.clone(),
                 search_text: search
                     .get(catalog.id.as_str())
@@ -176,7 +173,6 @@ pub fn build_index_projection(compilation: &CastleCompilation) -> IndexProjectio
                     .to_owned(),
                 source_revision: source_projection_revision(source),
                 source_line_offset: source.content_line_offset,
-                created_at: catalog.created_at.clone(),
                 modified_at: catalog.modified_at.clone(),
                 word_count: catalog.word_count,
                 reading_minutes: catalog.reading_minutes,
@@ -452,12 +448,10 @@ impl IndexNote {
             route: self.route.clone(),
             title: self.title.clone(),
             excerpt: self.excerpt.clone(),
-            preview: self.preview.clone(),
             tags: self.tags.clone(),
             aliases: self.aliases.clone(),
             status: self.status.clone(),
             avatar_url: self.avatar_url.clone(),
-            created_at: self.created_at.clone(),
             modified_at: self.modified_at.clone(),
             content_path: self.content_path.clone(),
             word_count: self.word_count,

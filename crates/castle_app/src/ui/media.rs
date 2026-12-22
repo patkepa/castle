@@ -23,10 +23,6 @@ pub(super) fn web_url(candidate: &str) -> Option<Url> {
     (matches!(url.scheme(), "http" | "https") && url.has_host()).then_some(url)
 }
 
-pub(super) fn youtube_link(candidate: &str) -> Option<String> {
-    youtube_video_id(&web_url(candidate)?)
-}
-
 fn youtube_video_id(url: &Url) -> Option<String> {
     let host = url.host_str()?;
     let mut segments = url.path_segments()?.filter(|part| !part.is_empty());

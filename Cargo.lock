@@ -1304,7 +1304,6 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "castle-sync",
- "chrono",
  "percent-encoding",
  "rustix 1.1.4",
  "serde",

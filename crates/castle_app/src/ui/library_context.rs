@@ -108,7 +108,7 @@ impl CastleApp {
         }
         let destination = if self.route.is_note() {
             self.route.clone()
-        } else if self.route.is_library() && !self.route.is_stash() {
+        } else if self.route.is_library() {
             self.selected_library_route(cx)
                 .unwrap_or_else(|| self.route.clone())
         } else {

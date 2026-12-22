@@ -453,11 +453,11 @@ async fn import_projection(
               note_id, record_id, record_type, section, section_label,
               relative_path, source_file, route, title, excerpt,
               compiled_markdown, search_text, normalized_search_text,
-              source_revision, source_line_offset, created_at, modified_at,
+              source_revision, source_line_offset, modified_at,
               word_count, reading_minutes, pinned, status, frontmatter_json
             ) VALUES (
               ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
-              ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22
+              ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21
             )",
         )
         .await?;
@@ -517,7 +517,6 @@ async fn import_projection(
                 normalize_search_text(&note.search_text),
                 note.source_revision.clone(),
                 note.source_line_offset as i64,
-                note.created_at.clone(),
                 note.modified_at.clone(),
                 note.word_count as i64,
                 note.reading_minutes as i64,

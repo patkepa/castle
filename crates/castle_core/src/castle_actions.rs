@@ -13,7 +13,6 @@ use crate::{
 
 #[derive(Debug)]
 pub enum CastleCreation {
-    CaptureStash(String),
     CreateTask(String),
     CreateEvent(String),
     CreatePerson(String),
@@ -29,7 +28,6 @@ pub struct CastleCreationResult {
 
 #[derive(Clone, Copy)]
 enum SeedKind {
-    Stash,
     Event,
     Person,
 }
@@ -115,31 +113,6 @@ fn action_input(
     let date = now.date_naive();
     let (base, kind, value) = match action {
         CastleCreation::OpenTodayJournal => return Ok(journal_source(&now)),
-        CastleCreation::CaptureStash(draft) => {
-            let content = draft.trim();
-            ensure!(!content.is_empty(), "Add text to capture.");
-            let line = content.lines().next().unwrap_or_default().trim();
-            let heading = line.trim_start_matches('#');
-            let line = if (1..=6).contains(&(line.len() - heading.len()))
-                && heading.starts_with(char::is_whitespace)
-            {
-                heading.trim_start()
-            } else {
-                line
-            };
-            let line = line
-                .strip_prefix(['-', '*', '+'])
-                .filter(|remaining| remaining.starts_with(char::is_whitespace))
-                .map_or(line, str::trim_start);
-            let label = note_stem(line, 48);
-            let timestamp = now.format("%Y_%m_%d_%H_%M_%S_%3f").to_string();
-            let base = if label.is_empty() {
-                timestamp
-            } else {
-                format!("{timestamp}_{label}")
-            };
-            (base, SeedKind::Stash, content.to_owned())
-        }
         CastleCreation::CreateEvent(title) => {
             let title = title.trim().replace(['\r', '\n'], " ");
             ensure!(!title.is_empty(), "Add a title for this event.");
@@ -178,7 +151,6 @@ fn action_input(
             format!("{base}_{index}")
         };
         let (id, path) = match kind {
-            SeedKind::Stash => (format!("stash/{stem}"), format!("stash/{stem}.md")),
             SeedKind::Event => (
                 format!("event_{stem}"),
                 format!("events/{}/{stem}.md", date.format("%Y")),
@@ -193,7 +165,6 @@ fn action_input(
     };
     let quoted = serde_json::to_string(&value)?;
     let markdown = match kind {
-        SeedKind::Stash => format!("{value}\n"),
         SeedKind::Event => {
             let (end, seconds) = now.time().overflowing_add_signed(TimeDelta::hours(1));
             let end_date = if seconds > 0 {
@@ -264,25 +235,6 @@ mod tests {
                 .markdown
                 .contains("start: \"23:45\"\nend: \"00:45\"\nend_date: \"2027-01-01\"\n")
         );
-    }
-
-    #[test]
-    fn stash_seed_preserves_multiline_capture_and_uses_a_portable_filename() {
-        let now = Local
-            .with_ymd_and_hms(2026, 12, 31, 13, 45, 0)
-            .single()
-            .unwrap();
-        let input = action_input(
-            CastleCreation::CaptureStash("  ## Łódź trail\n\n- One\n  ".into()),
-            now,
-            |_, _| Ok(false),
-        )
-        .unwrap();
-        assert_eq!(
-            input.source_file,
-            "stash/2026_12_31_13_45_00_000_łódź_trail.md"
-        );
-        assert_eq!(input.markdown, "## Łódź trail\n\n- One\n");
     }
 
     #[cfg(unix)]

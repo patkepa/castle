@@ -1933,9 +1933,6 @@ mod tests {
         ));
         let initial = receive_ready(&events);
         let client = session.client();
-        let capture = client
-            .run_creation_action(CastleCreation::CaptureStash("# Trail\n\nA thought.".into()))
-            .unwrap();
         let task = client
             .run_creation_action(CastleCreation::CreateTask("Palette task".into()))
             .unwrap();
@@ -1957,13 +1954,6 @@ mod tests {
         );
         assert!(!second.created);
         assert_eq!(second.note_id, journal.note_id);
-        assert_eq!(
-            client
-                .read_source(capture.note_id.clone())
-                .unwrap()
-                .markdown,
-            "# Trail\n\nA thought.\n"
-        );
         loop {
             if let RuntimeEvent::ContentChanged { snapshot, .. } =
                 events.recv_timeout(Duration::from_secs(30)).unwrap()
@@ -1986,10 +1976,6 @@ mod tests {
                 assert_eq!(
                     snapshot.note_by_id(&person.note_id).unwrap().section,
                     "people"
-                );
-                assert_eq!(
-                    snapshot.note_by_id(&capture.note_id).unwrap().section,
-                    "stash"
                 );
                 break;
             }
@@ -2222,7 +2208,7 @@ mod tests {
         let (previous, next) = snapshot.adjacent_notes(&welcome.id);
         assert_eq!(
             previous.map(|note| note.source_file.as_str()),
-            Some("notes/field_note_template.md")
+            Some("notes/wayfinding_reference.md")
         );
         assert!(next.is_none());
     }

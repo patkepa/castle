@@ -21,7 +21,6 @@ CREATE TABLE piece (
     PRIMARY KEY(payload, ordinal)
 );
 
-CREATE TABLE stash_date (path TEXT PRIMARY KEY, created_at TEXT NOT NULL);
 CREATE INDEX entry_payload ON entry(digest);
 CREATE INDEX piece_chunk ON piece(digest);
 CREATE TABLE cleanup (pending INTEGER NOT NULL);

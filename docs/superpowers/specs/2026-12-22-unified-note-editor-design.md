@@ -169,7 +169,7 @@ Sync, agents, other editors and Castle's own forms can change an open note.
 - Edits are operations on the document that can be reversed, which gives undo and redo. **(call)** Undo history is kept until you leave the note.
 - Blocks are drawn with the Kit's `gpui_kit::base::text::editor_host`. It draws blocks and reports character positions only. Focus, input, moving between lines, drawing only the visible blocks, and Unicode offset conversion are Castle's.
 - Heading and link positions from the compiled copy, used by the outline, backlinks and search, are matched to the editor's by order: the nth heading and the nth link.
-- Deleted when the new view takes over: `ui/editor.rs` as it stands, the code that only the source editor used in `text_input.rs`, the Read and Source controls, `ToggleEdit`, and the `editor_*` metrics. `TextInputKind::Editor` stays, because chat, forms and the stash use it. The reader's block renderer stays for the embedded places listed under Non-goals.
+- Deleted when the new view takes over: `ui/editor.rs` as it stands, the code that only the source editor used in `text_input.rs`, the Read and Source controls, `ToggleEdit`, and the `editor_*` metrics. `TextInputKind::Editor` stays, because chat and forms use it. The reader's block renderer stays for the embedded places listed under Non-goals.
 
 ## Order of work
 

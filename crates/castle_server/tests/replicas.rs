@@ -445,7 +445,6 @@ fn owners_manage_members_and_history_pages_contain_only_change_metadata() -> Res
                 operation: format!("{:032x}", n + 100),
                 parent: None,
                 parent_pending: false,
-                stash_date: None,
                 resolves: None,
                 entry: Some(Entry {
                     path: format!("notes/{n}.md"),

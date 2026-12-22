@@ -33,8 +33,8 @@ impl Project {
                 self.db.execute_batch(include_str!("sync.sql")).await?;
                 self.db.execute("INSERT INTO sync_state(singleton,endpoint) VALUES(1,?)", [endpoint]).await?;
                 self.db.execute("INSERT INTO sync_entry SELECT path,lower(hex(randomblob(16))),lower(hex(randomblob(16))) FROM entry", ()).await?;
-                self.db.execute("INSERT INTO sync_change(operation,identity,path,kind,size,digest,source,stash_date)
-                    SELECT s.head,s.identity,e.path,e.kind,e.size,e.digest,e.source,(SELECT created_at FROM stash_date WHERE path=e.path) FROM entry e JOIN sync_entry s ON s.path=e.path ORDER BY e.path", ()).await?;
+                self.db.execute("INSERT INTO sync_change(operation,identity,path,kind,size,digest,source)
+                    SELECT s.head,s.identity,e.path,e.kind,e.size,e.digest,e.source FROM entry e JOIN sync_entry s ON s.path=e.path ORDER BY e.path", ()).await?;
                 self.db.execute("UPDATE project SET version=2", ()).await?;
                 self.db.execute("COMMIT", ()).await?;
                 Ok::<_, anyhow::Error>(())
@@ -93,8 +93,8 @@ impl Project {
             self.db.execute("INSERT INTO sync_change(operation,identity,parent,parent_pending,path,kind,size) VALUES(?,?,?,?,?,'deleted',0)",
                 params![operation,identity,parent,parent_pending,path]).await?;
         } else {
-            self.db.execute("INSERT INTO sync_change(operation,identity,parent,parent_pending,path,kind,size,digest,source,stash_date)
-                SELECT ?,?,?,?,path,kind,size,digest,source,(SELECT created_at FROM stash_date WHERE path=entry.path) FROM entry WHERE path=?",
+            self.db.execute("INSERT INTO sync_change(operation,identity,parent,parent_pending,path,kind,size,digest,source)
+                SELECT ?,?,?,?,path,kind,size,digest,source FROM entry WHERE path=?",
                 params![operation.as_str(),identity.as_str(),parent,parent_pending,path]).await?;
             self.db
                 .execute(
@@ -322,7 +322,6 @@ impl Project {
         for revision in &ready {
             let id = revision.change.identity.as_str();
             for statement in [
-                "DELETE FROM stash_date WHERE path IN (SELECT path FROM sync_entry WHERE identity=?)",
                 "DELETE FROM entry WHERE path IN (SELECT path FROM sync_entry WHERE identity=?)",
                 "DELETE FROM sync_entry WHERE identity=?",
             ] {
@@ -378,14 +377,6 @@ impl Project {
                         ],
                     )
                     .await?;
-                if let Some(date) = &revision.change.stash_date {
-                    self.db
-                        .execute(
-                            "INSERT OR REPLACE INTO stash_date VALUES(?,?)",
-                            params![entry.path.as_str(), date.as_str()],
-                        )
-                        .await?;
-                }
             }
             self.db
                 .execute(
@@ -399,7 +390,7 @@ impl Project {
 }
 
 async fn pending(db: &Connection, after: i64) -> Result<Option<(i64, Change)>> {
-    let Some(row)=db.query("SELECT sequence,operation,identity,parent,path,kind,size,digest,source,parent_pending,stash_date FROM sync_change WHERE sequence>? ORDER BY sequence LIMIT 1",[after]).await?.next().await? else{return Ok(None)};
+    let Some(row)=db.query("SELECT sequence,operation,identity,parent,path,kind,size,digest,source,parent_pending FROM sync_change WHERE sequence>? ORDER BY sequence LIMIT 1",[after]).await?.next().await? else{return Ok(None)};
     let kind = row.get::<String>(5)?;
     let content = match kind.as_str() {
         "deleted" => None,
@@ -435,7 +426,6 @@ async fn pending(db: &Connection, after: i64) -> Result<Option<(i64, Change)>> {
             identity: row.get(2)?,
             parent: row.get(3)?,
             parent_pending: row.get::<i64>(9)? != 0,
-            stash_date: row.get(10)?,
             resolves: None,
             entry: content.map(|content| Entry { path, content }),
         },

@@ -9,7 +9,7 @@ use crate::route::{Route, folder_path};
 
 const CONTENT_LIMIT: usize = 12;
 
-const PAGES: [(&str, &str, &str, &str); 7] = [
+const PAGES: [(&str, &str, &str, &str); 6] = [
     (
         "Library",
         "Browse collections, notes and folders",
@@ -21,12 +21,6 @@ const PAGES: [(&str, &str, &str, &str); 7] = [
         "Relationships and contacts",
         "relationships contacts graph",
         "/relationship-graph",
-    ),
-    (
-        "Stash",
-        "Inbox for uncategorized notes",
-        "inbox uncategorized",
-        "/browse/stash",
     ),
     (
         "Tasks",
@@ -361,7 +355,7 @@ mod tests {
                 .iter()
                 .map(|row| row.label.as_str())
                 .collect::<Vec<_>>(),
-            ["Notes", "Stash", "Trip"]
+            ["Notes", "Trip"]
         );
         let check_records = || {
             for (query, target) in [

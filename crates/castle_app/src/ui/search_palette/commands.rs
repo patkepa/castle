@@ -2,7 +2,7 @@ use anyhow::Result;
 use castle_runtime::{
     AppSnapshot, CastleCreation, LibraryClient, UpdateViewPreference, locale_compare,
 };
-use gpui::{Context, Div, Entity, Focusable, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, Entity, Focusable, Window, div, prelude::*, rgb};
 
 use super::results::{PaletteTarget, ResultRow};
 use crate::{
@@ -20,7 +20,6 @@ use crate::{
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum PaletteAction {
-    CaptureStash,
     CreateTask,
     CreateEvent,
     CreatePerson,
@@ -33,7 +32,6 @@ pub(super) enum PaletteAction {
 impl PaletteAction {
     fn label(&self, app: &CastleApp) -> &'static str {
         match self {
-            Self::CaptureStash => "Capture to Stash",
             Self::CreateTask => "Create task",
             Self::CreateEvent => "Create event",
             Self::CreatePerson => "Create person",
@@ -50,7 +48,6 @@ impl PaletteAction {
 
     fn description(&self) -> String {
         match self {
-            Self::CaptureStash => "Save a thought or link without leaving your current view.",
             Self::CreateTask => "Create a personal task and open Tasks.",
             Self::CreateEvent => "Create a one-hour event today and open Calendar.",
             Self::CreatePerson => "Create a minimal person record in People.",
@@ -64,7 +61,6 @@ impl PaletteAction {
 
     fn keywords(&self) -> &'static str {
         match self {
-            Self::CaptureStash => "quick capture stash inbox thought link",
             Self::CreateTask => "new task todo work",
             Self::CreateEvent => "new event calendar meeting appointment",
             Self::CreatePerson => "new person people contact relationship",
@@ -77,7 +73,6 @@ impl PaletteAction {
 
     fn input(&self) -> Option<(&'static str, &'static str)> {
         match self {
-            Self::CaptureStash => Some(("Text to capture", "Add to Stash")),
             Self::CreateTask => Some(("Task title", "Create task")),
             Self::CreateEvent => Some(("Event title", "Create event")),
             Self::CreatePerson => Some(("Person name", "Create person")),
@@ -87,38 +82,38 @@ impl PaletteAction {
     }
 
     fn run(self, value: String, client: &LibraryClient) -> Result<Outcome> {
-        let destination = match self {
-            Self::CaptureStash => (CastleCreation::CaptureStash(value), None),
-            Self::CreateTask => (CastleCreation::CreateTask(value), Some(Route::Tasks)),
+        match self {
+            Self::CreateTask => {
+                client.run_creation_action(CastleCreation::CreateTask(value))?;
+                Ok(Outcome::Open(Route::Tasks))
+            }
             Self::CreateEvent => {
                 let result = client.run_creation_action(CastleCreation::CreateEvent(value))?;
-                return Ok(Outcome::Open(Route::Calendar {
+                Ok(Outcome::Open(Route::Calendar {
                     date: result.event_date,
                     event: None,
-                }));
+                }))
             }
             Self::CreatePerson => {
                 let result =
                     client.run_creation_action(CastleCreation::CreatePerson(value.clone()))?;
-                return Ok(Outcome::Person {
+                Ok(Outcome::Person {
                     id: result.note_id,
                     name: value,
-                });
+                })
             }
             Self::NewFolderNote { parent, .. } => {
                 client.create_titled_note(parent, value)?;
-                return Ok(Outcome::Stay);
+                Ok(Outcome::Stay)
             }
             Self::TodayJournal => {
                 let result = client.run_creation_action(CastleCreation::OpenTodayJournal)?;
-                return Ok(Outcome::Open(Route::Note(result.note_id)));
+                Ok(Outcome::Open(Route::Note(result.note_id)))
             }
             Self::ToggleSidebar | Self::ToggleOutline => {
                 unreachable!("view settings run on the UI thread")
             }
-        };
-        client.run_creation_action(destination.0)?;
-        Ok(destination.1.map_or(Outcome::Stay, Outcome::Open))
+        }
     }
 }
 
@@ -153,7 +148,6 @@ impl ActiveAction {
 impl CastleApp {
     pub(super) fn palette_action_rows(&self, library: &AppSnapshot, query: &str) -> Vec<ResultRow> {
         let mut actions = vec![
-            PaletteAction::CaptureStash,
             PaletteAction::CreateTask,
             PaletteAction::CreateEvent,
             PaletteAction::CreatePerson,
@@ -258,12 +252,7 @@ impl CastleApp {
             return;
         };
         let input = action.input().map(|(label, _)| {
-            let kind = if matches!(action, PaletteAction::CaptureStash) {
-                TextInputKind::Editor
-            } else {
-                TextInputKind::Palette
-            };
-            let input = cx.new(|cx| TextInput::new(cx, kind, label));
+            let input = cx.new(|cx| TextInput::new(cx, TextInputKind::Palette, label));
             cx.observe(&input, |_, _, cx| cx.notify()).detach();
             window.focus(&input.focus_handle(cx), cx);
             input
@@ -383,11 +372,7 @@ impl CastleApp {
             })
             .when(!active.busy, |form| {
                 form.when_some(active.input.as_ref(), |form, input| {
-                    if matches!(active.action, PaletteAction::CaptureStash) {
-                        form.child(div().h(px(160.0)).child(input.clone()))
-                    } else {
-                        form.child(input.clone())
-                    }
+                    form.child(input.clone())
                 })
                 .child(
                     div()

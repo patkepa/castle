@@ -29,8 +29,6 @@ without changing application source code.
 - `library.path` selects the default `.castle` project for GPUI development,
   the CLI and project validation.
 - `library.repository_path` points to the repository containing the project.
-  Castle uses it only for repository-aware metadata such as original stash
-  creation dates.
 
 The default uses `examples/Library.castle`, the bundled sample project. Point a
 local override at another `.castle` file; absolute paths and paths relative to

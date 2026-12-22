@@ -225,13 +225,6 @@ impl Project {
     }
 
     pub fn import(root: &Path, dest: &Path) -> Result<()> {
-        Self::import_with_dates(root, dest, &HashMap::new())
-    }
-    pub fn import_with_dates(
-        root: &Path,
-        dest: &Path,
-        dates: &HashMap<String, String>,
-    ) -> Result<()> {
         ensure!(root.is_dir(), "Choose a library directory");
         let root = root.canonicalize()?;
         let parent = destination_parent(dest)?;
@@ -249,18 +242,6 @@ impl Project {
             before == scan(&root)?,
             "Source library changed during import"
         );
-        project.rt.block_on(async {
-            for (name, date) in dates {
-                project
-                    .db
-                    .execute(
-                        "INSERT OR REPLACE INTO stash_date VALUES(?,?)",
-                        params![name.as_str(), date.as_str()],
-                    )
-                    .await?;
-            }
-            Ok::<_, anyhow::Error>(())
-        })?;
         project.reclaim()?;
         project.checkpoint()?;
         drop(project);
@@ -507,19 +488,6 @@ impl Project {
                     } else {
                         None
                     };
-                    if kind == "text" && name.starts_with("stash/") {
-                        let time = fs::metadata(root.join(name))?;
-                        let date = chrono::DateTime::<chrono::Utc>::from(
-                            time.created().or_else(|_| time.modified())?,
-                        )
-                        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-                        self.db
-                            .execute(
-                                "INSERT OR IGNORE INTO stash_date VALUES(?,?)",
-                                params![name.as_str(), date],
-                            )
-                            .await?;
-                    }
                     self.db
                         .execute(
                             "INSERT OR REPLACE INTO entry VALUES(?,?,?,?,?,?)",
@@ -536,12 +504,6 @@ impl Project {
                     self.journal(name, renames.get(name).copied().unwrap_or(name), false)
                         .await?;
                 }
-                self.db
-                    .execute(
-                        "DELETE FROM stash_date WHERE path NOT IN (SELECT path FROM entry)",
-                        (),
-                    )
-                    .await?;
                 self.db
                     .execute("UPDATE project SET revision=revision+1", ())
                     .await?;
@@ -800,20 +762,6 @@ impl Library {
             project,
             _directory: dir,
             known,
-        })
-    }
-    pub fn stash_dates(&self) -> Result<HashMap<String, String>> {
-        let project = &self.project;
-        project.rt.block_on(async {
-            let mut dates = HashMap::new();
-            let mut rows = project
-                .db
-                .query("SELECT path,created_at FROM stash_date", ())
-                .await?;
-            while let Some(row) = rows.next().await? {
-                dates.insert(row.get(0)?, row.get(1)?);
-            }
-            Ok(dates)
         })
     }
     /// Stage an original media file and publish a project-relative link in one edit.

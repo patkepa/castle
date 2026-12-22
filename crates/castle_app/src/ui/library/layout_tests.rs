@@ -78,10 +78,7 @@ fn library_browsing_recents_and_pins_skip_task_sources(cx: &mut gpui::TestAppCon
                 assert_eq!(library.tasks[0].id, "task_pack");
                 assert_eq!(
                     app.selectable_library_routes(cx),
-                    [
-                        Route::browse("notes", vec![]),
-                        Route::browse("stash", vec![])
-                    ]
+                    [Route::browse("notes", vec![])]
                 );
                 cx.notify();
             });
