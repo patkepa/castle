@@ -4,6 +4,7 @@ mod inline;
 
 use std::{borrow::Cow, collections::HashSet, ops::Range, sync::LazyLock};
 
+pub(super) use self::inline::source_of;
 use self::inline::{Cells, Inline, Place, escape_all};
 use super::{
     Alignment, Atom, Block, BlockId, Container, Content, Marker, NoteDocument, Shape, Style, Table,
@@ -11,6 +12,7 @@ use super::{
     read::{Parsed, unix},
     take_over,
 };
+use crate::frontmatter::split_frontmatter;
 
 /// Stands beside a checkbox that has no text of its own.
 static EMPTY: LazyLock<Block> = LazyLock::new(|| Block {
@@ -177,6 +179,11 @@ impl NoteDocument {
             written.push_str(&self.tail.replace(['>', ' ', '\t'], ""));
         } else {
             written.push_str(&self.tail);
+        }
+        // A first divider would open frontmatter if there are dashes later on.
+        let head = self.head.trim_start_matches('\u{feff}').len();
+        if head == 0 && split_frontmatter(&written[self.head.len()..]).is_some() {
+            written.replace_range(self.head.len()..self.head.len() + 3, "***");
         }
         Composed {
             text: written,
@@ -524,7 +531,10 @@ impl Shown<'_> {
         let was_indented_code = self.block.style.fence.is_none();
         if let Some(lead) = self.kept_lead(indents, aligned, false)
             && !was_indented_code
-            && !(is_careful && lead.contains(['\r', '\n']))
+            // The parser counts a tab after a marker as less than it is, and
+            // spaces before a fence change what is inside it.
+            && !(is_careful
+                && (lead.contains(['\r', '\n', '\t']) || self.block.shape() == Shape::Code))
         {
             return unix(lead);
         }
@@ -773,13 +783,13 @@ pub(super) fn follows_in_list(containers: &[Container], before: &[Container]) ->
 /// The line of an empty block.
 fn bare_lead(lead: &str) -> String {
     let lead = lead.trim_end();
-    let bullets = lead.rsplit(['>', '\n']).next().unwrap_or_default();
-    for bullet in ['-', '*'] {
-        let is_divider = bullets.chars().all(|c| c == bullet || c.is_whitespace())
-            && bullets.matches(bullet).count() > 2;
-        if is_divider {
-            return lead[..lead.len() - 1].to_owned() + "+";
-        }
+    let is_divider = lead.chars().last().is_some_and(|bullet| {
+        let others = |c: char| c != bullet && c != ' ' && c != '\t';
+        let bullets = lead.rsplit(others).next().unwrap_or_default();
+        matches!(bullet, '-' | '*') && bullets.matches(bullet).count() > 2
+    });
+    if is_divider {
+        return lead[..lead.len() - 1].to_owned() + "+";
     }
     lead.to_owned()
 }

@@ -53,6 +53,16 @@ pub(super) fn markdown_soup() -> impl Strategy<Value = String> {
     prop::collection::vec(prop::sample::select(PIECES), 0..=40).prop_map(|pieces| pieces.concat())
 }
 
+/// Whether how the parser reads a block can depend on what comes before it.
+pub(super) fn is_odd(document: &NoteDocument) -> bool {
+    document.blocks.iter().any(|block| match &block.content {
+        Content::Raw { text, hidden } => !hidden || text.starts_with("[^"),
+        // A line that ends in a bar hides later tables from it.
+        Content::Paragraph(text) => text.text.contains('|'),
+        _ => block.style.unclosed,
+    })
+}
+
 /// Text between blocks, which nobody would see.
 fn hidden_text(document: &NoteDocument) -> String {
     document
@@ -587,13 +597,18 @@ proptest! {
         let mut may_move = false;
         for block in document.blocks() {
             let Some(lines) = block.original() else {
-                // An empty item that gets text would take in indented blocks.
+                // An empty item that gets text would take in indented blocks,
+                // and five spaces after a marker only work below a paragraph.
                 may_move |= was_empty && block.id() == id;
                 continue;
             };
+            if lines == "---\n" && !written.starts_with("---") {
+                // It would have opened frontmatter.
+                continue;
+            }
             let goes_on = !block.containers().is_empty()
                 && !block.containers().iter().any(Container::is_first);
-            may_move &= goes_on || lines.starts_with([' ', '\t']);
+            may_move &= goes_on || lines.starts_with([' ', '\t']) || lines.contains('\t') || lines.contains("     ");
             if may_move {
                 continue;
             }
@@ -858,7 +873,9 @@ fn reads_a_fragment_that_starts_with_a_divider() {
         Some(Shape::Divider)
     );
     assert_eq!(first(NoteDocument::read(source)), None);
-    assert_eq!(NoteDocument::read_fragment(source).write(), source);
+    // A file with these lines would have frontmatter.
+    let written = NoteDocument::read_fragment(source).write();
+    assert_eq!(written, "***\na: 1\n---\n");
 }
 
 #[test]
@@ -1315,14 +1332,7 @@ proptest! {
                 }
             }
         }
-        // What the parser gives up on can depend on what comes before it.
-        let is_odd = |block: &Block| match block.content() {
-            Content::Raw { text, hidden } => !hidden || text.starts_with("[^"),
-            // A line that ends in a bar hides later tables from it.
-            Content::Paragraph(text) => text.text.contains('|'),
-            _ => block.style.unclosed,
-        };
-        let is_odd = document.blocks().iter().any(is_odd);
+        let is_odd = is_odd(&document);
         let written = match document.try_write() {
             Ok(written) => written,
             Err(_) if is_odd => return Ok(()),
@@ -1334,4 +1344,120 @@ proptest! {
             document.blocks().iter().map(describe).collect::<Vec<_>>()
         );
     }
+}
+
+#[test]
+fn reads_a_note_link_shown_as_code_in_a_table() {
+    let source = "| a |\n|-|\n| `[[n\\|x]]` |\n";
+    let mut document = NoteDocument::read(source);
+    let Content::Table(table) = document.blocks()[0].content() else {
+        panic!("not a table");
+    };
+    assert_eq!(table.rows[1].cells[0].text, "[[n|x]]");
+    let id = document.blocks()[0].id();
+    let block = document.block_mut(id).unwrap();
+    let Content::Table(mut table) = block.content().clone() else {
+        panic!("not a table");
+    };
+    table.rows[1].cells[0].replace(2..2, " ");
+    table.rows[1].line = None;
+    block.set_content(Content::Table(table));
+    assert_eq!(
+        document.try_write().unwrap(),
+        "| a |\n|-|\n| `[[ n\\|x]]` |\n"
+    );
+}
+
+#[test]
+fn an_address_in_a_table_does_not_open_a_note_link() {
+    let mut document = NoteDocument::read("| a | b |\n|-|-|\n| c | x]] |\n");
+    let id = document.blocks()[0].id();
+    let block = document.block_mut(id).unwrap();
+    let Content::Table(mut table) = block.content().clone() else {
+        panic!("not a table");
+    };
+    table.rows[1].cells[0].marks.push(Mark {
+        range: 0..1,
+        kind: MarkKind::Link {
+            address: "https://e.com/[[n".into(),
+            title: None,
+        },
+    });
+    table.rows[1].line = None;
+    block.set_content(Content::Table(table));
+    let written = document.try_write().unwrap();
+    assert!(document.same_content(&NoteDocument::read(&written)));
+}
+
+#[test]
+fn reads_a_link_whose_text_starts_with_a_note_link() {
+    let document = NoteDocument::read("[[[n]] a](https://e.com)\n");
+    let text = document.blocks()[0].text().unwrap();
+    assert_eq!(text.text, format!("{ATOM} a"));
+    assert_eq!(text.marks.len(), 1);
+    assert_eq!(text.marks[0].range, 0..text.text.len());
+}
+
+#[test]
+fn reads_an_address_that_runs_into_a_note_link() {
+    for source in ["see http://e.com/a[[n]] b\n", "<http://e.com/a[[n]]>\n"] {
+        let document = NoteDocument::read(source);
+        let text = document.blocks()[0].text().expect("a paragraph");
+        assert_eq!(text.atoms.len(), 1);
+        let MarkKind::Link { address, .. } = &text.marks[0].kind else {
+            panic!("not a link");
+        };
+        assert_eq!(address, "http://e.com/a[[n]]");
+    }
+}
+
+#[test]
+fn reads_a_long_line_of_dashes() {
+    let line = "-".repeat(500);
+    let document = NoteDocument::read(&format!("a\n\n{line}\n\nb\n{line}\n"));
+    let shapes = document.blocks().iter().map(Block::shape);
+    assert_eq!(
+        shapes.collect::<Vec<_>>(),
+        [Shape::Paragraph, Shape::Divider, Shape::Heading]
+    );
+}
+
+#[test]
+fn a_later_divider_does_not_make_frontmatter_of_the_note() {
+    for bom in ["", "\u{feff}"] {
+        let mut document = NoteDocument::read(&format!("{bom}---\n\na\n"));
+        let code = Content::Code {
+            language: String::new(),
+            info: String::new(),
+            code: "---".into(),
+        };
+        document.insert(2, Vec::new(), code);
+        assert_eq!(
+            document.try_write().unwrap(),
+            format!("{bom}***\n\na\n\n```\n---\n```\n")
+        );
+    }
+    // Neither of the two repairs this needs helps without the other.
+    let mut document = NoteDocument::read("---\n- a\n\n**[^1]: n\n\t---\n");
+    let id = document.blocks()[1].id();
+    document.block_mut(id).unwrap().set_containers(Vec::new());
+    assert_eq!(
+        document.try_write().unwrap(),
+        "***\n\na\n\n**[^1]: n\n\n```\n---\n```\n"
+    );
+}
+
+#[test]
+fn an_empty_item_in_items_of_another_kind_is_not_a_divider() {
+    let mut document = NoteDocument::read("* a\n");
+    let mut containers = vec![item('*'), item('-'), item('-'), item('-')];
+    let id = document.blocks()[0].id();
+    let block = document.block_mut(id).unwrap();
+    block.set_containers(containers.clone());
+    block.set_content(p(""));
+    containers[..3]
+        .iter_mut()
+        .for_each(|container| container.set_first(false));
+    document.insert(1, containers, p("b"));
+    assert_eq!(document.try_write().unwrap(), "* - - +\n      - b\n");
 }

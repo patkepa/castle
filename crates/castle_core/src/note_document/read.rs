@@ -1,6 +1,6 @@
 //! Markdown to blocks.
 
-use std::{collections::HashMap, ops::Range, panic::catch_unwind, sync::LazyLock};
+use std::{cell::Cell, collections::HashMap, ops::Range, panic::catch_unwind, sync::LazyLock};
 
 use markdown::{
     ParseOptions,
@@ -23,7 +23,7 @@ pub(super) static ENTITY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z0-9]+);").unwrap());
 
 /// Anything nested deeper is shown as it is written.
-const MAX_DEPTH: usize = 64;
+pub(super) const MAX_DEPTH: usize = 64;
 /// The parser itself runs out of stack on lines that nest far deeper.
 const MAX_LINE_DEPTH: usize = 200;
 
@@ -163,6 +163,7 @@ impl<'a> Parsed<'a> {
             body: self.body,
             links: &self.links,
             definitions: definitions(&self.nodes),
+            in_table: Cell::new(false),
         };
         let mut pieces: Vec<Piece> = Vec::new();
         for node in &self.nodes {
@@ -196,10 +197,26 @@ impl<'a> Parsed<'a> {
 
 /// How many containers the start of a line opens, at most.
 fn nesting(line: &str) -> usize {
-    line.chars()
-        .take_while(|character| " \t>-+*.)".contains(*character) || character.is_ascii_digit())
-        .filter(|character| ">-+*.)".contains(*character))
-        .count()
+    let mut count = 0;
+    let mut rest = line.trim_start_matches([' ', '\t']);
+    loop {
+        let after_number = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+        let after = if let Some(after) = rest.strip_prefix('>') {
+            after
+        } else {
+            let marker: &[char] = if after_number.len() == rest.len() {
+                &['-', '+', '*']
+            } else {
+                &['.', ')']
+            };
+            match after_number.strip_prefix(marker) {
+                Some(after) if after.is_empty() || after.starts_with([' ', '\t']) => after,
+                _ => return count,
+            }
+        };
+        count += 1;
+        rest = after.trim_start_matches([' ', '\t']);
+    }
 }
 
 fn definitions(nodes: &[Node]) -> HashMap<String, mdast::Definition> {
@@ -226,6 +243,7 @@ struct Reader<'a> {
     body: &'a str,
     links: &'a Links<'a>,
     definitions: HashMap<String, mdast::Definition>,
+    in_table: Cell<bool>,
 }
 
 struct Walk<'a> {
@@ -249,7 +267,7 @@ impl Walk<'_> {
             Node::FootnoteDefinition(note) => {
                 let label = note.label.as_deref().unwrap_or(&note.identifier);
                 let container = Container::Footnote {
-                    label: self.reader.links.restore(label, node_span.start)?,
+                    label: self.reader.restore(label, node_span.start)?,
                     first: true,
                 };
                 return self.container(container, node_span.start, &note.children);
@@ -273,20 +291,20 @@ impl Walk<'_> {
             }
             Node::Code(code) => {
                 fence_style(&body[node_span.clone()], &mut style);
-                let links = &self.reader.links;
+                let reader = self.reader;
                 let part = |value: &Option<String>| {
-                    links.restore(value.as_deref().unwrap_or_default(), node_span.start)
+                    reader.restore(value.as_deref().unwrap_or_default(), node_span.start)
                 };
                 Content::Code {
                     language: part(&code.lang)?,
                     info: part(&code.meta)?,
-                    code: unix(&links.restore(&code.value, node_span.start)?),
+                    code: unix(&reader.restore(&code.value, node_span.start)?),
                 }
             }
             Node::Table(table) => Content::Table(self.reader.table(table, &mut style)?),
             Node::ThematicBreak(_) => Content::Divider,
             Node::Html(html) => Content::Raw {
-                text: unix(&self.reader.links.restore(&html.value, node_span.start)?),
+                text: unix(&self.reader.restore(&html.value, node_span.start)?),
                 hidden: false,
             },
             Node::Definition(_) => Content::Raw {
@@ -483,7 +501,8 @@ impl Reader<'_> {
                 AlignKind::Right => Alignment::Right,
             })
             .collect::<Vec<_>>();
-        let rows = table
+        self.in_table.set(true);
+        let rows: Result<_, _> = table
             .children
             .iter()
             .map(|row| {
@@ -500,8 +519,17 @@ impl Reader<'_> {
                     line: Some(line.trim_end().to_owned()),
                 })
             })
-            .collect::<Result<_, _>>()?;
-        Ok(Table { alignments, rows })
+            .collect();
+        self.in_table.set(false);
+        Ok(Table {
+            alignments,
+            rows: rows?,
+        })
+    }
+
+    /// Puts note links back into a value that is not shown as text.
+    fn restore(&self, value: &str, from: usize) -> Result<String, Unsupported> {
+        self.links.restore(value, from, self.in_table.get())
     }
 
     fn text(&self, nodes: &[Node], style: &mut Style) -> Result<Text, Unsupported> {
@@ -537,12 +565,12 @@ impl Reader<'_> {
                     continue;
                 }
                 Node::Html(html) => {
-                    let value = self.links.restore(&html.value, at.start)?;
+                    let value = self.restore(&html.value, at.start)?;
                     text.text.push_str(&unix(&value));
                     continue;
                 }
                 Node::InlineCode(code) => {
-                    let value = self.links.restore(&code.value, at.start)?;
+                    let value = self.restore(&code.value, at.start)?;
                     text.text.push_str(&unix(&value).replace('\n', " "));
                     MarkKind::Code
                 }
@@ -567,7 +595,9 @@ impl Reader<'_> {
                 }
                 Node::Link(link) => {
                     self.link_text(&link.children, depth + 1, text, style)?;
-                    let end = link.children.last().and_then(span);
+                    // Without brackets, the text is the address.
+                    let has_text = self.body[at.start..].starts_with('[');
+                    let end = link.children.last().filter(|_| has_text).and_then(span);
                     let from = end.map_or(at.start, |end| end.end);
                     let kind = self.link(&link.url, &link.title, from)?;
                     if self.body[at.start..].starts_with('<') {
@@ -586,12 +616,12 @@ impl Reader<'_> {
                     kind
                 }
                 Node::Image(image) => {
-                    let alt = self.links.restore(&image.alt, at.start)?;
+                    let alt = self.restore(&image.alt, at.start)?;
                     text.push_atom(self.image(alt, &image.url, &image.title, at.start)?);
                     continue;
                 }
                 Node::ImageReference(image) => {
-                    let alt = self.links.restore(&image.alt, at.start)?;
+                    let alt = self.restore(&image.alt, at.start)?;
                     let definition = self.definition(&image.identifier)?;
                     let from = definition.position.as_ref().ok_or(Unsupported)?;
                     let from = from.start.offset;
@@ -606,7 +636,7 @@ impl Reader<'_> {
                 Node::FootnoteReference(note) => {
                     let label = note.label.as_deref().unwrap_or(&note.identifier);
                     text.push_atom(Atom::Footnote {
-                        label: self.links.restore(label, at.start)?,
+                        label: self.restore(label, at.start)?,
                     });
                     continue;
                 }
@@ -678,7 +708,7 @@ impl Reader<'_> {
         from: usize,
     ) -> Result<MarkKind, Unsupported> {
         Ok(MarkKind::Link {
-            address: self.links.restore(address, from)?,
+            address: self.restore(address, from)?,
             title: self.title(title, from)?,
         })
     }
@@ -692,7 +722,7 @@ impl Reader<'_> {
     ) -> Result<Atom, Unsupported> {
         Ok(Atom::Image {
             alt: unix(&alt),
-            address: self.links.restore(address, from)?,
+            address: self.restore(address, from)?,
             title: self.title(title, from)?,
         })
     }
@@ -700,7 +730,7 @@ impl Reader<'_> {
     fn title(&self, title: &Option<String>, from: usize) -> Result<Option<String>, Unsupported> {
         title
             .as_deref()
-            .map(|title| Ok(unix(&self.links.restore(title, from)?)))
+            .map(|title| Ok(unix(&self.restore(title, from)?)))
             .transpose()
     }
 }
@@ -876,11 +906,17 @@ impl<'a> Links<'a> {
         Ok(())
     }
 
-    fn restore(&self, value: &str, from: usize) -> Result<String, Unsupported> {
+    fn restore(&self, value: &str, from: usize, in_table: bool) -> Result<String, Unsupported> {
         let mut restored = String::with_capacity(value.len());
         self.split(value, from, |before, link| {
             restored.push_str(before);
-            restored.push_str(link.map_or("", |link| &self.source[link.span.clone()]));
+            let link = link.map_or("", |link| &self.source[link.span.clone()]);
+            if in_table {
+                // Bars between cells need the backslash, and it is not shown.
+                restored.push_str(&link.replace("\\|", "|"));
+            } else {
+                restored.push_str(link);
+            }
         })?;
         Ok(restored)
     }

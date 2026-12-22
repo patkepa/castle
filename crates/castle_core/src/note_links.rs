@@ -9,9 +9,10 @@ use crate::{
     obsidian::{self, ObsidianIndex, Resolution},
 };
 
-/// The last `[[` before the closing brackets opens the link.
+/// The last `[[` before the closing brackets opens the link, so a bracket
+/// before it can open another kind of link around it.
 static NOTE_LINK: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(!?)\[\[((?:\[?[^\[\]\r\n])+)\]\]").unwrap());
+    LazyLock::new(|| Regex::new(r"(!?)\[\[([^\[\]\r\n](?:\[?[^\[\]\r\n])*)\]\]").unwrap());
 
 /// Something written like `[[a link]]`. It may still turn out to be code.
 pub(crate) struct NoteLinkSpan<'a> {

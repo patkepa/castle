@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use proptest::{prelude::*, sample::Index};
 
 use super::*;
-use crate::note_document::tests::markdown_soup;
+use crate::note_document::tests::{is_odd, markdown_soup};
 
 /// Stands for `|` while a note is read or written.
 const CARET: char = '\u{e000}';
@@ -397,5 +397,463 @@ proptest! {
         if steps > 0 {
             prop_assert!(state.text_of(selection.head).len() >= selection.head.offset);
         }
+    }
+}
+
+fn table(cases: &[(&str, &str)], change: impl Fn(&mut EditorState)) {
+    for (source, expected) in cases {
+        let mut state = state(source);
+        let before = state.document.write();
+        change(&mut state);
+        assert_eq!(show(&state), *expected, "{source:?}");
+        while state.undo() {}
+        assert_eq!(state.document.write(), before, "undo {source:?}");
+    }
+}
+
+#[test]
+fn enter_continues_the_block_it_is_in() {
+    table(
+        &[
+            ("a|b", "a\n\n|b"),
+            ("a |b", "a\n\n|b"),
+            ("a **b|c**", "a **b**\n\n|**c**"),
+            ("a|b|c", "a\n\n|c"),
+            ("# a|", "# a\n\n|"),
+            ("# a|b", "# a\n\n# |b"),
+            ("# |a", "# |a"),
+            ("- a|", "- a\n- |"),
+            ("* a|b", "* a\n* |b"),
+            ("*\t- a|b", "* - a\n  - |b"),
+            ("- [x] a|", "- [x] a\n- [ ] |"),
+            ("1. a|\n2. b", "1. a\n2. |\n3. b"),
+            ("1. a|\n1. b", "1. a\n1. |\n1. b"),
+            ("1. a|", "1. a\n2. |"),
+            (
+                "3) a|\n4) b\n   - c\n5) d",
+                "3) a\n4) |\n5) b\n   - c\n6) d",
+            ),
+            ("- a|b\n  - c", "- a\n- |b\n  - c"),
+            ("- a\n\n  b|", "- a\n\n  b\n- |"),
+            ("> a|", "> a\n>\n> |"),
+            ("- > a|b", "- > a\n  >\n  > |b"),
+        ],
+        EditorState::enter,
+    );
+    // At the start of a block, it makes room above without touching the text.
+    let mut state = state("- *\\$a*\n\n|b  c\n");
+    state.enter();
+    assert_eq!(state.document.blocks.len(), 3);
+    assert_eq!(leaf_text(&state.document.blocks[1], None), "");
+    assert_eq!(state.selection.head.block, state.document.blocks[2].id);
+    assert_eq!(state.document.write(), "- *\\$a*\n\nb  c\n");
+    assert_eq!(after("- |a", EditorState::enter), "-\n- |a");
+}
+
+#[test]
+fn enter_on_an_empty_line_leaves_the_list_or_quote() {
+    table(
+        &[
+            ("- a\n- |", "- a\n\n|"),
+            ("- a\n- |\n- b", "- a\n\n|\n\n- b"),
+        ],
+        EditorState::enter,
+    );
+    for (source, expected) in [
+        ("- a|\n", "- a\n\nb|"),
+        ("- a\n  - c|\n", "- a\n  - c\n- b|"),
+        ("- [x] a\n  - c|\n", "- [x] a\n  - c\n- [ ] b|"),
+        (
+            "1. a\n   - c|\n   - d\n2. e\n",
+            "1. a\n   - c\n2. b|\n   - d\n3. e",
+        ),
+        ("> a|\n>\n> c\n", "> a\n\nb|\n\n> c"),
+        ("- > a|\n", "- > a\n\n  b|"),
+        ("- a\n\n  c|\n- d\n", "- a\n\n  c\n\nb|\n\n- d"),
+    ] {
+        let mut state = state(source);
+        state.enter();
+        state.enter();
+        state.insert("b", Instant::now());
+        assert_eq!(show(&state), expected);
+    }
+}
+
+#[test]
+fn enter_in_code_keeps_the_indentation_and_leaves_from_an_empty_last_line() {
+    table(
+        &[
+            ("```\n  a|b\n```", "```\n  a\n  |b\n```"),
+            ("```\n|a\n```", "```\n\n|a\n```"),
+            ("<div>|\n</div>", "<div>\n|\n</div>"),
+        ],
+        EditorState::enter,
+    );
+    let mut state = state("- ```\n  a|\n  ```\n- b\n");
+    state.enter();
+    assert_eq!(state.text_of(state.selection.head), "a\n");
+    state.enter();
+    assert_eq!(show(&state), "- ```\n  a\n  ```\n\n  |\n- b");
+}
+
+#[test]
+fn enter_in_a_table_moves_down() {
+    let mut state = EditorState::new(NoteDocument::read("| a | b |\n|-|-|\n| c | d |\n"));
+    let cell = |row, column, offset| Position {
+        cell: Some((row, column)),
+        offset,
+        ..state.selection.head
+    };
+    let (from, below) = (cell(0, 1, 0), cell(1, 1, 1));
+    state.select(Selection::caret(from));
+    state.enter();
+    assert_eq!(state.selection.head, below);
+    state.enter();
+    assert_eq!(state.document.blocks.len(), 2);
+    assert_eq!(state.selection.head.block, state.document.blocks[1].id);
+    assert_eq!(state.document.write(), "| a | b |\n|-|-|\n| c | d |\n");
+}
+
+#[test]
+fn shift_enter_adds_a_line_break() {
+    table(
+        &[
+            ("a|b", "a\n|b"),
+            ("- a|b", "- a\n  |b"),
+            ("# a|b", "# a\n\n# |b"),
+            ("```\n  a|\n```", "```\n  a\n|\n```"),
+        ],
+        EditorState::line_break,
+    );
+}
+
+#[test]
+fn backspace_first_removes_the_formatting_then_joins() {
+    let back = |state: &mut EditorState| state.backspace(Unit::Character, Instant::now());
+    table(
+        &[
+            ("a|b", "|b"),
+            ("a|b|c", "a|c"),
+            ("# |a", "|a"),
+            ("- |a", "|a"),
+            ("- |a\n  - b\n\n  c", "|a\n\n- b\n\nc"),
+            ("- a\n  - |b", "- a\n\n  |b"),
+            ("- a\n\n  |b", "- a|b"),
+            ("> |a", "|a"),
+            ("> |a\n>\n> b", "|a\n\n> b"),
+            ("> a\n>\n> |b", "> a|b"),
+            ("b\n\n|a", "b|a"),
+            ("# b\n\n|a", "# b|a"),
+            ("- b\n- |a", "- b\n\n|a"),
+            ("- b\n\n|a", "- b|a"),
+            ("a\n\n---\n\n|b", "a\n\n|b"),
+            ("a\n\n---\n\n[foo]: /y\n\n|b", "a\n\n[foo]: /y\n\n|b"),
+            ("a\n\n[foo]: /y\n\n|b", "a|b\n\n[foo]: /y"),
+            ("```\nx\n```\n\n|b", "```\nx|\n```\n\nb"),
+            ("|a", "|a"),
+        ],
+        back,
+    );
+    // An empty paragraph goes instead of what is around it.
+    let mut state = state("```\nx\n```\n\na|\n");
+    back(&mut state);
+    back(&mut state);
+    assert_eq!(state.document.blocks.len(), 1);
+    assert_eq!(show(&state), "```\nx|\n```");
+    let mut state = self::state("a\n\n|b  c\n");
+    state.enter();
+    assert_eq!(state.document.blocks.len(), 3);
+    back(&mut state);
+    assert_eq!(state.document.blocks.len(), 2);
+    assert_eq!(show(&state), "a\n\n|b  c");
+}
+
+#[test]
+fn deletes_words_and_joins_what_follows() {
+    let now = Instant::now();
+    table(&[("a bc de|f", "a bc |f"), ("a b|c", "a |c")], |state| {
+        state.backspace(Unit::Word, now);
+    });
+    table(
+        &[
+            ("a|b", "a|"),
+            ("a|\n\n# b", "a|b"),
+            ("a|\n\n- b\n  - c", "a|b\n\n- c"),
+            ("a|\n\n---\n\nb", "a|\n\nb"),
+            ("a|\n\n```\nx\n```", "a|\n\n```\nx\n```"),
+            ("a|", "a|"),
+        ],
+        |state| state.delete_forward(Unit::Character, now),
+    );
+}
+
+#[test]
+fn tab_moves_an_item_with_everything_in_it() {
+    let source = "- a\n- |b\n  - c\n";
+    let mut state = state(source);
+    assert!(state.indent(false));
+    assert_eq!(show(&state), "- a\n  - |b\n    - c");
+    assert!(!state.indent(false));
+    assert!(state.indent(true));
+    assert_eq!(state.document.write(), source.replace('|', ""));
+    assert!(!state.indent(true));
+
+    let unchanged = |source: &str, outdent| {
+        let mut state = self::state(source);
+        assert!(!state.indent(outdent), "{source:?}");
+        assert_eq!(show(&state), source);
+    };
+    unchanged("- |a", false);
+    unchanged("|a", false);
+    unchanged("- a\n\n|b", false);
+
+    table(
+        &[
+            ("- a\n- |b\n- c\n- d|", "- a\n  - |b\n  - c\n  - d|"),
+            ("1. a\n2. |b\n3. c", "1. a\n   1. |b\n2. c"),
+            (
+                "1. a\n   1. x\n2. |b\n3. c",
+                "1. a\n   1. x\n   2. |b\n2. c",
+            ),
+            ("- a\n  * x\n- |b", "- a\n  * x\n  * |b"),
+            ("- a\n- b|\n\n  more", "- a\n  - b|\n\n    more"),
+        ],
+        |state| assert!(state.indent(false)),
+    );
+    table(
+        &[
+            ("1. a\n   - |b\n   - c\n2. d", "1. a\n2. |b\n   - c\n3. d"),
+            ("- [x] a\n  - |b", "- [x] a\n- [ ] |b"),
+        ],
+        |state| assert!(state.indent(true)),
+    );
+}
+
+#[test]
+fn tab_indents_code_and_moves_between_cells() {
+    table(
+        &[
+            ("```\na|b\n```", "```\na    |b\n```"),
+            ("```\n\ta|b\n```", "```\n\ta\t|b\n```"),
+            ("```\na|b\n\nc|\n```", "```\n    a|b\n\n    c|\n```"),
+            (
+                "- x\n\n    ```\n    |a\n    ```",
+                "- x\n\n  ```\n      |a\n  ```",
+            ),
+        ],
+        |state| assert!(state.indent(false)),
+    );
+    table(
+        &[
+            ("```\n      a|b\n```", "```\n  a|b\n```"),
+            ("```\n\ta|\n b|\n```", "```\na|\nb|\n```"),
+        ],
+        |state| assert!(state.indent(true)),
+    );
+    let mut state = EditorState::new(NoteDocument::read("| a | b |\n|-|-|\n| c | d |\n"));
+    let mut seen = vec![state.selection.head.cell];
+    for _ in 0..4 {
+        assert!(state.indent(false));
+        seen.push(state.selection.head.cell);
+    }
+    assert!(state.indent(true));
+    seen.push(state.selection.head.cell);
+    assert_eq!(
+        seen.into_iter().flatten().collect::<Vec<_>>(),
+        [(0, 0), (0, 1), (1, 0), (1, 1), (1, 1), (1, 0)]
+    );
+}
+
+#[test]
+fn changes_the_type_of_every_selected_block() {
+    let set = |kind: BlockKind, cases: &[(&str, &str)]| {
+        table(cases, |state| state.set_block(kind));
+    };
+    set(
+        BlockKind::Heading(2),
+        &[
+            ("a|b", "## a|b"),
+            ("|a\n\n# b|", "## |a\n\n## b|"),
+            ("## a|", "a|"),
+            ("- [ ] a|\n  - b", "## a|\n\n- b"),
+            ("> a|", "> ## a|"),
+        ],
+    );
+    set(
+        BlockKind::Paragraph,
+        &[
+            ("# a|", "a|"),
+            ("- |a\n- b|", "|a\n\nb|"),
+            ("```\na|\n\nb\n```", "a|\n\nb"),
+        ],
+    );
+    set(
+        BlockKind::Bullets,
+        &[
+            ("a|", "- a|"),
+            ("# |a\n\nb|", "- |a\n- b|"),
+            ("- |a\n- b|", "|a\n\nb|"),
+            ("1. |a\n2. b|", "- |a\n- b|"),
+            ("- [x] a|", "- a|"),
+            ("* x\n\na|", "* x\n* a|"),
+        ],
+    );
+    set(
+        BlockKind::Numbers,
+        &[
+            ("|a\n\nb|", "1. |a\n2. b|"),
+            ("1. x\n\na|", "1. x\n2. a|"),
+            ("- |a\n  - c\n- b|", "1. |a\n   1. c\n2. b|"),
+        ],
+    );
+    set(
+        BlockKind::Checklist,
+        &[("a|", "- [ ] a|"), ("- |a\n- [x] b|", "- [ ] |a\n- [x] b|")],
+    );
+    set(
+        BlockKind::Quote,
+        &[
+            ("|a\n\nb|", "> |a\n>\n> b|"),
+            ("> |a\n>\n> b|", "|a\n\nb|"),
+            ("- a|\n  - b\n- c", "> - a|\n>   - b\n\n- c"),
+        ],
+    );
+    set(
+        BlockKind::Code,
+        &[
+            ("a **b|**\nc [[n]]", "```\na b|\nc [[n]]\n```"),
+            ("|a\n\nb|", "```\n|a\nb|\n```"),
+            ("```\n|a\n```", "|a"),
+            ("- \ta|", "- ```\n  a|\n  ```"),
+        ],
+    );
+}
+
+#[test]
+fn ticks_a_box_without_moving_the_caret() {
+    let mut state = state("- [ ] a \\$\n- [x] b\n\nc|\n");
+    let caret = state.selection();
+    let (first, second) = (state.document.blocks[0].id, state.document.blocks[1].id);
+    state.toggle_checked(first);
+    state.toggle_checked(second);
+    assert_eq!(state.document.write(), "- [x] a \\$\n- [ ] b\n\nc\n");
+    assert_eq!(state.selection(), caret);
+    assert!(state.undo());
+    assert_eq!(state.document.write(), "- [x] a \\$\n- [x] b\n\nc\n");
+}
+
+#[test]
+fn renumbers_only_what_the_edit_touched() {
+    let source = "1. \\$a|\n2. \\$b\n3. c\n   text\n\nx\n\n4. d\n7. e\n";
+    let mut state = state(source);
+    state.enter();
+    assert_eq!(
+        state.document.write(),
+        "1. \\$a\n2.\n3. \\$b\n4. c\n   text\n\nx\n\n4. d\n7. e\n"
+    );
+    assert_eq!(
+        after("9. a|\n10. b\n\n    more", EditorState::enter),
+        "9. a\n10. |\n11. b\n\n    more"
+    );
+}
+
+#[derive(Clone, Debug)]
+enum Edit {
+    Select([Index; 4]),
+    Insert(String),
+    Enter,
+    LineBreak,
+    Backspace(Unit),
+    DeleteForward(Unit),
+    Indent(bool),
+    Set(BlockKind),
+    Check(Index),
+}
+
+fn some_edit() -> impl Strategy<Value = Edit> {
+    let unit = prop::sample::select(vec![Unit::Character, Unit::Word]);
+    let kind = prop::sample::select(vec![
+        BlockKind::Paragraph,
+        BlockKind::Heading(2),
+        BlockKind::Bullets,
+        BlockKind::Numbers,
+        BlockKind::Checklist,
+        BlockKind::Quote,
+        BlockKind::Code,
+    ]);
+    prop_oneof![
+        4 => any::<[Index; 4]>().prop_map(Edit::Select),
+        2 => r"[ a*\n#é]{0,3}".prop_map(Edit::Insert),
+        3 => Just(Edit::Enter),
+        1 => Just(Edit::LineBreak),
+        2 => unit.clone().prop_map(Edit::Backspace),
+        1 => unit.prop_map(Edit::DeleteForward),
+        2 => any::<bool>().prop_map(Edit::Indent),
+        2 => kind.prop_map(Edit::Set),
+        1 => any::<Index>().prop_map(Edit::Check),
+    ]
+}
+
+fn apply(state: &mut EditorState, edit: &Edit, now: Instant) {
+    match edit {
+        Edit::Select([a, b, c, d]) => {
+            let anchor = some_position(state, *a, *b);
+            // Carets are more common than selections.
+            let is_caret = d.index(3) > 0;
+            let head = some_position(state, *c, *d);
+            state.select(Selection {
+                anchor,
+                head: if is_caret { anchor } else { head },
+            });
+        }
+        Edit::Insert(text) => state.insert(text, now),
+        Edit::Enter => state.enter(),
+        Edit::LineBreak => state.line_break(),
+        Edit::Backspace(unit) => state.backspace(*unit, now),
+        Edit::DeleteForward(unit) => state.delete_forward(*unit, now),
+        Edit::Indent(outdent) => {
+            state.indent(*outdent);
+        }
+        Edit::Set(kind) => state.set_block(*kind),
+        Edit::Check(block) => {
+            let blocks = &state.document.blocks;
+            let id = blocks[block.index(blocks.len())].id;
+            state.toggle_checked(id);
+        }
+    }
+}
+
+proptest! {
+    #[test]
+    fn every_structure_change_can_be_undone(
+        source in markdown_soup(),
+        edits in prop::collection::vec(some_edit(), 1..=20),
+    ) {
+        let now = Instant::now();
+        let mut state = EditorState::new(NoteDocument::read(&source));
+        for edit in &edits {
+            apply(&mut state, edit, now);
+            let (start, end) = state.range();
+            for at in [start, end] {
+                prop_assert!(state.document.index_of(at.block).is_some());
+                prop_assert!(state.text_of(at).is_char_boundary(at.offset));
+            }
+            let mut before: &[Container] = &[];
+            for block in &state.document.blocks {
+                prop_assert_eq!(begins_anew(&block.containers, before), None);
+                before = &block.containers;
+            }
+        }
+        let is_odd = is_odd(&state.document);
+        match state.document.try_write() {
+            _ if is_odd => {}
+            Ok(written) => prop_assert!(
+                state.document.same_content(&NoteDocument::read(&written)),
+                "{written:?}"
+            ),
+            Err(written) => prop_assert!(false, "inexact {written:?}"),
+        }
+        while state.undo() {}
+        prop_assert_eq!(state.document.write(), &source[..]);
     }
 }

@@ -634,7 +634,16 @@ impl<'a> Cells<'a> {
         let uniform = cells
             .iter()
             .all(|cell| cell.marks == cells[0].marks && cell.marks & CODE == 0);
-        let text = cells.iter().map(|cell| cell.character).collect::<String>();
+        // An address can run on into a link to a note.
+        let earlier = self.cells[..run.start].iter();
+        let mut atoms = self.atoms[earlier.filter(|cell| cell.character == ATOM).count()..].iter();
+        let mut text = String::new();
+        for cell in cells {
+            match cell.character {
+                ATOM => text.push_str(&source_of(atoms.next()?)),
+                character => text.push(character),
+            }
+        }
         let shows_address = address == text
             || address.strip_prefix("http://") == Some(&text)
             || address.strip_prefix("mailto:") == Some(&text);
@@ -757,7 +766,11 @@ impl Writer<'_> {
                     self.written.text.push('<');
                 }
                 for cell in &cells[link.clone()] {
-                    self.push(cell.character);
+                    if cell.character != ATOM {
+                        self.push(cell.character);
+                    } else if let Some(atom) = self.atoms.next() {
+                        self.atom(atom);
+                    }
                 }
                 if form == Address::Angled {
                     self.written.text.push('>');
@@ -918,7 +931,8 @@ impl Writer<'_> {
         if !plain {
             self.written.text.push('<');
         }
-        self.escaped(address, "<>\\");
+        // The rest of a note link could follow in the next cell.
+        self.escaped(address, if self.in_cell { "<>\\[" } else { "<>\\" });
         if !plain {
             self.written.text.push('>');
         }
@@ -1212,6 +1226,23 @@ impl Unwanted<'_> {
             .into_iter()
             .filter_map(|at| self.literal(at))
             .collect()
+    }
+}
+
+/// An atom as Markdown writes it, where nothing needs to be escaped.
+pub(in crate::note_document) fn source_of(atom: &Atom) -> String {
+    match atom {
+        Atom::Image { alt, address, .. } => format!("![{alt}]({address})"),
+        Atom::NoteLink {
+            target,
+            label,
+            embed,
+        } => {
+            let sign = if *embed { "!" } else { "" };
+            let label = label.as_ref().map(|label| format!("|{label}"));
+            format!("{sign}[[{target}{}]]", label.unwrap_or_default())
+        }
+        Atom::Footnote { label } => format!("[^{label}]"),
     }
 }
 

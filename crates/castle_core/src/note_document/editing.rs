@@ -7,11 +7,13 @@ use std::{ops::Range, time::Instant};
 use unicode_segmentation::UnicodeSegmentation;
 
 use self::history::{History, RunKind};
+pub use self::structure::BlockKind;
 use super::{
     ATOM, Block, BlockId, Container, Content, MarkKind, NoteDocument, Shape, Text, take_over,
 };
 
 mod history;
+mod structure;
 #[cfg(test)]
 mod tests;
 

@@ -150,6 +150,17 @@ impl Text {
         self.normalize();
     }
 
+    /// Removes spaces and line breaks that start the text.
+    pub(super) fn trim_start(&mut self) {
+        let kept = self.text.trim_start_matches([' ', '\t', '\n']).len();
+        self.replace(0..self.text.len() - kept, "");
+    }
+
+    pub(super) fn trim_end(&mut self) {
+        let kept = self.text.trim_end_matches([' ', '\t', '\n']).len();
+        self.replace(kept..self.text.len(), "");
+    }
+
     /// Puts everything on one line.
     pub(super) fn join_lines(&mut self) {
         self.text = self.text.replace('\n', " ");

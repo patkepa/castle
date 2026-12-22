@@ -51,8 +51,8 @@ pub use model::{
 };
 pub use normalization::{github_slug, locale_compare};
 pub use note_document::{
-    ATOM, Alignment, Atom, Block, BlockId, Container, Content, EditorState, Mark, MarkKind, Marker,
-    NoteDocument, Position, Selection, Table, TableRow, Text, Unit,
+    ATOM, Alignment, Atom, Block, BlockId, BlockKind, Container, Content, EditorState, Mark,
+    MarkKind, Marker, NoteDocument, Position, Selection, Table, TableRow, Text, Unit,
 };
 pub use note_links::{NoteLinkIndex, ResolvedNoteLink};
 pub use service::{

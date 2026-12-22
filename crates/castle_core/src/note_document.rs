@@ -12,7 +12,7 @@ mod tests;
 mod text;
 mod write;
 
-pub use editing::{EditorState, Position, Selection, Unit};
+pub use editing::{BlockKind, EditorState, Position, Selection, Unit};
 pub use text::{ATOM, Atom, Mark, MarkKind, Text};
 
 #[derive(Clone, Debug)]
@@ -287,6 +287,43 @@ impl Block {
         }
         self.containers[level].check(value);
         true
+    }
+
+    /// Changes the number of an item this block begins.
+    fn set_number(&mut self, level: usize, value: u64) {
+        let mut containers = self.containers.clone();
+        let Some(Container::Item {
+            marker: Marker::Number { value: number, .. },
+            ..
+        }) = containers.get_mut(level)
+        else {
+            return;
+        };
+        let was = std::mem::replace(number, value).to_string();
+        let is = value.to_string();
+        // One of another length would move everything after it.
+        let origin = self.origin.as_mut().filter(|origin| {
+            was.len() == is.len()
+                && origin.containers == self.containers
+                && self.containers[..level].iter().all(|it| !it.is_first())
+        });
+        let at = origin
+            .as_ref()
+            .and_then(|origin| origin.lead.find(|c: char| c.is_ascii_digit()))
+            .filter(|at| {
+                origin
+                    .as_ref()
+                    .is_some_and(|it| it.lead[*at..].starts_with(&was))
+            });
+        let (Some(origin), Some(at)) = (origin, at) else {
+            return self.set_containers(containers);
+        };
+        origin.lead.replace_range(at..at + was.len(), &is);
+        if let Some(lines) = &mut origin.lines {
+            lines.replace_range(at..at + was.len(), &is);
+        }
+        origin.containers.clone_from(&containers);
+        self.containers = containers;
     }
 
     pub fn set_containers(&mut self, containers: Vec<Container>) {
