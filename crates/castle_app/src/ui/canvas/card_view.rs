@@ -337,6 +337,12 @@ impl CastleApp {
                     )
                 },
             )
+            .when_some(
+                file.filter(|_| media == Some(CanvasMediaKind::Model)),
+                |card, path| {
+                    card.child(super::model::card(library, active, node, path, window, cx))
+                },
+            )
             .when(!group && media == Some(CanvasMediaKind::Pdf), |card| {
                 card.child(
                     div()
@@ -359,24 +365,27 @@ impl CastleApp {
                         ))),
                 )
             })
-            .when(!group && media.is_some(), |card| {
-                card.child(
-                    div()
-                        .absolute()
-                        .bottom_0()
-                        .left_0()
-                        .right_0()
-                        .px(scale(9.))
-                        .py(scale(7.))
-                        .bg(gpui::rgba(0x000000c0))
-                        .text_size(super::viewport::zoomed_font_size(10., viewport.zoom))
-                        .truncate()
-                        .opacity(0.)
-                        .group_hover("canvas-card", |s| s.opacity(1.))
-                        .when(selected, |s| s.opacity(1.))
-                        .child(super::CanvasText::new(preview, viewport.zoom)),
-                )
-            })
+            .when(
+                !group && media.is_some() && media != Some(CanvasMediaKind::Model),
+                |card| {
+                    card.child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .left_0()
+                            .right_0()
+                            .px(scale(9.))
+                            .py(scale(7.))
+                            .bg(gpui::rgba(0x000000c0))
+                            .text_size(super::viewport::zoomed_font_size(10., viewport.zoom))
+                            .truncate()
+                            .opacity(0.)
+                            .group_hover("canvas-card", |s| s.opacity(1.))
+                            .when(selected, |s| s.opacity(1.))
+                            .child(super::CanvasText::new(preview, viewport.zoom)),
+                    )
+                },
+            )
             .when(
                 !group && active.tool.is_none() && !active.inline_text,
                 |card| {
@@ -592,10 +601,10 @@ impl CastleApp {
                 pane.child(
                     canvas_button(
                         "canvas-open-media",
-                        if kind == CanvasMediaKind::Pdf {
-                            "Open PDF"
-                        } else {
-                            "Open image"
+                        match kind {
+                            CanvasMediaKind::Pdf => "Open PDF",
+                            CanvasMediaKind::Image => "Open image",
+                            CanvasMediaKind::Model => "Open 3D model",
                         },
                         false,
                     )
@@ -666,7 +675,9 @@ impl CastleApp {
                 let Some(file) = node.text("file") else {
                     return;
                 };
-                if CanvasMediaKind::from_path(Path::new(file)).is_some() {
+                if CanvasMediaKind::from_path(Path::new(file)) == Some(CanvasMediaKind::Model) {
+                    self.reset_model_view(id, cx);
+                } else if CanvasMediaKind::from_path(Path::new(file)).is_some() {
                     let file = file.to_owned();
                     self.open_canvas_asset(&file, cx);
                 } else if self.library_state.snapshot().is_some_and(|library| {

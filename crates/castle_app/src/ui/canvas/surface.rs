@@ -270,7 +270,7 @@ impl CastleApp {
                                 )
                                 .text_size(px(10.))
                                 .child(if active.local_path.is_none() {
-                                    "Double-click, choose a tool, or drop an image or PDF."
+                                    "Double-click, choose a tool, or drop an image, PDF, or 3D model."
                                 } else {
                                     "Double-click the canvas or choose a tool."
                                 }),

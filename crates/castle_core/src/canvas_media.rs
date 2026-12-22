@@ -16,6 +16,7 @@ const TEMP_PREFIX: &str = ".castle-media-";
 pub enum CanvasMediaKind {
     Image,
     Pdf,
+    Model,
 }
 
 #[derive(Clone, Copy)]
@@ -25,6 +26,8 @@ enum MediaFormat {
     Gif,
     Webp,
     Pdf,
+    Glb,
+    Obj,
 }
 
 impl MediaFormat {
@@ -35,6 +38,8 @@ impl MediaFormat {
             "jpg" | "jpeg" => Self::Jpeg,
             "gif" => Self::Gif,
             "webp" => Self::Webp,
+            "glb" => Self::Glb,
+            "obj" => Self::Obj,
             "pdf" => Self::Pdf,
             _ => return None,
         };
@@ -43,6 +48,7 @@ impl MediaFormat {
 
     fn kind(self) -> CanvasMediaKind {
         match self {
+            Self::Glb | Self::Obj => CanvasMediaKind::Model,
             Self::Pdf => CanvasMediaKind::Pdf,
             _ => CanvasMediaKind::Image,
         }
@@ -54,6 +60,23 @@ impl MediaFormat {
             Self::Jpeg => bytes.starts_with(b"\xff\xd8\xff"),
             Self::Gif => bytes.starts_with(b"GIF8"),
             Self::Webp => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
+            Self::Glb => {
+                bytes.len() >= 28
+                    && bytes.starts_with(b"glTF\x02\0\0\0")
+                    && bytes[8..12] == (bytes.len() as u32).to_le_bytes()
+                    && &bytes[16..20] == b"JSON"
+            }
+            Self::Obj => std::str::from_utf8(bytes).is_ok_and(|text| {
+                let mut vertex = false;
+                for line in text.lines() {
+                    match line.split_ascii_whitespace().next() {
+                        Some("v") => vertex = true,
+                        Some("f") if vertex => return true,
+                        _ => {}
+                    }
+                }
+                false
+            }),
             Self::Pdf => bytes.starts_with(b"%PDF-"),
         }
     }
@@ -66,8 +89,8 @@ impl CanvasMediaKind {
 }
 
 pub fn import_canvas_media(root: &Path, selected: &Path) -> Result<String> {
-    let (format, extension) =
-        MediaFormat::from_path(selected).context("Choose a PNG, JPEG, GIF, WebP, or PDF file.")?;
+    let (format, extension) = MediaFormat::from_path(selected)
+        .context("Choose a PNG, JPEG, GIF, WebP, PDF, GLB, or OBJ file.")?;
     ensure!(fs::metadata(selected)?.is_file(), "Choose a regular file.");
     let input = File::open(selected).with_context(|| format!("Open {}", selected.display()))?;
     let metadata = input.metadata()?;
@@ -180,6 +203,24 @@ pub fn resolve_canvas_media(root: &Path, relative: &str) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imports_model_files_and_rejects_mislabeled_data() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("Chair.OBJ");
+        let mesh = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3";
+        fs::write(&source, mesh).unwrap();
+        let relative = import_canvas_media(root.path(), &source).unwrap();
+        let path = resolve_canvas_media(root.path(), &relative).unwrap();
+        assert_eq!(
+            CanvasMediaKind::from_path(&path),
+            Some(CanvasMediaKind::Model)
+        );
+        assert_eq!(fs::read(path).unwrap(), mesh);
+        let bad = root.path().join("bad.glb");
+        fs::write(&bad, mesh).unwrap();
+        assert!(import_canvas_media(root.path(), &bad).is_err());
+    }
 
     #[test]
     fn imports_distinct_assets_and_preserves_bytes() {

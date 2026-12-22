@@ -949,3 +949,36 @@ fn zz_bench_frames(cx: &mut TestAppContext) {
         );
     }
 }
+
+#[gpui::test]
+fn model_card_orbit_is_one_undoable_change_and_footer_moves_card(cx: &mut TestAppContext) {
+    let (app, cx, _fixture) = canvas_window(cx);
+    let center = position(&app, cx, 100, 45);
+    let footer = position(&app, cx, 100, 115);
+    app.update(cx, |this, cx| {
+        let active = this.canvas.active.as_mut().unwrap();
+        let card = &mut active.document.data.nodes[0];
+        card.kind = CanvasNodeKind::File;
+        card.properties.clear();
+        card.set_text("file", "assets/canvas/sample.glb");
+        let original = card.clone();
+        this.begin_canvas_drag("a", center, None, cx);
+        for dx in [10., 20., 40.] {
+            this.move_canvas_drag(center + point(px(dx), px(12.)), false, cx);
+        }
+        this.finish_canvas_drag(cx);
+        let active = this.canvas.active.as_mut().unwrap();
+        let rotated = &active.document.data.nodes[0];
+        assert_eq!(rotated.x, original.x);
+        assert!(rotated.properties.contains_key("castle3d"));
+        assert_eq!(active.undo.len(), 1);
+        assert!(active.step_history(false));
+        assert_eq!(active.document.data.nodes[0], original);
+        this.begin_canvas_drag("a", footer, None, cx);
+        this.move_canvas_drag(footer + point(px(50.), px(10.)), false, cx);
+        this.finish_canvas_drag(cx);
+        let moved = &this.canvas.active.as_ref().unwrap().document.data.nodes[0];
+        assert!(moved.x > original.x);
+        assert!(!moved.properties.contains_key("castle3d"));
+    });
+}

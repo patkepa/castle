@@ -1169,11 +1169,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "castle-3d"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "euclid",
+ "image",
+ "pollster 0.4.0",
+ "serde_json",
+ "wgpu",
+]
+
+[[package]]
 name = "castle-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "castle-3d",
  "castle-runtime",
  "cc",
  "chrono",

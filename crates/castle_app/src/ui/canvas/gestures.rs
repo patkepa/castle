@@ -370,6 +370,7 @@ impl CastleApp {
 }
 
 pub(super) struct Drag {
+    orbit: Option<(castle_3d::Orbit, castle_3d::Orbit)>,
     id: String,
     start: Point<Pixels>,
     original: Rect,
@@ -379,6 +380,12 @@ pub(super) struct Drag {
 }
 
 impl Drag {
+    pub(super) fn orbit_for(&self, id: &str) -> Option<castle_3d::Orbit> {
+        self.orbit
+            .filter(|_| self.id == id)
+            .map(|(_, current)| current)
+    }
+
     pub(super) fn moving_ids(&self) -> Option<&std::collections::HashSet<String>> {
         (self.resize.is_none() && self.rect != self.original).then_some(&self.moving)
     }
@@ -431,7 +438,13 @@ impl CastleApp {
             return;
         };
         let rect = Rect::from(node);
+        let orbit = resize
+            .is_none()
+            .then(|| super::model::orbit_start(active, node, start))
+            .flatten()
+            .map(|view| (view, view));
         active.drag = Some(Drag {
+            orbit,
             id: id.to_owned(),
             start,
             original: rect,
@@ -473,6 +486,16 @@ impl CastleApp {
         };
         let Some(drag) = &mut active.drag else { return };
         let offset = position - drag.start;
+        if let Some((initial, current)) = &mut drag.orbit {
+            let (dx, dy) = (f32::from(offset.x), f32::from(offset.y));
+            *current = if dx.hypot(dy) < 3. {
+                *initial
+            } else {
+                initial.adjusted(dx * 0.012, dy * 0.012, 1.)
+            };
+            cx.notify();
+            return;
+        }
         if drag.rect == drag.original && f32::from(offset.x).hypot(f32::from(offset.y)) < 3. {
             return;
         }
@@ -494,7 +517,16 @@ impl CastleApp {
         let Some(active) = &mut self.canvas.active else {
             return;
         };
-        let Some(drag) = active.drag.take().filter(|drag| drag.rect != drag.original) else {
+        let Some(drag) = active.drag.take() else {
+            return;
+        };
+        if let Some((initial, current)) = drag.orbit {
+            if current != initial {
+                self.save_model_view(&drag.id, current, cx);
+            }
+            return;
+        }
+        if drag.rect == drag.original {
             return;
         };
         active.remember();

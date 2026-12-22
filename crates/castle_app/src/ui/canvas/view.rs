@@ -422,7 +422,7 @@ impl CastleApp {
                     .child(self.render_canvas_tools(active, cx))
                     .when_some(active.tool, |stage, tool| {
                         let target = match tool {
-                            PlacementTool::Media => "an image or PDF",
+                            PlacementTool::Media => "an image, PDF, or 3D model",
                             PlacementTool::Task => "a task",
                             PlacementTool::Card(CanvasNodeKind::Text) => "a text card",
                             PlacementTool::Card(CanvasNodeKind::Link) => "a web link",
@@ -553,7 +553,11 @@ impl CastleApp {
                 Some(PlacementTool::Card(CanvasNodeKind::File)),
             ),
             ("tick-circle", "Task (K)", Some(PlacementTool::Task)),
-            ("media", "Image or PDF (M)", Some(PlacementTool::Media)),
+            (
+                "media",
+                "Image, PDF, or 3D model (M)",
+                Some(PlacementTool::Media),
+            ),
             (
                 "link",
                 "Web link (L)",

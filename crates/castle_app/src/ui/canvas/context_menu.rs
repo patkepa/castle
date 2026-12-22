@@ -76,7 +76,7 @@ impl CastleApp {
                     ("Text card", PlacementTool::Card(CanvasNodeKind::Text)),
                     ("Note or file…", PlacementTool::Card(CanvasNodeKind::File)),
                     ("Task…", PlacementTool::Task),
-                    ("Image or PDF…", PlacementTool::Media),
+                    ("Image, PDF, or 3D model…", PlacementTool::Media),
                     ("Web link…", PlacementTool::Card(CanvasNodeKind::Link)),
                     ("Group", PlacementTool::Card(CanvasNodeKind::Group)),
                 ] {

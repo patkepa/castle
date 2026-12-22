@@ -11,6 +11,7 @@ publish.workspace = true
 anyhow.workspace = true
 async-channel = "2.5.0"
 castle-runtime = { path = "../castle_runtime" }
+castle-3d = { path = "../castle_3d" }
 chrono.workspace = true
 gif = "0.14"
 gpui = "=0.3.0"

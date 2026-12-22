@@ -25,6 +25,7 @@ mod magnify;
 pub(super) use magnify::listen as listen_magnify;
 mod markdown;
 mod media;
+mod model;
 #[cfg(test)]
 mod render_tests;
 mod selection;
