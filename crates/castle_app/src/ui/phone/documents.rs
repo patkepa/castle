@@ -103,9 +103,9 @@ impl CastleApp {
     /// The height of one row in the library's lists.
     pub(in crate::ui) fn library_row_height(&self, columns: usize) -> f32 {
         match (columns, self.on_phone()) {
-            (3, _) => 136.,
+            (3, _) => 152.,
             (_, true) => ROW_HEIGHT,
-            _ => 56.,
+            _ => 64.,
         }
     }
 

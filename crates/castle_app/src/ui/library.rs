@@ -8,6 +8,8 @@ use super::{
 };
 use crate::route::Route;
 
+#[cfg(test)]
+mod layout_tests;
 mod sidebar;
 mod view;
 

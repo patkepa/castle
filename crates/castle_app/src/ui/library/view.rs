@@ -255,11 +255,14 @@ impl CastleApp {
             false,
             cx,
         )
-        .min_h(px(if grid { 136.0 } else { 56.0 }))
+        .debug_selector(|| format!("section-tile-{}", section.id))
+        .min_h(px(self.library_row_height(if grid { 3 } else { 1 })))
         .flex()
         .when(grid, |tile| tile.flex_col().items_start().justify_between())
         .when(!grid, |tile| tile.items_center().gap_3())
-        .p_4()
+        .px_4()
+        .when(grid, |tile| tile.py_4())
+        .when(!grid, |tile| tile.py_2())
         .border_r_1()
         .border_b_1()
         .border_color(rgb(LINE))
@@ -445,13 +448,16 @@ impl CastleApp {
             return self.phone_library_row(id, icon_name, title, detail, note, destination, cx);
         }
         let grid = self.view_mode() == ViewMode::Grid;
-        self.library_context_target(div().id(id), destination.clone(), false, cx)
+        self.library_context_target(div().id(id.clone()), destination.clone(), false, cx)
+            .debug_selector(|| id.to_string())
             .when(self.route.is_stash(), |tile| tile.tab_index(0))
-            .min_h(px(if grid { 136.0 } else { 56.0 }))
+            .min_h(px(self.library_row_height(if grid { 3 } else { 1 })))
             .flex()
             .when(grid, |tile| tile.flex_col().items_start())
             .when(!grid, |tile| tile.items_center().gap_3())
-            .p_4()
+            .px_4()
+            .when(grid, |tile| tile.py_4())
+            .when(!grid, |tile| tile.py_2())
             .border_r_1()
             .border_b_1()
             .border_color(rgb(LINE))
