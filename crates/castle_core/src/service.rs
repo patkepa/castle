@@ -1453,7 +1453,10 @@ mod tests {
 
         let named = "---\r\ntitle: A # b\r\nid: \"own\" # mine\r\ntags: [x]\r\n---\r\n# Own\r\n";
         let saved = service.save_copy("notes/own.md", named).unwrap();
-        assert_eq!((&*saved.note_id, &*saved.source_file), ("own", "notes/own.md"));
+        assert_eq!(
+            (&*saved.note_id, &*saved.source_file),
+            ("own", "notes/own.md")
+        );
         assert_eq!(service.read_source("own").unwrap().markdown, named);
         let saved = service.save_copy("notes/own.md", named).unwrap();
         assert_eq!(saved.note_id, "notes/own (my version)");

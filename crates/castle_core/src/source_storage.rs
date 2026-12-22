@@ -140,10 +140,11 @@ pub(crate) fn ensure_explicit_note_id(markdown: &str, note_id: &str) -> Result<S
 
 /// Gives a note that names its id another one.
 pub(crate) fn replace_note_id(markdown: &str, note_id: &str) -> Result<String> {
-    static ID: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?m)^id[ \t]*:[^\r\n]*").expect("the id line's pattern")
-    });
-    let line = ID.find(markdown).context("This note does not name its id.")?;
+    static ID: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?m)^id[ \t]*:[^\r\n]*").expect("the id line's pattern"));
+    let line = ID
+        .find(markdown)
+        .context("This note does not name its id.")?;
     let id = serde_json::to_string(note_id)?;
     let changed = format!(
         "{}id: {id}{}",

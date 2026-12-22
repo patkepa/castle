@@ -401,7 +401,7 @@ const CHOICES: [&str; 7] = [
 ];
 
 fn offered(cx: &mut VisualTestContext) -> Vec<&'static str> {
-    let is_offered = |choice: &&'static str| cx.debug_bounds(*choice).is_some();
+    let is_offered = |choice: &&'static str| cx.debug_bounds(choice).is_some();
     CHOICES.into_iter().filter(is_offered).collect()
 }
 
