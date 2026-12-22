@@ -1,6 +1,6 @@
 # GPUI desktop migration architecture
 
-Historical migration plan. The native app now uses GPUI, and the React browser viewer lives in `apps/viewer`.
+> Historical design record from before the GPUI transition. Paths, build instructions and target lists below describe the old repository. See the [current architecture](../ARCHITECTURE.md) and [app guide](../crates/castle_app/README.md).
 
 Status: accepted; foundation and first Library/Tasks slices implemented
 Target: replace Castle's Electron desktop application with a native Rust and GPUI application  

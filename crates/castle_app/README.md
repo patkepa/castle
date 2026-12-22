@@ -1,0 +1,107 @@
+# Castle GPUI app
+
+Castle uses the same Rust app on macOS, iPad and iPhone. The Mac and iPad
+share a sidebar layout. iPhone uses a tab bar and separate navigation histories.
+
+## Develop on macOS
+
+Install Xcode and rustup. In the repository root, rustup selects the version
+in `rust-toolchain.toml`. The app uses the workspace toolchain for desktop,
+packaging and iOS builds.
+
+```sh
+cargo xtask dev
+cargo xtask dev -- --library /absolute/path/to/Journal.castle
+cargo xtask build
+cargo xtask check-gpui
+```
+
+The app reads and writes through a background library session. Open an
+existing project from the sidebar, create an empty one, or use the
+[CLI](../README.md) to import a Markdown folder.
+
+## Package for macOS
+
+The package command creates and verifies an ad-hoc-signed app bundle.
+
+```sh
+cargo xtask package
+# Also create target/castle-package/Castle-macOS.zip:
+cargo xtask package --make
+```
+
+Pass `--identity "Developer ID Application: …"` to sign with a distribution
+identity. The default `-` identity is appropriate for local smoke testing.
+
+On first launch the bundled app opens the library chooser. On later launches
+it reopens the most recently used library if it is available. Double-clicking
+a `.castle` file in Finder opens that project through the same library switcher.
+Rebuild the app bundle with `cargo xtask package` to update its file associations.
+The bundle stores its desktop state and caches under `~/Library/Application Support/Castle/castle_data`.
+Use `--cache` or the absolute `CASTLE_DESKTOP_DATA_ROOT` environment variable
+to select a different data directory.
+
+GPUI Kit enables runtime Metal shaders for macOS builds. The package command
+continues to accept `--runtime-shaders` for existing build scripts.
+
+## iPhone and iPad devices
+
+On a Mac with Xcode, its Metal Toolchain component, XcodeGen, and an Apple
+Developer team configured in Xcode, connect and unlock a device with Developer
+Mode enabled. Run the following commands from the repository root.
+
+```sh
+rustup target add aarch64-apple-ios
+cargo xtask ios mobile flash  # iPhone
+cargo xtask ios tablet flash  # iPad
+```
+
+The command builds, signs, installs, and launches Castle. It prefers a USB
+device and accepts `--device NAME_OR_UDID` if several devices match. Use
+`--team TEAM_ID` when Xcode has multiple Apple Developer teams configured.
+The iPhone and iPad builds use separate bundle IDs.
+It installs an optimized build, since an unoptimized one stutters while
+scrolling and animating. Pass `--debug` for a faster compile when frame rate
+does not matter.
+
+On iPhone, the bottom tabs open Todo, Calendar, Documents, People, and
+Agents Chat.
+The chat tab uses on-device library retrieval and opens citations in Documents.
+
+In **Switch Library**, **Open a copy from Files** imports a project into
+Castle’s Documents folder. New and recovered projects also live there.
+Reopen a local project from recents to keep editing the same copy. **Save a copy**
+and **Export pending edits** let you choose a destination in Files.
+
+### Developing phone screens
+
+Desktop and iPad use the sidebar shell. The iPhone shell in `src/ui/phone/`
+owns the bottom tabs, their route histories, and document navigation. Each
+route maps explicitly to a phone tab in `phone/navigation.rs`.
+
+Change the Todo screen in `src/ui/tasks/phone.rs`, the Calendar screen in
+`src/ui/calendar/phone.rs`, and the People contact book and graph in
+`src/ui/people/phone.rs`. Each composes its own layout and calls the shared
+feature's state and edit commands. For example, a phone agenda can replace the
+day grid there while continuing to use the calendar event editor and save path.
+The phone chat destination and desktop chat overlay share the conversation
+and composer.
+
+## iPhone and iPad simulators
+
+Build the GPUI app on Apple silicon with Xcode, the Metal
+Toolchain component, an iOS 26+ simulator runtime, and the pinned Rust toolchain.
+
+```sh
+rustup target add aarch64-apple-ios-sim
+bash crates/castle_app/platform/ios/package-simulator.sh mobile
+xcrun simctl install "$IPHONE_SIMULATOR_UDID" target/castle-iphone-simulator/Castle.app
+xcrun simctl launch "$IPHONE_SIMULATOR_UDID" app.castle.iphone
+```
+
+Use the UDID of a booted iPhone from `xcrun simctl list devices booted`.
+For iPad, pass `tablet` to the packager, install `castle-ipad-simulator/Castle.app`
+on a booted iPad, and launch `app.castle.ipad`.
+
+The app copies `examples/Library.castle` into its sandbox on first launch. Reinstalling
+over an existing installation preserves edits to that copy. Mobile builds use lexical search.

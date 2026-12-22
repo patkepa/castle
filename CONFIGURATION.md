@@ -26,8 +26,8 @@ without changing application source code.
 
 ## Project file
 
-- `library.path` points to the `.castle` project Castle opens and compiles into
-  the immutable snapshot consumed by Astro and the desktop browser preview.
+- `library.path` selects the default `.castle` project for GPUI development,
+  the CLI and project validation.
 - `library.repository_path` points to the repository containing the project.
   Castle uses it only for repository-aware metadata such as original stash
   creation dates.
@@ -50,3 +50,11 @@ For machine-specific paths or private identity values, copy this file to
 `CONFIGURATION.local.md`. That file is ignored by Git and overrides matching
 frontmatter values from this file. Never put secrets in either configuration;
 API keys belong in the ignored `.env` file.
+
+## Person coordinates
+
+`cargo xtask sync-person-locations --check` checks the saved coordinates without
+contacting a geocoding service. To refresh missing or stale coordinates, close
+the project and run `cargo xtask sync-person-locations`. This sends the affected
+addresses to Google Geocoding and saves the results in the project. Set
+`GOOGLE_MAPS_API_KEY` in the environment or the ignored `.env` file for that step.

@@ -1,95 +1,61 @@
 # Castle architecture
 
-Castle is organized around one content engine and three application targets.
+Castle has one GPUI application for macOS, iPad and iPhone. It opens a
+portable project locally and can synchronize changes with Castle Server.
 
 ```text
-Portable .castle project
-       |
-       v
-castle-core (compile, validate, normalize, project)
-       |
-       +-- immutable snapshot --> apps/web (Astro, static/read-only)
-       |
-       +-- full snapshot -------> apps/viewer (React browser viewer)
-       |
-       +-- live service --------> native/castle_app (GPUI, local read/write)
+castle_app (GPUI) ──► castle_runtime ──► castle_core
+                            │                │
+                            ├─► castle_index │
+                            │                ▼
+                            └─────────► castle_project ──► .castle file
+                                              │
+                                        castle_sync
+                                              │
+                                        castle_server
 ```
 
-## Portable project storage
+## Workspace boundaries
 
-The Rust `castle_project` crate owns the versioned Turso database, incremental writes, media range reads, and import/export. It shares the cloud protocol and reconciliation types with the sync service. Markdown source, project settings, and binary attachments belong to the project. The existing `castle_index` database is a rebuildable search cache.
+- `crates/castle_app` owns navigation, views and platform integration. Mac and
+  iPad use the desktop layout. iPhone uses the phone shell. The macOS WebKit
+  adapters provide Canvas previews and embedded video playback.
+- `crates/castle_runtime` serializes edits in a live session. It publishes
+  immutable app snapshots and rejects updates from retired sessions.
+- `crates/castle_core` parses Markdown, normalizes links, validates records,
+  applies mutations and generates local snapshots. It owns the record schemas.
+- `crates/castle_contracts` owns Rust transport and domain types. Run
+  `cargo xtask generate contracts` after changing them. A Rust test compares
+  the checked-in JSON schema with the exported definitions.
+- `crates/castle_index` owns rebuildable search data. The iOS app uses
+  lexical search. Desktop can also use local embeddings.
+- `crates/castle_cli` provides project import and export, validation, migration,
+  inspection, local snapshots and a daemon. `crates/castle_mcp` exposes local
+  knowledge tools. The app calls the runtime in process.
 
-Each writable project has a single owner. The runtime exposes a private working directory to Castle's existing compiler and editors, then commits changed entries and checkpoints the database before acknowledging a save. Audio and video use lightweight references in that directory. The native player reads byte ranges through the owner's session-scoped loopback endpoint. Static desktop snapshots and explicit folder exports materialize the original media. Public snapshots keep their existing publication rules.
+## Portable storage
 
-## Private cloud projects
+`crates/castle_project` owns the versioned Turso database, incremental writes,
+attachments, and import and export. Each writable project has a single owner.
+The owner exposes a private working directory to file-based editors and the
+compiler. It commits edits and checkpoints the database before acknowledging
+a save. Media can be streamed through a session-scoped loopback endpoint.
 
-Version 2 projects opt into a per-entry sync journal. The Rust project owner commits an edit and its upload together. Castle Server maintains ordered history and authorizes each project operation. A device advances its local cursor when it applies a server page. GPUI desktop and iOS share the Rust client. The private browser client is served by Castle Server and persists its replica in IndexedDB. See [hosting and recovery](docs/cloud-sync.md).
+A closed project or a successful **Save a copy** contains the original data.
+Search indexes and machine-local preferences can be recreated.
 
-## Application boundaries
+## Optional synchronization
 
-`apps/web` is a publication target. It may read only the versioned snapshot
-produced by `castle-snapshot`. The deployed artifact runs entirely in the browser.
+`crates/castle_sync` defines the wire protocol, device credentials and merge
+rules. On opt-in, the project owner journals edits and outgoing operations in
+the same database transaction. A device advances its cursor when it applies a
+server page. `crates/castle_server` authorizes operations, orders revisions,
+stores chunks and provides authenticated exports. It runs as a headless service.
+See [hosting and recovery](docs/cloud-sync.md) for upgrade instructions.
 
-The GPUI application uses `castle_runtime` for live library sessions and mutations.
+## Development
 
-Rust remains the canonical implementation of Castle Markdown semantics. Astro
-renders the normalized snapshot and must not independently compile the source
-library.
-
-Generated transport and domain DTOs live in `packages/contracts`. Rust exports
-the JSON schema into that package, the TypeScript generator builds its runtime
-validator, and both application targets import `@castle/contracts` instead of
-reaching into another application's source tree.
-
-Runtime-neutral Markdown source, link, asset, and deployment-route helpers live
-in `packages/content`. Both renderers own their presentation components, but
-they resolve Castle content paths through `@castle/content` so static and
-desktop navigation cannot drift.
-
-## Repository automation
-
-Cross-workspace automation lives in the `xtask` crate and is exposed through
-`cargo xtask`. Each application and shared package continues to own its
-low-level npm commands. The only root build script is the Node-first Cloudflare
-hook that bootstraps Rust when necessary. This keeps CI, local development,
-generation, validation, and release workflows on the same typed command surface.
-
-## Snapshot builds
-
-The xtask snapshot commands pass an explicit profile to `castle-snapshot`:
-`cargo xtask generate content web` writes the public projection to
-`apps/web/public`, while `cargo xtask generate content viewer` writes the full
-desktop-viewer snapshot to `apps/viewer/public`. Astro uses the ignored generated subdirectories
-alongside its tracked deployment metadata as `publicDir` and reads its catalog
-during prerendering. Each Castle note gets a real static
-`/note/.../index.html` route.
-
-The snapshot is a build dependency, not a runtime service. The Astro build
-selects the explicit `Public` profile; desktop and the general-purpose CLI
-select `Desktop`. The public profile projects the catalog and note resources through
-dedicated deny-unknown-field contracts, copies only referenced raster images
-with allowlisted extensions, and removes richer desktop resources from its
-output root. Its machine-readable policy is emitted as
-`generated/public-profile.json` for deployment audits.
-
-The resulting deployment pipeline is:
-
-```text
-Rust in CI -> JSON/assets snapshot -> Astro build -> static deployment
-```
-
-Snapshot production can later move to a separate CI job without changing the
-Astro application, provided it supplies the same content contract.
-
-## Workspace ownership
-
-`apps/viewer` owns the React browser viewer, its Vite configuration and tests.
-`apps/web` owns Astro, its deployment configuration and scripts, and web tests.
-Shared packages own their generators and tests. Record schemas live beside
-`castle-core`, which is their only consumer.
-
-The repository root contains workspace manifests, documentation, shared
-configuration, and scripts that coordinate more than one workspace. It does
-not act as another application target or own application dependencies.
-
-Architecture checks enforce that `apps/web` cannot reach into the React viewer.
+The root Cargo workspace pins a single toolchain. The `xtask` crate runs the
+developer commands listed in the [README](README.md). Platform-specific
+packaging lives alongside the app and in `xtask/src/gpui_bundle.rs`. The
+patched iOS backend lives in `vendor/gpui-pre-ios`.

@@ -1,5 +1,10 @@
 # Halcyon Systems technical documentation
 
-This synthetic library powers Castle's technical-wiki demo. Halcyon Systems is
-a fictional infrastructure company; names, systems, incidents, and procedures
-in this directory are demonstration content only.
+This synthetic library is an example Markdown import. Halcyon Systems is a
+fictional infrastructure company. The people, systems, incidents and
+procedures in these notes are demonstration content.
+
+```sh
+cargo run --locked -p castle-cli -- project import examples/technical-docs /tmp/Halcyon.castle
+cargo xtask dev -- --library /tmp/Halcyon.castle
+```

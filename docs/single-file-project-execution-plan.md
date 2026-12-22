@@ -10,7 +10,7 @@ A closed project, or a successful **Save a copy**, must be movable as one file a
 
 - Versioned Turso project schema, Markdown and metadata storage, chunked media payloads, and database-backed range reads.
 - Project create/open/copy/export operations and one-time folder import in the native project layer and CLI.
-- Electron and GPUI project selection, session ownership, source edits, canvas/sheet/media integration, and project-aware library registry.
+- GPUI project selection, session ownership, source edits, canvas/sheet/media integration, and project-aware library registry.
 - Snapshot compilation directly from `.castle` files.
 - Checked checkpoint and copy behavior so a standalone copy contains acknowledged changes and media.
 - File-only chooser and validation behavior. Directory libraries are not accepted as active Castle projects.
@@ -23,10 +23,10 @@ The implementation branch recorded a byte-exact example-folder import/export, de
 
 ## Remaining release work
 
-1. **Portability and recovery:** run native and JavaScript suites plus GPUI checks; exercise interrupted writes, stale staging cleanup, low disk space, failed checkpoint, and abrupt termination. Confirm the last acknowledged revision remains readable.
+1. **Portability and recovery:** run the workspace checks and exercise interrupted writes, stale staging cleanup, low disk space, failed checkpoint, and abrupt termination. Confirm the last acknowledged revision remains readable.
 2. **Media:** verify full payload hashes and randomized byte ranges across chunk boundaries, beyond 2 GiB, and near EOF. Cover seek cancellation, suffix ranges, unsupported codecs, and session teardown.
 3. **Concurrency:** confirm a second process cannot become a writer, concurrent windows serialize mutations, and project switching invalidates old media URLs.
-4. **Snapshot parity:** compare public and desktop outputs compiled from `.castle` against the known fixture, including effective dates, links, ordering, and privacy filtering.
+4. **Snapshot parity:** compare local outputs compiled from `.castle` against the known fixture, including effective dates, links, ordering and assets.
 5. **Cross-platform:** repeat create, import, edit, copy, move, reopen, export, and recovery on supported macOS, Windows, and Linux filesystems.
 6. **Performance:** measure cold and warm open, save, first-frame, and seek latency, RSS, WAL growth, and temporary disk use on a constrained machine and with a multi-gigabyte movie.
 
@@ -35,9 +35,6 @@ The implementation branch recorded a byte-exact example-folder import/export, de
 Run the repository checks before release:
 
 ```sh
-cargo xtask test native
-cargo xtask test javascript
-cargo xtask check-gpui
 cargo xtask check
 ```
 

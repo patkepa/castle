@@ -8,10 +8,10 @@ The first release should let someone open the existing chat panel, choose Codex 
 
 | Component | Implementation |
 | --- | --- |
-| GPUI panel | Extend [AiChat](../native/castle_app/src/ui/ai_chat.rs) with a provider selector, connection status, tool activity, and permission prompts. Reuse its composer, note picker, cancellation, citation navigation, and library reset. Keep the local chat option usable offline. Use GPUI Kit controls where they fit. |
+| GPUI panel | Extend [AiChat](../crates/castle_app/src/ui/ai_chat.rs) with a provider selector, connection status, tool activity, and permission prompts. Reuse its composer, note picker, cancellation, citation navigation, and library reset. Keep the local chat option usable offline. Use GPUI Kit controls where they fit. |
 | Agent connection | Add a desktop-side Rust ACP client using the stable protocol supported by both adapters. It owns the adapter process, handshake, session, and cancellation. Deliver updates on the GPUI event loop and run process I/O off the UI thread. |
 | Provider runtime | Launch the selected provider's maintained ACP adapter over stdio. The provider handles inference, conversation context, and tool selection. Resolve an installed executable first. For a missing adapter, offer installation of a tested, pinned release and retry the pending connection. |
-| Castle data | Reuse the local [Castle MCP server](../native/castle_mcp/src/lib.rs) and its [CLI entry point](../native/castle_cli/src/main.rs). It already exposes library search, note sections, related notes, people, events, and tasks. Each session gets the server declaration for its active library. |
+| Castle data | Reuse the local [Castle MCP server](../crates/castle_mcp/src/lib.rs) and its [CLI entry point](../crates/castle_cli/src/main.rs). It already exposes library search, note sections, related notes, people, events, and tasks. Each session gets the server declaration for its active library. |
 
 Use the official Rust client and the two adapters directly. Zed’s higher-level panel depends on its editor, terminal, and project model. Castle already has its own equivalents for the UI and note navigation. [Rust ACP SDK](https://github.com/agentclientprotocol/rust-sdk) · [Codex adapter](https://github.com/agentclientprotocol/codex-acp) · [Claude adapter](https://github.com/agentclientprotocol/claude-agent-acp) · [Zed panel dependencies](https://github.com/zed-industries/zed/blob/main/crates/agent_ui/Cargo.toml)
 
@@ -28,7 +28,7 @@ Use the official Rust client and the two adapters directly. Zed’s higher-level
 
 ## Attach the active library before the first prompt
 
-1. Add a narrow runtime accessor beside the [search index publisher](../native/castle_runtime/src/search.rs). Given the active library session, ensure its current snapshot has a published lexical index and return the library path, index root, library key, and published generation together. Reuse the runtime's publication logic. Semantic embeddings can finish in the background.
+1. Add a narrow runtime accessor beside the [search index publisher](../crates/castle_runtime/src/search.rs). Given the active library session, ensure its current snapshot has a published lexical index and return the library path, index root, library key, and published generation together. Reuse the runtime's publication logic. Semantic embeddings can finish in the background.
 2. Initialize ACP and create a session with an absolute working directory and the following stdio entry in `session/new`. Substitute actual paths as individual arguments. Resolve the matching Castle CLI from the desktop distribution or development build. Ship that binary alongside the packaged app. [ACP session setup](https://agentclientprotocol.com/protocol/session-setup)
 
    ```json
