@@ -12,6 +12,7 @@ use gpui::{
 
 use super::{
     Host, NoteEditor, NoteEvent, PAGE_WIDTH, UnifiedNotes,
+    bar::Choice,
     saving::{Phase, SaveError, Saving, Seen, Ticket},
 };
 use crate::{
@@ -48,7 +49,25 @@ struct Ready {
     /// Waits for the next save that is due by itself.
     timer: Option<Task<()>>,
     then: Option<Leave>,
+    /// Why the last choice in the bar did not work.
+    problem: Option<String>,
+    /// A copy of the note is on its way.
+    is_copying: bool,
     _events: Subscription,
+}
+
+impl Ready {
+    fn show(&mut self, version: &SourceDocument, cx: &mut Context<CastleApp>) {
+        self.editor.update(cx, |editor, cx| {
+            editor.take_in(&version.markdown, cx);
+        });
+    }
+
+    fn use_theirs(&mut self, cx: &mut Context<CastleApp>) {
+        if let Some(theirs) = self.saving.use_theirs() {
+            self.show(&theirs, cx);
+        }
+    }
 }
 
 impl OpenNote {
@@ -142,14 +161,7 @@ impl CastleApp {
                 .into_any_element()
         };
         Some(match open.map(|open| &open.state) {
-            Some(State::Ready(ready)) => {
-                if let Some(snapshot) = self.library_state.snapshot() {
-                    ready.editor.update(cx, |editor, cx| {
-                        editor.set_snapshot(snapshot, cx);
-                    });
-                }
-                ready.editor.clone().into_any_element()
-            }
+            Some(State::Ready(ready)) => self.render_ready_note(ready, cx),
             Some(State::Unreadable(reason)) => page(
                 div()
                     .mt_5()
@@ -168,6 +180,140 @@ impl CastleApp {
                 page(div().into_any_element())
             }
         })
+    }
+
+    /// A note that is gone from the library, while its text is still here.
+    pub(in crate::ui) fn render_deleted_note(
+        &self,
+        note_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let open = self.open_note.as_ref()?;
+        match &open.state {
+            State::Ready(ready) if open.note_id == note_id && open.is_unsaved() => {
+                Some(self.render_ready_note(ready, cx))
+            }
+            _ => None,
+        }
+    }
+
+    fn render_ready_note(&self, ready: &Ready, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(snapshot) = self.library_state.snapshot() {
+            ready.editor.update(cx, |editor, cx| {
+                editor.set_snapshot(snapshot, cx);
+            });
+        }
+        let saving = &ready.saving;
+        let is_slow = saving.is_slow(cx.background_executor().now());
+        let bar = self.render_note_bar(
+            saving.phase(),
+            ready.problem.as_deref(),
+            ready.is_copying,
+            cx,
+        );
+        div()
+            .size_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .children(bar)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(ready.editor.clone())
+                    .when(is_slow, |page| {
+                        page.child(
+                            div()
+                                .debug_selector(|| "note-saving".into())
+                                .absolute()
+                                .top_2()
+                                .right_4()
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .child("Saving…"),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// Does what was chosen in the bar.
+    pub(super) fn choose_for_note(&mut self, choice: Choice, cx: &mut Context<Self>) {
+        let Some(ready) = self.open_note.as_mut().and_then(OpenNote::ready) else {
+            return;
+        };
+        ready.problem = None;
+        match choice {
+            Choice::TryAgain => self.save_open_note(cx),
+            Choice::SaveAnyway => {
+                ready.saving.save_anyway();
+                self.save_open_note(cx);
+            }
+            Choice::KeepMine => {
+                ready.saving.keep_mine();
+                self.save_open_note(cx);
+            }
+            Choice::UseTheirs => ready.use_theirs(cx),
+            Choice::KeepBoth | Choice::SaveAsNew => self.copy_open_note(choice, cx),
+            Choice::Discard => {
+                self.open_note = None;
+                self.navigate(Route::library_root(), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Saves the open note's text as another note.
+    fn copy_open_note(&mut self, choice: Choice, cx: &mut Context<Self>) {
+        let (Some(client), Some(ready)) = (
+            self.client.clone(),
+            self.open_note.as_mut().and_then(OpenNote::ready),
+        ) else {
+            return;
+        };
+        if std::mem::replace(&mut ready.is_copying, true) {
+            return;
+        }
+        let editor = ready.editor.entity_id();
+        let edits = ready.saving.edits();
+        let source_file = ready.saving.source_file().to_owned();
+        let document = ready.editor.read(cx).document().clone();
+        let background = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let copy = background
+                .spawn(async move { client.save_copy(source_file, document.write()) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let ready = this.open_note.as_mut().and_then(OpenNote::ready);
+                let Some(ready) = ready.filter(|ready| ready.editor.entity_id() == editor) else {
+                    return;
+                };
+                ready.is_copying = false;
+                match copy {
+                    Err(reason) => ready.problem = Some(format!("{reason:#}")),
+                    // What was typed since is not in the copy, so the bar stays.
+                    Ok(copy) if ready.saving.edits() != edits => {
+                        ready.problem = Some(format!(
+                            "What you had before the last edits is in {}.",
+                            copy.source_file
+                        ));
+                    }
+                    Ok(copy) if choice == Choice::KeepBoth => {
+                        ready.use_theirs(cx);
+                        let message = format!("Your version is saved as {}.", copy.source_file);
+                        this.show_context_feedback(message, cx);
+                    }
+                    Ok(copy) => {
+                        this.open_note = None;
+                        this.navigate(Route::Note(copy.note_id), cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn open_note(&mut self, note_id: String, cx: &mut Context<Self>) {
@@ -251,6 +397,8 @@ impl CastleApp {
             saving: Saving::new(source),
             timer: None,
             then: None,
+            problem: None,
+            is_copying: false,
             _events: events,
         }))
     }
@@ -462,20 +610,27 @@ impl CastleApp {
         let editor = ready.editor.entity_id();
         let background = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
+            let id = note_id.clone();
             let found = background
-                .spawn(async move { client.read_source(note_id).ok() })
+                .spawn(async move { client.read_source(id) })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                let library = this.library_state.snapshot();
+                let is_there = library.is_some_and(|it| it.note_by_id(&note_id).is_some());
                 let ready = this.open_note.as_mut().and_then(OpenNote::ready);
                 let Some(ready) = ready.filter(|ready| ready.editor.entity_id() == editor) else {
                     return;
                 };
-                match ready.saving.seen(found) {
-                    Seen::TakeIn(theirs) => {
-                        ready.editor.update(cx, |editor, cx| {
-                            editor.take_in(&theirs.markdown, cx);
-                        });
+                let seen = match found {
+                    Ok(found) => ready.saving.seen(Some(found)),
+                    Err(_) if !is_there => ready.saving.seen(None),
+                    Err(reason) => {
+                        ready.saving.unreadable(format!("{reason:#}"));
+                        Seen::Nothing
                     }
+                };
+                match seen {
+                    Seen::TakeIn(theirs) => ready.show(&theirs, cx),
                     Seen::Look => this.check_open_note(cx),
                     Seen::Nothing | Seen::Asks => {}
                 }

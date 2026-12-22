@@ -114,6 +114,22 @@ impl Saving {
         self.is_busy() || matches!(self.phase, Phase::Changed(_) | Phase::Deleted)
     }
 
+    pub(super) fn source_file(&self) -> &str {
+        &self.source_file
+    }
+
+    /// Counts up with every edit.
+    pub(super) fn edits(&self) -> u64 {
+        self.edits
+    }
+
+    /// The file is there, but could not be read.
+    pub(super) fn unreadable(&mut self, reason: String) {
+        if self.sending.is_none() && std::mem::take(&mut self.has_conflict) {
+            self.phase = Phase::Failed(reason);
+        }
+    }
+
     /// Whether what happens next depends on a thread that has not answered.
     pub(super) fn is_busy(&self) -> bool {
         self.sending.is_some() || self.has_conflict

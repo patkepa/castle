@@ -612,6 +612,11 @@ enum LibraryCommand {
         input: CreateSourceInput,
         reply: Reply<SaveSourceResult>,
     },
+    SaveCopy {
+        source_file: String,
+        markdown: String,
+        reply: Reply<SaveSourceResult>,
+    },
     MoveSource {
         input: MoveSourceInput,
         reply: Reply<MoveSourceResult>,
@@ -817,6 +822,15 @@ impl LibraryClient {
 
     pub fn create_source(&self, input: CreateSourceInput) -> Result<SaveSourceResult> {
         self.request(|reply| LibraryCommand::CreateSource { input, reply })
+    }
+
+    /// Saves another version of a note as a note of its own.
+    pub fn save_copy(&self, source_file: String, markdown: String) -> Result<SaveSourceResult> {
+        self.request(|reply| LibraryCommand::SaveCopy {
+            source_file,
+            markdown,
+            reply,
+        })
     }
 
     pub fn create_named_folder(
@@ -1302,6 +1316,14 @@ fn run_library_session(
             }
             LibraryCommand::CreateSource { input, reply } => {
                 let result = service.create_source(input);
+                finish_mutation(&mut service, epoch, &events, reply, result);
+            }
+            LibraryCommand::SaveCopy {
+                source_file,
+                markdown,
+                reply,
+            } => {
+                let result = service.save_copy(&source_file, &markdown);
                 finish_mutation(&mut service, epoch, &events, reply, result);
             }
             LibraryCommand::MoveSource { input, reply } => {

@@ -1489,6 +1489,20 @@ fn the_caret_stays_where_it_was_in_another_version() {
 }
 
 #[test]
+fn blocks_that_moved_in_another_version_are_still_the_same() {
+    let mut state = state("a\n\nsame\n\nb|\n\nsame\n\nc\n");
+    let id = |state: &EditorState, text: &str| {
+        let mut blocks = state.document.blocks.iter();
+        let block = blocks.find(|block| block.text().is_some_and(|it| it.text == text));
+        block.unwrap().id
+    };
+    let before = ["b", "c"].map(|text| id(&state, text));
+    state.take_in(NoteDocument::read("x\n\nc\n\ny\n\nb\n\nz\n"));
+    assert_eq!(["b", "c"].map(|text| id(&state, text)), before);
+    assert_eq!(show(&state), "x\n\nc\n\ny\n\nb|\n\nz");
+}
+
+#[test]
 fn undo_brings_back_the_version_before() {
     let mine = "---\ntitle: A\n---\none\n\ntwo\n";
     let theirs = "---\r\ntitle: B\r\n---\r\none\r\n\r\n2\r\n\r\n\r\nthree";

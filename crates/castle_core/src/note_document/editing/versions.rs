@@ -2,8 +2,39 @@
 
 use std::collections::HashMap;
 
-use super::{EditorState, Position, Selection, empty, leaves, start_of};
+use super::{EditorState, Position, Selection, empty, leaf_text, leaves, start_of};
 use crate::note_document::{Block, BlockId, NoteDocument};
+
+/// Which of our blocks each of theirs is, as far as that is certain: both
+/// notes have it once.
+fn moved(ours: &[Block], theirs: &[Block]) -> HashMap<BlockId, BlockId> {
+    fn once(blocks: &[Block]) -> HashMap<String, Option<&Block>> {
+        let mut found = HashMap::new();
+        for block in blocks {
+            let texts = leaves(block)
+                .into_iter()
+                .map(|cell| leaf_text(block, cell))
+                .collect::<Vec<_>>();
+            let texts = texts.join("\0");
+            if !texts.is_empty() {
+                found
+                    .entry(texts)
+                    .and_modify(|block| *block = None)
+                    .or_insert(Some(block));
+            }
+        }
+        found
+    }
+    let ours = once(ours);
+    once(theirs)
+        .into_iter()
+        .filter_map(|(texts, theirs)| {
+            let (ours, theirs) = ((*ours.get(&texts)?)?, theirs?);
+            let is_same = ours.content == theirs.content && ours.containers == theirs.containers;
+            is_same.then_some((theirs.id, ours.id))
+        })
+        .collect()
+}
 
 impl EditorState {
     /// Shows another version of the note. Undo brings back what was there.
@@ -21,7 +52,11 @@ impl EditorState {
         let after = ours.iter().rev().zip(theirs.iter().rev());
         let after = after.take(shortest - before).take_while(is_same).count();
 
-        // Blocks that say the same stay the same blocks.
+        // Blocks that say the same stay the same blocks, also elsewhere.
+        let moved = moved(
+            &ours[before..ours.len() - after],
+            &theirs[before..theirs.len() - after],
+        );
         let mut ids = HashMap::new();
         let mut next = self.document.next_id;
         for (index, block) in theirs.iter().enumerate() {
@@ -30,6 +65,8 @@ impl EditorState {
                 ours[index].id
             } else if from_end <= after {
                 ours[ours.len() - from_end].id
+            } else if let Some(id) = moved.get(&block.id) {
+                *id
             } else {
                 next += 1;
                 BlockId(next - 1)

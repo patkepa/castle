@@ -24,13 +24,15 @@ pub use castle_contracts::{
 use chrono::Local;
 
 use crate::compiler::compile_source_override;
+use crate::frontmatter::parse_markdown;
 use crate::library_creation;
+use crate::normalization::first_string;
 use crate::source_storage::{
     assert_contained, assert_revision, atomic_replace, ensure_explicit_note_id,
     library_fingerprint, open_new_private,
     prepare_folder_trash_destination as storage_folder_trash_destination, prepare_parent,
     prepare_trash_destination as storage_trash_destination, prune_empty_trash_directories,
-    rename_source, source_document, source_revision, source_route, sync_directory,
+    rename_source, replace_note_id, source_document, source_revision, source_route, sync_directory,
     temporary_sibling, validate_markdown, validate_new_source_file, validate_note_id,
     validate_revision, validate_source_directory, validate_source_file_metadata,
     validate_source_identity, validate_trash_id,
@@ -632,6 +634,35 @@ impl CastleService {
         Ok(CreateFolderResult {
             source_directory,
             generated_at: self.compilation.knowledge_base.generated_at.clone(),
+        })
+    }
+
+    /// Saves another version of a note as a note of its own. It takes the
+    /// note's name if that is free, and otherwise one like it.
+    pub fn save_copy(&mut self, source_file: &str, markdown: &str) -> Result<SaveSourceResult> {
+        validate_new_source_file(source_file)?;
+        validate_markdown(markdown)?;
+        let name = source_file
+            .rsplit_once('.')
+            .map_or(source_file, |(name, _)| name);
+        let is_free = |name: &String| !self.library_root.join(format!("{name}.md")).exists();
+        let name = std::iter::once(name.to_owned())
+            .chain(std::iter::once(format!("{name} (my version)")))
+            .chain((2..1_000).map(|number| format!("{name} (my version {number})")))
+            .find(is_free)
+            .context("There are too many versions of this note already.")?;
+        let id = first_string(parse_markdown(markdown)?.frontmatter.get("id"));
+        let (note_id, markdown) = if id.is_empty() {
+            (name.clone(), markdown.to_owned())
+        } else if self.source_files_by_note_id.contains_key(&id) {
+            (name.clone(), replace_note_id(markdown, &name)?)
+        } else {
+            (id, markdown.to_owned())
+        };
+        self.create_source(CreateSourceInput {
+            note_id,
+            source_file: format!("{name}.md"),
+            markdown,
         })
     }
 
@@ -1404,6 +1435,33 @@ mod tests {
         assert_eq!(updated, service.compilation.knowledge_base);
         assert!(updated.notes.iter().any(|note| note.id == created.note_id));
         Ok(())
+    }
+
+    #[test]
+    fn a_copy_gets_a_free_name_and_its_own_id() {
+        let (_root, mut service) = service_fixture();
+        let plain = "# Hello\n\nMine.\n";
+        for (name, id) in [
+            ("notes/hello (my version)", "notes/hello (my version)"),
+            ("notes/hello (my version 2)", "notes/hello (my version 2)"),
+        ] {
+            let saved = service.save_copy("notes/hello.md", plain).unwrap();
+            assert_eq!(saved.source_file, format!("{name}.md"));
+            assert_eq!(saved.note_id, id);
+            assert_eq!(service.read_source(id).unwrap().markdown, plain);
+        }
+
+        let named = "---\r\ntitle: A # b\r\nid: \"own\" # mine\r\ntags: [x]\r\n---\r\n# Own\r\n";
+        let saved = service.save_copy("notes/own.md", named).unwrap();
+        assert_eq!((&*saved.note_id, &*saved.source_file), ("own", "notes/own.md"));
+        assert_eq!(service.read_source("own").unwrap().markdown, named);
+        let saved = service.save_copy("notes/own.md", named).unwrap();
+        assert_eq!(saved.note_id, "notes/own (my version)");
+        assert_eq!(
+            service.read_source(&saved.note_id).unwrap().markdown,
+            named.replace("\"own\" # mine", "\"notes/own (my version)\"")
+        );
+        assert!(service.save_copy("../own.md", plain).is_err());
     }
 
     #[test]

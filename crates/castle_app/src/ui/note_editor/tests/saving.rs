@@ -2,7 +2,7 @@
 
 use std::{os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
 
-use castle_runtime::{Content, NoteDocument, SourceDocument};
+use castle_runtime::{Content, DeleteSourceInput, NoteDocument, SourceDocument};
 use gpui::{EntityInputHandler, Focusable, Modifiers, TestAppContext, VisualTestContext};
 
 use super::{
@@ -372,4 +372,195 @@ fn quitting_saves_what_is_left(cx: &mut TestAppContext) {
         .app
         .update(cx, |app, cx| app.save_before_quitting(cx));
     assert!(std::fs::read_to_string(path).unwrap().contains("harbor!\n"));
+}
+
+const THEIRS: &str = "---\ntags: [b]\n---\n# Walk\n\nNew\n\nTo   the harbor\n\n*  one\n*  two\n";
+
+/// Another program writes the open note's file, and Castle notices.
+fn change_elsewhere(library: &Library, source: &str, cx: &mut VisualTestContext) {
+    std::fs::write(library.path("notes/walk.md", cx), source).unwrap();
+    library.app.update(cx, |app, cx| app.check_open_note(cx));
+    library.settle(cx);
+}
+
+fn choose(library: &Library, choice: &'static str, cx: &mut VisualTestContext) {
+    let button = cx.debug_bounds(choice);
+    let button = button.unwrap_or_else(|| panic!("{choice:?} is not offered"));
+    click(button.center(), 1, Modifiers::default(), cx);
+    library.settle(cx);
+}
+
+const CHOICES: [&str; 7] = [
+    "Try again",
+    "Save anyway",
+    "Keep mine",
+    "Use the other version",
+    "Keep both",
+    "Save as a new note",
+    "Discard",
+];
+
+fn offered(cx: &mut VisualTestContext) -> Vec<&'static str> {
+    let is_offered = |choice: &&'static str| cx.debug_bounds(*choice).is_some();
+    CHOICES.into_iter().filter(is_offered).collect()
+}
+
+#[gpui::test]
+fn another_version_appears_in_place(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(WALK, true, cx);
+    type_at(&library, "the harb|or", "x", cx);
+    cx.simulate_keystrokes("cmd-z cmd-s");
+    library.settle(cx);
+    let editor = library.editor(cx);
+    change_elsewhere(&library, THEIRS, cx);
+    assert_eq!(offered(cx), [""; 0]);
+    assert_eq!(library.editor(cx), editor);
+    assert_eq!(shown(&editor, cx), "To   the harb|or");
+    wait(&library, 20_000, cx);
+    assert_eq!(library.read("notes/walk.md", cx), THEIRS);
+
+    cx.simulate_keystrokes("cmd-z");
+    wait(&library, 1_100, cx);
+    assert_eq!(library.read("notes/walk.md", cx), WALK);
+}
+
+#[gpui::test]
+fn another_version_does_not_move_the_page(cx: &mut TestAppContext) {
+    let lines = |from: usize| {
+        (from..200)
+            .map(|n| format!("Line {n}\n\n"))
+            .collect::<String>()
+    };
+    let (library, cx) = open_in_app(&lines(0), true, cx);
+    type_at(&library, "Line 0|", "", cx);
+    let editor = library.editor(cx);
+    editor.update(cx, |editor, cx| editor.show_row(101, cx));
+    library.settle(cx);
+    let top = point_at(&editor, "Line 104", cx).y;
+    let theirs = format!(
+        "New\n\nNewer\n\n{}",
+        lines(0).replace("Line 150", "Changed")
+    );
+    change_elsewhere(&library, &theirs, cx);
+    assert_eq!(point_at(&editor, "Line 104", cx).y, top);
+}
+
+/// Unsaved text here, and another version in the file.
+fn open_with_conflict(cx: &mut TestAppContext) -> (Library, &mut VisualTestContext) {
+    let (library, cx) = open_in_app(WALK, true, cx);
+    type_at(&library, "harbor|", "!", cx);
+    change_elsewhere(&library, THEIRS, cx);
+    assert_eq!(
+        offered(cx),
+        ["Keep mine", "Use the other version", "Keep both"]
+    );
+    let editor = library.editor(cx);
+    assert_eq!(shown(&editor, cx), "To   the harbor!|");
+    (library, cx)
+}
+
+fn mine() -> String {
+    WALK.replace("harbor", "harbor!")
+}
+
+#[gpui::test]
+fn nothing_is_written_until_one_version_is_chosen(cx: &mut TestAppContext) {
+    let (library, cx) = open_with_conflict(cx);
+    cx.simulate_input("?");
+    cx.simulate_keystrokes("cmd-s");
+    wait(&library, 20_000, cx);
+    go_to(&library, "notes/harbor", cx);
+    library.settle(cx);
+    assert_eq!(library.read("notes/walk.md", cx), THEIRS);
+    assert_eq!(route(&library, cx), Route::Note("notes/walk".into()));
+    assert!(!offered(cx).is_empty());
+}
+
+#[gpui::test]
+fn keeping_mine_replaces_the_other_version(cx: &mut TestAppContext) {
+    let (library, cx) = open_with_conflict(cx);
+    choose(&library, "Keep mine", cx);
+    assert_eq!(library.read("notes/walk.md", cx), mine());
+    assert_eq!(offered(cx), [""; 0]);
+}
+
+#[gpui::test]
+fn keeping_mine_asks_again_when_it_changed_once_more(cx: &mut TestAppContext) {
+    let (library, cx) = open_with_conflict(cx);
+    let newer = THEIRS.replace("New", "Newer");
+    std::fs::write(library.path("notes/walk.md", cx), &newer).unwrap();
+    choose(&library, "Keep mine", cx);
+    assert_eq!(library.read("notes/walk.md", cx), newer);
+    assert!(offered(cx).contains(&"Keep mine"));
+    choose(&library, "Keep mine", cx);
+    assert_eq!(library.read("notes/walk.md", cx), mine());
+}
+
+#[gpui::test]
+fn the_other_version_can_be_used_and_undone(cx: &mut TestAppContext) {
+    let (library, cx) = open_with_conflict(cx);
+    choose(&library, "Use the other version", cx);
+    assert_eq!(offered(cx), [""; 0]);
+    let editor = library.editor(cx);
+    let document =
+        |cx: &mut VisualTestContext| editor.read_with(cx, |editor, _| editor.document().write());
+    assert_eq!(document(cx), THEIRS);
+    wait(&library, 20_000, cx);
+    assert_eq!(library.read("notes/walk.md", cx), THEIRS);
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(document(cx), mine());
+    wait(&library, 1_100, cx);
+    assert_eq!(library.read("notes/walk.md", cx), mine());
+}
+
+#[gpui::test]
+fn both_versions_can_be_kept(cx: &mut TestAppContext) {
+    let (library, cx) = open_with_conflict(cx);
+    choose(&library, "Keep both", cx);
+    assert_eq!(library.read("notes/walk.md", cx), THEIRS);
+    assert_eq!(library.read("notes/walk (my version).md", cx), mine());
+    assert_eq!(offered(cx), [""; 0]);
+    assert_eq!(route(&library, cx), Route::Note("notes/walk".into()));
+    library.app.read_with(cx, |app, _| {
+        let library = app.library_state.snapshot().unwrap();
+        assert!(library.note_by_id("notes/walk (my version)").is_some());
+    });
+}
+
+#[gpui::test]
+fn a_note_deleted_elsewhere_offers_to_save_it_as_new(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(WALK, true, cx);
+    type_at(&library, "harbor|", "!", cx);
+    let client = library.session.client();
+    let source = client.read_source("notes/walk").unwrap();
+    client
+        .delete_source(DeleteSourceInput {
+            note_id: source.note_id,
+            source_file: source.source_file,
+            expected_revision: source.revision,
+        })
+        .unwrap();
+    library.settle(cx);
+    assert_eq!(offered(cx), ["Save as a new note", "Discard"]);
+    assert_eq!(shown(&library.editor(cx), cx), "To   the harbor!|");
+    choose(&library, "Save as a new note", cx);
+    assert_eq!(library.read("notes/walk.md", cx), mine());
+    assert_eq!(offered(cx), [""; 0]);
+    type_at(&library, "harbor!|", "?", cx);
+    wait(&library, 1_100, cx);
+    assert!(library.read("notes/walk.md", cx).contains("harbor!?\n"));
+}
+
+#[gpui::test]
+fn a_failed_save_offers_to_try_again(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(WALK, true, cx);
+    let locked = Locked::new(&library, cx);
+    type_at(&library, "harbor|", "!", cx);
+    wait(&library, 1_100, cx);
+    assert_eq!(offered(cx), ["Try again"]);
+    drop(locked);
+    choose(&library, "Try again", cx);
+    assert_eq!(offered(cx), [""; 0]);
+    assert_eq!(library.read("notes/walk.md", cx), mine());
 }

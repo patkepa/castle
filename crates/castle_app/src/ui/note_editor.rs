@@ -5,8 +5,9 @@ use std::{collections::HashMap, ops::Range, rc::Rc, sync::Arc, time::Instant};
 use castle_runtime::{AppSnapshot, Block, BlockId, EditorState, MarkKind, NoteDocument, Unit};
 use gpui::{
     Action, AnyElement, AnyWindowHandle, App, ClipboardItem, Context, CursorStyle, EventEmitter,
-    FocusHandle, Focusable, Global, IntoElement, KeyBinding, ListAlignment, ListState, MouseButton,
-    Pixels, Render, Role, Subscription, Window, actions, div, list, prelude::*, px, rgb,
+    FocusHandle, Focusable, Global, IntoElement, KeyBinding, ListAlignment, ListOffset, ListState,
+    MouseButton, Pixels, Render, Role, Subscription, Window, actions, div, list, prelude::*, px,
+    rgb,
 };
 use gpui_kit::base::text::editor_host::{BlockNode, LeafGeometry, RenderContext};
 
@@ -22,10 +23,9 @@ use super::{
 };
 use crate::theme::*;
 
+mod bar;
 mod blocks;
 mod movement;
-// The bar above the note uses the rest of it, in the next step.
-#[cfg_attr(not(test), expect(dead_code))]
 mod saving;
 pub(super) mod session;
 mod surface;
@@ -202,8 +202,25 @@ impl NoteEditor {
     fn take_in(&mut self, markdown: &str, cx: &mut Context<Self>) {
         self.stop_composing();
         self.drag = None;
+        // The page holds on to the first visible block that is in both.
+        let top = self.list.logical_scroll_top();
+        let blocks = self.state.document().blocks();
+        let first = top.item_ix.saturating_sub(HEADER_ROWS);
+        let visible = blocks.iter().skip(first).take(60);
+        let visible = visible.map(Block::id).collect::<Vec<_>>();
         self.state.take_in(NoteDocument::read(markdown));
         self.follow_document();
+        let document = self.state.document();
+        let mut kept = visible.iter().enumerate();
+        let kept = kept.find_map(|(nth, id)| Some((nth, document.index_of(*id)?)));
+        if top.item_ix >= HEADER_ROWS
+            && let Some((nth, index)) = kept
+        {
+            self.list.scroll_to(ListOffset {
+                item_ix: (index + HEADER_ROWS).saturating_sub(nth),
+                offset_in_item: top.offset_in_item,
+            });
+        }
         cx.notify();
     }
 
