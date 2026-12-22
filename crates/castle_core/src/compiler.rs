@@ -821,6 +821,11 @@ pub(crate) fn first_heading(content: &str) -> String {
         .unwrap_or_default()
 }
 
+pub(crate) fn repeats_title(heading: &str, title: &str) -> bool {
+    heading.trim() == title
+        || normalize_lookup(&clean_inline_markdown(heading)) == normalize_lookup(title)
+}
+
 fn remove_duplicate_title(content: &str, title: &str) -> String {
     let mut lines = content
         .split('\n')
@@ -828,7 +833,7 @@ fn remove_duplicate_title(content: &str, title: &str) -> String {
         .collect::<Vec<_>>();
     if let Some(index) = lines.iter().position(|line| !line.trim().is_empty())
         && let Some(heading) = lines[index].strip_prefix("# ")
-        && normalize_lookup(&clean_inline_markdown(heading)) == normalize_lookup(title)
+        && repeats_title(heading, title)
     {
         lines.remove(index);
     }

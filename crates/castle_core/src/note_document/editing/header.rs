@@ -6,9 +6,9 @@ use std::time::Instant;
 use super::{EditorState, NoteDocument, RunKind};
 use crate::{
     Property, PropertyValue, TitleSource,
-    compiler::{first_heading, normalize_aliases, note_title},
+    compiler::{normalize_aliases, note_title, repeats_title},
     frontmatter::{parse_markdown, split_frontmatter},
-    normalization::{normalize_list, normalize_lookup},
+    normalization::{clean_inline_markdown, normalize_list, normalize_lookup},
     note_document::{Content, Frame, NoteTitle},
     read_properties, set_property,
 };
@@ -30,9 +30,11 @@ impl NoteDocument {
             .and_then(|block| block.origin.as_ref()?.lines.as_deref())
             .unwrap_or_default();
         let (text, source) = note_title(&fields, lines, file);
-        let heading = first_heading(lines);
-        let has_heading =
-            !heading.is_empty() && normalize_lookup(&text) == normalize_lookup(&heading);
+        let has_heading = lines
+            .lines()
+            .next()
+            .and_then(|line| line.strip_prefix("# "))
+            .is_some_and(|heading| !heading.trim().is_empty() && repeats_title(heading, &text));
         if has_heading {
             self.frame.head.push_str(lines);
             self.blocks.remove(0);
@@ -159,7 +161,11 @@ impl EditorState {
         if let Some(alias) = alias.filter(|alias| !alias.is_empty() && *alias != text) {
             frame.add_alias(alias)?;
         }
-        if title.source == TitleSource::FileName {
+        // The compiler strips inline Markdown from headings. Keep a literal
+        // property too if the heading alone would lose part of the name.
+        if title.source == TitleSource::FileName
+            || (title.source == TitleSource::Heading && clean_inline_markdown(text) != text)
+        {
             title.source = TitleSource::Property("title");
         }
         if let TitleSource::Property(key) = title.source {
@@ -275,6 +281,19 @@ mod tests {
         assert_eq!(state.document().write(), source);
         assert!(state.redo());
         assert_eq!(state.title().0, "New");
+    }
+
+    #[test]
+    fn punctuation_in_a_renamed_heading_survives_reopening() {
+        for title in ["a_b", "[[Harbor]]", "x * y", "`code`"] {
+            let mut state = note("# Old\n\nBody\n");
+            state.set_title(title, None, Instant::now()).unwrap();
+            let source = state.document().try_write().unwrap();
+            let reopened = note(&source);
+            assert_eq!(reopened.title().0, title);
+            assert_eq!(reopened.document().blocks().len(), 1);
+            assert!(source.ends_with(&format!("# {title}\n\nBody\n")));
+        }
     }
 
     #[test]

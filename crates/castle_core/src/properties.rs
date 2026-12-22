@@ -144,19 +144,23 @@ fn key_of(line: &str) -> Option<(String, usize)> {
 /// The lines that a property stands on, without what follows it.
 pub(crate) fn field_range(frontmatter: &str, key: &str) -> Option<Range<usize>> {
     let mut start = None;
+    let mut block_scalar = false;
     let mut end = 0;
     let mut at = 0;
     for line in frontmatter.split_inclusive('\n') {
-        if let Some((found, _)) = key_of(line) {
+        if let Some((found, colon)) = key_of(line) {
             if start.is_some() {
                 break;
             }
             if found == key {
                 start = Some(at);
+                block_scalar = line[colon..].trim_start().starts_with(['|', '>']);
             }
         }
         at += line.len();
-        if start.is_some() && !line.trim().is_empty() && !line.starts_with('#') {
+        let comment =
+            line.starts_with('#') || (!block_scalar && line.trim_start().starts_with('#'));
+        if start.is_some() && !line.trim().is_empty() && !comment {
             end = at;
         }
     }
@@ -220,8 +224,8 @@ impl<'a> Field<'a> {
         let first_end = lines.find('\n').map_or(lines.len(), |at| at + 1);
         let (first, rest) = lines.split_at(first_end);
         let line = without_ending(first);
-        let start = key_of(line).map_or(line.len(), |(_, start)| start);
-        let start = line.len() - line[start..].trim_start().len();
+        let colon = key_of(line).map_or(line.len(), |(_, start)| start);
+        let start = line.len() - line[colon..].trim_start().len();
         // A `#` can also be part of the value.
         let whole = parse(lines).and_then(|it| it.values().next().cloned());
         let mut hashes = line[start..].match_indices('#').map(|(at, _)| start + at);
@@ -232,6 +236,8 @@ impl<'a> Field<'a> {
                 && (!rest.is_empty() && before.trim().is_empty()
                     || serde_yaml::from_str::<Value>(before).ok() == whole)
         });
+        // On an empty field the spacing after the colon belongs to the comment.
+        let start = if comment == Some(start) { colon } else { start };
         let value_end = comment.map_or(line.len(), |at| start + line[start..at].trim_end().len());
         Self {
             key: &line[..start],
@@ -534,6 +540,25 @@ place:
         assert_eq!(
             set_property(source, "aliases", None).unwrap(),
             source.replace("aliases:\r\n    - \"One\"   # 1\r\n    - Two\r\n", "")
+        );
+    }
+
+    #[test]
+    fn inline_and_indented_comments_survive_an_edit_to_an_empty_field() {
+        let source = "author:   # add a name\n  # keep this\ncity: York\n";
+        assert_eq!(
+            set_property(source, "author", Some(&text("Alex"))).unwrap(),
+            source.replace("author:", "author: Alex")
+        );
+        let source = "tags: # travel\n  - walk\n  # keep this\ncity: York\n";
+        assert_eq!(
+            set_property(source, "tags", Some(&list(&["walk", "harbor"]))).unwrap(),
+            source.replace("  - walk", "  - walk\n  - harbor")
+        );
+        let source = "caption: |\n  # part of the value\n";
+        assert_eq!(
+            set_property(source, "caption", Some(&text("Sea"))).unwrap(),
+            "caption: Sea\n"
         );
     }
 
