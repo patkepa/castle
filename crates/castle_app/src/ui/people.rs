@@ -480,7 +480,7 @@ impl CastleApp {
         if mode == Mode::Split {
             self.people.set_grouping("known_from");
         }
-        self.people.map.end_drag();
+        self.people.map.end_drag(cx);
         cx.notify();
     }
 
@@ -524,7 +524,7 @@ impl CastleApp {
                         .border_color(rgb(LINE))
                         .children(self.people_view_tabs(cx)),
                 )
-                .child(self.render_people_map(view, cx));
+                .child(self.render_people_map(library, view, cx));
         }
         let hierarchy = self.people.mode == Mode::Hierarchy
             || (self.people.mode == Mode::Split && self.people.browser == Browser::Tree);

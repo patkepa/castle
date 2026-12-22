@@ -17,6 +17,7 @@ mod knowledge_insights;
 mod library;
 mod library_context;
 mod library_creation;
+mod map;
 mod markdown;
 mod markdown_help;
 mod media;

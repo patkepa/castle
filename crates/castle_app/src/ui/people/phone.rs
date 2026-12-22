@@ -114,7 +114,7 @@ impl CastleApp {
             people.simulation.reheat();
         }
         people.drag = None;
-        people.map.end_drag();
+        people.map.end_drag(cx);
         cx.notify();
     }
 
