@@ -3,9 +3,9 @@ use std::time::Duration;
 use castle_runtime::UpdateViewPreference;
 use gpui::{
     App, ClipboardItem, Context, Div, Entity, FocusHandle, FontWeight, MouseButton, Pixels, Point,
-    SharedString, Stateful, Window, anchored, div, point, prelude::*, px, rgb,
+    SharedString, Window, anchored, div, point, prelude::*, px, rgb,
 };
-use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::{base::Button as BaseButton, component::menu::PopupMenuItem};
 
 use super::{
     CastleApp,
@@ -55,10 +55,10 @@ impl MenuItem {
 impl CastleApp {
     pub(super) fn playlist_note_context(
         &self,
-        target: Stateful<Div>,
+        target: BaseButton,
         note_id: &str,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> BaseButton {
         let destination = Route::Note(note_id.to_owned());
         self.library_context_target(target, destination.clone(), false, cx)
             .on_action(
@@ -75,13 +75,13 @@ impl CastleApp {
             )
     }
 
-    pub(super) fn library_context_target(
+    pub(super) fn library_context_target<T: InteractiveElement>(
         &self,
-        target: Stateful<Div>,
+        target: T,
         destination: Route,
         contents: bool,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> T {
         target.on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {

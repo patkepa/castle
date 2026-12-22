@@ -138,7 +138,7 @@ impl CastleApp {
         let Some(input) = &self.tasks.group_draft else {
             return;
         };
-        let name = input.read(cx).text().trim().to_owned();
+        let name = input.read(cx).value().trim().to_owned();
         if name.is_empty() || !self.can_leave_task_form(cx) {
             return;
         }

@@ -12,13 +12,14 @@ use std::{
 use castle_runtime::{
     AppSnapshot, LibraryViewMode, PlaylistProgress, PlaylistState, PlaylistStore,
 };
-use gpui::{
-    AnyElement, Context, Div, FontWeight, SharedString, Stateful, Window, div, prelude::*, px, rgb,
-};
+use gpui::{AnyElement, Context, Div, FontWeight, SharedString, Window, div, prelude::*, px, rgb};
+
+use gpui_kit::{base::Button as BaseButton, component::button::Button};
 
 use super::{
     CastleApp,
     actions::OpenSelected,
+    controls::{outlined_button, switch},
     markdown,
     media::{PlayableVideo, VideoKind, find_playable_videos},
     playback::{
@@ -239,6 +240,7 @@ impl CastleApp {
             },
             queue_open,
         )
+        .aria_expanded(queue_open)
         .on_click(cx.listener(move |this, _, _, cx| {
             if this.playlists.enabled.remove(&toggle_folder) {
                 this.stop_other_playlist_playback(&toggle_folder, None, cx);
@@ -413,10 +415,9 @@ impl CastleApp {
                         let poster = self.render_playlist_poster(&entry.video, None, 112., cx);
                         let tile = playlist_control(
                             SharedString::from(format!("playlist-video-{}", entry.id)),
+                            &note.title,
                             false,
                         )
-                        .flex()
-                        .flex_col()
                         .items_start()
                         .justify_center()
                         .w(px(224.))
@@ -490,6 +491,7 @@ impl CastleApp {
         let previous = active.checked_sub(1).and_then(|index| all.get(index));
         let toolbar = div()
             .flex()
+            .items_center()
             .flex_wrap()
             .gap_2()
             .when(inline, |toolbar| {
@@ -518,26 +520,19 @@ impl CastleApp {
                 }),
                 |toolbar| {
                     toolbar.child(
-                        playlist_button(
-                            "playlist-autoplay",
-                            if autoplay {
-                                "Autoplay next on"
-                            } else {
-                                "Autoplay next off"
-                            },
-                            autoplay,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let state = this
-                                .playlists
-                                .state
-                                .folders
-                                .entry(autoplay_folder.storage_key())
-                                .or_default();
-                            state.autoplay_next = !state.autoplay_next;
-                            this.persist_playlist_state();
-                            cx.notify();
-                        })),
+                        switch("playlist-autoplay", "Autoplay next", autoplay).on_change(
+                            cx.listener(move |this, checked: &bool, _, cx| {
+                                let state = this
+                                    .playlists
+                                    .state
+                                    .folders
+                                    .entry(autoplay_folder.storage_key())
+                                    .or_default();
+                                state.autoplay_next = *checked;
+                                this.persist_playlist_state();
+                                cx.notify();
+                            }),
+                        ),
                     )
                 },
             )
@@ -768,18 +763,20 @@ fn progress_indicator(progress: &PlaylistProgress) -> Div {
         })
 }
 
-fn playlist_button(
-    id: impl Into<SharedString>,
-    label: impl Into<SharedString>,
-    selected: bool,
-) -> Stateful<Div> {
-    playlist_control(id, selected).child(div().line_clamp(2).child(label.into()))
+fn playlist_button(id: &'static str, label: &'static str, highlighted: bool) -> Button {
+    outlined_button(id, highlighted)
+        .label(label)
+        .h(px(36.))
+        .px_3()
+        .border_color(rgb(LINE))
+        .bg(rgb(if highlighted { ACTIVE } else { PANEL }))
 }
 
-fn playlist_control(id: impl Into<SharedString>, selected: bool) -> Stateful<Div> {
-    div()
-        .id(id.into())
-        .tab_index(0)
+fn playlist_control(id: SharedString, title: &str, selected: bool) -> BaseButton {
+    BaseButton::new(id)
+        .accessibility_label(title.to_owned())
+        .flex_col()
+        .items_stretch()
         .cursor_pointer()
         .min_w_0()
         .px_3()

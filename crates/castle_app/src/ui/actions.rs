@@ -21,8 +21,6 @@ actions!(
         FocusSidebar,
         FocusRegionLeft,
         FocusRegionRight,
-        SearchPrevious,
-        SearchNext,
         OpenSearchResult,
         FocusNext,
         FocusPrevious,

@@ -8,25 +8,30 @@ use gpui::{
     Context, Div, Entity, Focusable, SharedString, Stateful, Window, div, prelude::*, px, rgb,
 };
 
+use gpui_kit::component::{
+    Sizable,
+    input::{InputState, Textarea, TextareaState},
+};
+
 use super::{CastleApp, calendar_button};
 use crate::{
     theme::*,
-    ui::text_input::{TextInput, TextInputKind},
+    ui::{actions::SaveNote, controls::form_input},
 };
 
-const FIELDS: [(&str, &str, &str); 7] = [
+const FIELDS: [(&str, &str, &str); 6] = [
     ("calendar-title", "Title", "Event title"),
     ("calendar-date", "Date", "YYYY-MM-DD"),
     ("calendar-end-date", "End date", "YYYY-MM-DD"),
     ("calendar-start", "Start", "HH:MM"),
     ("calendar-end", "End", "HH:MM"),
     ("calendar-repeat-until", "Repeat until", "YYYY-MM-DD"),
-    ("calendar-description", "Description", ""),
 ];
 
 pub(super) struct EventForm {
     fields: CalendarEventFields,
-    inputs: [Entity<TextInput>; FIELDS.len()],
+    inputs: [Entity<InputState>; FIELDS.len()],
+    description: Entity<TextareaState>,
     source: Option<SourceDocument>,
     confirm_delete: bool,
     people_open: bool,
@@ -53,6 +58,7 @@ impl EventForm {
     fn new(
         fields: CalendarEventFields,
         source: Option<SourceDocument>,
+        window: &mut Window,
         cx: &mut Context<CastleApp>,
     ) -> Self {
         let values = [
@@ -62,24 +68,20 @@ impl EventForm {
             &fields.start_time,
             &fields.end_time,
             &fields.repeat_until,
-            &fields.description,
         ];
         let inputs = std::array::from_fn(|index| {
-            let (id, _, placeholder) = FIELDS[index];
             cx.new(|cx| {
-                let kind = if id == "calendar-description" {
-                    TextInputKind::Editor
-                } else {
-                    TextInputKind::FormField(id)
-                };
-                let mut input = TextInput::new(cx, kind, placeholder);
-                input.set_text(values[index].clone(), cx);
-                input
+                InputState::new(window, cx)
+                    .placeholder(FIELDS[index].2)
+                    .default_value(values[index].clone())
             })
         });
+        let description =
+            cx.new(|cx| TextareaState::new(window, cx).default_value(fields.description.clone()));
         Self {
             fields,
             inputs,
+            description,
             source,
             confirm_delete: false,
             people_open: false,
@@ -87,18 +89,10 @@ impl EventForm {
     }
 
     fn values(&self, cx: &Context<CastleApp>) -> CalendarEventFields {
-        let [
-            title,
-            date,
-            end_date,
-            start_time,
-            end_time,
-            repeat_until,
-            description,
-        ] = self
+        let [title, date, end_date, start_time, end_time, repeat_until] = self
             .inputs
             .each_ref()
-            .map(|input| input.read(cx).text().to_owned());
+            .map(|input| input.read(cx).value().to_string());
         CalendarEventFields {
             title,
             date,
@@ -106,29 +100,21 @@ impl EventForm {
             start_time,
             end_time,
             repeat_until,
-            description,
+            description: self.description.read(cx).value().to_string(),
             ..self.fields.clone()
         }
     }
 
     fn field(&self, index: usize) -> Div {
+        let (id, label, _) = FIELDS[index];
         div()
             .flex()
             .flex_col()
             .gap_1()
             .min_w_0()
             .flex_1()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(TEXT_SECONDARY))
-                    .child(FIELDS[index].1),
-            )
-            .child(
-                div()
-                    .h(px(if index == 6 { 132. } else { 28. }))
-                    .child(self.inputs[index].clone()),
-            )
+            .child(div().text_xs().text_color(rgb(TEXT_SECONDARY)).child(label))
+            .child(form_input(&self.inputs[index], id, label, SaveNote))
     }
 }
 
@@ -225,7 +211,7 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let form = EventForm::new(fields, source, cx);
+        let form = EventForm::new(fields, source, window, cx);
         form.inputs[0].focus_handle(cx).focus(window, cx);
         self.calendar.form = Some(form);
         self.calendar.error = None;
@@ -381,19 +367,20 @@ impl CastleApp {
             .child(
                 row().children([(false, "Does not repeat"), (true, "Every week")].map(
                     |(repeat, text)| {
-                        calendar_button(text, text, weekly == repeat).on_click(cx.listener(
-                            move |this, _, _, cx| {
+                        calendar_button(text, text, weekly == repeat)
+                            .toggled(weekly == repeat)
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 let Some(form) = &mut this.calendar.form else {
                                     return;
                                 };
                                 form.fields.recurrence =
                                     repeat.then_some(CalendarEventRecurrence::Weekly);
                                 if !repeat {
-                                    form.inputs[5].update(cx, |input, cx| input.clear(cx));
+                                    form.inputs[5]
+                                        .update(cx, |input, cx| input.set_value("", window, cx));
                                 }
                                 cx.notify();
-                            },
-                        ))
+                            }))
                     },
                 )),
             )
@@ -406,19 +393,33 @@ impl CastleApp {
                         (CalendarEventKind::Social, "Social"),
                     ]
                     .map(|(kind, text)| {
-                        calendar_button(text, text, form.fields.kind == kind).on_click(cx.listener(
-                            move |this, _, _, cx| {
+                        calendar_button(text, text, form.fields.kind == kind)
+                            .toggled(form.fields.kind == kind)
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(form) = &mut this.calendar.form {
                                     form.fields.kind = kind;
                                     cx.notify();
                                 }
-                            },
-                        ))
+                            }))
                     }),
                 ),
             )
             .child(self.render_event_people(library, form, cx))
-            .child(form.field(6))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .key_context("CastleTextInput")
+                    .child(label("Description"))
+                    .child(
+                        Textarea::new(&form.description)
+                            .aria_label("Description")
+                            .small()
+                            .h(px(132.))
+                            .bg(rgb(PANEL)),
+                    ),
+            )
             .when_some(form.source.as_ref().filter(|_| !busy), |attrs, source| {
                 let note_id = source.note_id.clone();
                 attrs.child(
@@ -598,6 +599,7 @@ impl CastleApp {
                     },
                     open,
                 )
+                .aria_expanded(open)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(form) = &mut this.calendar.form {
                         form.people_open = !form.people_open;
@@ -623,6 +625,7 @@ impl CastleApp {
                                 title,
                                 selected.contains(&id),
                             )
+                            .toggled(selected.contains(&id))
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     let Some(form) = &mut this.calendar.form else {

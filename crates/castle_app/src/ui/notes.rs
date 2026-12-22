@@ -210,14 +210,11 @@ impl CastleApp {
     pub(super) fn note_reading_progress_button(
         &self,
         cx: &mut Context<Self>,
-    ) -> Option<Stateful<Div>> {
+    ) -> Option<gpui_kit::component::button::Button> {
         self.client.as_ref()?;
         let enabled = self.library_state.preferences().reading_progress;
         Some(
-            self.toolbar_pill("READING PROGRESS", enabled)
-                .id("note-reading-progress")
-                .tab_index(0)
-                .cursor_pointer()
+            self.toolbar_pill("note-reading-progress", "READING PROGRESS", enabled)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.update_preference(UpdateViewPreference::ToggleReadingProgress, cx);
                 })),

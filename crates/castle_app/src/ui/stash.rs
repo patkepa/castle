@@ -13,9 +13,9 @@ use url::Url;
 use super::{
     CastleApp,
     actions::SubmitStashCapture,
+    controls::button,
     library::plural,
     library_context::{castle_link, popup_copy, popup_item},
-    library_creation::button,
     media::{PlayableVideo, VideoKind, web_url, youtube_link},
     note_placement::PlacementKind,
     playback::PROVIDER_PLAYBACK_AVAILABLE,

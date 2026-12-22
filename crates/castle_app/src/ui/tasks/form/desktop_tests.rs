@@ -385,3 +385,23 @@ fn a_dragged_task_keeps_its_look_and_shows_where_it_lands(cx: &mut gpui::TestApp
     };
     assert!(order("task_explore_castle") > order("task_next"));
 }
+
+#[gpui::test]
+fn return_in_a_group_name_submits_the_group_and_keeps_the_task_list_open(
+    cx: &mut gpui::TestAppContext,
+) {
+    exercise_tasks(cx, |app, cx, _| {
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| app.start_task_group(window, cx));
+            window.render_frame(cx);
+        });
+        cx.simulate_input("Trips");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        app.read_with(cx, |app, _| {
+            assert!(app.tasks.group_draft.is_none());
+            assert_eq!(app.tasks.group.label(), "Trips");
+            assert!(app.tasks.form.is_none());
+        });
+    });
+}

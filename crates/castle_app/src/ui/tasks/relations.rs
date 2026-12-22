@@ -17,16 +17,14 @@ use gpui::{
 use gpui_kit::component::{
     Sizable,
     button::{Button, ButtonVariants},
+    input::{InputEvent, InputState},
     menu::{DropdownMenu, PopupMenuItem},
 };
 
 use super::{CastleApp, status_color};
 use crate::{
     theme::*,
-    ui::{
-        icons::icon,
-        text_input::{TextInput, TextInputKind},
-    },
+    ui::{actions::SaveNote, controls::form_input, icons::icon},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -214,7 +212,7 @@ pub(in crate::ui) fn relation_candidates<'a>(
 pub(in crate::ui) struct RelationPicker {
     pub(in crate::ui) task_id: String,
     pub(in crate::ui) kind: TaskRelationKind,
-    pub(in crate::ui) query: Entity<TextInput>,
+    pub(in crate::ui) query: Entity<InputState>,
 }
 
 /// What a new task made from a relation is to be, from its own side.
@@ -250,16 +248,14 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let fill = self.metrics().controls_fill_width;
-        let query = cx.new(|cx| {
-            let input = TextInput::new(
-                cx,
-                TextInputKind::FormField("task-relation-search"),
-                "Search tasks or type a new title",
-            );
-            if fill { input.fill_width() } else { input }
-        });
-        cx.observe(&query, |_, _, cx| cx.notify()).detach();
+        let query = cx
+            .new(|cx| InputState::new(window, cx).placeholder("Search tasks or type a new title"));
+        cx.subscribe(&query, |_, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
         query.focus_handle(cx).focus(window, cx);
         self.tasks.relation_picker = Some(RelationPicker {
             task_id,
@@ -315,7 +311,7 @@ impl CastleApp {
         let Some(picker) = self.tasks.relation_picker.as_ref() else {
             return;
         };
-        let query = picker.query.read(cx).text().trim().to_owned();
+        let query = picker.query.read(cx).value().trim().to_owned();
         let (task_id, kind) = (picker.task_id.clone(), picker.kind);
         let Some(library) = self.library_state.snapshot() else {
             return;
@@ -625,7 +621,7 @@ impl CastleApp {
         picker: &RelationPicker,
         cx: &mut Context<Self>,
     ) -> Div {
-        let query = picker.query.read(cx).text().trim().to_owned();
+        let query = picker.query.read(cx).value().trim().to_owned();
         let kind = picker.kind;
         let candidates = relation_candidates(tasks, task, kind, &query);
         let exact = candidates
@@ -751,7 +747,12 @@ impl CastleApp {
                             .on_click(cx.listener(|this, _, _, cx| this.close_relation_picker(cx))),
                     ),
             )
-            .child(picker.query.clone())
+            .child(form_input(
+                &picker.query,
+                "task-relation-search",
+                "Search tasks or type a new title",
+                SaveNote,
+            ))
             .child(list)
     }
 }

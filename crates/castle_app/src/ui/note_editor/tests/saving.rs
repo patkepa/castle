@@ -304,7 +304,7 @@ fn moving_a_note_saves_it_first(cx: &mut TestAppContext) {
     type_at(&library, "harbor!|", "?", cx);
     cx.update(|window, cx| {
         library.app.update(cx, |app, cx| {
-            app.name_note_placement("stroll", cx);
+            app.name_note_placement("stroll", window, cx);
             app.submit_note_placement(window, cx);
         });
     });

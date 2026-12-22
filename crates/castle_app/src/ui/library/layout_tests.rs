@@ -25,6 +25,7 @@ fn open<'a>(
         }
     };
     cx.update(crate::theme::init_kit);
+    cx.update(crate::ui::bind_keys);
     let mut content = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
         let app = cx.new(|cx| {
@@ -161,5 +162,52 @@ fn library_tiles_match_their_row_height(cx: &mut gpui::TestAppContext) {
             );
         }
     }
+    session.shutdown();
+}
+
+#[gpui::test]
+fn the_new_note_field_cancels_or_creates_once_without_opening_the_selected_note(
+    cx: &mut gpui::TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let notes = temp.path().join("library/notes");
+    fs::create_dir_all(&notes).unwrap();
+    fs::write(notes.join("trip.md"), "# Trip\n").unwrap();
+    let (app, cx, session) = open(cx, temp.path());
+    let folder = Route::browse("notes", vec![]);
+    app.update(cx, |app, cx| app.navigate(folder.clone(), cx));
+    for key in ["escape", "enter"] {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("New note", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("submit-library-creation").is_none());
+        });
+        cx.simulate_input("Packing list");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("submit-library-creation").label(),
+                Some("Create note")
+            );
+        });
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        app.read_with(cx, |app, _| {
+            assert!(app.library_creation.is_none());
+            assert_eq!(app.route, folder);
+        });
+        assert_eq!(
+            session.client().read_source("notes/packing_list").is_ok(),
+            key == "enter"
+        );
+    }
+    assert!(
+        session
+            .client()
+            .read_source("notes/packing_list_2")
+            .is_err()
+    );
     session.shutdown();
 }

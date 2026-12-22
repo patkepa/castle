@@ -1,9 +1,15 @@
 use std::collections::HashSet;
 
 use castle_runtime::{CatalogNote, is_library_section};
-use gpui::{Context, Div, SharedString, Stateful, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, SharedString, Window, div, prelude::*, rgb};
 
-use super::{CastleApp, icons::icon};
+use gpui_kit::component::{Disableable, button::Button};
+
+use super::{
+    CastleApp,
+    controls::{button, icon_button, toolbar_button},
+    icons::icon,
+};
 use crate::{route::Route, theme::*};
 
 const HISTORY_LIMIT: usize = 24;
@@ -47,39 +53,27 @@ impl CastleApp {
         let editing = self.editor.is_some();
         let latest_jump = self.previous_note_jumps().next().map(|(index, _)| index);
         let back_target = latest_jump.filter(|_| !editing);
-        let mut back = nav_button(
-            "note-back",
-            icon(
-                "arrow-left",
-                16,
-                if back_target.is_some() {
-                    TEXT_SECONDARY
-                } else {
-                    MUTED
-                },
-            ),
-            back_target.is_some(),
-        );
-        if let Some(index) = back_target {
-            back = back.on_click(cx.listener(move |this, _, window, cx| {
-                this.jump_to_note(index, window, cx);
-            }));
-        }
+        let back = icon_button("note-back", "arrow-left", "Back to previous note", false)
+            .disabled(back_target.is_none())
+            .when(back_target.is_none(), |button| button.opacity(0.45))
+            .when_some(back_target, |button, index| {
+                button.on_click(cx.listener(move |this, _, window, cx| {
+                    this.jump_to_note(index, window, cx);
+                }))
+            });
         div()
             .flex()
             .items_center()
             .gap_1()
             .child(back)
             .child(
-                nav_button("note-history", "History", !editing && latest_jump.is_some()).when(
-                    !editing && latest_jump.is_some(),
-                    |button| {
-                        button.on_click(cx.listener(|this, _, _, cx| {
-                            this.note_history_open = !this.note_history_open;
-                            cx.notify();
-                        }))
-                    },
-                ),
+                button("note-history", "History")
+                    .aria_expanded(self.note_history_open)
+                    .disabled(back_target.is_none())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.note_history_open = !this.note_history_open;
+                        cx.notify();
+                    })),
             )
             .child(self.adjacent_note_button("previous-note", previous, true, cx))
             .child(self.adjacent_note_button("next-note", next, false, cx))
@@ -95,20 +89,17 @@ impl CastleApp {
             .border_color(rgb(LINE))
             .p_3()
             .children(self.previous_note_jumps().map(|(index, note)| {
-                nav_button(
-                    SharedString::from(format!("note-jump-{index}")),
-                    SharedString::from(note.title.clone()),
-                    true,
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(MUTED))
-                        .child(note.section_label.clone()),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.jump_to_note(index, window, cx);
-                }))
+                toolbar_button(SharedString::from(format!("note-jump-{index}")))
+                    .label(note.title.clone())
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child(note.section_label.clone()),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.jump_to_note(index, window, cx);
+                    }))
             }))
     }
 
@@ -125,7 +116,7 @@ impl CastleApp {
         note: Option<&CatalogNote>,
         previous: bool,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> Button {
         let destination = note
             .filter(|_| self.editor.is_none())
             .map(|note| Route::Note(note.id.clone()));
@@ -134,21 +125,17 @@ impl CastleApp {
         } else {
             MUTED
         };
-        let button = nav_button(
-            id,
-            if previous { "Previous" } else { "Next" },
-            destination.is_some(),
-        )
-        .when(previous, |button| button.flex_row_reverse())
-        .child(icon(
-            if previous {
-                "chevron-left"
-            } else {
-                "chevron-right"
-            },
-            16,
-            color,
-        ));
+        let label = if previous { "Previous" } else { "Next" };
+        let button = toolbar_button(id)
+            .disabled(destination.is_none())
+            .accessibility_label(format!("{label} note"))
+            .when(previous, |button| {
+                button.child(icon("chevron-left", 16, color))
+            })
+            .child(label)
+            .when(!previous, |button| {
+                button.child(icon("chevron-right", 16, color))
+            });
         match destination {
             Some(route) => button.on_click(cx.listener(move |this, _, _, cx| {
                 this.navigate(route.clone(), cx);
@@ -170,31 +157,6 @@ impl CastleApp {
         self.focus_shell(window, cx);
         cx.notify();
     }
-}
-
-fn nav_button(
-    id: impl Into<gpui::ElementId>,
-    label: impl gpui::IntoElement,
-    enabled: bool,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .min_h(px(28.0))
-        .px_2()
-        .flex()
-        .items_center()
-        .gap_2()
-        .rounded_sm()
-        .text_sm()
-        .text_color(rgb(if enabled { TEXT_SECONDARY } else { MUTED }))
-        .when(enabled, |button| {
-            button
-                .tab_index(0)
-                .cursor_pointer()
-                .hover(|style| style.bg(rgb(HOVER)))
-                .focus(|style| style.bg(rgb(HOVER)))
-        })
-        .child(label)
 }
 
 #[cfg(test)]

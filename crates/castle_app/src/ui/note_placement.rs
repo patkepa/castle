@@ -1,12 +1,14 @@
 use anyhow::{Result, ensure};
 use castle_runtime::MoveSourceInput;
-use gpui::{Context, Div, Entity, Focusable, Stateful, Window, div, prelude::*, rgb};
+use gpui::{Context, Div, Entity, Focusable, Window, div, prelude::*, px, rgb};
+
+use gpui_kit::component::{button::Button, input::InputState};
 
 use super::{
     CastleApp,
-    library_creation::button,
+    actions::SubmitLibraryEntry,
+    controls::{button, form_input},
     note_editor::session::Leave,
-    text_input::{TextInput, TextInputKind},
 };
 use crate::{route::Route, theme::*};
 
@@ -65,7 +67,7 @@ impl PlacementKind {
 
 pub(super) struct NotePlacement {
     kind: PlacementKind,
-    input: Entity<TextInput>,
+    input: Entity<InputState>,
     note_id: String,
     source_file: String,
     revision: Option<String>,
@@ -74,7 +76,7 @@ pub(super) struct NotePlacement {
 }
 
 impl CastleApp {
-    pub(super) fn note_placement_buttons(&self, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+    pub(super) fn note_placement_buttons(&self, cx: &mut Context<Self>) -> Vec<Button> {
         let Route::Note(note_id) = &self.route else {
             return Vec::new();
         };
@@ -130,9 +132,7 @@ impl CastleApp {
         let Some(client) = self.client.clone() else {
             return;
         };
-        let input =
-            cx.new(|cx| TextInput::new(cx, TextInputKind::LibraryEntry, kind.field_label()));
-        cx.observe(&input, |_, _, cx| cx.notify()).detach();
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(kind.field_label()));
         let input_id = input.entity_id();
         let epoch = client.epoch();
         self.note_placement = Some(NotePlacement {
@@ -166,7 +166,7 @@ impl CastleApp {
                         form.revision = Some(document.revision);
                         let initial = form.kind.initial_value(&form.source_file).to_owned();
                         form.input
-                            .update(cx, |input, cx| input.set_text(initial, cx));
+                            .update(cx, |input, cx| input.set_value(initial, window, cx));
                         if !this.library_chooser_visible {
                             window.focus(&form.input.focus_handle(cx), cx);
                         }
@@ -205,7 +205,17 @@ impl CastleApp {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .when(ready, |row| row.child(form.input.clone()))
+                        .when(ready, |row| {
+                            row.child(
+                                form_input(
+                                    &form.input,
+                                    "library-entry-name-input",
+                                    form.kind.field_label(),
+                                    SubmitLibraryEntry,
+                                )
+                                .w(px(260.)),
+                            )
+                        })
                         .when(!ready && form.error.is_none(), |row| {
                             row.child(div().text_sm().child("Reading source…"))
                         })
@@ -251,10 +261,15 @@ impl CastleApp {
     }
 
     #[cfg(test)]
-    pub(super) fn name_note_placement(&mut self, name: &str, cx: &mut Context<Self>) {
+    pub(super) fn name_note_placement(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let form = self.note_placement.as_ref().expect("an open form");
         form.input
-            .update(cx, |input, cx| input.set_text(name.to_owned(), cx));
+            .update(cx, |input, cx| input.set_value(name.to_owned(), window, cx));
     }
 
     pub(super) fn submit_note_placement(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -275,7 +290,7 @@ impl CastleApp {
         };
         let destination = match form
             .kind
-            .destination(&form.source_file, form.input.read(cx).text())
+            .destination(&form.source_file, &form.input.read(cx).value())
         {
             Ok(destination) => destination,
             Err(error) => {

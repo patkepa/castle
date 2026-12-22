@@ -1,14 +1,13 @@
 use castle_runtime::UpdateViewPreference;
-use gpui::{
-    Context, Div, FocusHandle, FontWeight, MouseButton, SharedString, Stateful, Window, div,
-    prelude::*, px, rgb,
-};
+use gpui::{Context, Div, FocusHandle, FontWeight, SharedString, Window, div, prelude::*, px, rgb};
+
+use gpui_kit::component::{Disableable, button::Button, popover::Popover};
 
 use super::{
     CastleApp,
     actions::OpenSelected,
+    controls::{switch, toolbar_button},
     markdown_help,
-    top_bar::{TOP_BAR_HEIGHT, top_bar_inset},
 };
 use crate::{route::Route, theme::*};
 
@@ -16,7 +15,6 @@ pub(super) struct ViewSettings {
     pub(super) open: bool,
     pub(super) sidebar_revealed: bool,
     trigger: FocusHandle,
-    menu: FocusHandle,
 }
 
 impl ViewSettings {
@@ -25,7 +23,6 @@ impl ViewSettings {
             open: false,
             sidebar_revealed: false,
             trigger: cx.focus_handle(),
-            menu: cx.focus_handle(),
         }
     }
 
@@ -47,46 +44,51 @@ impl CastleApp {
         }
     }
 
-    pub(super) fn toggle_view_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.close_view_settings(window, cx) {
-            self.view_settings.open = true;
-            self.view_settings.menu.focus(window, cx);
-            cx.notify();
-        }
+    pub(super) fn settings_popover(
+        &self,
+        trigger: Button,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Popover {
+        Popover::new("view-settings")
+            .trigger(trigger)
+            .open(self.view_settings.open)
+            .appearance(false)
+            .offset(px(15.))
+            .on_open_change(cx.listener(|this, open: &bool, window, cx| {
+                if *open {
+                    this.view_settings.open = true;
+                    cx.notify();
+                } else {
+                    this.close_view_settings(window, cx);
+                }
+            }))
+            .when(self.view_settings.open, |popup| {
+                popup.child(self.render_view_settings(window, cx))
+            })
     }
 
-    pub(super) fn close_view_settings(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub(super) fn close_view_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.view_settings.open {
-            return false;
+            return;
         }
         self.view_settings.open = false;
         self.view_settings.trigger.focus(window, cx);
         cx.notify();
-        true
     }
 
-    pub(super) fn render_view_settings(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn render_view_settings(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let preferences = self.library_state.preferences();
         let available = self.client.is_some();
         let interface = settings_section("Interface")
             .when_some(self.sidebar_app(), |section, app| {
-                section.child(
-                    setting(
-                        "view-sidebar",
-                        format!("Show sidebar in {}", app.label()),
-                        self.sidebar_visible(),
-                        available,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if available {
-                            this.toggle_sidebar(cx);
-                        }
-                    })),
-                )
+                section.child(setting(
+                    "view-sidebar",
+                    format!("Show sidebar in {}", app.label()),
+                    self.sidebar_visible(),
+                    available,
+                    cx.listener(|this, _: &bool, _, cx| this.toggle_sidebar(cx)),
+                ))
             })
             .child(self.view_setting(
                 "view-auto-hide",
@@ -116,125 +118,100 @@ impl CastleApp {
                 cx,
             ));
         div()
-            .absolute()
-            .inset_0()
+            .id("settings-panel")
+            .on_action(cx.listener(|_, _: &OpenSelected, _, cx| cx.stop_propagation()))
+            .w(px(320.))
+            .max_w(window.viewport_size().width * 0.94)
+            .max_h(window.viewport_size().height * 0.84)
+            .overflow_y_scroll()
+            .rounded_sm()
+            .border_1()
+            .border_color(rgb(LINE))
+            .bg(rgb(NAV))
+            .p_4()
             .flex()
-            .items_start()
-            .pt(px(TOP_BAR_HEIGHT + 4.))
-            .pl(px(top_bar_inset(window)))
+            .flex_col()
+            .gap_4()
             .child(
                 div()
-                    .id("view-settings-backdrop")
-                    .absolute()
-                    .inset_0()
-                    .occlude()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            this.close_view_settings(window, cx);
-                        }),
-                    ),
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Settings"),
             )
             .child(
-                div()
-                    .id("view-settings")
-                    .occlude()
-                    .track_focus(&self.view_settings.menu)
-                    .tab_index(0)
-                    .tab_stop(false)
-                    .on_action(cx.listener(|_, _: &OpenSelected, _, cx| cx.stop_propagation()))
-                    .w(px(320.))
-                    .max_w(gpui::relative(0.94))
-                    .max_h(gpui::relative(0.84))
-                    .overflow_y_scroll()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(rgb(LINE))
-                    .bg(rgb(NAV))
-                    .p_4()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
+                settings_section("Library")
                     .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Settings"),
-                    )
-                    .child(
-                        settings_section("Library")
-                            .child(
-                                setting_row("view-switch-library", "Switch library").on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.close_view_settings(window, cx);
-                                        this.show_library_chooser(cx);
-                                    }),
-                                ),
-                            )
-                            .child(
-                                setting_row("view-cloud", "Cloud projects")
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_xs()
-                                            .text_color(rgb(MUTED))
-                                            .child(cloud.to_owned()),
-                                    )
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.close_view_settings(window, cx);
-                                        this.show_cloud(cx);
-                                    })),
-                            )
-                            .when(
-                                self.library_state.snapshot().is_some() && self.client.is_some(),
-                                |section| {
-                                    section.child(setting_row("open-trash", "Trash").on_click(
-                                        cx.listener(|this, _, window, cx| {
-                                            this.close_view_settings(window, cx);
-                                            this.show_trash(cx);
-                                        }),
-                                    ))
-                                },
-                            )
-                            .when(self.library_state.snapshot().is_some(), |section| {
-                                section.child(
-                                    setting_row("view-knowledge-insights", "Knowledge Insights")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.close_view_settings(window, cx);
-                                            this.follow_reader_route(
-                                                Route::KnowledgeInsights,
-                                                None,
-                                                window,
-                                                cx,
-                                            );
-                                        })),
-                                )
-                            }),
-                    )
-                    .child(interface)
-                    .child(notes)
-                    .child(settings_section("Help").child(
-                        setting_row("view-markdown-help", "Markdown help").on_click(cx.listener(
+                        setting_row("view-switch-library", "Switch library").on_click(cx.listener(
                             |this, _, window, cx| {
                                 this.close_view_settings(window, cx);
-                                this.follow_reader_route(
-                                    Route::Note(markdown_help::NOTE_ID.into()),
-                                    None,
-                                    window,
-                                    cx,
-                                );
+                                this.show_library_chooser(cx);
                             },
                         )),
-                    ))
+                    )
                     .child(
-                        settings_section("Shortcuts")
-                            .child(shortcut_row("Search", "⌘ / Ctrl + K"))
-                            .child(shortcut_row("Sidebar", "⌘ / Ctrl + B"))
-                            .child(shortcut_row("Castle AI", "⌘ / Ctrl + Shift + B"))
-                            .child(shortcut_row("Focus sidebar", "F6"))
-                            .child(shortcut_row("Move focus region", "⇧ + ← / →")),
-                    ),
+                        setting_row("view-cloud", "Cloud projects")
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(rgb(MUTED))
+                                    .child(cloud.to_owned()),
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_view_settings(window, cx);
+                                this.show_cloud(cx);
+                            })),
+                    )
+                    .when(
+                        self.library_state.snapshot().is_some() && self.client.is_some(),
+                        |section| {
+                            section.child(setting_row("open-trash", "Trash").on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.close_view_settings(window, cx);
+                                    this.show_trash(cx);
+                                },
+                            )))
+                        },
+                    )
+                    .when(self.library_state.snapshot().is_some(), |section| {
+                        section.child(
+                            setting_row("view-knowledge-insights", "Knowledge Insights").on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.close_view_settings(window, cx);
+                                    this.follow_reader_route(
+                                        Route::KnowledgeInsights,
+                                        None,
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            ),
+                        )
+                    }),
+            )
+            .child(interface)
+            .child(notes)
+            .child(settings_section("Help").child(
+                setting_row("view-markdown-help", "Markdown help").on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.close_view_settings(window, cx);
+                        this.follow_reader_route(
+                            Route::Note(markdown_help::NOTE_ID.into()),
+                            None,
+                            window,
+                            cx,
+                        );
+                    },
+                )),
+            ))
+            .child(
+                settings_section("Shortcuts")
+                    .child(shortcut_row("Search", "⌘ / Ctrl + K"))
+                    .child(shortcut_row("Sidebar", "⌘ / Ctrl + B"))
+                    .child(shortcut_row("Castle AI", "⌘ / Ctrl + Shift + B"))
+                    .child(shortcut_row("Focus sidebar", "F6"))
+                    .child(shortcut_row("Move focus region", "⇧ + ← / →")),
             )
     }
 
@@ -245,13 +222,16 @@ impl CastleApp {
         checked: bool,
         update: impl Fn() -> UpdateViewPreference + 'static,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let available = self.client.is_some();
-        setting(id, label, checked, available).on_click(cx.listener(move |this, _, _, cx| {
-            if available {
+    ) -> Div {
+        setting(
+            id,
+            label,
+            checked,
+            self.client.is_some(),
+            cx.listener(move |this, _: &bool, _, cx| {
                 this.update_preference(update(), cx);
-            }
-        }))
+            }),
+        )
     }
 }
 
@@ -276,23 +256,12 @@ fn shortcut_row(label: &'static str, keys: &'static str) -> Div {
         .child(div().text_xs().text_color(rgb(MUTED)).child(keys))
 }
 
-fn setting_row(id: &'static str, label: impl Into<SharedString>) -> Stateful<Div> {
-    div()
-        .id(id)
+fn setting_row(id: &'static str, label: &'static str) -> Button {
+    toolbar_button(id)
         .debug_selector(move || id.into())
-        .tab_index(0)
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .px_2()
-        .py_1()
-        .text_sm()
-        .rounded_sm()
-        .hover(|row| row.bg(rgb(HOVER)))
-        .focus(|row| row.bg(rgb(ACTIVE)))
-        .child(label.into())
+        .accessibility_label(label)
+        .w_full()
+        .child(div().flex_1().child(label))
 }
 
 fn setting(
@@ -300,16 +269,17 @@ fn setting(
     label: impl Into<SharedString>,
     checked: bool,
     available: bool,
-) -> Stateful<Div> {
-    setting_row(id, label)
-        .tab_stop(available)
-        .when(!available, |row| {
-            row.cursor_default().text_color(rgb(MUTED))
-        })
+    on_change: impl Fn(&bool, &mut Window, &mut gpui::App) + 'static,
+) -> Div {
+    div()
+        .debug_selector(move || id.into())
+        .px_2()
+        .py_1()
+        .rounded_sm()
+        .when(available, |row| row.hover(|style| style.bg(rgb(HOVER))))
         .child(
-            div()
-                .text_xs()
-                .text_color(rgb(if checked { ACCENT_HOVER } else { MUTED }))
-                .child(if checked { "On" } else { "Off" }),
+            switch(id, label, checked)
+                .disabled(!available)
+                .on_change(on_change),
         )
 }

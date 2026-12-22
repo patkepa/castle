@@ -179,6 +179,7 @@ impl CastleApp {
                             self.render_playlist_poster(&entry.video, Some(px(72.)), 42., cx);
                         let row = playlist_control(
                             SharedString::from(format!("playlist-entry-{id}")),
+                            &library.notes[entry.note].title,
                             id == active.id,
                         )
                         .track_focus(focus)
