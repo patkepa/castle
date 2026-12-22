@@ -3,7 +3,7 @@
 
 use std::{collections::HashMap, ops::Range, time::Instant};
 
-use castle_runtime::{Position, Selection, Unit};
+use castle_runtime::{BlockId, Position, Selection, Unit};
 use gpui::{
     AnyElement, App, Bounds, Context, DispatchPhase, Element, ElementId, ElementInputHandler,
     Entity, EntityInputHandler, GlobalElementId, Hsla, InspectorElementId, LayoutId, MouseButton,
@@ -29,6 +29,7 @@ const ROWS_VISIBLE: usize = 300;
 
 /// Text from an input method that is not final yet.
 pub(super) struct Composing {
+    block: BlockId,
     /// In the text that the caret is in.
     pub(super) range: Range<usize>,
     caret: usize,
@@ -90,6 +91,9 @@ impl NoteEditor {
         let last = self.rows.len() + HEADER_ROWS - 1;
         let end = self.list.bounds_for_item(last);
         let is_below = end.is_some_and(|end| at.y > end.bottom());
+        if is_below && !extends && self.state.make_room(true) {
+            return self.after_edit(cx);
+        }
         let found = if is_below {
             let head = self.state.selection().head;
             let hit = Hit {
@@ -120,7 +124,7 @@ impl NoteEditor {
         });
         self.upstream = end.upstream;
         self.goal_x = None;
-        self.composing = None;
+        self.stop_composing();
         cx.notify();
     }
 
@@ -308,7 +312,8 @@ impl NoteEditor {
 
     fn utf16(&self, offset: usize) -> usize {
         let text = self.state.text_of(self.state.selection().head);
-        text[..offset].encode_utf16().count()
+        // An input method can still ask about text that is gone.
+        text.get(..offset).unwrap_or(text).encode_utf16().count()
     }
 
     fn utf16_range(&self, range: &Range<usize>) -> Range<usize> {
@@ -319,7 +324,7 @@ impl NoteEditor {
     /// caret is in. `None` stands for the selection.
     fn replaced(&mut self, range: Option<Range<usize>>) -> Option<Range<usize>> {
         let range = range.map(|range| self.utf8(range.start)..self.utf8(range.end));
-        range.or_else(|| Some(self.composing.take()?.range))
+        range.or_else(|| Some(self.composing.as_ref()?.range.clone()))
     }
 
     /// Selects a range of the text that the caret is in.
@@ -332,10 +337,11 @@ impl NoteEditor {
         });
     }
 
-    /// Draws the caret's block again, as the marked text in it changed.
-    fn redraw_composing(&mut self) {
-        let head = self.state.selection().head;
-        if let Some(index) = self.state.document().index_of(head.block) {
+    /// What was composed so far is ordinary text now.
+    pub(super) fn stop_composing(&mut self) {
+        if let Some(composing) = self.composing.take()
+            && let Some(index) = self.state.document().index_of(composing.block)
+        {
             self.rows[index] = None;
         }
     }
@@ -387,10 +393,8 @@ impl EntityInputHandler for NoteEditor {
     }
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        if self.composing.take().is_some() {
-            self.redraw_composing();
-            cx.notify();
-        }
+        self.stop_composing();
+        cx.notify();
     }
 
     fn replace_text_in_range(
@@ -419,7 +423,6 @@ impl EntityInputHandler for NoteEditor {
                 self.state.typed(text, now);
             }
         }
-        self.redraw_composing();
         self.after_edit(cx);
     }
 
@@ -439,11 +442,16 @@ impl EntityInputHandler for NoteEditor {
         if !text.is_empty() {
             let units = selected.map_or(text.encode_utf16().count(), |selected| selected.end);
             self.composing = Some(Composing {
+                block: self.state.selection().head.block,
                 range: start..end,
                 caret: self.utf8(self.utf16(start) + units),
             });
         }
-        self.redraw_composing();
+        // The row was made without the underline.
+        let head = self.state.selection().head;
+        if let Some(index) = self.state.document().index_of(head.block) {
+            self.rows[index] = None;
+        }
     }
 
     fn bounds_for_range(

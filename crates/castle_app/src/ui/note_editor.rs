@@ -200,7 +200,7 @@ impl NoteEditor {
 
     /// Shows another version of the note's file.
     fn take_in(&mut self, markdown: &str, cx: &mut Context<Self>) {
-        self.composing = None;
+        self.stop_composing();
         self.drag = None;
         self.state.take_in(NoteDocument::read(markdown));
         self.follow_document();
@@ -260,7 +260,7 @@ impl NoteEditor {
 
     /// The caret or the selection is somewhere else.
     fn moved(&mut self, cx: &mut Context<Self>) {
-        self.composing = None;
+        self.stop_composing();
         self.reveal = 3;
         cx.notify();
     }
@@ -475,6 +475,7 @@ impl Render for NoteEditor {
                 });
             }))
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
+                this.stop_composing();
                 this.state.select_all();
                 this.goal_x = None;
                 cx.notify();

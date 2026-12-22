@@ -7,7 +7,10 @@ use gpui::{Bounds, Context, ListOffset, Pixels, Point, Window, point, px};
 use gpui_kit::base::text::editor_host::{Caret, CaretAffinity, LeafGeometry};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::{HEADER_ROWS, NoteEditor, blocks::Cell, blocks::leaf_key};
+use super::{
+    HEADER_ROWS, NoteEditor,
+    blocks::{Cell, is_hidden, leaf_key},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Step {
@@ -299,7 +302,21 @@ impl NoteEditor {
             Step::Character { .. } => Unit::Character,
             Step::Word { .. } => Unit::Word,
             Step::Block { .. } => Unit::Block,
-            Step::Document { .. } => Unit::Document,
+            Step::Document { .. } => {
+                // The caret cannot be on a divider, but it can be past it.
+                let blocks = self.state.document().blocks().iter();
+                let mut shown = blocks.filter(|block| !is_hidden(block));
+                let last = if forward {
+                    shown.next_back()
+                } else {
+                    shown.next()
+                };
+                let is_divider = last.is_some_and(|block| block.leaves().next().is_none());
+                if is_divider && !select && self.state.make_room(forward) {
+                    return self.after_edit(cx);
+                }
+                Unit::Document
+            }
         };
         let position = self.state.next(head, unit, forward);
         let hit = Hit {
@@ -372,6 +389,9 @@ impl NoteEditor {
             };
             let hit = match beside {
                 Beside::At(hit) => hit,
+                Beside::Edge if !lines.select && self.state.make_room(lines.forward) => {
+                    return self.after_edit(cx);
+                }
                 Beside::Edge => Hit {
                     position: Position {
                         offset: if lines.forward {

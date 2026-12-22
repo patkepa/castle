@@ -630,17 +630,24 @@ fn previous_character(text: &str, at: usize) -> usize {
     at - piece.graphemes(true).next_back().map_or(0, str::len)
 }
 
+/// Links and emoji count as words too.
+fn words(text: &str) -> impl DoubleEndedIterator<Item = Range<usize>> {
+    let is_word = |c: char| {
+        c.is_alphanumeric()
+            || matches!(c, ATOM | '\u{2300}'..='\u{23ff}' | '\u{2600}'..='\u{27bf}')
+            || matches!(c, '\u{2b00}'..='\u{2bff}' | '\u{1f000}'..='\u{1faff}')
+    };
+    text.split_word_bound_indices()
+        .filter(move |(_, part)| part.contains(is_word))
+        .map(|(start, part)| start..start + part.len())
+}
+
 fn next_word(text: &str, at: usize) -> usize {
-    text.unicode_word_indices()
-        .map(|(start, word)| start + word.len())
-        .find(|end| *end > at)
-        .unwrap_or(text.len())
+    let mut words = words(text).map(|word| word.end);
+    words.find(|end| *end > at).unwrap_or(text.len())
 }
 
 fn previous_word(text: &str, at: usize) -> usize {
-    text.unicode_word_indices()
-        .map(|(start, _)| start)
-        .take_while(|start| *start < at)
-        .last()
-        .unwrap_or(0)
+    let mut words = words(text).map(|word| word.start);
+    words.rfind(|start| *start < at).unwrap_or(0)
 }

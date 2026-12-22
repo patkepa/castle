@@ -160,13 +160,16 @@ impl EditorState {
             let after = line + at + 1;
             let start = before[..after].trim_end_matches(delimiter).len().max(line);
             let outside = before[line..start].chars().next_back();
-            if after - start == count
-                && !before[after..].starts_with(char::is_whitespace)
+            let opens = !before[after..].starts_with(char::is_whitespace)
                 && outside != Some('\\')
                 && !is_word(outside)
-                && !is_code(text, &(start..after))
-            {
+                && !is_code(text, &(start..after));
+            if opens && after - start == count {
                 break start;
+            }
+            if opens && after - start > count {
+                // The first of the symbols that close it was typed.
+                return;
             }
             end = start;
         };

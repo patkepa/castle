@@ -37,6 +37,33 @@ impl EditorState {
         self.pending = None;
     }
 
+    /// Adds an empty paragraph after the last block, or before the first one,
+    /// if nothing could be typed there otherwise. Returns whether it did.
+    pub fn make_room(&mut self, below: bool) -> bool {
+        let blocks = &self.document.blocks;
+        let mut shown = blocks.iter().map(Block::shape);
+        let is_shown = |shape: &Shape| *shape != Shape::Hidden;
+        let shape = if below {
+            shown.rfind(is_shown)
+        } else {
+            shown.find(is_shown)
+        };
+        if !matches!(
+            shape,
+            Some(Shape::Code | Shape::Table | Shape::Divider | Shape::Raw)
+        ) {
+            return false;
+        }
+        let index = if below { blocks.len() } else { 0 };
+        self.step(|state| {
+            let block = state.document.new_block(Vec::new(), empty());
+            state.selection = Selection::caret(start_of(&block));
+            state.swap(index..index, vec![block]);
+        });
+        self.pending = None;
+        true
+    }
+
     /// Breaks the line without starting a paragraph.
     pub fn line_break(&mut self) {
         let index = self.caret_index();

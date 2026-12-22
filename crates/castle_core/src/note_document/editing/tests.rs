@@ -787,6 +787,7 @@ enum Edit {
     Cut,
     Paste(&'static str),
     Check(Index),
+    Room(bool),
 }
 
 fn some_edit() -> impl Strategy<Value = Edit> {
@@ -817,6 +818,7 @@ fn some_edit() -> impl Strategy<Value = Edit> {
         1 => prop::sample::select(vec!["/x", "https://e.com", ""]).prop_map(Edit::Link),
         1 => any::<Index>().prop_map(Edit::Check),
         1 => Just(Edit::Cut),
+        1 => any::<bool>().prop_map(Edit::Room),
         2 => prop::sample::select(vec![
             "x", " **x** ", "x\n\ny", "- x\n- y", "1. x\n   - y\n2. z", "> x\n>\n> - y",
             "# x\n\ny\n", "```\nx\n```", "---", "| a | b |\n|-|-|\n| c | d |", "- [x] y\n- [ ] z",
@@ -853,6 +855,9 @@ fn apply(state: &mut EditorState, edit: &Edit, now: Instant) {
             state.cut();
         }
         Edit::Paste(text) => state.paste(text),
+        Edit::Room(below) => {
+            state.make_room(*below);
+        }
         Edit::Check(block) => {
             let blocks = &state.document.blocks;
             let id = blocks[block.index(blocks.len())].id;
@@ -1556,4 +1561,73 @@ proptest! {
         while state.undo() {}
         prop_assert_eq!(state.document.write(), mine);
     }
+}
+
+#[test]
+fn a_lone_symbol_earlier_does_not_take_part_in_other_formatting() {
+    let typed = |text: &str| {
+        let mut state = state("|");
+        type_out(&mut state, text);
+        show(&state)
+    };
+    assert_eq!(
+        typed("*required and **bold** x"),
+        "*required and **bold** x|"
+    );
+    assert_eq!(typed("*a **b** c*"), "*a **b** c|*");
+    assert_eq!(typed("_a __b__ c_"), "*a **b** c|*");
+    assert_eq!(typed("**a *b* c**"), "**a *b* c|**");
+    assert_eq!(typed("2 ** 3 and *x*"), "2 ** 3 and *x|*");
+    assert_eq!(typed("***x***"), "***x|***");
+}
+
+#[test]
+fn moves_and_deletes_links_and_emoji_as_words() {
+    let now = Instant::now();
+    let back = |source: &str| after(source, |state| state.backspace(Unit::Word, now));
+    assert_eq!(back("Lunch with [[Sofia]]|"), "Lunch with |");
+    assert_eq!(back("a ![[pic.png]]|"), "a |");
+    assert_eq!(back("hi 👍🏽|"), "hi |");
+    assert_eq!(back("one two, |"), "one |");
+    let forward = |source: &str| {
+        after(source, |state| {
+            let to = state.next(state.selection.head, Unit::Word, true);
+            state.select(Selection::caret(to));
+        })
+    };
+    assert_eq!(forward("a| [[b]] c"), "a [[b]]| c");
+    assert_eq!(forward("a| “👍” c"), "a “👍|” c");
+}
+
+#[test]
+fn makes_room_beside_blocks_that_cannot_be_typed_around() {
+    let below = |source: &str| {
+        after(source, |state| {
+            assert!(state.make_room(true), "{source:?}");
+            state.insert("x", Instant::now());
+        })
+    };
+    assert_eq!(below("one|\n\n---\n"), "one\n\n---\n\nx|");
+    assert_eq!(below("```\na|\n```\n"), "```\na\n```\n\nx|");
+    let mut table = EditorState::new(NoteDocument::read("| a |\n| - |\n"));
+    assert!(table.make_room(true));
+    table.insert("x", Instant::now());
+    assert_eq!(table.document.write(), "| a |\n| - |\n\nx\n");
+    assert_eq!(below("- one|\n\n  ---\n"), "- one\n\n  ---\n\nx|");
+    let above = after("```\na|\n```\n", |state| {
+        assert!(state.make_room(false));
+        state.insert("x", Instant::now());
+    });
+    assert_eq!(above, "x|\n\n```\na\n```");
+    for source in ["one|\n", "- one|\n", "---\n\none|\n", "one|\n\n[a]: /b\n"] {
+        let mut state = state(source);
+        assert!(!state.make_room(true), "{source:?}");
+        assert!(!state.undo());
+    }
+    // Room that is not used does not change the file.
+    let mut state = state("one|\n\n---\n");
+    state.make_room(true);
+    assert_eq!(state.document.write(), "one\n\n---\n");
+    assert!(state.undo());
+    assert_eq!(show(&state), "one|\n\n---");
 }

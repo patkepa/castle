@@ -219,7 +219,7 @@ Times are from the key press to the end of layout and drawing commands, in a rel
 | Accent popup, Japanese input | Marked text, its caret and the replaced letter pass in tests. The popups themselves have not been tried. |
 | VoiceOver | Not tried. Each block has a role and its text as label. The caret and selection are not described yet. |
 
-Not in the new view yet: the outline and connections, reading progress, saving, the title and properties (stage 4), menus and find (stage 5). Until the title is editable, a first heading that repeats it shows twice.
+Not in the new view yet: the outline and connections, scrolling to the heading a link names, reading progress, saving, the title and properties (stage 4), menus and find (stage 5). Until the title is editable, a first heading that repeats it shows twice.
 
 ## Checks
 

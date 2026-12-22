@@ -553,6 +553,61 @@ fn typing_keeps_the_scroll_position(cx: &mut TestAppContext) {
     assert_eq!(top(cx), before);
 }
 
+#[gpui::test]
+fn selecting_all_while_composing_ends_the_composition(cx: &mut TestAppContext) {
+    let (editor, cx) = open("a long first paragraph\n\nb\n", cx);
+    place(&editor, "a long first paragr|aph", cx);
+    let compose = |text: &str, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.replace_and_mark_text_in_range(None, text, None, window, cx);
+            });
+        });
+    };
+    compose("´", cx);
+    cx.simulate_keystrokes("cmd-a");
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            assert_eq!(editor.marked_text_range(window, cx), None);
+            assert_eq!(
+                editor.selected_text_range(false, window, cx).unwrap().range,
+                0..1
+            );
+        });
+    });
+    compose("é", cx);
+    assert_eq!(written(&editor, cx), "é\n");
+    // A range that no longer fits must not bring the app down.
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.replace_text_in_range(Some(7..90), "x", window, cx);
+            let mut adjusted = None;
+            editor.text_for_range(5..80, &mut adjusted, window, cx);
+        });
+    });
+    assert_eq!(written(&editor, cx), "éx\n");
+}
+
+#[gpui::test]
+fn a_note_that_ends_with_a_divider_can_be_continued(cx: &mut TestAppContext) {
+    let (editor, cx) = open("one\n\n---\n", cx);
+    click(point(px(60.), px(560.)), 1, Modifiers::default(), cx);
+    cx.simulate_input("two");
+    assert_eq!(written(&editor, cx), "one\n\n---\n\ntwo\n");
+    for keys in ["down", "cmd-down"] {
+        let (editor, cx) = open("one\n\n---\n", cx);
+        place(&editor, "one|", cx);
+        cx.simulate_keystrokes(keys);
+        cx.simulate_input("two");
+        assert_eq!(written(&editor, cx), "one\n\n---\n\ntwo\n", "{keys}");
+    }
+    let (editor, cx) = open("```\na\n```\n", cx);
+    place(&editor, "a|", cx);
+    cx.simulate_keystrokes("shift-down shift-up up");
+    cx.simulate_input("above");
+    assert_eq!(written(&editor, cx), "above\n\n```\na\n```\n");
+}
+
 /// Everything the view keeps beside the note has to follow every edit.
 #[gpui::test]
 fn random_input_keeps_the_view_in_step_with_the_note(cx: &mut TestAppContext) {
@@ -560,7 +615,7 @@ fn random_input_keeps_the_view_in_step_with_the_note(cx: &mut TestAppContext) {
     let source = std::fs::read_to_string(path).unwrap();
     let source = format!("{source}\n\n{LONG}\n\n- a\n  1. b\n  1. [ ] c\n\n> q[^n]\n\n[^n]: x\n");
     let (editor, cx) = open(&source, cx);
-    let keys = "left right up down shift-up shift-down alt-left shift-alt-right cmd-right cmd-down \
+    let keys = "left right up down shift-up shift-down alt-left shift-alt-right cmd-right cmd-a cmd-down \
         cmd-up shift-cmd-down pagedown shift-pageup enter enter enter shift-enter tab shift-tab \
         backspace backspace delete alt-backspace cmd-backspace cmd-b cmd-e cmd-c cmd-x cmd-v \
         cmd-v shift-cmd-v cmd-z cmd-z shift-cmd-z";
