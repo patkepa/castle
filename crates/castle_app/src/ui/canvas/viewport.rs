@@ -1,11 +1,70 @@
-use super::{OpenCanvas, geometry::display};
+use super::{CastleApp, OpenCanvas, geometry::display};
 use castle_runtime::CanvasNode;
-use gpui::{Pixels, Point, point, px};
-#[derive(Clone, Copy, PartialEq)]
+use gpui::{Context, Pixels, Point, point, px};
+use std::path::PathBuf;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct CanvasViewport {
     pub(super) x: f64,
     pub(super) y: f64,
     pub(super) zoom: f64,
+}
+
+#[derive(Hash, PartialEq, Eq)]
+pub(super) enum Board {
+    Managed(String),
+    Local(PathBuf),
+}
+
+pub(super) struct SavedView {
+    center: (f64, f64),
+    zoom: f64,
+    min_zoom: f64,
+}
+
+impl OpenCanvas {
+    fn board(&self) -> Board {
+        match &self.local_path {
+            Some(path) => Board::Local(path.clone()),
+            None => Board::Managed(self.document.file.relative_path.clone()),
+        }
+    }
+
+    pub(super) fn saved_view(&self) -> Option<(Board, SavedView)> {
+        let size = self.scroll.bounds().size;
+        if self.initial_fit || size.width <= px(0.) || size.height <= px(0.) {
+            return None;
+        }
+        Some((
+            self.board(),
+            SavedView {
+                center: self.canvas_world_point(None),
+                zoom: self.viewport.zoom,
+                min_zoom: self.min_zoom,
+            },
+        ))
+    }
+}
+
+impl CastleApp {
+    pub(super) fn restore_canvas_view(&mut self, cx: &mut Context<Self>) {
+        let Some(active) = self.canvas.active.as_mut().filter(|a| a.initial_fit) else {
+            return;
+        };
+        active.initial_fit = false;
+        if let Some(saved) = self.canvas.views.remove(&active.board()) {
+            let size = active.scroll.bounds().size;
+            active.viewport = CanvasViewport {
+                x: saved.center.0 - f64::from(f32::from(size.width)) / (2. * saved.zoom),
+                y: saved.center.1 - f64::from(f32::from(size.height)) / (2. * saved.zoom),
+                zoom: saved.zoom,
+            };
+            active.min_zoom = saved.min_zoom;
+            cx.notify();
+        } else {
+            self.fit_canvas(false, cx);
+        }
+    }
 }
 
 pub(super) fn zoomed_font_size(size: f64, zoom: f64) -> Pixels {

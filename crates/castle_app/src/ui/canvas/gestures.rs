@@ -184,6 +184,9 @@ impl CastleApp {
         let Some(active) = &mut self.canvas.active else {
             return;
         };
+        if selection && active.selected.is_empty() {
+            return;
+        }
         let room = active.scroll.bounds().size;
         let nodes = active
             .document
@@ -330,11 +333,7 @@ impl CastleApp {
             let bounds = SurfaceGesture::Box { start, end, kind }.bounds().unwrap();
             if let Some(tool) = kind {
                 active.tool = None;
-                match tool {
-                    PlacementTool::Card(kind) => self.request_card(kind, bounds, None, window, cx),
-                    PlacementTool::Media => self.pick_canvas_media(Some(bounds), cx),
-                    PlacementTool::Task => self.request_task_card(bounds, None, None, window, cx),
-                }
+                self.place_canvas_tool(tool, bounds, window, cx);
             } else if bounds.width > 3 || bounds.height > 3 {
                 let ids = active
                     .document
@@ -354,6 +353,20 @@ impl CastleApp {
         }
         cx.notify();
     }
+
+    pub(super) fn place_canvas_tool(
+        &mut self,
+        tool: PlacementTool,
+        bounds: Rect,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match tool {
+            PlacementTool::Card(kind) => self.request_card(kind, bounds, None, window, cx),
+            PlacementTool::Media => self.pick_canvas_media(Some(bounds), cx),
+            PlacementTool::Task => self.request_task_card(bounds, None, None, window, cx),
+        }
+    }
 }
 
 pub(super) struct Drag {
@@ -362,6 +375,13 @@ pub(super) struct Drag {
     original: Rect,
     rect: Rect,
     resize: Option<Handle>,
+    moving: std::collections::HashSet<String>,
+}
+
+impl Drag {
+    pub(super) fn moving_ids(&self) -> Option<&std::collections::HashSet<String>> {
+        (self.resize.is_none() && self.rect != self.original).then_some(&self.moving)
+    }
 }
 
 impl OpenCanvas {
@@ -369,7 +389,7 @@ impl OpenCanvas {
         let rect = Rect::from(node);
         match &self.drag {
             Some(drag) if drag.id == node.id => drag.rect,
-            Some(drag) if drag.resize.is_none() && self.selected.contains(&node.id) => {
+            Some(drag) if drag.moving.contains(&node.id) => {
                 rect.translated(drag.rect.x - drag.original.x, drag.rect.y - drag.original.y)
             }
             _ => rect,
@@ -417,6 +437,11 @@ impl CastleApp {
             original: rect,
             rect,
             resize,
+            moving: if resize.is_some() {
+                Default::default()
+            } else {
+                active.movement_ids()
+            },
         });
     }
 
@@ -476,7 +501,7 @@ impl CastleApp {
         for node in &mut active.document.data.nodes {
             let rect = if node.id == drag.id {
                 drag.rect
-            } else if drag.resize.is_none() && active.selected.contains(&node.id) {
+            } else if drag.moving.contains(&node.id) {
                 Rect::from(&*node)
                     .translated(drag.rect.x - drag.original.x, drag.rect.y - drag.original.y)
             } else {

@@ -614,7 +614,7 @@ impl CastleApp {
             cx.notify();
             return true;
         }
-        if !self.can_leave_canvas(cx)
+        if !self.can_navigate_from_canvas(&navigation, cx)
             || !self.can_leave_sheet(cx)
             || ((!self.on_phone() || self.route.is_tasks()) && !self.can_leave_task_form(cx))
         {
@@ -725,6 +725,8 @@ impl CastleApp {
             .and_then(|editor| editor.find_input.as_ref())
         {
             window.focus(&find_input.focus_handle(cx), cx);
+        } else if self.route == Route::Canvas {
+            self.open_canvas_find(window, cx);
         } else if self.route == Route::RelationshipGraph {
             if self.sidebar_app().is_none() && !self.on_phone() {
                 return;

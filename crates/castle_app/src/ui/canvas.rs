@@ -10,10 +10,13 @@ mod card_scale;
 mod card_view;
 mod cards;
 mod connections;
+mod context_menu;
 mod edge_path;
 mod edges;
+mod find;
 mod geometry;
 mod gestures;
+mod guides;
 #[cfg(test)]
 mod interaction_tests;
 #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
@@ -34,7 +37,7 @@ mod viewport;
 mod web_preview;
 
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     time::Duration,
 };
@@ -49,6 +52,7 @@ use gpui::{
 
 use super::{
     CastleApp,
+    route_history::Navigation,
     text_input::{TextInput, TextInputKind},
 };
 use crate::{route::Route, theme::*};
@@ -59,6 +63,7 @@ use web_preview::WebPreviews;
 
 pub(super) struct CanvasState {
     files: Vec<ManagedCanvas>,
+    views: HashMap<viewport::Board, viewport::SavedView>,
     catalog_started: bool,
     restore_pending: bool,
     loading: bool,
@@ -77,6 +82,7 @@ struct OpenCanvas {
     change: u64,
     saved: u64,
     saving: bool,
+    after_save: Option<AfterSave>,
     selected: HashSet<String>,
     selected_edge: Option<String>,
     value: Option<Entity<TextInput>>,
@@ -94,6 +100,8 @@ struct OpenCanvas {
     document_menu: bool,
     details_open: bool,
     inline_text: bool,
+    typing_batch: Option<u64>,
+    find: Option<find::CanvasFind>,
     initial_fit: bool,
     space_pan: bool,
     /// Finger panning and its fling, on iPhone and iPad.
@@ -125,6 +133,7 @@ impl CanvasState {
         cx.observe(&name, |_, _, cx| cx.notify()).detach();
         Self {
             files: Vec::new(),
+            views: HashMap::new(),
             catalog_started: false,
             restore_pending: true,
             loading: false,
@@ -140,6 +149,7 @@ impl CanvasState {
 
     pub(super) fn reset(&mut self, cx: &mut Context<CastleApp>) {
         self.files.clear();
+        self.views.clear();
         self.catalog_started = false;
         self.restore_pending = true;
         self.loading = false;
@@ -169,6 +179,7 @@ impl OpenCanvas {
             change: 0,
             saved: 0,
             saving: false,
+            after_save: None,
             selected: HashSet::new(),
             selected_edge: None,
             value: None,
@@ -186,6 +197,8 @@ impl OpenCanvas {
             document_menu: false,
             details_open: false,
             inline_text: false,
+            typing_batch: None,
+            find: None,
             initial_fit: true,
             space_pan: false,
             touch: Default::default(),
@@ -197,12 +210,46 @@ impl OpenCanvas {
     }
 
     fn remember(&mut self) {
+        self.typing_batch = None;
         let capacity = ((32 * 1024 * 1024) / self.document.file.size.max(1)).clamp(1, 50) as usize;
         while self.undo.len() >= capacity {
             self.undo.pop_front();
         }
         self.redo.clear();
         self.undo.push_back(self.document.data.clone());
+    }
+
+    fn step_history(&mut self, redo: bool) -> bool {
+        let version = if redo {
+            self.redo.pop()
+        } else {
+            self.undo.pop_back()
+        };
+        let Some(version) = version else { return false };
+        let previous = std::mem::replace(&mut self.document.data, version);
+        if redo {
+            self.undo.push_back(previous);
+        } else {
+            self.redo.push(previous);
+        }
+        self.typing_batch = None;
+        true
+    }
+
+    // The inline editor handles Cmd-Z to restore the caret. If that undo
+    // matches the board's last edit, advance both histories together.
+    fn sync_typing_history(&mut self, index: usize, text: &str, redo: bool) -> bool {
+        let version = if redo {
+            self.redo.last()
+        } else {
+            self.undo.back()
+        };
+        let Some(version) = version else { return false };
+        let original = self.document.data.nodes[index].clone();
+        self.document.data.nodes[index].set_text("text", text);
+        let matches = self.document.data == *version;
+        self.document.data.nodes[index] = original;
+        matches && self.step_history(redo)
     }
 
     fn selected_node(&self) -> Option<&CanvasNode> {
@@ -266,7 +313,7 @@ impl CastleApp {
                     .iter()
                     .any(|file| file.relative_path == *path)
             {
-                self.open_managed_canvas(path.clone(), false, cx);
+                self.open_managed_canvas(path.clone(), cx);
             }
         }
     }
@@ -327,7 +374,7 @@ impl CastleApp {
     }
 
     pub(super) fn can_leave_canvas(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.route == Route::Canvas && self.canvas_has_unsaved(cx) {
+        if self.canvas_has_unsaved(cx) {
             self.canvas.error = Some(if self.canvas.importing {
                 "Wait for media import to finish.".into()
             } else {
@@ -339,18 +386,49 @@ impl CastleApp {
         true
     }
 
-    fn open_managed_canvas(&mut self, path: String, force_reload: bool, cx: &mut Context<Self>) {
-        if self.canvas.opening
-            || self
-                .canvas
-                .active
-                .as_ref()
-                .is_some_and(|canvas| canvas.saving)
-            || (!force_reload && !self.can_leave_canvas(cx))
-        {
-            return;
+    pub(super) fn can_navigate_from_canvas(
+        &mut self,
+        navigation: &Navigation,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.route != Route::Canvas
+            || self.ready_to_leave_canvas(AfterSave::Navigate(navigation.clone()), cx)
+    }
+
+    /// Keep the current board until its last revision has actually been saved.
+    /// Standalone files still require an explicit export or discard.
+    fn ready_to_leave_canvas(&mut self, next: AfterSave, cx: &mut Context<Self>) -> bool {
+        if self.canvas.opening || self.canvas.confirm_reload {
+            return false;
         }
-        self.load_canvas(CanvasLoad::Open(path), cx);
+        let Some(active) = &self.canvas.active else {
+            return true;
+        };
+        if self.canvas.importing || active.local_path.is_some() {
+            return self.can_leave_canvas(cx);
+        }
+        if !self.apply_canvas_value(cx) {
+            return false;
+        }
+        let Some(active) = &mut self.canvas.active else {
+            return true;
+        };
+        if !active.saving && active.change == active.saved {
+            return true;
+        }
+        active.after_save = Some(next);
+        self.save_canvas(cx);
+        false
+    }
+
+    fn request_canvas_load(&mut self, load: CanvasLoad, cx: &mut Context<Self>) {
+        if self.ready_to_leave_canvas(AfterSave::Load(load.clone()), cx) {
+            self.load_canvas(load, cx);
+        }
+    }
+
+    fn open_managed_canvas(&mut self, path: String, cx: &mut Context<Self>) {
+        self.request_canvas_load(CanvasLoad::Open(path), cx);
     }
 
     pub(super) fn open_canvas_file(
@@ -359,11 +437,10 @@ impl CastleApp {
         managed: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        if self.canvas.opening || !self.can_leave_canvas(cx) {
-            return;
-        }
-        let source = managed.map_or(CanvasLoad::Local(path), CanvasLoad::Open);
-        self.load_canvas(source, cx);
+        self.request_canvas_load(
+            managed.map_or(CanvasLoad::Local(path), CanvasLoad::Open),
+            cx,
+        );
     }
 
     fn load_canvas(&mut self, operation: CanvasLoad, cx: &mut Context<Self>) {
@@ -401,6 +478,11 @@ impl CastleApp {
                 this.canvas.opening = false;
                 match result {
                     Ok((document, local_path)) => {
+                        if let Some((board, view)) =
+                            this.canvas.active.as_ref().and_then(OpenCanvas::saved_view)
+                        {
+                            this.canvas.views.insert(board, view);
+                        }
                         if local_path.is_none()
                             && this.library_state.preferences().last_opened_canvas
                                 != document.file.relative_path
@@ -439,13 +521,28 @@ impl CastleApp {
         }
         if self.canvas.confirm_reload {
             self.canvas.confirm_reload = false;
+            self.schedule_canvas_save(cx);
         } else if self.canvas.creating {
             self.canvas.creating = false;
-        } else if let Some(active) = &mut self.canvas.active {
+            if let Some(active) = &mut self.canvas.active {
+                active.after_save = None;
+                active.focus.focus(window, cx);
+            }
+        } else {
+            if self
+                .canvas
+                .active
+                .as_ref()
+                .is_some_and(|active| active.details_open && active.has_draft(cx))
+            {
+                self.revert_canvas_field(cx);
+            }
+            let Some(active) = &mut self.canvas.active else {
+                return false;
+            };
+            active.after_save = None;
             active.cancel_gesture();
             active.focus.focus(window, cx);
-        } else {
-            return false;
         }
         cx.notify();
         true
@@ -455,10 +552,10 @@ impl CastleApp {
         if self.canvas.opening || self.canvas.confirm_reload {
             return;
         }
-        if self.canvas.creating && self.can_leave_canvas(cx) {
+        if self.canvas.creating {
             let name = self.canvas.name.read(cx).text().to_owned();
-            self.load_canvas(CanvasLoad::Create(name), cx);
-        } else if !self.canvas.creating {
+            self.request_canvas_load(CanvasLoad::Create(name), cx);
+        } else {
             if self
                 .canvas
                 .active
@@ -533,17 +630,45 @@ impl CastleApp {
                         active.document.revision = document.revision;
                         active.document.file = document.file;
                         active.saved = saved;
-                        if active.change != active.saved {
-                            this.schedule_canvas_save(cx);
-                        }
+                        this.continue_after_canvas_save(cx);
                     }
-                    Err(error) => this.canvas.error = Some(format!("{error:#}")),
+                    Err(error) => {
+                        active.after_save = None;
+                        this.canvas.error = Some(format!("{error:#}"));
+                    }
                 }
                 cx.notify();
             });
         })
         .detach();
         cx.notify();
+    }
+
+    fn continue_after_canvas_save(&mut self, cx: &mut Context<Self>) {
+        let Some(active) = &mut self.canvas.active else {
+            return;
+        };
+        if active.change != active.saved {
+            if active.after_save.is_some() {
+                self.save_canvas(cx);
+            } else {
+                self.schedule_canvas_save(cx);
+            }
+            return;
+        }
+        let Some(next) = active.after_save.take() else {
+            return;
+        };
+        if active.has_draft(cx) || self.canvas.importing || active.card_dialog.is_some() {
+            return;
+        }
+        match next {
+            AfterSave::Load(load) => self.load_canvas(load, cx),
+            AfterSave::Pick => self.pick_local_canvas(cx),
+            AfterSave::Navigate(navigation) => {
+                self.navigate_workspace(navigation, cx);
+            }
+        }
     }
 
     fn select_canvas_node(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -571,6 +696,9 @@ impl CastleApp {
         };
         let input = cx.new(|cx| {
             let mut input = TextInput::new(cx, kind, label);
+            if kind == TextInputKind::Editor {
+                input.group_typing();
+            }
             input.set_text(value, cx);
             input
         });
@@ -628,8 +756,18 @@ impl CastleApp {
             cx.notify();
             return false;
         }
-        active.remember();
-        active.document.data.nodes[index].set_text(key, text);
+        let batch = active.inline_text.then(|| value.read(cx).typing_batch());
+        let history = active
+            .inline_text
+            .then(|| value.read(cx).typing_history_step())
+            .flatten();
+        if !history.is_some_and(|redo| active.sync_typing_history(index, &text, redo)) {
+            if history.is_some() || batch.is_none() || active.typing_batch != batch {
+                active.remember();
+                active.typing_batch = batch;
+            }
+            active.document.data.nodes[index].set_text(key, text);
+        }
         self.canvas.error = None;
         self.change_canvas(cx);
         true
@@ -644,17 +782,8 @@ impl CastleApp {
             cx.notify();
             return;
         }
-        let current = if redo {
-            active.redo.pop()
-        } else {
-            active.undo.pop_back()
-        };
-        let Some(version) = current else { return };
-        let previous = std::mem::replace(&mut active.document.data, version);
-        if redo {
-            active.undo.push_back(previous);
-        } else {
-            active.redo.push(previous);
+        if !active.step_history(redo) {
+            return;
         }
         active.cancel_gesture();
         active.selected.clear();
@@ -664,7 +793,19 @@ impl CastleApp {
     }
 
     fn begin_new_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.canvas.opening || !self.can_leave_canvas(cx) {
+        if self.canvas.opening
+            || self.canvas.confirm_reload
+            || self.canvas.importing
+            || (self
+                .canvas
+                .active
+                .as_ref()
+                .is_some_and(|a| a.local_path.is_some())
+                && !self.can_leave_canvas(cx))
+        {
+            return;
+        }
+        if self.canvas.active.is_some() && !self.apply_canvas_value(cx) {
             return;
         }
         self.canvas.creating = true;
@@ -673,6 +814,13 @@ impl CastleApp {
     }
 }
 
+enum AfterSave {
+    Load(CanvasLoad),
+    Pick,
+    Navigate(Navigation),
+}
+
+#[derive(Clone)]
 enum CanvasLoad {
     Open(String),
     Create(String),
@@ -750,6 +898,8 @@ impl OpenCanvas {
         self.document_menu = false;
         self.details_open = false;
         self.inline_text = false;
+        self.typing_batch = None;
+        self.find = None;
         self.space_pan = false;
     }
 }

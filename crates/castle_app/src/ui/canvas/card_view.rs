@@ -608,7 +608,7 @@ impl CastleApp {
                         .on_click(cx.listener(move |_, _, _, cx| cx.open_url(url.as_str()))),
                 )
             })
-            .child(self.canvas_color_controls(node.text("color"), 1., cx))
+            .child(self.canvas_color_controls(node.text("color"), cx))
             .child(
                 canvas_button("duplicate-selection", "Duplicate card", false)
                     .on_click(cx.listener(|this, _, _, cx| this.duplicate_canvas_selection(cx))),

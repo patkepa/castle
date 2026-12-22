@@ -8,7 +8,7 @@ use crate::ui::file_dialog::{downloads_directory, same_file};
 
 impl CastleApp {
     pub(super) fn pick_local_canvas(&mut self, cx: &mut Context<Self>) {
-        if self.canvas.opening || !self.can_leave_canvas(cx) {
+        if !self.ready_to_leave_canvas(super::AfterSave::Pick, cx) {
             return;
         }
         self.canvas.opening = true;
@@ -148,8 +148,8 @@ impl CastleApp {
                     Ok(None) => {}
                     Err(error) => this.canvas.error = Some(error),
                 }
-                if active.local_path.is_none() && active.change != active.saved {
-                    this.schedule_canvas_save(cx);
+                if active.local_path.is_none() {
+                    this.continue_after_canvas_save(cx);
                 }
                 cx.notify();
             });

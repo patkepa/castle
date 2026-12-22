@@ -4,6 +4,8 @@ use castle_runtime::{LibrarySession, LibrarySessionOptions, RuntimeEvent};
 use gpui::{Modifiers, MouseButton, TestAppContext, point, px};
 use std::{fs, path::Path};
 
+mod quality;
+
 fn canvas_window(
     cx: &mut TestAppContext,
 ) -> (

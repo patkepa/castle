@@ -8,6 +8,24 @@ Browse notes and folders in **Library** (**Documents** on iPhone). Open
 The former Shortcuts collection is ignored. Its files remain in existing
 projects and can be retrieved with `castle project export`.
 
+## Canvas
+
+Double-click empty space and start typing, or right-click to place a card.
+Press **F** to place a note or file, then search by title or path. Use the
+arrow keys to highlight a result and **Return** to add it. **Esc** cancels
+placement or reverts an unapplied inspector edit.
+
+- **⌘F** finds cards on the current board. **Return** or **↓** moves to the
+  next match, **↑** to the previous one.
+- **Shift+1** fits the board. **Shift+2** fits the selection.
+- Arrow keys move selected cards by one board unit. Hold **Shift** to move
+  ten units. Dragging a group moves cards fully inside its frame when the
+  drag begins. Resizing the frame leaves its contents in place.
+
+Switching boards saves changes to a library canvas and remembers the view
+for this library session. Export or discard changes to a standalone
+`.canvas` file before leaving it.
+
 ## Develop on macOS
 
 Install Xcode and rustup. In the repository root, rustup selects the version
