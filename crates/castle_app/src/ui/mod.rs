@@ -20,6 +20,7 @@ mod library_creation;
 mod markdown;
 mod markdown_help;
 mod media;
+mod note_editor;
 mod note_navigation;
 mod note_placement;
 mod notes;

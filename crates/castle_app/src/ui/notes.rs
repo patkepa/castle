@@ -17,6 +17,7 @@ use super::{
     markdown::{self, Block, Inline, LinkPosition, ListItem, TableAlignment},
     markdown_help,
     media::{NoteAssetKind, markdown_image::local_markdown_image, web_url},
+    note_editor::proof::{self, NoteProof},
     playback::{NATIVE_PLAYBACK_AVAILABLE, PlaybackOwner},
 };
 use crate::{route::Route, theme::*};
@@ -73,6 +74,13 @@ impl CastleApp {
                 .child("Note content is unavailable")
                 .into_any_element();
         };
+        if proof::MODE.is_some() {
+            let markdown = NoteProof::sample(&content.content);
+            let key = SharedString::from(format!("note-proof-{note_id}"));
+            let view =
+                window.use_keyed_state(key, cx, |_, cx| NoteProof::new(&markdown, cx));
+            return view.into_any_element();
+        }
 
         let mut article = div()
             .id("note-article")
