@@ -6,6 +6,7 @@ use super::{
     CastleApp, TASK_STATUSES,
     browser::{due_color, progress},
     form::readable_status,
+    ordering::TaskFace,
     presentation::due_label,
     relations::{parent_title, waiting_label},
     status_color,
@@ -112,31 +113,16 @@ impl CastleApp {
     }
 
     fn task_card(&self, task: &Task, today: NaiveDate, cx: &mut Context<Self>) -> impl IntoElement {
-        let all = self
-            .library_state
-            .snapshot()
-            .map_or(&[][..], |library| library.tasks.as_slice());
-        let selected = self
-            .tasks
-            .selected
-            .as_ref()
-            .is_some_and(|sel| sel.id == task.id);
         let id = task.id.clone();
         let card_id = SharedString::from(format!("task-card-{id}"));
-        let card = div()
+        let card = self
+            .task_card_face(task, today)
             .id(card_id.clone())
             .debug_selector(move || card_id.to_string())
-            .when(selected, |card| card.track_focus(&self.task_list_focus))
+            .when(self.task_selected(&id), |card| {
+                card.track_focus(&self.task_list_focus)
+            })
             .mb_2()
-            .p_3()
-            .border_1()
-            .rounded_md()
-            .border_color(rgb(if selected || self.tasks_busy(&id) {
-                ACCENT
-            } else {
-                LINE
-            }))
-            .bg(rgb(if selected { ACTIVE } else { PANEL }))
             .cursor_pointer()
             .hover(|card| card.bg(rgb(HOVER)))
             .focus(|card| card.border_color(rgb(ACCENT_HOVER)))
@@ -147,7 +133,28 @@ impl CastleApp {
                 if this.select_task(&id, window, cx) {
                     this.task_list_focus.focus(window, cx);
                 }
+            }));
+        let card = self.task_reorderable(card, task, TaskFace::Card, cx);
+        self.task_context_menu(card, task, cx)
+    }
+
+    /// What a card looks like, on the board and while it is dragged.
+    pub(super) fn task_card_face(&self, task: &Task, today: NaiveDate) -> Div {
+        let all = self
+            .library_state
+            .snapshot()
+            .map_or(&[][..], |library| library.tasks.as_slice());
+        let selected = self.task_selected(&task.id);
+        div()
+            .p_3()
+            .border_1()
+            .rounded_md()
+            .border_color(rgb(if selected || self.tasks_busy(&task.id) {
+                ACCENT
+            } else {
+                LINE
             }))
+            .bg(rgb(if selected { ACTIVE } else { PANEL }))
             .child(
                 div()
                     .text_sm()
@@ -214,8 +221,6 @@ impl CastleApp {
                             }),
                     )
                 },
-            );
-        let card = self.task_reorderable(card, task, cx);
-        self.task_context_menu(card, task, cx)
+            )
     }
 }

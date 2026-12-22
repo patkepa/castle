@@ -17,7 +17,8 @@ use castle_runtime::{
 };
 use chrono::Local;
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, ScrollHandle, Window, div, prelude::*, px, rgb,
+    AnyElement, Context, Entity, FontWeight, ScrollHandle, WeakEntity, Window, div, prelude::*, px,
+    rgb,
 };
 
 use super::{CastleApp, form_factor::Policy, icons::icon, text_input::TextInput};
@@ -55,6 +56,9 @@ pub(super) struct TasksState {
     group_draft: Option<Entity<TextInput>>,
     hide_completed: bool,
     list_scroll: ScrollHandle,
+    /// The preview of the task being dragged, gone once the drag ends.
+    drag: Option<WeakEntity<ordering::TaskDragPreview>>,
+    drop_line: ordering::DropLine,
     phone_list: phone::PhoneList,
     /// The picker adding a relation to a task, while it is open.
     relation_picker: Option<relations::RelationPicker>,

@@ -11,6 +11,7 @@ use gpui_kit::component::{Disableable, checkbox::Checkbox};
 use super::{
     CastleApp,
     form::SelectedTask,
+    ordering::TaskFace,
     presentation::{DateGroup, PERSONAL, TaskGroup, default_task, due_label, task_matches},
     relations::{parent_title, waiting_label},
     status_color,
@@ -167,10 +168,6 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let rows = list_rows(tasks, today);
-        let all = self
-            .library_state
-            .snapshot()
-            .map_or(&[][..], |library| library.tasks.as_slice());
         let has_selected = self.tasks.selected.as_ref().is_some_and(|selection| {
             rows.iter()
                 .any(|row| matches!(row, ListRow::Task(task) if task.id == selection.id))
@@ -234,33 +231,16 @@ impl CastleApp {
                         .into_any_element(),
                     ListRow::Task(task) => {
                         let id = task.id.clone();
-                        let selected = self
-                            .tasks
-                            .selected
-                            .as_ref()
-                            .is_some_and(|selection| selection.id == id);
-                        let done = task.status == TaskStatus::Done;
+                        let selected = self.task_selected(&id);
                         let row_id = SharedString::from(format!("task-list-{id}"));
-                        let row = div()
+                        let row = task_row_frame(selected)
                             .id(row_id.clone())
                             .debug_selector(move || row_id.to_string())
-                            .flex_none()
-                            .h(px(56.))
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .pl_3()
-                            .pr_4()
-                            .border_l_2()
-                            .border_color(rgb(if selected { ACCENT } else { CANVAS }))
-                            .when(selected, |row| {
-                                row.track_focus(&self.task_list_focus).bg(rgb(ACTIVE))
-                            })
+                            .when(selected, |row| row.track_focus(&self.task_list_focus))
                             .when(!selected, |row| row.hover(|style| style.bg(rgb(HOVER))))
                             .child(self.task_checkbox(task, cx))
                             .child(
-                                div()
+                                self.task_row_content(task, today)
                                     .id(SharedString::from(format!("open-task-{id}")))
                                     .tab_index(0)
                                     .cursor_pointer()
@@ -271,58 +251,81 @@ impl CastleApp {
                                         super::form::readable_status(task.status),
                                         due_label(task, today)
                                     ))
-                                    .flex()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .h_full()
-                                    .items_center()
-                                    .gap_2()
-                                    .border_b_1()
-                                    .border_color(rgb(LINE_SOFT))
                                     .focus(|style| style.border_color(rgb(ACCENT)))
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .flex_1()
-                                            .flex()
-                                            .flex_col()
-                                            .gap_0p5()
-                                            .child(
-                                                div()
-                                                    .truncate()
-                                                    .text_sm()
-                                                    .line_height(px(19.))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(rgb(if done {
-                                                        MUTED
-                                                    } else {
-                                                        TEXT
-                                                    }))
-                                                    .when(done, |title| title.line_through())
-                                                    .child(task.title.clone()),
-                                            )
-                                            .child(task_row_labels(all, task)),
-                                    )
-                                    .when(!task.target_date.is_empty(), |row| {
-                                        row.child(
-                                            div()
-                                                .flex_none()
-                                                .text_xs()
-                                                .text_color(rgb(due_color(task, today)))
-                                                .child(due_label(task, today)),
-                                        )
-                                    })
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         if this.select_task(&id, window, cx) {
                                             this.task_list_focus.focus(window, cx);
                                         }
                                     })),
                             );
-                        let row = self.task_reorderable(row, task, cx);
+                        let row = self.task_reorderable(row, task, TaskFace::Row, cx);
                         self.task_context_menu(row, task, cx).into_any_element()
                     }
                 }
             }))
+    }
+
+    pub(super) fn task_selected(&self, id: &str) -> bool {
+        self.tasks
+            .selected
+            .as_ref()
+            .is_some_and(|selection| selection.id == id)
+    }
+
+    /// A list row as it looks while it is dragged. It keeps the highlight the
+    /// pointer gave it, which also hides the rows it passes over.
+    pub(super) fn task_row_preview(&self, task: &Task, today: NaiveDate) -> Div {
+        let selected = self.task_selected(&task.id);
+        task_row_frame(selected)
+            .when(!selected, |row| row.bg(rgb(HOVER)).border_color(rgb(HOVER)))
+            .child(task_checkbox_face(task))
+            .child(self.task_row_content(task, today))
+    }
+
+    /// Everything in a list row after its checkbox.
+    fn task_row_content(&self, task: &Task, today: NaiveDate) -> Div {
+        let all = self
+            .library_state
+            .snapshot()
+            .map_or(&[][..], |library| library.tasks.as_slice());
+        let done = task.status == TaskStatus::Done;
+        div()
+            .flex()
+            .min_w_0()
+            .flex_1()
+            .h_full()
+            .items_center()
+            .gap_2()
+            .border_b_1()
+            .border_color(rgb(LINE_SOFT))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_sm()
+                            .line_height(px(19.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(if done { MUTED } else { TEXT }))
+                            .when(done, |title| title.line_through())
+                            .child(task.title.clone()),
+                    )
+                    .child(task_row_labels(all, task)),
+            )
+            .when(!task.target_date.is_empty(), |row| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(rgb(due_color(task, today)))
+                        .child(due_label(task, today)),
+                )
+            })
     }
 
     fn move_task_list_selection(
@@ -389,6 +392,27 @@ pub(super) fn progress(task: &Task) -> Option<String> {
     })
 }
 
+fn task_row_frame(selected: bool) -> Div {
+    div()
+        .flex_none()
+        .h(px(56.))
+        .w_full()
+        .flex()
+        .items_center()
+        .gap_3()
+        .pl_3()
+        .pr_4()
+        .border_l_2()
+        .border_color(rgb(if selected { ACCENT } else { CANVAS }))
+        .when(selected, |row| row.bg(rgb(ACTIVE)))
+}
+
+fn task_checkbox_face(task: &Task) -> Checkbox {
+    Checkbox::new(SharedString::from(format!("complete-{}", task.id)))
+        .checked(task.status == TaskStatus::Done)
+        .accessibility_label(format!("Complete {}", task.title))
+}
+
 fn task_row_labels(all: &[Task], task: &Task) -> Div {
     let waiting = waiting_label(all, task);
     let status = match task.status {
@@ -440,9 +464,7 @@ fn task_row_labels(all: &[Task], task: &Task) -> Div {
 impl CastleApp {
     pub(super) fn task_checkbox(&self, task: &Task, cx: &mut Context<Self>) -> Checkbox {
         let id = task.id.clone();
-        Checkbox::new(SharedString::from(format!("complete-{id}")))
-            .checked(task.status == TaskStatus::Done)
-            .accessibility_label(format!("Complete {}", task.title))
+        task_checkbox_face(task)
             .disabled(self.client.is_none() || self.tasks_busy(&id) || self.task_form_edits(&id))
             .on_change(cx.listener(move |this, checked: &bool, _, cx| {
                 cx.stop_propagation();

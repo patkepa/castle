@@ -318,3 +318,70 @@ fn narrow_list_waits_for_selection_and_inline_edit_only_changes_its_field(
     assert_eq!(task.estimate_minutes, 45);
     assert_eq!(task.subtasks.len(), 2);
 }
+
+#[gpui::test]
+fn a_dragged_task_keeps_its_look_and_shows_where_it_lands(cx: &mut gpui::TestAppContext) {
+    let saved = exercise_tasks(cx, |app, cx, session| {
+        for (mode, prefix) in [
+            (TaskViewMode::List, "task-list"),
+            (TaskViewMode::Kanban, "task-card"),
+        ] {
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    let mut preferences = app.library_state.preferences().clone();
+                    preferences.task_view_mode = mode;
+                    app.library_state
+                        .apply(RuntimeEvent::ViewPreferencesChanged {
+                            epoch: session.epoch(),
+                            preferences: Ok(preferences),
+                        });
+                    cx.notify();
+                });
+                window.render_frame(cx);
+            });
+            let bounds = |cx: &mut gpui::VisualTestContext, id: &str| {
+                cx.debug_bounds(Box::leak(format!("{prefix}-{id}").into_boxed_str()))
+                    .unwrap()
+            };
+            let source = bounds(cx, "task_explore_castle");
+            let target = bounds(cx, "task_next");
+            let button = gpui::MouseButton::Left;
+            let start = source.center();
+            // The lower half of the next task, so the drop lands after it.
+            let end = target.center() + gpui::point(px(0.), px(8.));
+            cx.simulate_mouse_down(start, button, Default::default());
+            cx.simulate_mouse_move(
+                start + gpui::point(px(0.), px(6.)),
+                button,
+                Default::default(),
+            );
+            cx.simulate_mouse_move(end, button, Default::default());
+            cx.update(|window, cx| window.render_frame(cx));
+
+            let preview = cx.debug_bounds("task-drag-preview").unwrap();
+            assert_eq!(preview.size, source.size);
+            let line = cx.debug_bounds("task-drop-line").unwrap();
+            assert!(line.top() > target.center().y && line.bottom() <= target.bottom());
+
+            if mode == TaskViewMode::List {
+                // Let go where nothing accepts the task.
+                cx.simulate_mouse_move(gpui::point(px(2.), px(2.)), button, Default::default());
+                cx.simulate_mouse_up(gpui::point(px(2.), px(2.)), button, Default::default());
+            } else {
+                cx.simulate_mouse_up(end, button, Default::default());
+            }
+            cx.run_until_parked();
+            cx.update(|window, cx| window.render_frame(cx));
+            assert!(cx.debug_bounds("task-drag-preview").is_none());
+        }
+    });
+    let order = |id: &str| {
+        saved
+            .tasks
+            .iter()
+            .find(|task| task.id == id)
+            .unwrap()
+            .sort_order
+    };
+    assert!(order("task_explore_castle") > order("task_next"));
+}
