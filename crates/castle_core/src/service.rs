@@ -642,20 +642,34 @@ impl CastleService {
     pub fn save_copy(&mut self, source_file: &str, markdown: &str) -> Result<SaveSourceResult> {
         validate_new_source_file(source_file)?;
         validate_markdown(markdown)?;
+        self.refresh_if_changed()?;
+        let id = first_string(parse_markdown(markdown)?.frontmatter.get("id"));
         let name = source_file
             .rsplit_once('.')
             .map_or(source_file, |(name, _)| name);
-        let is_free = |name: &String| !self.library_root.join(format!("{name}.md")).exists();
+        let is_free = |name: &String| {
+            !self.library_root.join(format!("{name}.md")).exists()
+                && !self.source_files_by_note_id.contains_key(name)
+        };
         let name = std::iter::once(name.to_owned())
             .chain(std::iter::once(format!("{name} (my version)")))
             .chain((2..1_000).map(|number| format!("{name} (my version {number})")))
             .find(is_free)
             .context("There are too many versions of this note already.")?;
-        let id = first_string(parse_markdown(markdown)?.frontmatter.get("id"));
         let (note_id, markdown) = if id.is_empty() {
             (name.clone(), markdown.to_owned())
         } else if self.source_files_by_note_id.contains_key(&id) {
-            (name.clone(), replace_note_id(markdown, &name)?)
+            // A record's id must keep its type prefix and snake case.
+            let new_id = if crate::records::required_record_type(source_file).is_some() {
+                std::iter::once(format!("{id}_my_version"))
+                    .chain((2..1_000).map(|n| format!("{id}_my_version_{n}")))
+                    .find(|candidate| !self.source_files_by_note_id.contains_key(candidate))
+                    .context("There are too many versions of this record already.")?
+            } else {
+                name.clone()
+            };
+            let changed = replace_note_id(markdown, &new_id)?;
+            (new_id, changed)
         } else {
             (id, markdown.to_owned())
         };
@@ -1462,9 +1476,28 @@ mod tests {
         assert_eq!(saved.note_id, "notes/own (my version)");
         assert_eq!(
             service.read_source(&saved.note_id).unwrap().markdown,
-            named.replace("\"own\" # mine", "\"notes/own (my version)\"")
+            named.replace("\"own\"", "\"notes/own (my version)\"")
         );
         assert!(service.save_copy("../own.md", plain).is_err());
+    }
+
+    #[test]
+    fn keeping_both_versions_of_a_record_preserves_the_original_and_its_comments() {
+        let (_root, mut service) = service_fixture();
+        let original = service.read_source("task_dependent").unwrap();
+        let mine = original
+            .markdown
+            .replace("id: task_dependent", "'id': task_dependent # mine");
+        for suffix in ["my_version", "my_version_2"] {
+            let saved = service.save_copy(&original.source_file, &mine).unwrap();
+            assert_eq!(saved.note_id, format!("task_dependent_{suffix}"));
+            let copy = service.read_source(&saved.note_id).unwrap();
+            assert_eq!(copy.markdown, mine.replace("task_dependent", &saved.note_id));
+        }
+        assert_eq!(
+            service.read_source("task_dependent").unwrap().markdown,
+            original.markdown
+        );
     }
 
     #[test]

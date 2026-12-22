@@ -169,7 +169,7 @@ pub(crate) fn validate_record_frontmatter(
     Ok(())
 }
 
-fn required_record_type(source_file: &str) -> Option<&'static str> {
+pub(crate) fn required_record_type(source_file: &str) -> Option<&'static str> {
     let source = without_extension(source_file);
     let segments = source.split('/').collect::<Vec<_>>();
     match segments.as_slice() {
