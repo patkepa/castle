@@ -1439,3 +1439,121 @@ fn composing_goes_on_with_a_pending_format() {
     state.typed("t", now);
     assert_eq!(show(&state), "a**ét|**");
 }
+
+fn take_in(state: &mut EditorState, source: &str) -> Vec<(Range<usize>, usize)> {
+    state.take_changes();
+    state.take_in(NoteDocument::read(source));
+    state.take_changes()
+}
+
+#[test]
+fn another_version_replaces_only_what_differs() {
+    let mut state = state("one|\n\ntwo\n\nthree\n");
+    let ids = |state: &EditorState| {
+        let blocks = state.document.blocks.iter();
+        blocks.map(|block| block.id).collect::<Vec<_>>()
+    };
+    let before = ids(&state);
+    // The block after a change counts too, as it now follows another one.
+    assert_eq!(take_in(&mut state, "one\n\n2\n\nthree\n"), [(1..3, 2)]);
+    let after = ids(&state);
+    assert_eq!((after[0], after[2]), (before[0], before[2]));
+    assert!(!before.contains(&after[1]));
+    assert_eq!(
+        take_in(&mut state, "one\n\n2\n\n2b\n\nthree\n"),
+        [(2..3, 2)]
+    );
+    assert_eq!(take_in(&mut state, "one\n\nthree\n"), [(1..4, 1)]);
+    assert_eq!(state.document.write(), "one\n\nthree\n");
+}
+
+#[test]
+fn the_caret_stays_where_it_was_in_another_version() {
+    let theirs = "new\n\none\n\n2 b\n\nthree\n";
+    let shown = |source: &str| after(source, |state| state.take_in(NoteDocument::read(theirs)));
+    assert_eq!(
+        shown("one\n\ntwo\n\nth|ree\n"),
+        "new\n\none\n\n2 b\n\nth|ree"
+    );
+    assert_eq!(
+        shown("one\n\nt|wo\n\nthree\n"),
+        "|new\n\none\n\n2 b\n\nthree"
+    );
+    let gone = after("a\n\nb|", |state| state.take_in(NoteDocument::read("")));
+    assert_eq!(gone, "|");
+}
+
+#[test]
+fn undo_brings_back_the_version_before() {
+    let mine = "---\ntitle: A\n---\none\n\ntwo\n";
+    let theirs = "---\r\ntitle: B\r\n---\r\none\r\n\r\n2\r\n\r\n\r\nthree";
+    let mut state = state(&mine.replace("two", "two|"));
+    state.typed("x", Instant::now());
+    let edited = state.document.write();
+    state.take_in(NoteDocument::read(theirs));
+    assert_eq!(state.document.write(), theirs);
+    assert!(state.undo());
+    assert_eq!(state.document.write(), edited);
+    assert_eq!(state.text_of(state.selection.head), "twox");
+    assert!(state.undo());
+    assert_eq!(state.document.write(), mine);
+    assert!(state.redo());
+    assert!(state.redo());
+    assert_eq!(state.document.write(), theirs);
+    assert!(!state.redo());
+}
+
+#[test]
+fn another_frontmatter_alone_can_be_undone() {
+    let mut state = state("---\na: 1\n---\none|\n");
+    state.typed("x", Instant::now());
+    state.undo();
+    state.take_in(NoteDocument::read("---\na: 2\n---\none\n"));
+    assert_eq!(state.document.write(), "---\na: 2\n---\none\n");
+    assert!(!state.redo());
+    assert!(state.undo());
+    assert_eq!(state.document.write(), "---\na: 1\n---\none\n");
+}
+
+#[test]
+fn taking_in_the_same_text_changes_nothing() {
+    let mut state = state("- a|\n- b\n\n> c\n");
+    assert_eq!(take_in(&mut state, "- a\n- b\n\n> c\n"), []);
+    assert!(!state.undo());
+}
+
+proptest! {
+    #[test]
+    fn any_version_can_be_taken_in(
+        mine in markdown_soup(),
+        theirs in markdown_soup(),
+        shared in markdown_soup(),
+        edits in proptest::collection::vec(some_edit(), 0..4),
+    ) {
+        let mine = format!("{shared}\n\n{mine}\n\n{shared}");
+        let theirs = format!("{shared}\n\n{theirs}\n\n{shared}");
+        let mut state = EditorState::new(NoteDocument::read(&mine));
+        for edit in &edits {
+            apply(&mut state, edit, Instant::now());
+        }
+        let edited = state.document.write();
+        let selection = state.selection;
+        state.take_in(NoteDocument::read(&theirs));
+        prop_assert_eq!(state.document.write(), theirs.clone());
+        let head = state.selection.head;
+        prop_assert!(state.text_of(head).is_char_boundary(head.offset));
+        prop_assert_eq!(state.nearest(head), head);
+        let ids = state.document.blocks.iter().map(|block| block.id.0);
+        let ids = ids.collect::<std::collections::HashSet<_>>();
+        prop_assert_eq!(ids.len(), state.document.blocks.len());
+        if edited != theirs {
+            prop_assert!(state.undo());
+            prop_assert_eq!(state.document.write(), edited);
+            prop_assert_eq!(state.selection, selection);
+            prop_assert!(state.redo());
+            prop_assert_eq!(state.document.write(), theirs);
+        }
+        while state.undo() {}
+        prop_assert_eq!(state.document.write(), mine);
+    }
+}

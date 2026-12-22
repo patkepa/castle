@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use super::{EditorState, Position, Selection};
-use crate::note_document::Block;
+use crate::note_document::{Block, Frame};
 
 /// Typing or deleting in one place is one step until it stops this long.
 const PAUSE: Duration = Duration::from_secs(1);
@@ -25,6 +25,8 @@ struct Step {
     after: Selection,
     /// Undoing it leaves symbols that stay as they were typed.
     is_conversion: bool,
+    /// What stood around the blocks, if that changed too.
+    frame: Option<Frame>,
 }
 
 /// Puts `blocks` in place of the `count` blocks from `index` on.
@@ -112,6 +114,7 @@ impl EditorState {
                 before: self.selection,
                 after: self.selection,
                 is_conversion: false,
+                frame: None,
             });
         }
         self.history.is_open = true;
@@ -124,7 +127,7 @@ impl EditorState {
         });
         if let Some(step) = self.history.undo.last_mut() {
             step.after = self.selection;
-            if step.changes.is_empty() {
+            if step.changes.is_empty() && step.frame.is_none() {
                 self.history.undo.pop();
                 self.history.end_run();
             }
@@ -155,12 +158,28 @@ impl EditorState {
         }
     }
 
+    /// Takes over what surrounds the blocks of another version.
+    pub(super) fn swap_frame(&mut self, mut frame: Frame) {
+        debug_assert!(self.history.is_open);
+        if frame == self.document.frame {
+            return;
+        }
+        std::mem::swap(&mut frame, &mut self.document.frame);
+        self.history.redo.clear();
+        if let Some(step) = self.history.undo.last_mut() {
+            step.frame = Some(frame);
+        }
+    }
+
     pub fn undo(&mut self) -> bool {
         let Some(mut step) = self.history.undo.pop() else {
             return false;
         };
         for change in step.changes.iter_mut().rev() {
             self.swap_back(change);
+        }
+        if let Some(frame) = &mut step.frame {
+            std::mem::swap(frame, &mut self.document.frame);
         }
         self.restore(step.before);
         self.declined = step.is_conversion.then_some(step.before.head.block);
@@ -174,6 +193,9 @@ impl EditorState {
         };
         for change in &mut step.changes {
             self.swap_back(change);
+        }
+        if let Some(frame) = &mut step.frame {
+            std::mem::swap(frame, &mut self.document.frame);
         }
         self.restore(step.after);
         self.history.undo.push(step);

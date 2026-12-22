@@ -116,7 +116,7 @@ impl NoteDocument {
     pub(super) fn compose(&self, shown: &[Shown], careful: &HashSet<BlockId>) -> Composed {
         let inline = Inline::new(shown);
         let mut spans = Vec::with_capacity(shown.len());
-        let mut written = self.head.clone();
+        let mut written = self.frame.head.clone();
         let mut indents = Vec::new();
         let mut rewritten = false;
         for (index, block) in shown.iter().enumerate() {
@@ -175,11 +175,11 @@ impl NoteDocument {
                 lead + " " + &content
             };
             lines.push('\n');
-            written.push_str(&lines.replace('\n', self.ending));
+            written.push_str(&lines.replace('\n', self.frame.ending));
             spans.push(start..written.len());
         }
-        if rewritten && self.ends_open && self.tail.is_empty() {
-            written.truncate(written.len() - self.ending.len());
+        if rewritten && self.frame.ends_open && self.frame.tail.is_empty() {
+            written.truncate(written.len() - self.frame.ending.len());
         }
         // Marks of a quote that is gone would open another one.
         let quotes = |block: &Shown| {
@@ -188,18 +188,19 @@ impl NoteDocument {
         };
         let open = shown.last().map_or(0, quotes);
         if self
+            .frame
             .tail
             .lines()
             .any(|line| line.matches('>').count() > open)
         {
-            written.push_str(&self.tail.replace(['>', ' ', '\t'], ""));
+            written.push_str(&self.frame.tail.replace(['>', ' ', '\t'], ""));
         } else {
-            written.push_str(&self.tail);
+            written.push_str(&self.frame.tail);
         }
         // A first divider would open frontmatter if there are dashes later on.
-        let head = self.head.trim_start_matches('\u{feff}').len();
-        if head == 0 && split_frontmatter(&written[self.head.len()..]).is_some() {
-            written.replace_range(self.head.len()..self.head.len() + 3, "***");
+        let head = self.frame.head.trim_start_matches('\u{feff}').len();
+        if head == 0 && split_frontmatter(&written[self.frame.head.len()..]).is_some() {
+            written.replace_range(self.frame.head.len()..self.frame.head.len() + 3, "***");
         }
         Composed {
             text: written,
@@ -320,7 +321,7 @@ impl NoteDocument {
     fn end_line(&self, written: &mut String) {
         let line = written.trim_end_matches('\u{feff}');
         if !line.is_empty() && !line.ends_with(['\r', '\n']) {
-            written.push_str(self.ending);
+            written.push_str(self.frame.ending);
         }
     }
 
@@ -347,7 +348,7 @@ impl NoteDocument {
             return Cow::Borrowed("");
         }
         let line = indents[..block.first().min(indents.len())].concat();
-        Cow::Owned(line.trim_end().to_owned() + self.ending)
+        Cow::Owned(line.trim_end().to_owned() + self.frame.ending)
     }
 }
 
@@ -368,7 +369,7 @@ impl Composed {
     /// The blocks that the file would show differently.
     fn misread(&self, shown: &[Shown]) -> Vec<usize> {
         let read = NoteDocument::read(&self.text);
-        let mut at = read.head.len();
+        let mut at = read.frame.head.len();
         let starts = read
             .blocks
             .iter()

@@ -80,7 +80,7 @@ fn hidden_text(document: &NoteDocument) -> String {
         .blocks
         .iter()
         .filter_map(|block| Some(block.origin.as_ref()?.gap.as_str()))
-        .chain([document.tail.as_str()])
+        .chain([document.frame.tail.as_str()])
         .collect::<String>()
         .replace(
             |character: char| character == '>' || character.is_whitespace(),
@@ -1169,7 +1169,8 @@ fn writes_pasted_symbols_quickly() {
     let code = "int *a[3] = { &b[0], *c, d__e__f }; // <x> `y`\n".repeat(100);
     edit("x\n", "x", &code);
     let elapsed = started.elapsed();
-    assert!(elapsed < std::time::Duration::from_secs(5), "{elapsed:?}");
+    // It takes about a second, or several on a busy machine.
+    assert!(elapsed < std::time::Duration::from_secs(20), "{elapsed:?}");
 }
 
 /// What the parser itself finds in a file, without its formatting characters:

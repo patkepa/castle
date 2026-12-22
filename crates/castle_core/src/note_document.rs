@@ -17,16 +17,22 @@ pub use text::{ATOM, Atom, Mark, MarkKind, Text};
 
 #[derive(Clone, Debug)]
 pub struct NoteDocument {
+    blocks: Vec<Block>,
+    frame: Frame,
+    next_id: u64,
+}
+
+/// What a note's file has around its blocks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Frame {
     /// The byte order mark and frontmatter, as they stand in the file.
     head: String,
-    blocks: Vec<Block>,
     /// Whatever follows the last block's lines.
     tail: String,
     /// How the file's first line ends.
     ending: &'static str,
     /// The file does not end with a line ending.
     ends_open: bool,
-    next_id: u64,
 }
 
 impl NoteDocument {
@@ -118,7 +124,7 @@ pub struct Block {
 }
 
 /// Where a block came from in the file it was read from.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Origin {
     /// The block before it, and the lines between the two.
     after: Option<BlockId>,
@@ -363,6 +369,15 @@ impl Block {
     /// Its lines in the file, unless it was edited.
     fn original(&self) -> Option<&str> {
         self.origin.as_ref()?.lines.as_deref()
+    }
+
+    /// Whether both come from the same lines, with the same around them, and
+    /// were not edited.
+    fn is_as_read(&self, other: &Self) -> bool {
+        self.original().is_some()
+            && self.origin == other.origin
+            && self.containers == other.containers
+            && self.content == other.content
     }
 
     fn forget_lines(&mut self) {

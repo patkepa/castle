@@ -19,6 +19,7 @@ mod history;
 mod structure;
 #[cfg(test)]
 mod tests;
+mod versions;
 
 /// What a caret can carry along.
 const FORMATS: [MarkKind; 4] = [

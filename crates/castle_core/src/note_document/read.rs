@@ -10,8 +10,8 @@ use markdown::{
 use regex::Regex;
 
 use super::{
-    ATOM, Alignment, Atom, Block, BlockId, Container, Content, LinkForm, LinkStyle, Mark, MarkKind,
-    Marker, NoteDocument, Origin, Style, Table, TableRow, Text, text::Spelling, write,
+    ATOM, Alignment, Atom, Block, BlockId, Container, Content, Frame, LinkForm, LinkStyle, Mark,
+    MarkKind, Marker, NoteDocument, Origin, Style, Table, TableRow, Text, text::Spelling, write,
 };
 use crate::{
     frontmatter::split_frontmatter,
@@ -46,15 +46,17 @@ pub(super) fn read_body(source: &str, body: &str) -> NoteDocument {
     // Blank lines before the first block stay with what comes before it.
     let mut end = pieces.first().map_or(0, |piece| piece.lines.start);
     let mut document = NoteDocument {
-        head: source[..source.len() - body.len() + end].to_owned(),
         blocks: Vec::with_capacity(pieces.len()),
-        tail: String::new(),
-        ending: match source.find(['\r', '\n']) {
-            Some(at) if source[at..].starts_with("\r\n") => "\r\n",
-            Some(at) if source[at..].starts_with('\r') => "\r",
-            _ => "\n",
+        frame: Frame {
+            head: source[..source.len() - body.len() + end].to_owned(),
+            tail: String::new(),
+            ending: match source.find(['\r', '\n']) {
+                Some(at) if source[at..].starts_with("\r\n") => "\r\n",
+                Some(at) if source[at..].starts_with('\r') => "\r",
+                _ => "\n",
+            },
+            ends_open: !source.is_empty() && !source.ends_with(['\r', '\n']),
         },
-        ends_open: !source.is_empty() && !source.ends_with(['\r', '\n']),
         next_id: 0,
     };
     let mut indents = Vec::new();
@@ -95,7 +97,7 @@ pub(super) fn read_body(source: &str, body: &str) -> NoteDocument {
         document.blocks.push(block);
         end = piece.lines.end;
     }
-    document.tail = body[end..].to_owned();
+    document.frame.tail = body[end..].to_owned();
     document
 }
 
