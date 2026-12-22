@@ -17,7 +17,6 @@ mod references;
 mod relationships;
 mod service;
 mod sheets;
-mod shortcuts;
 mod sidebar;
 mod snapshot;
 mod source_storage;
@@ -33,7 +32,7 @@ pub use canvas_media::{CanvasMediaKind, import_canvas_media, resolve_canvas_medi
 pub use castle_actions::{CastleCreation, CastleCreationResult};
 pub use compiler::{
     CompileOptions, compile_changed_sources, compile_library, compile_source_overrides,
-    load_stash_created_at,
+    is_library_section, load_stash_created_at,
 };
 pub use configuration::{CastleConfiguration, load_castle_configuration};
 pub use index_projection::{

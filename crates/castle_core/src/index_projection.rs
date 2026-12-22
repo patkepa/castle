@@ -374,7 +374,6 @@ impl IndexProjection {
             notes: self.notes.iter().map(IndexNote::catalog_note).collect(),
             calendar_events: self.domain.calendar_events.clone(),
             tasks: self.domain.tasks.clone(),
-            shortcut_collections: Vec::new(),
         }
     }
 

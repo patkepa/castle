@@ -3,6 +3,11 @@
 Castle uses the same Rust app on macOS, iPad and iPhone. The Mac and iPad
 share a layout with a top bar for switching apps and a sidebar for each app. iPhone uses a tab bar and separate navigation histories.
 
+Browse notes and folders in **Library** (**Documents** on iPhone). Open
+**Tasks** (**Todo** on iPhone), **People**, or **Calendar** for their records.
+The former Shortcuts collection is ignored. Its files remain in existing
+projects and can be retrieved with `castle project export`.
+
 ## Develop on macOS
 
 Install Xcode and rustup. In the repository root, rustup selects the version

@@ -27,8 +27,8 @@ pub use castle_contracts::{
     CatalogNote, CreateSourceInput, CreateTaskInput, DeleteFolderInput, DeleteFolderResult,
     DeleteSourceInput, DeleteSourceResult, DeleteTaskInput, DeleteTaskResult, KnowledgeBase,
     LibraryFolder, MoveSourceInput, MoveSourceResult, MutateTaskInput, RestoreSourceInput,
-    RestoreTaskInput, SaveSourceInput, SaveSourceResult, SectionSummary, Shortcut, SourceDocument,
-    Task, TaskCommand, TaskFields, TaskMutationResult, TaskPerson, TaskRelationKind, TaskStatus,
+    RestoreTaskInput, SaveSourceInput, SaveSourceResult, SectionSummary, SourceDocument, Task,
+    TaskCommand, TaskFields, TaskMutationResult, TaskPerson, TaskRelationKind, TaskStatus,
     TaskSubtask,
 };
 pub use castle_contracts::{
@@ -53,7 +53,9 @@ pub use castle_core::{
     MAX_PREVIEW_COLUMNS, MAX_PREVIEW_ROWS, ManagedSheet, SheetCellKind, SpreadsheetDocument,
     SpreadsheetWorkbook, spreadsheet_column_label,
 };
-pub use castle_core::{locale_compare, normalize_search_text, read_person_fields};
+pub use castle_core::{
+    is_library_section, locale_compare, normalize_search_text, read_person_fields,
+};
 pub use castle_index::{EmbeddingRuntimeState, SearchRequest, SearchResponse};
 pub use chat::{
     CHAT_AUDIT_RETENTION, ChatAnswer, ChatAudit, ChatAuditEntry, ChatCitation, ChatOutcome,
@@ -188,6 +190,9 @@ impl AppSnapshot {
 
         let mut note_indexes_by_directory = HashMap::<DirectoryKey, Vec<usize>>::new();
         for (index, note) in compilation.knowledge_base.notes.iter().enumerate() {
+            if !is_library_section(&note.section) {
+                continue;
+            }
             note_indexes_by_directory
                 .entry(DirectoryKey {
                     section: note.section.clone(),

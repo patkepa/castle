@@ -1,4 +1,4 @@
-use castle_runtime::UpdateViewPreference;
+use castle_runtime::{UpdateViewPreference, is_library_section};
 use gpui::{Context, Div, SharedString, Stateful, div, prelude::*, px, rgb};
 
 use super::{CastleApp, icons::icon, library::ViewMode};
@@ -34,7 +34,10 @@ impl CastleApp {
         let Route::Note(note_id) = &self.route else {
             return None;
         };
-        self.library_state.snapshot()?.note_by_id(note_id)?;
+        let note = self.library_state.snapshot()?.note_by_id(note_id)?;
+        if !is_library_section(&note.section) {
+            return None;
+        }
         let pinned = self
             .library_state
             .preferences()

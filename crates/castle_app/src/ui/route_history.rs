@@ -171,7 +171,7 @@ mod tests {
     #[test]
     fn library_links_do_not_add_a_back_step_at_startup() {
         let mut history = RouteHistory::default();
-        for path in ["/", "/shortcuts", "/library"] {
+        for path in ["/", "/library"] {
             history.commit(Navigation::push(Route::from_path(path, |_| None), None));
         }
         assert_eq!(history.current().route, Route::library_root());

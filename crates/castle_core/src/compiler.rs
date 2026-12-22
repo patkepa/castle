@@ -31,7 +31,6 @@ use crate::{
     obsidian::{create_index as create_obsidian_index, transform as transform_obsidian},
     records::validate_records,
     relationships::build_relationship_graph,
-    shortcuts::build_shortcut_collections,
     sidebar::build_sidebar,
     tasks::build_tasks,
 };
@@ -44,82 +43,82 @@ static HEADING_PATTERN: LazyLock<Regex> =
 static MARKDOWN_LINK_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[[^\]]*\]\(([^)]+)\)").unwrap());
 
-#[derive(Debug, Clone)]
 struct SectionDefinition {
     id: &'static str,
     label: &'static str,
-    icon: &'static str,
-    include_when_empty: bool,
+    kind: SectionKind,
 }
 
-const SECTIONS: [SectionDefinition; 11] = [
+enum SectionKind {
+    Collection(&'static str),
+    Records,
+}
+
+const SECTIONS: [SectionDefinition; 10] = [
     SectionDefinition {
         id: "personal",
         label: "Personal",
-        icon: "person",
-        include_when_empty: false,
+        kind: SectionKind::Collection("person"),
     },
     SectionDefinition {
         id: "people",
         label: "People",
-        icon: "heart",
-        include_when_empty: false,
+        kind: SectionKind::Records,
     },
     SectionDefinition {
         id: "wiki",
         label: "Wiki",
-        icon: "book",
-        include_when_empty: false,
+        kind: SectionKind::Collection("book"),
     },
     SectionDefinition {
         id: "journal",
         label: "Journal",
-        icon: "calendar",
-        include_when_empty: false,
+        kind: SectionKind::Collection("calendar"),
     },
     SectionDefinition {
         id: "events",
         label: "Events",
-        icon: "calendar",
-        include_when_empty: false,
+        kind: SectionKind::Records,
     },
     SectionDefinition {
         id: "notes",
         label: "Notes",
-        icon: "document",
-        include_when_empty: false,
+        kind: SectionKind::Collection("document"),
     },
     SectionDefinition {
         id: "stash",
         label: "Stash",
-        icon: "inbox",
-        include_when_empty: true,
+        kind: SectionKind::Collection("inbox"),
     },
     SectionDefinition {
         id: "playlists",
         label: "Playlists",
-        icon: "video",
-        include_when_empty: false,
+        kind: SectionKind::Collection("video"),
     },
     SectionDefinition {
         id: "projects",
         label: "Projects",
-        icon: "folder-open",
-        include_when_empty: false,
+        kind: SectionKind::Collection("folder-open"),
     },
     SectionDefinition {
         id: "tasks",
         label: "Tasks",
-        icon: "tick-circle",
-        include_when_empty: true,
-    },
-    SectionDefinition {
-        id: "shortcuts",
-        label: "Shortcuts",
-        icon: "link",
-        include_when_empty: false,
+        kind: SectionKind::Records,
     },
 ];
+
+fn collections() -> impl Iterator<Item = (&'static SectionDefinition, &'static str)> {
+    SECTIONS.iter().filter_map(|section| match section.kind {
+        SectionKind::Collection(icon) => Some((section, icon)),
+        SectionKind::Records => None,
+    })
+}
+
+/// Record sources still participate in links, editing and search. Only
+/// collections supply folders and notes for the Library browser.
+pub fn is_library_section(id: &str) -> bool {
+    collections().any(|(section, _)| section.id == id)
+}
 
 #[derive(Debug, Clone)]
 pub struct CompileOptions {
@@ -422,12 +421,6 @@ fn finalize_compilation(
             .collect::<Vec<_>>(),
         &people,
     )?;
-    let shortcut_collections = build_shortcut_collections(
-        &notes
-            .iter()
-            .filter(|note| note.section == "shortcuts")
-            .collect::<Vec<_>>(),
-    )?;
     let configuration = load_castle_configuration(&repository_root)?;
     let owner = (!configuration.owner_note_id.is_empty())
         .then(|| {
@@ -451,17 +444,16 @@ fn finalize_compilation(
         .iter_mut()
         .map(create_note_resource)
         .collect::<Result<Vec<_>>>()?;
-    let sections = SECTIONS
-        .iter()
-        .filter_map(|section| {
+    let sections = collections()
+        .filter_map(|(section, icon)| {
             let count = notes
                 .iter()
                 .filter(|note| note.section == section.id)
                 .count();
-            (count > 0 || section.include_when_empty).then(|| SectionSummary {
+            (count > 0 || section.id == "stash").then(|| SectionSummary {
                 id: section.id.to_owned(),
                 label: section.label.to_owned(),
-                icon: section.icon.to_owned(),
+                icon: icon.to_owned(),
                 count,
             })
         })
@@ -490,7 +482,6 @@ fn finalize_compilation(
         notes: catalog_notes,
         calendar_events,
         tasks,
-        shortcut_collections,
     };
     let stats = CompilationStats {
         note_count: notes.len(),
@@ -531,7 +522,7 @@ fn collect_library_folders(
 ) -> Result<Vec<LibraryFolder>> {
     let mut folders = Vec::new();
 
-    for section in SECTIONS.iter() {
+    for (section, _) in collections() {
         let section_root = library_root.join(section.id);
         if !section_root.is_dir() {
             continue;
@@ -1491,6 +1482,65 @@ mod tests {
     fn preserves_url_punctuation_in_excerpts() {
         let url = "https://www.youtube.com/watch?v=Fw8JQ5Q-ZwU";
         assert_eq!(create_excerpt(&format!("# Video\n\n{url}\n")), url);
+    }
+
+    #[test]
+    fn library_collections_exclude_records_and_legacy_shortcuts() {
+        let root = tempfile::tempdir().unwrap();
+        let library = root.path().join("library");
+        fs::create_dir_all(&library).unwrap();
+        let options = CompileOptions::new(&library, root.path());
+        let empty = compile_library(&options).unwrap();
+        assert_eq!(empty.knowledge_base.sections.len(), 1);
+        assert_eq!(empty.knowledge_base.sections[0].id, "stash");
+
+        for (file, markdown) in [
+            ("notes/tasks/plan.md", "# Plan\n\n[[tasks/check]]"),
+            (
+                "tasks/check.md",
+                "---\ntype: task\nschema_version: 1\nid: task_check\ntitle: Check\nstatus: todo\n---\n# Check",
+            ),
+            (
+                "people/sam.md",
+                "---\ntype: person\nschema_version: 1\nid: person_sam\nname: Sam\nalignment: [friend]\nrelation: positive\nknown_from: [unknown]\nlocation: unknown\n---\n# Sam",
+            ),
+            (
+                "events/2026/meet.md",
+                "---\ntype: calendar_event\nschema_version: 1\nid: event_meet\ndate: '2026-07-14'\nstart: '10:00'\nkind: work\n---\n# Meet",
+            ),
+            (
+                "shortcuts/old/main.md",
+                "This is no longer a shortcut collection.",
+            ),
+        ] {
+            let path = library.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, markdown).unwrap();
+        }
+
+        let compiled = compile_library(&options).unwrap();
+        let catalog = &compiled.knowledge_base;
+        assert_eq!(
+            catalog
+                .sections
+                .iter()
+                .map(|section| section.id.as_str())
+                .collect::<Vec<_>>(),
+            ["notes", "stash"]
+        );
+        assert_eq!(catalog.folders.len(), 1);
+        assert_eq!(catalog.folders[0].section_id, "notes");
+        assert_eq!(catalog.folders[0].directory, ["tasks"]);
+        assert_eq!(catalog.notes.len(), 4);
+        assert_eq!(catalog.tasks[0].id, "task_check");
+        assert_eq!(catalog.calendar_events[0].id, "event_meet");
+        assert_eq!(compiled.relationship_graph["peopleCount"], 1);
+        assert!(
+            compiled.compiled_notes.iter().any(|note| {
+                note.section == "notes" && note.outgoing_note_ids == ["task_check"]
+            })
+        );
+        assert!(library.join("shortcuts/old/main.md").is_file());
     }
 
     #[test]

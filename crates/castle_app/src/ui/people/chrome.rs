@@ -88,17 +88,7 @@ impl CastleApp {
                     .border_b_1()
                     .border_color(rgb(LINE))
                     .children(self.sidebar_toggle(cx))
-                    .children(self.people_view_tabs(cx))
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("graph-people-notes")
-                            .ghost()
-                            .label("People notes")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.navigate(Route::from_path("/browse/people", |_| None), cx);
-                                this.focus_shell(window, cx);
-                            })),
-                    ),
+                    .children(self.people_view_tabs(cx)),
             )
             .child(
                 div()

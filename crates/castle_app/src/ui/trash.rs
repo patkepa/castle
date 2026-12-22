@@ -233,9 +233,10 @@ impl CastleApp {
         else {
             return;
         };
-        let parent = Route::Library {
-            section: Some(note.section.clone()),
-            directory: note_directory(note),
+        let parent = if castle_runtime::is_library_section(&note.section) {
+            Route::browse(&note.section, note_directory(note))
+        } else {
+            Route::library_root()
         };
         let title = note.title.clone();
         let path = note.source_file.clone();

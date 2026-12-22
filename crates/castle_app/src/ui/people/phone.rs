@@ -118,33 +118,12 @@ impl CastleApp {
         cx.notify();
     }
 
-    fn open_phone_profile(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(super) fn open_phone_profile(&mut self, id: &str, cx: &mut Context<Self>) {
         self.select_relationship(id, cx);
         if self.people.selected.as_deref() == Some(id) {
             self.people.phone_profile = true;
             cx.notify();
         }
-    }
-
-    /// Opens the profile of the person whose note is `note_id`, returning
-    /// whether the graph knows them.
-    pub(in crate::ui) fn open_phone_person(
-        &mut self,
-        note_id: &str,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(id) = self
-            .library_state
-            .snapshot()
-            .and_then(|library| library.relationship_views())
-            .and_then(|graph| graph.views.get(self.people.grouping))
-            .and_then(|view| view.nodes.iter().find(|node| node.note_id == note_id))
-            .map(|node| node.id.clone())
-        else {
-            return false;
-        };
-        self.open_phone_profile(&id, cx);
-        self.people.selected.as_deref() == Some(id.as_str())
     }
 
     fn close_phone_profile(&mut self, cx: &mut Context<Self>) {

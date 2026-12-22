@@ -2,7 +2,7 @@ use castle_runtime::{
     AppSnapshot, CatalogNote, LibraryClient, SearchRequest, locale_compare, normalize_search_text,
 };
 
-use super::super::library::title_case;
+use super::super::library::{recent_notes, title_case};
 use super::commands::PaletteAction;
 use super::diagnostics::SearchComparison;
 use crate::route::{Route, folder_path};
@@ -12,7 +12,7 @@ const CONTENT_LIMIT: usize = 12;
 const PAGES: [(&str, &str, &str, &str); 7] = [
     (
         "Library",
-        "Browse every note and folder",
+        "Browse collections, notes and folders",
         "notes folders browse",
         "/library",
     ),
@@ -63,15 +63,37 @@ pub(super) struct ResultRow {
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum PaletteTarget {
     Route(Route),
+    Task(String),
+    Person(String),
     Action(PaletteAction),
 }
 
 impl ResultRow {
-    fn note(note: &CatalogNote, excerpt: &str) -> Self {
+    fn note(library: &AppSnapshot, note: &CatalogNote, excerpt: &str) -> Self {
+        // The global index includes the Markdown behind each app's records.
+        let target = match note.section.as_str() {
+            "tasks" => PaletteTarget::Task(note.id.clone()),
+            "people" => PaletteTarget::Person(note.id.clone()),
+            "events" => PaletteTarget::Route(Route::Calendar {
+                date: library
+                    .calendar_events
+                    .iter()
+                    .find(|event| event.note_id == note.id)
+                    .and_then(|event| event.date.parse().ok()),
+                event: Some(note.id.clone()),
+            }),
+            _ => PaletteTarget::Route(Route::Note(note.id.clone())),
+        };
         Self {
             label: note.title.clone(),
-            detail: excerpt.to_owned(),
-            target: PaletteTarget::Route(Route::Note(note.id.clone())),
+            detail: if castle_runtime::is_library_section(&note.section) {
+                excerpt.to_owned()
+            } else if excerpt.is_empty() {
+                note.section_label.clone()
+            } else {
+                format!("{} · {excerpt}", note.section_label)
+            },
+            target,
         }
     }
 }
@@ -86,15 +108,12 @@ pub(super) struct SearchResults {
 pub(super) fn find(client: &LibraryClient, library: &AppSnapshot, query: &str) -> SearchResults {
     if query.is_empty() {
         let folders = folder_rows(library, None);
-        let mut recent = library.notes.iter().collect::<Vec<_>>();
-        recent.sort_by(|left, right| right.modified_at.cmp(&left.modified_at));
         let rows = folders
             .into_iter()
             .chain(
-                recent
+                recent_notes(library, 6)
                     .into_iter()
-                    .take(6)
-                    .map(|note| ResultRow::note(note, &note.excerpt)),
+                    .map(|note| ResultRow::note(library, note, &note.excerpt)),
             )
             .collect();
         return SearchResults {
@@ -164,7 +183,7 @@ pub(super) fn find(client: &LibraryClient, library: &AppSnapshot, query: &str) -
                 desktop
                     .into_iter()
                     .take(remaining)
-                    .map(|(note, excerpt)| ResultRow::note(note, excerpt)),
+                    .map(|(note, excerpt)| ResultRow::note(library, note, excerpt)),
             );
             (
                 "Desktop index · lexical",
@@ -176,7 +195,7 @@ pub(super) fn find(client: &LibraryClient, library: &AppSnapshot, query: &str) -
                 fallback
                     .iter()
                     .take(remaining)
-                    .map(|note| ResultRow::note(note, &note.excerpt)),
+                    .map(|note| ResultRow::note(library, note, &note.excerpt)),
             );
             (
                 "Library search · index unavailable",
@@ -286,20 +305,12 @@ mod tests {
     use super::*;
     use crate::ui::search_palette::diagnostics::SearchDiagnostics;
 
-    #[test]
-    fn compares_note_rankings_even_when_folders_fill_the_palette() {
-        let temporary = tempfile::tempdir().unwrap();
-        let library = temporary.path().join("library");
-        for index in 0..CONTENT_LIMIT {
-            let folder = library.join(format!("notes/topic_{index}"));
-            fs::create_dir_all(&folder).unwrap();
-            fs::write(folder.join("example.md"), "# Topic cobalt\n\nExample note.").unwrap();
-        }
+    fn open(root: &Path) -> (LibrarySession, std::sync::Arc<AppSnapshot>) {
         let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
-            crate::ui::import_test_project(&library),
+            crate::ui::import_test_project(&root.join("library")),
             repository,
-            temporary.path().join("cache"),
+            root.join("cache"),
         ));
         let snapshot = loop {
             match events.recv_timeout(Duration::from_secs(10)).unwrap() {
@@ -315,6 +326,77 @@ mod tests {
                 _ => {}
             }
         };
+        (session, snapshot)
+    }
+
+    #[test]
+    fn global_search_only_suggests_documents_but_finds_records_in_their_apps() {
+        let temporary = tempfile::tempdir().unwrap();
+        let library = temporary.path().join("library");
+        for (file, markdown) in [
+            ("notes/trip.md", "# Trip"),
+            (
+                "tasks/pack.md",
+                "---\ntype: task\nschema_version: 1\nid: task_pack\ntitle: Pack\nstatus: todo\n---\n# Pack",
+            ),
+            (
+                "people/lee.md",
+                "---\ntype: person\nschema_version: 1\nid: person_lee\nname: Lee\nalignment: [friend]\nrelation: positive\nknown_from: [unknown]\nlocation: unknown\n---\n# Lee",
+            ),
+            (
+                "events/2026/dinner.md",
+                "---\ntype: calendar_event\nschema_version: 1\nid: event_dinner\ndate: '2026-07-14'\nstart: '18:00'\nkind: social\n---\n# Dinner",
+            ),
+        ] {
+            let path = library.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, markdown).unwrap();
+        }
+        let (session, snapshot) = open(temporary.path());
+        let client = session.client();
+        let suggestions = find(&client, &snapshot, "");
+        assert_eq!(
+            suggestions
+                .rows
+                .iter()
+                .map(|row| row.label.as_str())
+                .collect::<Vec<_>>(),
+            ["Notes", "Stash", "Trip"]
+        );
+        let check_records = || {
+            for (query, target) in [
+                ("pack", PaletteTarget::Task("task_pack".into())),
+                ("lee", PaletteTarget::Person("person_lee".into())),
+                (
+                    "dinner",
+                    PaletteTarget::Route(Route::Calendar {
+                        date: "2026-07-14".parse().ok(),
+                        event: Some("event_dinner".into()),
+                    }),
+                ),
+            ] {
+                let results = find(&client, &snapshot, query);
+                assert!(
+                    results.rows.iter().any(|row| row.target == target),
+                    "{query}"
+                );
+            }
+        };
+        check_records();
+        session.shutdown();
+        check_records();
+    }
+
+    #[test]
+    fn compares_note_rankings_even_when_folders_fill_the_palette() {
+        let temporary = tempfile::tempdir().unwrap();
+        let library = temporary.path().join("library");
+        for index in 0..CONTENT_LIMIT {
+            let folder = library.join(format!("notes/topic_{index}"));
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("example.md"), "# Topic cobalt\n\nExample note.").unwrap();
+        }
+        let (session, snapshot) = open(temporary.path());
         let client = session.client();
         let results = find(&client, &snapshot, "topic");
         assert_eq!(results.rows.len(), CONTENT_LIMIT);

@@ -5,13 +5,13 @@ use std::{cmp::Reverse, ops::Range, path::PathBuf};
 
 use castle_runtime::{
     AppSnapshot, CalendarEvent, CatalogNote, LibraryClient, SearchRequest, Task, TaskStatus,
-    locale_compare, normalize_search_text,
+    is_library_section, locale_compare, normalize_search_text,
 };
 use chrono::{Datelike, Local, NaiveDate};
 
 use crate::{
     route::{Route, folder_path},
-    ui::library::title_case,
+    ui::library::{recent_notes, title_case},
 };
 
 /// The most of one kind a search keeps.
@@ -158,15 +158,8 @@ pub(in crate::ui) fn find(
 
 /// The notes edited most recently, suggested before anything is typed.
 pub(in crate::ui) fn recent(library: &AppSnapshot) -> Vec<Hit> {
-    let mut notes = library
-        .notes
-        .iter()
-        .filter(|note| !is_record(library, note))
-        .collect::<Vec<_>>();
-    notes.sort_by(|left, right| right.modified_at.cmp(&left.modified_at));
-    notes
+    recent_notes(library, RECENT_NOTES)
         .into_iter()
-        .take(RECENT_NOTES)
         .map(|note| note_hit(note, Vec::new(), String::new()))
         .collect()
 }
@@ -367,20 +360,10 @@ fn notes(client: Option<&LibraryClient>, library: &AppSnapshot, query: &Query) -
     });
     matched
         .into_iter()
-        .filter(|(note, _)| !is_record(library, note))
+        .filter(|(note, _)| is_library_section(&note.section))
         .take(KIND_LIMIT)
         .map(|(note, excerpt)| note_hit(note, marks(&note.title, &query.tokens), excerpt))
         .collect()
-}
-
-/// Whether `note` is a person, task or event, which search lists by kind.
-fn is_record(library: &AppSnapshot, note: &CatalogNote) -> bool {
-    note.section == "people"
-        || library.tasks.iter().any(|task| task.note_id == note.id)
-        || library
-            .calendar_events
-            .iter()
-            .any(|event| event.note_id == note.id)
 }
 
 fn note_hit(note: &CatalogNote, marks: Vec<Range<usize>>, excerpt: String) -> Hit {

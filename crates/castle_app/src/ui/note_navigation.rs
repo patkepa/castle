@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use castle_runtime::CatalogNote;
+use castle_runtime::{CatalogNote, is_library_section};
 use gpui::{Context, Div, SharedString, Stateful, Window, div, prelude::*, px, rgb};
 
 use super::{CastleApp, icons::icon};
@@ -115,7 +115,7 @@ impl CastleApp {
     fn previous_note_jumps(&self) -> impl Iterator<Item = (usize, &CatalogNote)> {
         self.note_history.previous().filter_map(|(index, note_id)| {
             let note = super::notes::reader_note(self.library_state.snapshot()?, note_id)?;
-            Some((index, note))
+            is_library_section(&note.section).then_some((index, note))
         })
     }
 

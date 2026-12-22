@@ -24,15 +24,14 @@ and switch between relation and “known from” grouping.
 
 ## Structured records
 
-- People: [[people/alex_morgan|Alex]], [[people/amara_okafor|Amara]], and the full People section
-- Tasks: todo, in progress, blocked, and done records with subtasks and deadlines
-- Calendar: social and work events, a weekly series, project links, and a cross-midnight event
+- Open **People** to explore the connections between [[people/alex_morgan|Alex]] and [[people/amara_okafor|Amara]].
+- In **Tasks**, try a task with subtasks and a deadline.
+- In **Calendar**, look for a weekly series or a cross-midnight event.
 
 ## Other workspaces
 
-Open **Canvas** for a visual project map. The Playlists section demonstrates
-embedded video discovery, while Shortcuts shows internal and external
-destinations grouped into tabs.
+Open **Canvas** for a visual project map. In **Library**, open **Playlists**
+to see how Castle finds videos embedded in notes.
 
 Return to [[notes/welcome|Welcome to the Neighborhood Atlas]] whenever you want
 a fresh trail through the graph.

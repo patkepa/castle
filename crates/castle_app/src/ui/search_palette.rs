@@ -14,7 +14,7 @@ use super::{
     actions::{OpenSearchResult, SearchNext, SearchPrevious, ToggleSearchPalette},
     text_input::{TextInput, TextInputKind},
 };
-use crate::theme::*;
+use crate::{route::Route, theme::*};
 use commands::ActiveAction;
 use results::{PaletteTarget, ResultRow};
 
@@ -177,7 +177,7 @@ impl CastleApp {
                         "{} {}",
                         row.label, row.detail
                     ));
-                    matches!(row.target, PaletteTarget::Route(_))
+                    !matches!(row.target, PaletteTarget::Action(_))
                         && normalized
                             .split_whitespace()
                             .all(|word| text.contains(word))
@@ -301,18 +301,19 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let route = match target {
-            PaletteTarget::Route(route) => route,
-            PaletteTarget::Action(action) => {
-                self.select_palette_action(action, window, cx);
-                return;
+        if !matches!(target, PaletteTarget::Action(_)) {
+            self.close_search_palette(window, cx);
+        }
+        match target {
+            PaletteTarget::Action(action) => self.select_palette_action(action, window, cx),
+            PaletteTarget::Route(route) => self.follow_reader_route(route, None, window, cx),
+            PaletteTarget::Task(id) => self.show_task_in_tasks(&id, window, cx),
+            PaletteTarget::Person(id) => {
+                self.follow_reader_route(Route::RelationshipGraph, None, window, cx);
+                if self.route == Route::RelationshipGraph {
+                    self.open_person_profile(&id, cx);
+                }
             }
-        };
-        let previous = self.route.clone();
-        self.close_search_palette(window, cx);
-        self.navigate(route, cx);
-        if self.route != previous {
-            self.focus_shell(window, cx);
         }
     }
 

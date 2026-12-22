@@ -908,17 +908,17 @@ impl CastleApp {
                 if let Some(library) = self.library_state.snapshot()
                     && let Some(note) = notes::reader_note(library, note_id)
                 {
+                    let parent = Route::browse(&note.section, note_directory(note));
+                    let label = if parent.is_library() {
+                        breadcrumb = breadcrumb
+                            .child(self.breadcrumb_link("Library", Route::library_root(), cx))
+                            .child(self.breadcrumb_separator());
+                        note.section_label.clone()
+                    } else {
+                        parent.label().to_owned()
+                    };
                     breadcrumb = breadcrumb
-                        .child(self.breadcrumb_link("Library", Route::library_root(), cx))
-                        .child(self.breadcrumb_separator())
-                        .child(self.breadcrumb_link(
-                            note.section_label.clone(),
-                            Route::Library {
-                                section: Some(note.section.clone()),
-                                directory: note_directory(note),
-                            },
-                            cx,
-                        ))
+                        .child(self.breadcrumb_link(label, parent, cx))
                         .child(self.breadcrumb_separator())
                         .child(div().truncate().child(note.title.clone()));
                 }

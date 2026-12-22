@@ -1,5 +1,5 @@
 pub(super) use castle_runtime::LibraryViewMode as ViewMode;
-use castle_runtime::{AppSnapshot, CatalogNote, LibraryFolder};
+use castle_runtime::{AppSnapshot, CatalogNote, LibraryFolder, is_library_section};
 use gpui::{Context, ScrollStrategy, Window};
 
 use super::{
@@ -143,20 +143,15 @@ impl CastleApp {
     }
 }
 
-pub(super) fn recent_note_indexes(library: &AppSnapshot) -> Vec<usize> {
-    let mut indexes = library
+pub(super) fn recent_notes(library: &AppSnapshot, limit: usize) -> Vec<&CatalogNote> {
+    let mut notes = library
         .notes
         .iter()
-        .enumerate()
-        .filter_map(|(index, note)| (note.section != "people").then_some(index))
+        .filter(|note| is_library_section(&note.section))
         .collect::<Vec<_>>();
-    indexes.sort_by(|left, right| {
-        library.notes[*right]
-            .modified_at
-            .cmp(&library.notes[*left].modified_at)
-    });
-    indexes.truncate(5);
-    indexes
+    notes.sort_by(|left, right| right.modified_at.cmp(&left.modified_at));
+    notes.truncate(limit);
+    notes
 }
 
 pub(super) fn title_case(value: &str) -> String {

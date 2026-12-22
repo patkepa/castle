@@ -210,7 +210,7 @@ impl CastleApp {
             }
             Target::Person(note_id) => {
                 self.select_phone_tab(PhoneTab::People, cx);
-                if !self.open_phone_person(&note_id, cx) {
+                if !self.open_person_profile(&note_id, cx) {
                     self.navigate(crate::route::Route::Note(note_id), cx);
                 }
             }

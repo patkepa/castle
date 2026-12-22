@@ -194,7 +194,6 @@ impl CastleService {
             notes,
             tasks,
             calendar_events,
-            shortcut_collections: next.knowledge_base.shortcut_collections.clone(),
             mutable_resource_paths,
         };
         log_mutation_phase("compilation_delta", delta_started);

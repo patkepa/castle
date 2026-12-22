@@ -1,27 +1,20 @@
 use std::{fs, path::Path, time::Duration};
 
 use castle_app::SessionLauncher;
-use castle_runtime::{LibrarySession, LibrarySessionOptions, RuntimeEvent};
-use gpui::{AppContext, px};
+use castle_runtime::{LibrarySession, LibrarySessionOptions, RuntimeEvent, SidebarNoteView};
+use gpui::{AppContext, Entity, VisualTestContext, px};
 use gpui_kit::test::TestWindowExt;
 
 use super::ViewMode;
 use crate::{route::Route, ui::CastleApp};
 
-#[gpui::test]
-fn library_tiles_match_their_row_height(cx: &mut gpui::TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let library = temp.path().join("library");
-    let cache = temp.path().join("cache");
+fn open<'a>(
+    cx: &'a mut gpui::TestAppContext,
+    temp: &Path,
+) -> (Entity<CastleApp>, &'a mut VisualTestContext, LibrarySession) {
+    let library = temp.join("library");
+    let cache = temp.join("cache");
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    fs::create_dir_all(library.join("notes")).unwrap();
-    for index in 0..7 {
-        fs::write(
-            library.join(format!("notes/note_{index}.md")),
-            format!("# Note {index}\n\nSome words.\n"),
-        )
-        .unwrap();
-    }
     let project = crate::ui::import_test_project(&library);
     let (session, events) =
         LibrarySession::spawn(LibrarySessionOptions::new(&project, &repo, &cache));
@@ -50,8 +43,74 @@ fn library_tiles_match_their_row_height(cx: &mut gpui::TestAppContext) {
         content = Some(app.clone());
         gpui_kit::base::Root::new(app, window, cx)
     });
-    let app = content.unwrap();
     cx.simulate_resize(gpui::size(px(1240.), px(1000.)));
+    (content.unwrap(), cx, session)
+}
+
+#[gpui::test]
+fn library_browsing_recents_and_pins_skip_task_sources(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let library = temp.path().join("library");
+    fs::create_dir_all(library.join("notes")).unwrap();
+    fs::write(library.join("notes/trip.md"), "# Trip\n").unwrap();
+    fs::create_dir_all(library.join("tasks")).unwrap();
+    fs::write(
+        library.join("tasks/pack.md"),
+        "---\ntype: task\nschema_version: 1\nid: task_pack\ntitle: Pack\nstatus: todo\n---\n# Pack\n",
+    )
+    .unwrap();
+    let (app, cx, session) = open(cx, temp.path());
+    for view in [SidebarNoteView::Recent, SidebarNoteView::Pinned] {
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                let mut preferences = app.library_state.preferences().clone();
+                preferences.sidebar_note_view = view;
+                preferences.pinned_note_ids = vec!["task_pack".into(), "notes/trip".into()];
+                preferences.pinned_folder_routes =
+                    vec!["/browse/tasks".into(), "/browse/notes".into()];
+                app.library_state
+                    .apply(RuntimeEvent::ViewPreferencesChanged {
+                        epoch: session.epoch(),
+                        preferences: Ok(preferences),
+                    });
+                let library = app.library_state.snapshot().unwrap();
+                assert!(library.notes_in_directory("tasks", &[]).is_empty());
+                assert_eq!(library.tasks[0].id, "task_pack");
+                assert_eq!(
+                    app.selectable_library_routes(cx),
+                    [
+                        Route::browse("notes", vec![]),
+                        Route::browse("stash", vec![])
+                    ]
+                );
+                cx.notify();
+            });
+            window.render_frame(cx);
+        });
+        assert!(cx.debug_bounds("section-tile-notes").is_some());
+        assert!(cx.debug_bounds("section-tile-tasks").is_none());
+        assert!(cx.debug_bounds("sidebar-note-notes/trip").is_some());
+        assert!(cx.debug_bounds("sidebar-note-task_pack").is_none());
+        assert!(cx.debug_bounds("pinned-folder-/browse/notes").is_some());
+        assert!(cx.debug_bounds("pinned-folder-/browse/tasks").is_none());
+    }
+    assert!(session.client().read_source("task_pack").is_ok());
+    session.shutdown();
+}
+
+#[gpui::test]
+fn library_tiles_match_their_row_height(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let library = temp.path().join("library");
+    fs::create_dir_all(library.join("notes")).unwrap();
+    for index in 0..7 {
+        fs::write(
+            library.join(format!("notes/note_{index}.md")),
+            format!("# Note {index}\n\nSome words.\n"),
+        )
+        .unwrap();
+    }
+    let (app, cx, session) = open(cx, temp.path());
 
     for (mode, section) in [
         (ViewMode::Grid, None),

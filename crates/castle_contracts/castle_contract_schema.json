@@ -525,12 +525,6 @@
           "items": {
             "$ref": "#/$defs/Task"
           }
-        },
-        "shortcutCollections": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/ShortcutCollection"
-          }
         }
       },
       "required": [
@@ -540,8 +534,7 @@
         "folders",
         "notes",
         "calendarEvents",
-        "tasks",
-        "shortcutCollections"
+        "tasks"
       ]
     },
     "SectionSummary": {
@@ -1080,56 +1073,6 @@
         "completed"
       ]
     },
-    "ShortcutCollection": {
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "label": {
-          "type": "string"
-        },
-        "sortOrder": {
-          "type": "integer",
-          "format": "int64"
-        },
-        "shortcuts": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/Shortcut"
-          }
-        }
-      },
-      "required": [
-        "id",
-        "label",
-        "sortOrder",
-        "shortcuts"
-      ]
-    },
-    "Shortcut": {
-      "type": "object",
-      "properties": {
-        "category": {
-          "type": "string"
-        },
-        "label": {
-          "type": "string"
-        },
-        "description": {
-          "type": "string"
-        },
-        "href": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "category",
-        "label",
-        "description",
-        "href"
-      ]
-    },
     "GeneratedResourceManifest": {
       "type": "object",
       "properties": {
@@ -1279,12 +1222,6 @@
         "calendarEvents": {
           "$ref": "#/$defs/EntityDelta3"
         },
-        "shortcutCollections": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/ShortcutCollection"
-          }
-        },
         "mutableResourcePaths": {
           "type": "array",
           "items": {
@@ -1300,7 +1237,6 @@
         "notes",
         "tasks",
         "calendarEvents",
-        "shortcutCollections",
         "mutableResourcePaths"
       ]
     },
@@ -1841,5 +1777,5 @@
     }
   },
   "x-castle-rpc-protocol-version": 1,
-  "x-castle-content-contract-version": 3
+  "x-castle-content-contract-version": 4
 }

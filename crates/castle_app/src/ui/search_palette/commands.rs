@@ -341,9 +341,7 @@ impl CastleApp {
                                 this.open_person_editor(id, name, window, cx);
                                 None
                             }
-                            Outcome::Person { .. } => {
-                                Some(Route::from_path("/browse/people", |_| None))
-                            }
+                            Outcome::Person { .. } => Some(Route::RelationshipGraph),
                         };
                         if let Some(route) = route {
                             let previous = this.route.clone();

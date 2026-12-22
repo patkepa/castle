@@ -333,8 +333,10 @@ gates.
 
 ### Typed routing
 
-The Library index opens at `/library`. Both `/` and the legacy `/shortcuts`
-path resolve to the same destination.
+The Library index opens at `/library` or `/`. Its collections, folders,
+recent notes and pins contain documents. Older folder links to `/browse/tasks`,
+`/browse/people` and `/browse/events` open Tasks, People and Calendar respectively.
+Individual record sources still have `/note/` links for reading and editing.
 
 ```rust
 enum Route {

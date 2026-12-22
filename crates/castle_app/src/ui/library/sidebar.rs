@@ -1,11 +1,11 @@
-use castle_runtime::{AppSnapshot, SidebarNoteView, UpdateViewPreference};
+use castle_runtime::{AppSnapshot, SidebarNoteView, UpdateViewPreference, is_library_section};
 use gpui::{Context, Div, SharedString, div, prelude::*};
 
 use crate::{
     route::Route,
     ui::{
         CastleApp,
-        library::{recent_note_indexes, title_case},
+        library::{recent_notes, title_case},
         preferences::preference_button,
         sidebar::{sidebar_label, sidebar_message},
     },
@@ -26,16 +26,17 @@ impl CastleApp {
         let preferences = self.library_state.preferences();
         let folders = self.pinned_folders(library);
         let notes: Vec<_> = match preferences.sidebar_note_view {
-            SidebarNoteView::Recent => recent_note_indexes(library),
+            SidebarNoteView::Recent => recent_notes(library, 5),
             SidebarNoteView::Pinned => preferences
                 .pinned_note_ids
                 .iter()
-                .filter_map(|id| library.note_index_by_id(id))
+                .filter_map(|id| library.note_by_id(id))
+                .filter(|note| is_library_section(&note.section))
                 .collect(),
         };
         // One row stands for the page: its own entry, or else its collection.
         let listed = match &self.route {
-            Route::Note(id) => notes.iter().any(|index| library.notes[*index].id == *id),
+            Route::Note(id) => notes.iter().any(|note| note.id == *id),
             route => folders.iter().any(|folder| folder.route == *route),
         };
         let section = match &self.route {
@@ -74,6 +75,7 @@ impl CastleApp {
                     folder.label,
                     self.route == route,
                 )
+                .debug_selector(|| format!("pinned-folder-{}", folder.path))
                 .on_click(cx.listener(move |this, _, _, cx| this.navigate(route.clone(), cx)))
             }))
             .child(
@@ -99,8 +101,7 @@ impl CastleApp {
                 notes.is_empty() && preferences.sidebar_note_view == SidebarNoteView::Pinned,
                 |list| list.child(sidebar_message("No pinned notes")),
             )
-            .children(notes.into_iter().map(|index| {
-                let note = &library.notes[index];
+            .children(notes.into_iter().map(|note| {
                 let destination = Route::Note(note.id.clone());
                 self.sidebar_row(
                     SharedString::from(format!("sidebar-note-{}", note.id)),
@@ -108,6 +109,7 @@ impl CastleApp {
                     note.title.clone(),
                     self.route == destination,
                 )
+                .debug_selector(|| format!("sidebar-note-{}", note.id))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.navigate(destination.clone(), cx);
                 }))

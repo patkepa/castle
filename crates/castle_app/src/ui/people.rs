@@ -433,6 +433,29 @@ impl CastleApp {
         true
     }
 
+    /// Opens a search result by its source note ID in the current People view.
+    pub(super) fn open_person_profile(&mut self, note_id: &str, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self
+            .library_state
+            .snapshot()
+            .and_then(|library| library.relationship_views())
+            .and_then(|graph| graph.views.get(self.people.grouping))
+            .and_then(|view| view.nodes.iter().find(|node| node.note_id == note_id))
+            .map(|node| node.id.clone())
+        else {
+            return false;
+        };
+        if self.on_phone() {
+            self.open_phone_profile(&id, cx);
+        } else {
+            self.select_relationship(&id, cx);
+            if self.people.selected.as_deref() == Some(&id) {
+                self.set_people_mode(Mode::Split, cx);
+            }
+        }
+        self.people.selected.as_deref() == Some(&id)
+    }
+
     fn select_relationship(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.people.selected.as_deref() == Some(id)
             || !self.leave_person_editor(LeavePersonEditor::Select(id.to_owned()), cx)
@@ -543,16 +566,7 @@ impl CastleApp {
                     .border_b_1()
                     .border_color(rgb(LINE))
                     .children(self.sidebar_toggle(cx))
-                    .children(self.people_view_tabs(cx))
-                    .child(div().flex_1())
-                    .child(
-                        people_button("people-open-sources", "People notes", false).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.navigate(Route::from_path("/browse/people", |_| None), cx);
-                                this.focus_shell(window, cx);
-                            }),
-                        ),
-                    ),
+                    .children(self.people_view_tabs(cx)),
             )
             .when(mode == Mode::Split, |workspace| {
                 workspace.child(

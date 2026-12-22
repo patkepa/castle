@@ -321,7 +321,11 @@ fn uri_path(value: &str) -> String {
 }
 
 fn bootstrap_knowledge_base(knowledge_base: &KnowledgeBase) -> KnowledgeBase {
-    let mut by_modified = knowledge_base.notes.clone();
+    let mut by_modified = knowledge_base
+        .notes
+        .iter()
+        .filter(|note| crate::is_library_section(&note.section))
+        .collect::<Vec<_>>();
     by_modified.sort_by(|left, right| {
         right
             .modified_at
@@ -333,16 +337,11 @@ fn bootstrap_knowledge_base(knowledge_base: &KnowledgeBase) -> KnowledgeBase {
     let mut note_ids = HashSet::new();
     for note in by_modified
         .iter()
+        .copied()
         .filter(|note| {
             note.pinned || BUILT_IN_OVERRIDE_SOURCE_FILES.contains(&note.source_file.as_str())
         })
-        .chain(by_modified.iter().take(6))
-        .chain(
-            by_modified
-                .iter()
-                .filter(|note| note.section != "people")
-                .take(5),
-        )
+        .chain(by_modified.iter().copied().take(6))
     {
         if note_ids.insert(note.id.clone()) {
             notes.push(note.clone());
@@ -357,7 +356,6 @@ fn bootstrap_knowledge_base(knowledge_base: &KnowledgeBase) -> KnowledgeBase {
         notes,
         calendar_events: knowledge_base.calendar_events.clone(),
         tasks: Vec::new(),
-        shortcut_collections: knowledge_base.shortcut_collections.clone(),
     }
 }
 
@@ -736,7 +734,6 @@ mod tests {
             notes,
             calendar_events: Vec::new(),
             tasks: Vec::new(),
-            shortcut_collections: Vec::new(),
         };
 
         let bootstrap = bootstrap_knowledge_base(&knowledge_base);
@@ -761,7 +758,6 @@ mod tests {
             notes: Vec::new(),
             calendar_events: Vec::new(),
             tasks: Vec::new(),
-            shortcut_collections: Vec::new(),
         };
 
         write_domain_resources(&knowledge_base, &generated).unwrap();

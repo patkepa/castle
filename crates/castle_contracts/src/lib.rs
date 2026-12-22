@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const RPC_PROTOCOL_VERSION: u32 = 1;
-pub const CONTENT_CONTRACT_VERSION: u32 = 3;
+pub const CONTENT_CONTRACT_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -362,24 +362,6 @@ pub struct CalendarEvent {
     pub people: Vec<CalendarEventPerson>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct Shortcut {
-    pub category: String,
-    pub label: String,
-    pub description: String,
-    pub href: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct ShortcutCollection {
-    pub id: String,
-    pub label: String,
-    pub sort_order: i64,
-    pub shortcuts: Vec<Shortcut>,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct KnowledgeBase {
@@ -390,7 +372,6 @@ pub struct KnowledgeBase {
     pub notes: Vec<CatalogNote>,
     pub calendar_events: Vec<CalendarEvent>,
     pub tasks: Vec<Task>,
-    pub shortcut_collections: Vec<ShortcutCollection>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -452,7 +433,6 @@ pub struct CompilationDelta {
     pub notes: EntityDelta<CatalogNote>,
     pub tasks: EntityDelta<Task>,
     pub calendar_events: EntityDelta<CalendarEvent>,
-    pub shortcut_collections: Vec<ShortcutCollection>,
     pub mutable_resource_paths: Vec<String>,
 }
 

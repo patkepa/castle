@@ -1,4 +1,4 @@
-use castle_runtime::AppSnapshot;
+use castle_runtime::{AppSnapshot, is_library_section};
 use chrono::NaiveDate;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 
@@ -54,6 +54,24 @@ impl Route {
         }
     }
 
+    /// Old folder links for record sources lead to the app that owns them.
+    pub(crate) fn browse(section: &str, directory: Vec<String>) -> Self {
+        match section {
+            "tasks" => Self::Tasks,
+            "people" => Self::RelationshipGraph,
+            "events" => Self::Calendar {
+                date: None,
+                event: None,
+            },
+            "sheets" => Self::SheetLibrary(directory),
+            _ if is_library_section(section) => Self::Library {
+                section: Some(section.to_owned()),
+                directory,
+            },
+            _ => Self::NotFound,
+        }
+    }
+
     pub(crate) fn from_library_path(path: &str, library: &AppSnapshot) -> Self {
         Self::from_path(path, |path| {
             library
@@ -78,12 +96,10 @@ impl Route {
         };
         let mut segments = relative.split('/').filter(|part| !part.is_empty());
         match (segments.next(), segments.next()) {
-            (None | Some("library" | "shortcuts"), None) => Self::library_root(),
-            (Some("browse"), Some("sheets")) => Self::SheetLibrary(segments.map(decode).collect()),
-            (Some("browse"), Some(section)) => Self::Library {
-                section: Some(decode(section)),
-                directory: segments.map(decode).collect(),
-            },
+            (None | Some("library"), None) => Self::library_root(),
+            (Some("browse"), Some(section)) => {
+                Self::browse(&decode(section), segments.map(decode).collect())
+            }
             (Some("note"), Some(_)) => {
                 let path = path.trim_end_matches('/');
                 note_id(path)
@@ -167,7 +183,7 @@ mod tests {
     #[test]
     fn resolves_main_routes_and_legacy_aliases() {
         let route = |path| Route::from_path(path, |_| None);
-        for path in ["/", "/library", "/shortcuts"] {
+        for path in ["/", "/library"] {
             assert_eq!(route(path), Route::library_root());
         }
         assert_eq!(route("/sheets"), Route::SheetLibrary(Vec::new()));
@@ -214,6 +230,24 @@ mod tests {
                 Some("note-id".into())
             }),
             Route::Note("note-id".into())
+        );
+    }
+
+    #[test]
+    fn record_folders_open_their_apps_and_removed_sections_do_not_open() {
+        let route = |path| Route::from_path(path, |_| None);
+        assert_eq!(route("/browse/tasks"), Route::Tasks);
+        assert_eq!(route("/browse/%74asks/archive"), Route::Tasks);
+        assert_eq!(route("/browse/people"), Route::RelationshipGraph);
+        assert_eq!(route("/browse/events/2026"), route("/calendar"));
+        assert_eq!(route("/shortcuts"), Route::NotFound);
+        assert_eq!(route("/browse/shortcuts"), Route::NotFound);
+        assert_eq!(
+            route("/browse/notes/tasks"),
+            Route::Library {
+                section: Some("notes".into()),
+                directory: vec!["tasks".into()],
+            }
         );
     }
 }
