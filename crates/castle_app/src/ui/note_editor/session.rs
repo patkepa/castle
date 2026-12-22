@@ -1,6 +1,10 @@
 //! The open note: reading it, saving it, and following its file.
 
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use castle_runtime::{
     AppSnapshot, CatalogNote, LibraryClient, NoteDocument, SaveSourceInput, SessionEpoch,
@@ -46,6 +50,8 @@ enum State {
 struct Ready {
     editor: Entity<NoteEditor>,
     saving: Saving,
+    writing: Option<Arc<Write>>,
+    checking: Option<Task<()>>,
     /// Waits for the next save that is due by itself.
     timer: Option<Task<()>>,
     then: Option<Leave>,
@@ -54,6 +60,22 @@ struct Ready {
     /// A copy of the note is on its way.
     is_copying: bool,
     _events: Subscription,
+}
+
+/// Quitting can run before the background task even starts. Either caller
+/// can finish the write, but the revision is only committed once.
+struct Write {
+    ticket: Ticket,
+    document: NoteDocument,
+    result: OnceLock<Result<String, SaveError>>,
+}
+
+impl Write {
+    fn finish(&self, client: &LibraryClient, id: String) -> Result<String, SaveError> {
+        self.result
+            .get_or_init(|| write_note(client, id, &self.ticket, &self.document))
+            .clone()
+    }
 }
 
 impl Ready {
@@ -283,7 +305,12 @@ impl CastleApp {
         let background = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             let copy = background
-                .spawn(async move { client.save_copy(source_file, document.write()) })
+                .spawn(async move {
+                    let markdown = document.try_write().map_err(|_| anyhow::anyhow!(
+                        "A copy would reopen with different formatting. Your edits are still here."
+                    ))?;
+                    client.save_copy(source_file, markdown)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 let ready = this.open_note.as_mut().and_then(OpenNote::ready);
@@ -397,6 +424,8 @@ impl CastleApp {
         State::Ready(Box::new(Ready {
             editor,
             saving: Saving::new(source),
+            writing: None,
+            checking: None,
             timer: None,
             then: None,
             problem: None,
@@ -456,16 +485,18 @@ impl CastleApp {
         };
         ready.timer = None;
         let editor = ready.editor.entity_id();
-        let document = ready.editor.read(cx).document().clone();
+        let write = Arc::new(Write {
+            ticket,
+            document: ready.editor.read(cx).document().clone(),
+            result: OnceLock::new(),
+        });
+        ready.writing = Some(write.clone());
         let background = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
-            let (ticket, result) = background
-                .spawn(async move {
-                    let result = write_note(&client, note_id, &ticket, &document);
-                    (ticket, result)
-                })
+            let result = background
+                .spawn(async move { write.finish(&client, note_id) })
                 .await;
-            let _ = this.update(cx, |this, cx| this.note_saved(editor, ticket, result, cx));
+            let _ = this.update(cx, |this, cx| this.note_saved(editor, result, cx));
         })
         .detach();
         // Shows that it is slow, if it is.
@@ -480,7 +511,6 @@ impl CastleApp {
     fn note_saved(
         &mut self,
         editor: EntityId,
-        ticket: Ticket,
         result: Result<String, SaveError>,
         cx: &mut Context<Self>,
     ) {
@@ -488,13 +518,20 @@ impl CastleApp {
         let Some(ready) = ready.filter(|ready| ready.editor.entity_id() == editor) else {
             return;
         };
+        let Some(write) = ready.writing.take() else {
+            return;
+        };
+        // A read already in flight may have observed the previous revision.
+        // Cancel its callback and ask again after the write.
+        let check_again =
+            ready.checking.take().is_some() || matches!(result, Err(SaveError::Failed(_)));
         let revision = result.as_ref().ok().cloned();
-        let seen = ready.saving.finish(ticket, result);
+        let seen = ready.saving.finish(write.ticket.clone(), result);
         if let (Some(revision), Some(open)) = (revision, &self.open_note) {
             let note_id = open.note_id.clone();
             self.update_note_placement(&note_id, &revision);
         }
-        if seen == Seen::Look {
+        if check_again || seen == Seen::Look {
             self.check_open_note(cx);
         }
         self.go_on(cx);
@@ -585,14 +622,24 @@ impl CastleApp {
 
     /// The last chance. Quitting does not wait for other threads.
     pub(in crate::ui) fn save_before_quitting(&mut self, cx: &mut Context<Self>) {
+        if self.allow_close {
+            return;
+        }
         let now = cx.background_executor().now();
         let (Some(client), Some(open)) = (self.client.clone(), self.open_note.as_mut()) else {
             return;
         };
+        if client.epoch() != open.epoch {
+            return;
+        }
         let note_id = open.note_id.clone();
         let Some(ready) = open.ready() else {
             return;
         };
+        if let Some(write) = ready.writing.take() {
+            let result = write.finish(&client, note_id.clone());
+            ready.saving.finish(write.ticket.clone(), result);
+        }
         if let Some(ticket) = ready.saving.begin(now) {
             let document = ready.editor.read(cx).document().clone();
             let result = write_note(&client, note_id, &ticket, &document);
@@ -610,11 +657,22 @@ impl CastleApp {
             return;
         };
         let editor = ready.editor.entity_id();
+        let path = self
+            .library_state
+            .snapshot()
+            .map(|library| library.library_root().join(ready.saving.source_file()));
         let background = cx.background_executor().clone();
-        cx.spawn(async move |this, cx| {
+        // Replacing the task cancels the previous callback. Older reads must
+        // never roll the page back, even if they complete out of order.
+        ready.checking = Some(cx.spawn(async move |this, cx| {
             let id = note_id.clone();
-            let found = background
-                .spawn(async move { client.read_source(id) })
+            let (found, missing) = background
+                .spawn(async move {
+                    let found = client.read_source(id);
+                    let missing = found.is_err()
+                        && path.is_some_and(|path| matches!(path.try_exists(), Ok(false)));
+                    (found, missing)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 let library = this.library_state.snapshot();
@@ -623,9 +681,10 @@ impl CastleApp {
                 let Some(ready) = ready.filter(|ready| ready.editor.entity_id() == editor) else {
                     return;
                 };
+                ready.checking = None;
                 let seen = match found {
                     Ok(found) => ready.saving.seen(Some(found)),
-                    Err(_) if !is_there => ready.saving.seen(None),
+                    Err(_) if !is_there || missing => ready.saving.seen(None),
                     Err(reason) => {
                         ready.saving.unreadable(format!("{reason:#}"));
                         Seen::Nothing
@@ -640,7 +699,6 @@ impl CastleApp {
                 this.schedule_save(cx);
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 }

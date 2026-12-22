@@ -374,6 +374,50 @@ fn quitting_saves_what_is_left(cx: &mut TestAppContext) {
     assert!(std::fs::read_to_string(path).unwrap().contains("harbor!\n"));
 }
 
+#[gpui::test]
+fn quitting_during_a_save_includes_later_typing(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(WALK, true, cx);
+    type_at(&library, "harbor|", " a", cx);
+    let editor = library.editor(cx);
+    cx.update(|window, cx| {
+        library.app.update(cx, |app, cx| app.save_open_note(cx));
+        editor.update(cx, |editor, cx| {
+            editor.replace_text_in_range(None, "b", window, cx)
+        });
+    });
+    library
+        .app
+        .update(cx, |app, cx| app.save_before_quitting(cx));
+    assert_eq!(
+        library.read("notes/walk.md", cx),
+        WALK.replace("harbor", "harbor ab")
+    );
+    library.settle(cx);
+    assert_eq!(offered(cx), [""; 0]);
+}
+
+#[gpui::test]
+fn quitting_after_discard_does_not_retry_the_save(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(WALK, true, cx);
+    type_at(&library, "harbor|", "!", cx);
+    library.app.update(cx, |app, cx| {
+        app.allow_close();
+        app.save_before_quitting(cx);
+    });
+    assert_eq!(library.read("notes/walk.md", cx), WALK);
+}
+
+#[gpui::test]
+fn a_missing_file_offers_recovery_before_the_catalog_changes(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(WALK, true, cx);
+    type_at(&library, "harbor|", "!", cx);
+    std::fs::remove_file(library.path("notes/walk.md", cx)).unwrap();
+    library.app.update(cx, |app, cx| app.check_open_note(cx));
+    library.settle(cx);
+    assert_eq!(offered(cx), ["Save as a new note", "Discard"]);
+    assert_eq!(shown(&library.editor(cx), cx), "To   the harbor!|");
+}
+
 const THEIRS: &str = "---\ntags: [b]\n---\n# Walk\n\nNew\n\nTo   the harbor\n\n*  one\n*  two\n";
 
 /// Another program writes the open note's file, and Castle notices.
