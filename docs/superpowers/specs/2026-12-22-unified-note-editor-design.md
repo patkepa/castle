@@ -1,6 +1,6 @@
 # Unified note editor
 
-Status: approved on 2026-12-22, not built yet.
+Status: approved on 2026-12-22. Stages 1 to 3 are built, behind `CASTLE_NOTE_EDITOR=1`. The iPhone part of stage 1 is still open.
 
 Items marked **(call)** are choices made while writing this document, not something Patryk asked for.
 
@@ -200,6 +200,26 @@ Checked on a Mac on 2026-12-22 with a throwaway editor in a release build and a 
 | iPhone | Waiting until the end, as Patryk asked. |
 
 Nothing measured so far speaks against GPUI Kit. The numbers leave out the time macOS takes to deliver a key.
+
+## Stage 3 result
+
+Checked on a Mac on 2026-12-22. Start Castle with `CASTLE_NOTE_EDITOR=1` to open notes in the new view. Nothing is saved yet, and a line above the note says so.
+
+Times are from the key press to the end of layout and drawing commands, in a release build and a note of 10,004 lines. They leave out the GPU and the time macOS takes to deliver a key.
+
+| Check | Result |
+| --- | --- |
+| Typing in the middle of the long note | Passes. Half of all keys took 0.75 ms or less, 95% took 0.81 ms or less, and the slowest took 1.3 ms. The limit was 8 ms for 95%. |
+| Moving down 100 times | 95% took 1.7 ms or less |
+| Pasting 200 paragraphs, ⌘A, ⌘Z | Under 5 ms each. The limit was 100 ms. |
+| Copying the whole long note | 170 ms |
+| Opening the long note | 154 ms |
+| Random keys, text and clicks | 10,000 steps with four seeds: the view never fell out of step with the note. |
+| Reading quality beside today's reader | Two notes compared side by side and two more looked at, all rendered off-screen. Fonts, sizes, colors and spacing match, and lines wrap through links and bold text instead of around them. |
+| Accent popup, Japanese input | Marked text, its caret and the replaced letter pass in tests. The popups themselves have not been tried. |
+| VoiceOver | Not tried. Each block has a role and its text as label. The caret and selection are not described yet. |
+
+Not in the new view yet: the outline and connections, reading progress, saving, the title and properties (stage 4), menus and find (stage 5). Until the title is editable, a first heading that repeats it shows twice.
 
 ## Checks
 
