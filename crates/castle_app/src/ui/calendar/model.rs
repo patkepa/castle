@@ -1,5 +1,5 @@
 use castle_runtime::{CalendarEvent, CalendarEventRecurrence, Task};
-use chrono::{Datelike, Days, Months, NaiveDate};
+use chrono::{Datelike, Days, Months, NaiveDate, NaiveDateTime, Timelike};
 
 pub(super) const DAY_END: u32 = 24 * 60;
 
@@ -132,13 +132,10 @@ pub(super) fn minute(value: &str) -> Option<u32> {
     (hour < 24 && minute < 60).then_some(hour * 60 + minute)
 }
 
-fn event_item(event: &CalendarEvent, day: NaiveDate) -> Option<Item<'_>> {
+/// The first and last day of the occurrence that covers `day`.
+fn occurrence(event: &CalendarEvent, day: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
     let original = NaiveDate::parse_from_str(&event.date, "%Y-%m-%d").ok()?;
-    let original_end = event
-        .end_date
-        .as_deref()
-        .and_then(|value| NaiveDate::parse_from_str(value, "%Y-%m-%d").ok());
-    let duration = original_end.map_or(0, |end| (end - original).num_days().max(0) as u64);
+    let duration = event_end_date(event).map_or(0, |end| (end - original).num_days().max(0) as u64);
     if day < original {
         return None;
     }
@@ -157,10 +154,15 @@ fn event_item(event: &CalendarEvent, day: NaiveDate) -> Option<Item<'_>> {
         original
     };
     let end_date = start_date.checked_add_days(Days::new(duration))?;
-    if day > end_date {
-        return None;
-    }
+    (day <= end_date).then_some((start_date, end_date))
+}
 
+fn event_end_date(event: &CalendarEvent) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(event.end_date.as_deref()?, "%Y-%m-%d").ok()
+}
+
+fn event_item(event: &CalendarEvent, day: NaiveDate) -> Option<Item<'_>> {
+    let (start_date, end_date) = occurrence(event, day)?;
     let start = if day == start_date {
         minute(&event.start_time)?
     } else {
@@ -169,7 +171,7 @@ fn event_item(event: &CalendarEvent, day: NaiveDate) -> Option<Item<'_>> {
     let explicit_end = event.end_time.as_deref().and_then(minute);
     let end = if day < end_date {
         DAY_END
-    } else if original_end.is_some() {
+    } else if event_end_date(event).is_some() {
         explicit_end.unwrap_or(0)
     } else if let Some(end) = explicit_end {
         if end > start { end } else { DAY_END }
@@ -211,6 +213,41 @@ pub(super) fn scheduled_items<'a>(
         .collect::<Vec<_>>();
     items.sort_by_key(|item| (item.start, item.end, item.title));
     items
+}
+
+pub(super) fn has_event(events: &[CalendarEvent], day: NaiveDate) -> bool {
+    events.iter().any(|event| occurrence(event, day).is_some())
+}
+
+const UPCOMING_DAYS: u64 = 7;
+const UPCOMING_LIMIT: usize = 10;
+
+/// The next events by day, from now through the following week. An event that
+/// spans days is listed once, on the first day it is still to come or running.
+pub(super) fn upcoming(
+    events: &[CalendarEvent],
+    now: NaiveDateTime,
+) -> Vec<(NaiveDate, Vec<Item<'_>>)> {
+    let today = now.date();
+    let minute = now.hour() * 60 + now.minute();
+    let mut room = UPCOMING_LIMIT;
+    (0..=UPCOMING_DAYS)
+        .filter_map(|offset| today.checked_add_days(Days::new(offset)))
+        .filter_map(|day| {
+            let mut items = events
+                .iter()
+                .filter(|event| {
+                    day == today || occurrence(event, day).is_some_and(|(start, _)| start == day)
+                })
+                .filter_map(|event| event_item(event, day))
+                .filter(|item| day > today || item.end > minute)
+                .collect::<Vec<_>>();
+            items.sort_by_key(|item| (item.start, item.end, item.title));
+            items.truncate(room);
+            room -= items.len();
+            (!items.is_empty()).then_some((day, items))
+        })
+        .collect()
 }
 
 pub(super) struct Placement<'a> {
@@ -309,6 +346,90 @@ mod tests {
                 .map(|p| (p.lane, p.lanes))
                 .collect::<Vec<_>>(),
             [(0, 2), (1, 2), (1, 2), (0, 1)]
+        );
+    }
+
+    fn event(id: &str, date: &str, start: &str, end: &str) -> CalendarEvent {
+        CalendarEvent {
+            id: id.into(),
+            note_id: id.into(),
+            route: String::new(),
+            date: date.into(),
+            start_time: start.into(),
+            end_time: Some(end.into()),
+            end_date: None,
+            recurrence: None,
+            repeat_until: None,
+            title: id.into(),
+            description: String::new(),
+            kind: castle_runtime::CalendarEventKind::Work,
+            people: Vec::new(),
+        }
+    }
+
+    fn listed(events: &[CalendarEvent], now: &str) -> Vec<(String, Vec<String>)> {
+        let now = NaiveDateTime::parse_from_str(now, "%Y-%m-%d %H:%M").unwrap();
+        upcoming(events, now)
+            .into_iter()
+            .map(|(day, items)| {
+                let titles = items.iter().map(|item| item.title.to_owned()).collect();
+                (day.to_string(), titles)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn upcoming_events_leave_out_what_is_over_or_beyond_a_week() {
+        let events = [
+            event("over", "2026-12-22", "08:00", "09:00"),
+            event("running", "2026-12-22", "11:00", "13:00"),
+            event("last day", "2026-12-29", "09:00", "10:00"),
+            event("too far", "2026-12-30", "09:00", "10:00"),
+        ];
+        assert_eq!(
+            listed(&events, "2026-12-22 12:00"),
+            [
+                ("2026-12-22".to_owned(), vec!["running".to_owned()]),
+                ("2026-12-29".to_owned(), vec!["last day".to_owned()]),
+            ]
+        );
+        assert!(listed(&events[..1], "2026-12-22 12:00").is_empty());
+    }
+
+    #[test]
+    fn upcoming_events_repeat_weekly_but_list_a_long_event_once() {
+        let mut weekly = event("weekly", "2026-12-01", "09:00", "10:00");
+        weekly.recurrence = Some(CalendarEventRecurrence::Weekly);
+        let mut trip = event("trip", "2026-12-24", "00:00", "10:00");
+        trip.end_date = Some("2026-12-26".into());
+        assert_eq!(
+            listed(&[weekly, trip], "2026-12-22 08:00"),
+            [
+                ("2026-12-22".to_owned(), vec!["weekly".to_owned()]),
+                ("2026-12-24".to_owned(), vec!["trip".to_owned()]),
+                ("2026-12-29".to_owned(), vec!["weekly".to_owned()]),
+            ]
+        );
+    }
+
+    #[test]
+    fn upcoming_events_stop_at_ten() {
+        let events = (0..14)
+            .map(|index| {
+                let day = if index < 8 {
+                    "2026-12-23"
+                } else {
+                    "2026-12-24"
+                };
+                event(&format!("{index:02}"), day, "09:00", "10:00")
+            })
+            .collect::<Vec<_>>();
+        let days = listed(&events, "2026-12-22 08:00");
+        assert_eq!(
+            days.iter()
+                .map(|(_, items)| items.len())
+                .collect::<Vec<_>>(),
+            [8, 2]
         );
     }
 }

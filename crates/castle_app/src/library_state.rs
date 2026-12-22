@@ -166,12 +166,12 @@ mod tests {
         let settings_event = RuntimeEvent::ViewPreferencesChanged {
             epoch: old,
             preferences: Ok(ViewPreferences {
-                sidebar_collapsed: true,
+                auto_hide_sidebar: true,
                 ..Default::default()
             }),
         };
         assert!(state.apply(settings_event.clone()));
-        assert!(state.preferences().sidebar_collapsed);
+        assert!(state.preferences().auto_hide_sidebar);
         state.begin_switch("another library");
         state.activate(SessionEpoch::next());
         assert!(!state.apply(settings_event));

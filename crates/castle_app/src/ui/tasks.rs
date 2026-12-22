@@ -6,6 +6,7 @@ mod ordering;
 mod phone;
 mod presentation;
 pub(super) mod relations;
+mod sidebar;
 mod toolbar;
 
 use std::collections::{HashMap, HashSet};

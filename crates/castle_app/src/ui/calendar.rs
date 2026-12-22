@@ -2,6 +2,7 @@ mod form;
 mod model;
 pub(in crate::ui) use model::month_days;
 mod phone;
+mod sidebar;
 
 use std::{collections::HashSet, time::Duration};
 
@@ -54,6 +55,7 @@ pub(super) struct CalendarState {
     pub(super) busy: bool,
     error: Option<String>,
     selection: Option<TimeSelection>,
+    browsed: Option<sidebar::BrowsedMonth>,
 }
 
 impl CalendarState {
@@ -79,6 +81,7 @@ impl CalendarState {
             busy: false,
             error: None,
             selection: None,
+            browsed: None,
         }
     }
 
@@ -385,6 +388,9 @@ impl CastleApp {
     fn render_calendar_toolbar(&self, detail: String, cx: &mut Context<Self>) -> Div {
         let view = self.calendar.view;
         calendar_toolbar()
+            .px_3()
+            .py_2()
+            .children(self.sidebar_toggle(cx))
             .child(self.calendar_date_controls(cx))
             .child(
                 div()

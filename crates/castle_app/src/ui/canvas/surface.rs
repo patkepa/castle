@@ -87,6 +87,10 @@ impl CastleApp {
                                 && active.initial_fit
                             {
                                 active.initial_fit = false;
+                                // Opened from the sidebar: hand the board its shortcuts.
+                                if this.focus_regions.sidebar.contains_focused(window, cx) {
+                                    active.focus.focus(window, cx);
+                                }
                                 active.activation = Some(cx.observe_window_activation(
                                     window,
                                     |this, window, cx| {

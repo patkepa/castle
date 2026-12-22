@@ -1,14 +1,14 @@
-use gpui::{Context, FocusHandle, ScrollAnchor, ScrollHandle, WeakFocusHandle, Window};
+use gpui::{Context, FocusHandle, Focusable, ScrollAnchor, ScrollHandle, WeakFocusHandle, Window};
 
 use super::CastleApp;
+use crate::route::Route;
 
 pub(super) struct FocusRegions {
     pub(super) sidebar: FocusHandle,
-    pub(super) sidebar_page: FocusHandle,
-    pub(super) sidebar_entry: FocusHandle,
+    pub(super) sidebar_first: FocusHandle,
+    pub(super) sidebar_selected: FocusHandle,
     pub(super) sidebar_scroll: ScrollHandle,
-    pub(super) sidebar_page_anchor: ScrollAnchor,
-    pub(super) sidebar_entry_anchor: ScrollAnchor,
+    pub(super) sidebar_selected_anchor: ScrollAnchor,
     pub(super) main: FocusHandle,
     previous_main: Option<WeakFocusHandle>,
 }
@@ -18,10 +18,9 @@ impl FocusRegions {
         let sidebar_scroll = ScrollHandle::new();
         Self {
             sidebar: cx.focus_handle(),
-            sidebar_page: cx.focus_handle(),
-            sidebar_entry: cx.focus_handle(),
-            sidebar_page_anchor: ScrollAnchor::for_handle(sidebar_scroll.clone()),
-            sidebar_entry_anchor: ScrollAnchor::for_handle(sidebar_scroll.clone()),
+            sidebar_first: cx.focus_handle(),
+            sidebar_selected: cx.focus_handle(),
+            sidebar_selected_anchor: ScrollAnchor::for_handle(sidebar_scroll.clone()),
             sidebar_scroll,
             main: cx.focus_handle(),
             previous_main: None,
@@ -39,7 +38,7 @@ impl CastleApp {
     }
 
     pub(super) fn focus_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.focus_regions_available() {
+        if !self.focus_regions_available() || !self.sidebar_visible() {
             return;
         }
         let regions = &mut self.focus_regions;
@@ -49,14 +48,16 @@ impl CastleApp {
         {
             regions.previous_main = Some(previous.downgrade());
         }
-        let (target, anchor) = if regions.sidebar.contains(&regions.sidebar_entry, window) {
-            (&regions.sidebar_entry, &regions.sidebar_entry_anchor)
+        if regions.sidebar.contains(&regions.sidebar_selected, window) {
+            regions.sidebar_selected.focus(window, cx);
+            regions.sidebar_selected_anchor.scroll_to(window, cx);
+        } else if self.route == Route::RelationshipGraph {
+            let search = self.people.search.focus_handle(cx);
+            window.focus(&search, cx);
         } else {
-            (&regions.sidebar_page, &regions.sidebar_page_anchor)
-        };
-        target.focus(window, cx);
-        anchor.scroll_to(window, cx);
-        window.request_animation_frame();
+            regions.sidebar_first.focus(window, cx);
+        }
+        cx.notify();
     }
 
     pub(super) fn focus_sidebar_region(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -80,15 +81,6 @@ impl CastleApp {
             self.scroll_focused_playlist_row(window);
         } else {
             regions.main.focus(window, cx);
-        }
-    }
-
-    pub(super) fn sidebar_focus_page(&self) -> &'static str {
-        let active = self.route.nav_key();
-        if active.is_empty() || !self.sidebar_tab_visible(active) {
-            "library"
-        } else {
-            active
         }
     }
 }

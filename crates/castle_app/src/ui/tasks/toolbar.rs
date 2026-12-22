@@ -1,8 +1,5 @@
-use castle_runtime::{AppSnapshot, TaskMoveTarget, TaskStatus, TaskViewMode, UpdateViewPreference};
-use chrono::Local;
-use gpui::{
-    App, Context, Div, Entity, Focusable, Role, SharedString, Window, div, prelude::*, px, rgb,
-};
+use castle_runtime::{TaskMoveTarget, TaskStatus, TaskViewMode, UpdateViewPreference};
+use gpui::{App, Context, Div, Entity, Focusable, SharedString, Window, div, prelude::*, px, rgb};
 use gpui_kit::component::{
     Disableable, Icon, Selectable, Sizable,
     button::{Button, ButtonCustomVariant, ButtonVariants},
@@ -15,7 +12,6 @@ use crate::{
     ui::{
         icons::icon,
         text_input::{TextInput, TextInputKind},
-        view_settings::SIDEBAR_WIDTH,
     },
 };
 
@@ -36,104 +32,17 @@ pub(super) fn primary_action(id: &'static str, label: &'static str, cx: &App) ->
 
 impl CastleApp {
     pub(super) fn task_content_width(&self, window: &Window) -> f32 {
-        f32::from(window.viewport_size().width)
-            - if self.sidebar_collapsed() {
-                60.
-            } else {
-                SIDEBAR_WIDTH
-            }
+        f32::from(window.viewport_size().width) - self.sidebar_width()
     }
 
-    pub(in crate::ui) fn task_groups_in_sidebar(&self) -> bool {
-        !self.sidebar_collapsed()
-            && self.sidebar_tab_visible("tasks")
-            && self.library_state.preferences().task_view_mode == TaskViewMode::List
-    }
-
-    fn task_groups(&self) -> impl Iterator<Item = TaskGroup> {
+    pub(super) fn task_groups(&self) -> impl Iterator<Item = TaskGroup> {
         TaskGroup::BUILT_IN
             .into_iter()
             .chain(self.task_group_names().into_iter().map(TaskGroup::Custom))
     }
 
-    pub(in crate::ui) fn render_task_groups(
-        &self,
-        library: &AppSnapshot,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let today = Local::now().date_naive();
-        div()
-            .ml(px(28.))
-            .mr_2()
-            .mb_2()
-            .pl_2()
-            .border_l_1()
-            .border_color(rgb(LINE))
-            .children(self.task_groups().map(|group| {
-                let count = library
-                    .tasks
-                    .iter()
-                    .filter(|task| group.matches(task, today))
-                    .count();
-                let active = group.same_filter(&self.tasks.group);
-                let label = group.label().to_owned();
-                div()
-                    .id(SharedString::from(format!("task-group-{group:?}")))
-                    .role(Role::Button)
-                    .aria_label(format!("{label}, {count} tasks"))
-                    .tab_index(0)
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .h(px(30.))
-                    .gap_2()
-                    .px_2()
-                    .rounded_sm()
-                    .text_size(px(13.))
-                    .text_color(rgb(TEXT_SECONDARY))
-                    .when(active, |row| {
-                        row.bg(rgb(ACTIVE)).text_color(rgb(ACCENT_HOVER))
-                    })
-                    .when(!active, |row| row.hover(|s| s.bg(rgb(HOVER))))
-                    .focus(|s| s.bg(rgb(LINE)))
-                    .child(div().min_w_0().flex_1().truncate().child(label))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child(count.to_string()),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.select_task_group(group.clone(), cx);
-                        this.focus_shell(window, cx);
-                    }))
-            }))
-            .child(
-                div()
-                    .mt_1()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        Button::new("new-task-group")
-                            .ghost()
-                            .small()
-                            .icon(Icon::default().path("16/small-plus"))
-                            .label("New group")
-                            .disabled(self.client.is_none())
-                            .on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.start_task_group(window, cx)
-                                }),
-                            ),
-                    )
-                    .child(self.task_options(false, cx)),
-            )
-    }
-
-    // On the board and with a collapsed sidebar the same groups live in the toolbar.
-    fn task_options(&self, groups: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    // With the sidebar hidden, the same groups live in the toolbar.
+    pub(super) fn task_options(&self, groups: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let app = cx.weak_entity();
         let current = self.tasks.group.clone();
         let hidden = self.tasks.hide_completed;
@@ -201,7 +110,7 @@ impl CastleApp {
             })
     }
 
-    fn start_task_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_task_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_leave_task_form(cx) {
             return;
         }
@@ -335,7 +244,7 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let mode = self.library_state.preferences().task_view_mode;
-        let groups = !self.task_groups_in_sidebar();
+        let groups = !self.sidebar_visible();
         let width = self.task_content_width(window);
         let compact = groups || width < 880.;
         let tools = div()
@@ -380,6 +289,7 @@ impl CastleApp {
             .border_b_1()
             .border_color(rgb(LINE))
             .bg(rgb(NAV))
+            .children(self.sidebar_toggle(cx))
             .when(groups, |bar| bar.child(self.task_options(true, cx)))
             .child(self.task_filters(compact, cx))
             .child(div().flex_1())

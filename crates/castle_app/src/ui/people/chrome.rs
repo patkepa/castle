@@ -72,37 +72,6 @@ impl CastleApp {
         selected: Option<&RelationshipNode>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut matches = view.nodes.iter().filter(|node| {
-            !query.is_empty() && self.people.node_visible(node) && matches_query(node, query)
-        });
-        let first = matches.next().map(|node| node.id.clone());
-        let count = usize::from(first.is_some()) + matches.count();
-        let search = panel()
-            .id("graph-search")
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .on_action(cx.listener(move |this, _: &OpenSelected, _, cx| {
-                if let Some(id) = &first {
-                    this.focus_relationship_node(id, cx);
-                }
-            }))
-            .child(self.people.search.clone())
-            .when(!query.is_empty(), |row| {
-                row.child(muted(format!(
-                    "{count} {}",
-                    if count == 1 { "match" } else { "matches" }
-                )))
-            })
-            .child(
-                tool("graph-filters", "filter", "Graph filters").on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.people.controls_open = !this.people.controls_open;
-                        cx.notify();
-                    },
-                )),
-            );
         div()
             .flex()
             .flex_col()
@@ -114,10 +83,11 @@ impl CastleApp {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .px_4()
+                    .px_3()
                     .py_2()
                     .border_b_1()
                     .border_color(rgb(LINE))
+                    .children(self.sidebar_toggle(cx))
                     .children(self.people_view_tabs(cx))
                     .child(div().flex_1())
                     .child(
@@ -139,20 +109,6 @@ impl CastleApp {
                     .min_h_0()
                     .overflow_hidden()
                     .child(self.render_people_graph(view, index, query, false, cx))
-                    .child(div().absolute().top_4().left_4().child(search))
-                    .when(self.people.controls_open, |stage| {
-                        stage.child(
-                            panel()
-                                .id("graph-filter-panel")
-                                .absolute()
-                                .top(px(62.))
-                                .left_4()
-                                .w(px(250.))
-                                .max_h(gpui::relative(0.65))
-                                .overflow_y_scroll()
-                                .child(self.render_people_filters(view, cx)),
-                        )
-                    })
                     .when_some(
                         selected.filter(|node| self.people.node_visible(node)),
                         |stage, node| {
@@ -185,7 +141,7 @@ impl CastleApp {
             .id("graph-inspector")
             .debug_selector(|| "graph-inspector".into())
             .absolute()
-            .top(px(62.))
+            .top_4()
             .right_4()
             .w(px(250.))
             .max_h(gpui::relative(0.5))

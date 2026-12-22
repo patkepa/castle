@@ -1,19 +1,16 @@
 use castle_runtime::UpdateViewPreference;
 use gpui::{
-    Context, Div, FocusHandle, FontWeight, MouseButton, Stateful, Window, div, prelude::*, px, rgb,
+    Context, Div, FocusHandle, FontWeight, MouseButton, SharedString, Stateful, Window, div,
+    prelude::*, px, rgb,
 };
 
-use super::{CastleApp, actions::OpenSelected, markdown_help};
+use super::{
+    CastleApp,
+    actions::OpenSelected,
+    markdown_help,
+    top_bar::{TOP_BAR_HEIGHT, top_bar_inset},
+};
 use crate::{route::Route, theme::*};
-
-const SIDEBAR_TABS: [(&str, &str); 4] = [
-    ("tasks", "Tasks"),
-    ("calendar", "Calendar"),
-    ("canvas", "Canvas"),
-    ("stash", "Stash"),
-];
-
-pub(super) const SIDEBAR_WIDTH: f32 = 260.;
 
 pub(super) struct ViewSettings {
     pub(super) open: bool,
@@ -31,19 +28,13 @@ impl ViewSettings {
             menu: cx.focus_handle(),
         }
     }
+
+    pub(super) fn trigger(&self) -> &FocusHandle {
+        &self.trigger
+    }
 }
 
 impl CastleApp {
-    pub(super) fn sidebar_tab_visible(&self, id: &str) -> bool {
-        !SIDEBAR_TABS.iter().any(|(tab, _)| *tab == id)
-            || !self
-                .library_state
-                .preferences()
-                .hidden_navigation_tabs
-                .iter()
-                .any(|hidden| hidden == id)
-    }
-
     pub(super) fn sync_view_settings(&mut self, window: &Window) {
         if self.search_palette.is_some() || self.library_chooser_visible {
             self.view_settings.open = false;
@@ -56,29 +47,12 @@ impl CastleApp {
         }
     }
 
-    pub(super) fn move_sidebar_pointer(&mut self, x: f32, width: f32, cx: &mut Context<Self>) {
-        if !self.library_state.preferences().auto_hide_sidebar {
-            return;
-        }
-        let revealed = sidebar_at_pointer(self.view_settings.sidebar_revealed, x, width);
-        if revealed != self.view_settings.sidebar_revealed {
-            self.view_settings.sidebar_revealed = revealed;
+    pub(super) fn toggle_view_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.close_view_settings(window, cx) {
+            self.view_settings.open = true;
+            self.view_settings.menu.focus(window, cx);
             cx.notify();
         }
-    }
-
-    pub(super) fn render_view_settings_trigger(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        self.chrome_button("menu", "View settings")
-            .track_focus(&self.view_settings.trigger)
-            .tab_index(0)
-            .focus(|button| button.bg(rgb(RAISED)))
-            .on_click(cx.listener(|this, _, window, cx| {
-                if !this.close_view_settings(window, cx) {
-                    this.view_settings.open = true;
-                    this.view_settings.menu.focus(window, cx);
-                    cx.notify();
-                }
-            }))
     }
 
     pub(super) fn close_view_settings(
@@ -95,23 +69,25 @@ impl CastleApp {
         true
     }
 
-    pub(super) fn render_view_settings(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_view_settings(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let preferences = self.library_state.preferences();
         let available = self.client.is_some();
         let interface = settings_section("Interface")
-            .child(
-                setting(
-                    "view-sidebar",
-                    "Sidebar",
-                    !self.sidebar_collapsed(),
-                    available,
+            .when_some(self.sidebar_app(), |section, app| {
+                section.child(
+                    setting(
+                        "view-sidebar",
+                        format!("Show sidebar in {}", app.label()),
+                        self.sidebar_visible(),
+                        available,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if available {
+                            this.toggle_sidebar(cx);
+                        }
+                    })),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if available {
-                        this.toggle_sidebar(cx);
-                    }
-                })),
-            )
+            })
             .child(self.view_setting(
                 "view-auto-hide",
                 "Auto-hide sidebar",
@@ -119,15 +95,11 @@ impl CastleApp {
                 || UpdateViewPreference::ToggleAutoHideSidebar,
                 cx,
             ));
-        let tabs = settings_section("Sidebar tabs").children(SIDEBAR_TABS.map(|(id, label)| {
-            self.view_setting(
-                id,
-                label,
-                self.sidebar_tab_visible(id),
-                move || UpdateViewPreference::ToggleNavigationTab(id.to_owned()),
-                cx,
-            )
-        }));
+        let cloud = if self.cloud_label.is_empty() {
+            "Not connected"
+        } else {
+            self.cloud_label.as_str()
+        };
         let notes = settings_section("Notes")
             .child(self.view_setting(
                 "view-reading-progress",
@@ -147,10 +119,9 @@ impl CastleApp {
             .absolute()
             .inset_0()
             .flex()
-            .justify_end()
             .items_start()
-            .pt(px(48.))
-            .pr_4()
+            .pt(px(TOP_BAR_HEIGHT + 4.))
+            .pl(px(top_bar_inset(window)))
             .child(
                 div()
                     .id("view-settings-backdrop")
@@ -188,7 +159,7 @@ impl CastleApp {
                         div()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("View settings"),
+                            .child("Settings"),
                     )
                     .child(
                         settings_section("Library")
@@ -199,6 +170,32 @@ impl CastleApp {
                                         this.show_library_chooser(cx);
                                     }),
                                 ),
+                            )
+                            .child(
+                                setting_row("view-cloud", "Cloud projects")
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(rgb(MUTED))
+                                            .child(cloud.to_owned()),
+                                    )
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_view_settings(window, cx);
+                                        this.show_cloud(cx);
+                                    })),
+                            )
+                            .when(
+                                self.library_state.snapshot().is_some() && self.client.is_some(),
+                                |section| {
+                                    section.child(setting_row("open-trash", "Trash").on_click(
+                                        cx.listener(|this, _, window, cx| {
+                                            this.close_view_settings(window, cx);
+                                            this.show_trash(cx);
+                                        }),
+                                    ))
+                                },
                             )
                             .when(self.library_state.snapshot().is_some(), |section| {
                                 section.child(
@@ -216,7 +213,6 @@ impl CastleApp {
                             }),
                     )
                     .child(interface)
-                    .child(tabs)
                     .child(notes)
                     .child(settings_section("Help").child(
                         setting_row("view-markdown-help", "Markdown help").on_click(cx.listener(
@@ -259,13 +255,6 @@ impl CastleApp {
     }
 }
 
-fn sidebar_at_pointer(revealed: bool, x: f32, width: f32) -> bool {
-    if width <= 760. {
-        return revealed;
-    }
-    x <= 24. || (revealed && x <= SIDEBAR_WIDTH)
-}
-
 fn settings_section(label: &'static str) -> Div {
     div()
         .flex()
@@ -287,9 +276,10 @@ fn shortcut_row(label: &'static str, keys: &'static str) -> Div {
         .child(div().text_xs().text_color(rgb(MUTED)).child(keys))
 }
 
-fn setting_row(id: &'static str, label: &'static str) -> Stateful<Div> {
+fn setting_row(id: &'static str, label: impl Into<SharedString>) -> Stateful<Div> {
     div()
         .id(id)
+        .debug_selector(move || id.into())
         .tab_index(0)
         .cursor_pointer()
         .flex()
@@ -302,10 +292,15 @@ fn setting_row(id: &'static str, label: &'static str) -> Stateful<Div> {
         .rounded_sm()
         .hover(|row| row.bg(rgb(HOVER)))
         .focus(|row| row.bg(rgb(ACTIVE)))
-        .child(label)
+        .child(label.into())
 }
 
-fn setting(id: &'static str, label: &'static str, checked: bool, available: bool) -> Stateful<Div> {
+fn setting(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    checked: bool,
+    available: bool,
+) -> Stateful<Div> {
     setting_row(id, label)
         .tab_stop(available)
         .when(!available, |row| {
@@ -317,18 +312,4 @@ fn setting(id: &'static str, label: &'static str, checked: bool, available: bool
                 .text_color(rgb(if checked { ACCENT_HOVER } else { MUTED }))
                 .child(if checked { "On" } else { "Off" }),
         )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sidebar_reveals_from_the_edge_and_hides_beyond_its_bounds() {
-        assert!(sidebar_at_pointer(false, 24., 1_000.));
-        assert!(!sidebar_at_pointer(false, 25., 1_000.));
-        assert!(sidebar_at_pointer(true, SIDEBAR_WIDTH, 1_000.));
-        assert!(!sidebar_at_pointer(true, SIDEBAR_WIDTH + 1., 1_000.));
-        assert!(!sidebar_at_pointer(false, 0., 760.));
-    }
 }

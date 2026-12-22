@@ -7,6 +7,7 @@ mod map;
 mod model;
 mod phone;
 mod presentation;
+mod sidebar;
 mod simulation;
 mod touch;
 pub(super) use editor::LeavePersonEditor;
@@ -24,6 +25,7 @@ use gpui::{
     SharedString, Stateful, Window, canvas, div, img, point, prelude::*, px, rgb,
 };
 use gpui_kit::component::{
+    Sizable,
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
 };
@@ -36,6 +38,7 @@ use super::{
     },
     form_factor::FormFactor,
     markdown,
+    sidebar::sidebar_label,
     text_input::{TextInput, TextInputKind},
 };
 use crate::{route::Route, theme::*};
@@ -128,12 +131,7 @@ impl PeopleState {
 
     pub(super) fn new(form_factor: FormFactor, cx: &mut Context<CastleApp>) -> Self {
         let search = cx.new(|cx| {
-            let input = TextInput::new(cx, TextInputKind::PeopleSearch, "Search people");
-            if form_factor.metrics().controls_fill_width {
-                input.fill_width()
-            } else {
-                input
-            }
+            TextInput::new(cx, TextInputKind::PeopleSearch, "Search people").fill_width()
         });
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
         Self {
@@ -235,18 +233,13 @@ impl PeopleState {
             return false;
         }
         let full = self.phone_view.is_none() && self.mode == Mode::Graph;
-        let left_pad = if full && width > 760. && self.controls_open {
-            284.
-        } else {
-            48.
-        };
+        let left_pad = 48.;
         let right_pad = if full && width > 900. && self.selected.is_some() {
             294.
         } else {
             48.
         };
-        let top_pad = if full { 80. } else { 54. };
-        let bottom_pad = 54.;
+        let (top_pad, bottom_pad) = (54., 54.);
         let scale = ((width - left_pad - right_pad).max(40.) / (right - left).max(64.))
             .min((height - top_pad - bottom_pad).max(40.) / (bottom - top).max(64.))
             .clamp(0.15, 1.8);
@@ -256,6 +249,10 @@ impl PeopleState {
             px((height + top_pad - bottom_pad) / 2. - (top + bottom) * 0.5 * scale),
         );
         true
+    }
+
+    pub(super) fn shows_map(&self) -> bool {
+        self.mode == Mode::Map
     }
 
     fn graph_visible(&self) -> bool {
@@ -519,13 +516,6 @@ impl CastleApp {
         if self.people.mode == Mode::Graph {
             return self.render_graph_workspace(view, &index, &query, selected, cx);
         }
-        let search_match = (!query.is_empty())
-            .then(|| people.first().copied())
-            .flatten()
-            .map(|node| {
-                let (x, y) = self.people.graph_position(node);
-                (node.id.clone(), x, y)
-            });
         let mode = self.people.mode;
         let browser = self.people.browser;
         let main = match (mode, browser) {
@@ -548,35 +538,13 @@ impl CastleApp {
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .px_4()
+                    .px_3()
                     .py_2()
                     .border_b_1()
                     .border_color(rgb(LINE))
-                    .on_action(cx.listener(move |this, _: &OpenSelected, _, cx| {
-                        if let Some((id, x, y)) = &search_match {
-                            this.select_relationship(id, cx);
-                            if this.people.mode == Mode::Graph
-                                || this.people.browser == Browser::Graph
-                            {
-                                let scale = this.people.zoom;
-                                let viewport = this.people.graph_scroll.bounds().size;
-                                this.people.auto_fit = false;
-                                this.people.graph_origin = point(
-                                    viewport.width / 2. - px(x * scale),
-                                    viewport.height / 2. - px(y * scale),
-                                );
-                            }
-                        }
-                    }))
+                    .children(self.sidebar_toggle(cx))
                     .children(self.people_view_tabs(cx))
                     .child(div().flex_1())
-                    .child(self.people.search.clone())
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child(format!("{} people", people.len())),
-                    )
                     .child(
                         people_button("people-open-sources", "People notes", false).on_click(
                             cx.listener(|this, _, window, cx| {
@@ -586,7 +554,6 @@ impl CastleApp {
                         ),
                     ),
             )
-            .child(self.render_people_filters(view, cx))
             .when(mode == Mode::Split, |workspace| {
                 workspace.child(
                     div()
@@ -655,23 +622,27 @@ impl CastleApp {
             .iter()
             .map(|category| category.id.clone())
             .collect::<HashSet<_>>();
-        let panel = self.people.mode == Mode::Graph && self.people.phone_view.is_none();
+        let panel = self.people.phone_view.is_none();
         let mut filters = div()
             .flex()
-            .flex_wrap()
             .gap_2()
-            .px_4()
             .py_2()
-            .border_b_1()
-            .border_color(rgb(LINE))
             .when(panel, |section| {
-                section.flex_col().child(muted("Group people by"))
+                section.flex_col().child(sidebar_label("Group by"))
+            })
+            .when(!panel, |section| {
+                section
+                    .flex_wrap()
+                    .px_4()
+                    .border_b_1()
+                    .border_color(rgb(LINE))
             })
             .child(div().flex().gap_1().children(
                 [("known_from", "Known from"), ("relation", "Relation")].map(|(key, label)| {
                     Button::new(label)
                         .ghost()
                         .label(label)
+                        .when(panel, |button| button.small())
                         .when(self.people.grouping == key, |button| {
                             button.bg(rgb(ACTIVE)).text_color(rgb(ACCENT_HOVER))
                         })
@@ -686,10 +657,13 @@ impl CastleApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .when(panel, |row| row.child(muted("Visible groups")))
+                    .when(panel, |row| {
+                        row.child(sidebar_label("Visible groups").mt_0())
+                    })
                     .child(
                         Button::new("people-all-categories")
                             .ghost()
+                            .when(panel, |button| button.small())
                             .label(if self.people.excluded.is_empty() {
                                 "Hide all"
                             } else {
@@ -709,6 +683,7 @@ impl CastleApp {
             .children(view.categories.iter().map(|category| {
                 let key = category.id.clone();
                 Checkbox::new(SharedString::from(format!("people-filter-{key}")))
+                    .when(panel, |filter| filter.mx_2())
                     .checked(!self.people.excluded.contains(&key))
                     .accessibility_label(category.label.clone())
                     .child(
@@ -732,7 +707,7 @@ impl CastleApp {
             }));
         if is_graph {
             if panel {
-                filters = filters.child(muted("Connections"));
+                filters = filters.child(sidebar_label("Connections"));
             }
             for (label, flag) in [
                 ("Show hierarchy", PeopleFlag::Connections),
@@ -748,6 +723,7 @@ impl CastleApp {
                     .map(|node| node.kind);
                 filters = filters.child(
                     Checkbox::new(label)
+                        .when(panel, |filter| filter.mx_2())
                         .label(label)
                         .checked(flag.get(&self.people))
                         .on_click(cx.listener(move |this, checked, _, cx| {

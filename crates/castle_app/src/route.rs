@@ -122,24 +122,6 @@ impl Route {
         }
     }
 
-    pub(crate) fn nav_key(&self) -> &'static str {
-        match self {
-            Self::Library {
-                section: Some(section),
-                ..
-            } if section == "stash" => "stash",
-            Self::Library { .. } | Self::Note(_) => "library",
-            Self::Tasks => "tasks",
-            Self::AgentsChat => "agents-chat",
-            Self::Calendar { .. } => "calendar",
-            Self::Canvas => "canvas",
-            Self::RelationshipGraph => "people",
-            Self::KnowledgeInsights => "knowledge-insights",
-            Self::SheetLibrary(_) | Self::Sheet(_) => "sheets",
-            Self::NotFound => "",
-        }
-    }
-
     pub(crate) fn label(&self) -> &'static str {
         match self {
             Self::Library { .. } => "Library",

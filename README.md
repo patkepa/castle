@@ -38,7 +38,7 @@ A `.castle` file is Castle's only project format. It contains Markdown, canvases
 
 On macOS, you can also double-click a project in Finder after installing the packaged app. On iPhone and iPad, **Open a copy from Files** imports an editable copy into Castle’s Documents folder. Use **Save a copy** to export it to another location in Files.
 
-To delete a note, right-click it or use **Note actions** in the reader, then choose **Move to Trash**. To review deleted notes, tasks, events, and folders, open **Trash** in the sidebar or under **Settings** on iPhone. **Restore** returns an item to its original location. If that path is already in use, move or rename the current item first.
+To delete a note, right-click it or use **Note actions** in the reader, then choose **Move to Trash**. To review deleted notes, tasks, events, and folders, open **Trash** in settings: click the Castle icon, or use the **Settings** tab on iPhone. **Restore** returns an item to its original location. If that path is already in use, move or rename the current item first.
 
 Build the CLI with `cargo xtask build cli` and add `target/release` to your path. To convert a Markdown folder, use `castle project import` once. Each command below is an independent example.
 

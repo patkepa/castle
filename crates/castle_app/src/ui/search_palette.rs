@@ -5,7 +5,7 @@ mod results;
 use std::time::Duration;
 
 use gpui::{
-    Context, Div, Entity, FocusHandle, Focusable, FontWeight, ScrollHandle, Stateful, Window, div,
+    Context, Div, Entity, FocusHandle, Focusable, FontWeight, ScrollHandle, Window, div,
     prelude::*, px, rgb, rgba,
 };
 
@@ -66,15 +66,6 @@ impl CastleApp {
             window.focus(&palette.input.focus_handle(cx), cx);
         }
         true
-    }
-
-    pub(super) fn search_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        self.chrome_button("search", "Search")
-            .tab_index(0)
-            .focus(|style| style.bg(rgb(HOVER)))
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.toggle_search_palette(&ToggleSearchPalette, window, cx);
-            }))
     }
 
     pub(super) fn toggle_search_palette(

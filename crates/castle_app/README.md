@@ -1,7 +1,7 @@
 # Castle GPUI app
 
 Castle uses the same Rust app on macOS, iPad and iPhone. The Mac and iPad
-share a sidebar layout. iPhone uses a tab bar and separate navigation histories.
+share a layout with a top bar for switching apps and a sidebar for each app. iPhone uses a tab bar and separate navigation histories.
 
 ## Develop on macOS
 
@@ -17,7 +17,7 @@ cargo xtask check-gpui
 ```
 
 The app reads and writes through a background library session. Open an
-existing project from the sidebar, create an empty one, or use the
+existing project from **Switch library** in settings (the Castle icon), create an empty one, or use the
 [CLI](../README.md) to import a Markdown folder.
 
 ## Package for macOS
@@ -75,7 +75,8 @@ and **Export pending edits** let you choose a destination in Files.
 
 ### Developing phone screens
 
-Desktop and iPad use the sidebar shell. The iPhone shell in `src/ui/phone/`
+Desktop and iPad share the shell in `src/ui/top_bar.rs` and `src/ui/sidebar.rs`.
+Each app supplies its sidebar's contents from its own `sidebar` module. The iPhone shell in `src/ui/phone/`
 owns the bottom tabs, their route histories, and document navigation. Each
 route maps explicitly to a phone tab in `phone/navigation.rs`.
 

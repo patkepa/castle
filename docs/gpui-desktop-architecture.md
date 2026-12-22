@@ -177,7 +177,7 @@ implementation publicly. The important properties are:
 | Authoritative library data | `castle_runtime` snapshot | notes, sections, folders, tasks, events, relationships |
 | Source mutation state | library session actor | revisions, trash IDs, compilation and publication |
 | Search state | index service | generation, embedding readiness, results |
-| Durable UI preferences | runtime preferences service | pins, sidebar mode, list/grid/board choices, hidden tabs |
+| Durable UI preferences | runtime preferences service | pins, hidden app sidebars, list/grid/board choices |
 | Window and navigation state | GPUI app model | route history, active overlay, focus, window geometry |
 | Feature interaction state | GPUI feature model | selection, filters, drafts, inspector visibility |
 | Rebuildable layout caches | GPUI components | Markdown layout, measured rows, thumbnails |
@@ -269,7 +269,9 @@ castle_app/src/
     tokens.rs             Castle color, type, radius, and spacing tokens
     icons.rs              Stable Castle icon identifiers and vector paths
   ui/
-    shell.rs              Sidebar, navbar, breadcrumb, workspace slots
+    shell.rs              Window root, actions, workspace slots
+    top_bar.rs            App switcher, settings, chat and search buttons
+    sidebar.rs            Shared frame for each app's sidebar
     button.rs
     input.rs
     list.rs

@@ -33,10 +33,12 @@ mod route_history;
 mod search_palette;
 mod sheets;
 mod shell;
+mod sidebar;
 mod stash;
 mod surface_touch;
 mod tasks;
 mod text_input;
+pub(crate) mod top_bar;
 mod trash;
 mod view_settings;
 
@@ -712,6 +714,12 @@ impl CastleApp {
         {
             window.focus(&find_input.focus_handle(cx), cx);
         } else if self.route == Route::RelationshipGraph {
+            if self.sidebar_app().is_none() && !self.on_phone() {
+                return;
+            }
+            if !self.on_phone() && !self.sidebar_visible() {
+                self.toggle_sidebar(cx);
+            }
             window.focus(&self.people.search.focus_handle(cx), cx);
         } else if self.route.is_tasks() {
             window.focus(&self.task_search_input.focus_handle(cx), cx);
@@ -722,269 +730,6 @@ impl CastleApp {
 
     pub(crate) fn focus_shell(&self, window: &mut Window, cx: &mut gpui::App) {
         window.focus(&self.shell_focus, cx);
-    }
-
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let width = if self.sidebar_collapsed() {
-            60.0
-        } else {
-            view_settings::SIDEBAR_WIDTH
-        };
-        let mut sidebar = div()
-            .id("castle-sidebar")
-            .track_focus(&self.focus_regions.sidebar)
-            .on_action(cx.listener(|_, _: &actions::OpenSelected, _, cx| cx.stop_propagation()))
-            .w(px(width))
-            .h_full()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .bg(rgb(NAV))
-            .border_r_1()
-            .border_color(rgb(LINE));
-
-        sidebar = sidebar.child(
-            div()
-                .id("castle-brand")
-                .tab_index(0)
-                .h(px(48.0))
-                .w_full()
-                .flex_none()
-                .flex()
-                .items_center()
-                .px_4()
-                .gap(px(10.0))
-                .border_b_1()
-                .border_color(rgb(LINE))
-                .cursor_pointer()
-                .hover(|style| style.bg(rgb(RAISED)))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.toggle_sidebar(cx);
-                }))
-                .child(if self.sidebar_collapsed() {
-                    div()
-                        .size_7()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(rgb(LINE))
-                        .bg(rgb(NAV))
-                        .text_sm()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(TEXT_SECONDARY))
-                        .child("TC")
-                } else {
-                    div()
-                        .text_base()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(TEXT))
-                        .child("The Castle")
-                }),
-        );
-
-        let mut navigation = div()
-            .id("castle-navigation")
-            .track_scroll(&self.focus_regions.sidebar_scroll)
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .py_2();
-
-        navigation = navigation.child(self.sidebar_group_label("The Castle"));
-        navigation = navigation
-            .child(self.sidebar_item(
-                "library",
-                "folder-open",
-                "Library",
-                Route::library_root(),
-                cx,
-            ))
-            .child(self.sidebar_item("people", "graph", "People", Route::RelationshipGraph, cx));
-
-        navigation = navigation.child(self.sidebar_group_label("Workspace"));
-        if self.sidebar_tab_visible("tasks") {
-            navigation = navigation.child(self.sidebar_item(
-                "tasks",
-                "tick-circle",
-                "Tasks",
-                Route::Tasks,
-                cx,
-            ));
-            if self.route.is_tasks()
-                && self.task_groups_in_sidebar()
-                && let Some(library) = self.library_state.snapshot()
-            {
-                navigation = navigation.child(self.render_task_groups(library, cx));
-            }
-        }
-        for (id, icon_name, label, route) in [
-            (
-                "calendar",
-                "calendar",
-                "Calendar",
-                Route::Calendar {
-                    date: None,
-                    event: None,
-                },
-            ),
-            ("canvas", "grid-view", "Canvas", Route::Canvas),
-        ] {
-            if self.sidebar_tab_visible(id) {
-                navigation = navigation.child(self.sidebar_item(id, icon_name, label, route, cx));
-            }
-        }
-
-        if !self.sidebar_collapsed()
-            && let Some(library) = self.library_state.snapshot()
-        {
-            navigation = navigation
-                .child(self.render_pinned_folders(library, cx))
-                .child(self.render_sidebar_notes(library, cx));
-        }
-
-        sidebar = sidebar.child(navigation);
-        if self.library_state.snapshot().is_some() && self.client.is_some() {
-            use gpui_kit::component::button::{Button, ButtonVariants};
-            sidebar = sidebar.child(
-                Button::new("open-trash")
-                    .accessibility_label("Trash")
-                    .ghost()
-                    .flex_none()
-                    .w_full()
-                    .h(px(38.))
-                    .rounded_none()
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .gap_2()
-                            .items_center()
-                            .text_sm()
-                            .text_color(rgb(TEXT_SECONDARY))
-                            .when(self.sidebar_collapsed(), |row| row.justify_center())
-                            .child(icon(
-                                "trash",
-                                16,
-                                if self.trash.is_some() {
-                                    ACCENT_HOVER
-                                } else {
-                                    MUTED
-                                },
-                            ))
-                            .when(!self.sidebar_collapsed(), |row| row.child("Trash")),
-                    )
-                    .on_click(cx.listener(|app, _, _, cx| app.show_trash(cx))),
-            );
-        }
-        sidebar.child(
-            div()
-                .id("switch-library")
-                .h(px(42.0))
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_5()
-                .border_t_1()
-                .border_color(rgb(LINE_SOFT))
-                .text_xs()
-                .text_color(rgb(MUTED))
-                .cursor_pointer()
-                .hover(|style| style.bg(rgb(HOVER)).text_color(rgb(TEXT)))
-                .on_click(cx.listener(|this, _, _, cx| this.show_library_chooser(cx)))
-                .child(icon("exchange", 16, MUTED))
-                .when(!self.sidebar_collapsed(), |button| {
-                    button.child(if self.switching_library {
-                        "OPENING LIBRARY…"
-                    } else if self.chooser_open {
-                        "CHOOSING LIBRARY…"
-                    } else if self.library_chooser_visible {
-                        "LIBRARY CHOOSER"
-                    } else {
-                        "SWITCH LIBRARY"
-                    })
-                }),
-        )
-    }
-
-    fn sidebar_group_label(&self, label: &str) -> impl IntoElement {
-        div()
-            .h(px(28.0))
-            .flex()
-            .items_end()
-            .px_5()
-            .pb_1()
-            .text_size(px(10.0))
-            .font_weight(FontWeight::BOLD)
-            .text_color(rgb(0x858d99))
-            .when(self.sidebar_collapsed(), |item| item.hidden())
-            .child(label.to_uppercase())
-    }
-
-    fn sidebar_item(
-        &self,
-        id: &'static str,
-        icon_name: &'static str,
-        label: &'static str,
-        destination: Route,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let active = self.trash.is_none() && self.route.nav_key() == id;
-        div()
-            .id(SharedString::from(format!("nav-{id}")))
-            .tab_index(0)
-            .when(id == self.sidebar_focus_page(), |item| {
-                item.track_focus(&self.focus_regions.sidebar_page)
-                    .anchor_scroll(Some(self.focus_regions.sidebar_page_anchor.clone()))
-            })
-            .mx_2()
-            .h(px(34.0))
-            .mb(px(1.0))
-            .flex()
-            .items_center()
-            .gap_3()
-            .px_3()
-            .group("sidebar-row")
-            .when(self.sidebar_collapsed(), |item| {
-                item.justify_center().px_0()
-            })
-            .bg(rgb(if active { ACTIVE } else { NAV }))
-            .cursor_pointer()
-            .text_size(px(13.0))
-            .font_weight(if active {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::MEDIUM
-            })
-            .text_color(rgb(if active { 0xf5f7fa } else { 0xa6adb8 }))
-            .hover(|style| {
-                style
-                    .bg(rgb(if active { ACTIVE } else { RAISED }))
-                    .text_color(rgb(0xf5f7fa))
-            })
-            .active(|style| style.bg(rgb(ACTIVE)))
-            .focus(|style| {
-                style
-                    .border_1()
-                    .border_color(rgb(MUTED))
-                    .text_color(rgb(0xf5f7fa))
-            })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.navigate(destination.clone(), cx);
-            }))
-            .child(
-                div().w(px(18.0)).flex_none().flex().justify_center().child(
-                    icon(icon_name, 16, if active { 0xf5f7fa } else { 0xa6adb8 })
-                        .group_hover("sidebar-row", |style| style.text_color(rgb(0xf5f7fa))),
-                ),
-            )
-            .when(!self.sidebar_collapsed(), |item| {
-                item.child(div().truncate().child(label))
-            })
     }
 
     fn render_main(
@@ -1007,7 +752,6 @@ impl CastleApp {
             .flex_col()
             .overflow_hidden()
             .bg(rgb(CANVAS))
-            .child(self.render_navbar(cx))
             .when(show_project && self.route.is_library(), |main| {
                 main.child(self.render_library_toolbar(cx))
                     .when_some(self.library_creation.as_ref(), |main, form| {
@@ -1030,6 +774,17 @@ impl CastleApp {
                         )
                     })
             })
+            .when(
+                show_project
+                    && matches!(
+                        self.route,
+                        Route::Note(_)
+                            | Route::Sheet(_)
+                            | Route::SheetLibrary(_)
+                            | Route::KnowledgeInsights
+                    ),
+                |main| main.child(self.page_toolbar(cx)),
+            )
             .when(show_project && self.route.is_note(), |main| {
                 main.child(self.render_note_toolbar(cx))
                     .when_some(self.note_placement.as_ref(), |main, form| {
@@ -1055,44 +810,23 @@ impl CastleApp {
             .child(self.render_content(heading, window, cx))
     }
 
-    fn render_navbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// A row above the page: the sidebar button, history and breadcrumbs,
+    /// with room for the page's own controls.
+    fn page_toolbar(&self, cx: &mut Context<Self>) -> gpui::Div {
         div()
-            .h(px(48.0))
+            .h(px(44.0))
             .w_full()
             .flex_none()
             .flex()
             .items_center()
-            .px_6()
             .gap_2()
+            .px_3()
             .border_b_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(LINE_SOFT))
             .bg(rgb(NAV))
-            .child(
-                div()
-                    .id("toggle-sidebar")
-                    .group("icon-button")
-                    .tab_index(0)
-                    .size_7()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|style| style.bg(rgb(RAISED)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_sidebar(cx);
-                    }))
-                    .child(
-                        icon("panel-stats", 16, MUTED)
-                            .group_hover("icon-button", |style| style.text_color(rgb(TEXT))),
-                    ),
-            )
-            .child(self.render_route_history_buttons(cx))
+            .children(self.sidebar_toggle(cx))
+            .child(self.render_route_history_buttons(cx).flex_none())
             .child(self.render_breadcrumb(cx))
-            .child(div().flex_1())
-            .child(self.search_button(cx))
-            .child(self.render_ai_chat_trigger(cx))
-            .child(self.cloud_trigger(cx))
-            .child(self.render_view_settings_trigger(cx))
     }
 
     fn chrome_button(
@@ -1118,6 +852,8 @@ impl CastleApp {
     fn render_breadcrumb(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut breadcrumb = div()
             .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
             .flex()
             .items_center()
             .gap_2()
@@ -1239,81 +975,7 @@ impl CastleApp {
     }
 
     fn render_library_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (section, directory) = match &self.route {
-            Route::Library { section, directory } => (section.as_deref(), directory.as_slice()),
-            _ => (None, &[] as &[String]),
-        };
-        let title = section
-            .and_then(|id| self.library_state.snapshot()?.section(id))
-            .map(|section| section.label.clone())
-            .unwrap_or_else(|| "All collections".into());
-        let eyebrow = if directory.is_empty() {
-            "Index"
-        } else {
-            "Folder"
-        };
-
-        div()
-            .h(px(44.0))
-            .w_full()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap_3()
-            .px_3()
-            .border_b_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(NAV))
-            .when(section.is_some(), |toolbar| {
-                toolbar.child(
-                    div()
-                        .id("library-back")
-                        .group("icon-button")
-                        .size_7()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(|style| style.bg(rgb(RAISED)))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let next = match &this.route {
-                                Route::Library { section, directory } if !directory.is_empty() => {
-                                    Route::Library {
-                                        section: section.clone(),
-                                        directory: directory[..directory.len() - 1].to_vec(),
-                                    }
-                                }
-                                _ => Route::library_root(),
-                            };
-                            this.navigate(next, cx);
-                        }))
-                        .child(
-                            icon("arrow-left", 16, MUTED)
-                                .group_hover("icon-button", |style| style.text_color(rgb(TEXT))),
-                        ),
-                )
-            })
-            .child(
-                div()
-                    .min_w(px(132.0))
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .text_size(px(8.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(ACCENT_HOVER))
-                            .child(eyebrow.to_uppercase()),
-                    )
-                    .child(
-                        div()
-                            .mt_0p5()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT))
-                            .child(title),
-                    ),
-            )
+        self.page_toolbar(cx)
             .child(div().flex_1())
             .children(self.library_creation_buttons(cx))
             .children(self.remove_folder_button(cx))
@@ -1368,15 +1030,17 @@ impl CastleApp {
         let editing = self.editor.is_some();
         let dirty = self.has_dirty_editor(cx);
         div()
-            .h(px(44.0))
+            .min_h(px(40.0))
             .w_full()
             .flex_none()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_2()
             .px_3()
+            .py_1()
             .border_b_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(LINE_SOFT))
             .bg(rgb(NAV))
             .child(self.render_note_navigation(cx))
             .child(

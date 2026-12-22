@@ -70,7 +70,8 @@ pub use relationship_views::{
 pub use search::KnowledgeInsights;
 pub use task_order::{TaskDropEdge, TaskMoveTarget, compare_task_order};
 pub use view_preferences::{
-    LibraryViewMode, SidebarNoteView, TaskViewMode, UpdateViewPreference, ViewPreferences,
+    LibraryViewMode, SIDEBAR_APPS, SidebarNoteView, TaskViewMode, UpdateViewPreference,
+    ViewPreferences,
 };
 
 const COMMAND_CAPACITY: usize = 64;
@@ -2442,7 +2443,7 @@ mod tests {
         receive_ready(&events);
         let client = session.client();
         client
-            .update_view_preference(UpdateViewPreference::ToggleSidebar)
+            .update_view_preference(UpdateViewPreference::ToggleAppSidebar("library".into()))
             .unwrap();
         client
             .update_view_preference(UpdateViewPreference::LibraryMode(LibraryViewMode::Grid))
@@ -2456,7 +2457,7 @@ mod tests {
                 updates.push(preferences.unwrap());
             }
         }
-        assert!(updates[0].sidebar_collapsed);
+        assert_eq!(updates[0].sidebar_hidden_apps, ["library"]);
         assert_eq!(updates[0].library_view_mode, LibraryViewMode::List);
         assert_eq!(updates[1].library_view_mode, LibraryViewMode::Grid);
         session.shutdown();

@@ -112,17 +112,16 @@ fn position(
 }
 
 #[gpui::test]
-fn canvas_library_menu_opens_over_board_and_can_start_creation(cx: &mut TestAppContext) {
+fn canvas_sidebar_can_start_creation_without_moving_the_board(cx: &mut TestAppContext) {
     let (app, cx, _fixture) = canvas_window(cx);
     let bounds = |cx: &gpui::VisualTestContext| {
         cx.read(|cx| app.read(cx).canvas.active.as_ref().unwrap().scroll.bounds())
     };
     let board = bounds(cx);
-    let trigger = cx.debug_bounds("canvas-library").unwrap().center();
+    let trigger = cx.debug_bounds("canvas-new").unwrap().center();
     cx.simulate_click(trigger, Modifiers::default());
-    assert_eq!(bounds(cx), board);
-    cx.simulate_keystrokes("down enter");
     cx.read(|cx| assert!(app.read(cx).canvas.creating));
+    assert_eq!(bounds(cx), board);
 }
 
 #[gpui::test]

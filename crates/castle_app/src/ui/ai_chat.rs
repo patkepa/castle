@@ -20,6 +20,7 @@ use super::{
     form_factor::Policy,
     library_creation::button,
     text_input::{TextInput, TextInputKind},
+    top_bar::TOP_BAR_HEIGHT,
 };
 use crate::{route::Route, theme::*};
 
@@ -357,20 +358,13 @@ impl CastleApp {
         }
     }
 
-    pub(super) fn render_ai_chat_trigger(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        self.chrome_button("chat", "Castle AI")
-            .tab_index(0)
-            .focus(|button| button.bg(rgb(RAISED)))
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_ai_chat(window, cx)))
-    }
-
     pub(super) fn render_ai_chat(&self, cx: &mut Context<Self>) -> Div {
         div()
             .absolute()
             .inset_0()
             .flex()
             .justify_end()
-            .pt(px(48.))
+            .pt(px(TOP_BAR_HEIGHT))
             .child(
                 div()
                     .id("ai-chat-backdrop")

@@ -1,11 +1,7 @@
-use castle_runtime::{AppSnapshot, SidebarNoteView, UpdateViewPreference};
+use castle_runtime::UpdateViewPreference;
 use gpui::{Context, Div, SharedString, Stateful, div, prelude::*, px, rgb};
 
-use super::{
-    CastleApp,
-    icons::icon,
-    library::{ViewMode, recent_note_indexes},
-};
+use super::{CastleApp, icons::icon, library::ViewMode};
 use crate::{
     route::{Route, folder_path},
     theme::*,
@@ -17,24 +13,6 @@ impl CastleApp {
             ViewMode::List
         } else {
             self.library_state.preferences().library_view_mode
-        }
-    }
-
-    pub(super) fn sidebar_collapsed(&self) -> bool {
-        let preferences = self.library_state.preferences();
-        if preferences.auto_hide_sidebar {
-            !self.view_settings.sidebar_revealed
-        } else {
-            preferences.sidebar_collapsed
-        }
-    }
-
-    pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        if self.library_state.preferences().auto_hide_sidebar {
-            self.view_settings.sidebar_revealed = !self.view_settings.sidebar_revealed;
-            cx.notify();
-        } else {
-            self.update_preference(UpdateViewPreference::ToggleSidebar, cx);
         }
     }
 
@@ -50,72 +28,6 @@ impl CastleApp {
                 .set_preferences_error(format!("{error:#}"));
             cx.notify();
         }
-    }
-
-    pub(super) fn render_sidebar_notes(
-        &self,
-        library: &AppSnapshot,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let preferences = self.library_state.preferences();
-        let indexes = match preferences.sidebar_note_view {
-            SidebarNoteView::Recent => recent_note_indexes(library),
-            SidebarNoteView::Pinned => preferences
-                .pinned_note_ids
-                .iter()
-                .filter_map(|id| library.note_index_by_id(id))
-                .collect(),
-        };
-        let tabs = div().flex().gap_1().px_3().pt_4().pb_1().children(
-            [
-                (SidebarNoteView::Recent, "time", "Recent"),
-                (SidebarNoteView::Pinned, "pin", "Pinned"),
-            ]
-            .map(|(view, icon_name, label)| {
-                preference_button(
-                    label,
-                    icon_name,
-                    label,
-                    view == preferences.sidebar_note_view,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.update_preference(UpdateViewPreference::SidebarNotes(view), cx);
-                }))
-            }),
-        );
-        div()
-            .child(tabs)
-            .when(
-                indexes.is_empty() && preferences.sidebar_note_view == SidebarNoteView::Pinned,
-                |list| {
-                    list.child(
-                        div()
-                            .px_4()
-                            .py_2()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child("No pinned notes"),
-                    )
-                },
-            )
-            .children(indexes.into_iter().map(|index| {
-                let note = &library.notes[index];
-                let destination = Route::Note(note.id.clone());
-                preference_button(
-                    SharedString::from(format!("sidebar-note-{}", note.id)),
-                    "document",
-                    SharedString::from(note.title.clone()),
-                    self.route == destination,
-                )
-                .when(self.route == destination, |item| {
-                    item.track_focus(&self.focus_regions.sidebar_entry)
-                        .anchor_scroll(Some(self.focus_regions.sidebar_entry_anchor.clone()))
-                })
-                .mx_2()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.navigate(destination.clone(), cx);
-                }))
-            }))
     }
 
     pub(super) fn pin_note_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
@@ -170,72 +82,9 @@ impl CastleApp {
             })),
         )
     }
-
-    pub(super) fn render_pinned_folders(
-        &self,
-        library: &AppSnapshot,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let folders = self
-            .library_state
-            .preferences()
-            .pinned_folder_routes
-            .iter()
-            .filter_map(|path| {
-                let route = Route::from_path(path, |_| None);
-                let Route::Library {
-                    section: Some(section),
-                    directory,
-                } = &route
-                else {
-                    return None;
-                };
-                let label = &library.section(section)?.label;
-                let label = if directory.is_empty() {
-                    label.clone()
-                } else {
-                    let parent = &directory[..directory.len() - 1];
-                    let exists = library
-                        .folders_in_directory(section, parent)
-                        .into_iter()
-                        .any(|index| library.folders[index].directory == *directory);
-                    if !exists {
-                        return None;
-                    }
-                    let suffix = directory
-                        .iter()
-                        .map(|name| super::library::title_case(name))
-                        .collect::<Vec<_>>()
-                        .join(" / ");
-                    format!("{label} / {suffix}")
-                };
-                Some((path, route, label))
-            })
-            .collect::<Vec<_>>();
-        div()
-            .when(!folders.is_empty(), |list| {
-                list.child(self.sidebar_group_label("Pinned folders"))
-            })
-            .children(folders.into_iter().map(|(path, route, label)| {
-                let selected = self.route == route;
-                let path = path.clone();
-                preference_button(
-                    SharedString::from(format!("pinned-folder-{path}")),
-                    "folder-close",
-                    SharedString::from(label),
-                    selected,
-                )
-                .when(selected, |item| {
-                    item.track_focus(&self.focus_regions.sidebar_entry)
-                        .anchor_scroll(Some(self.focus_regions.sidebar_entry_anchor.clone()))
-                })
-                .mx_2()
-                .on_click(cx.listener(move |this, _, _, cx| this.navigate(route.clone(), cx)))
-            }))
-    }
 }
 
-fn preference_button(
+pub(super) fn preference_button(
     id: impl Into<gpui::ElementId>,
     icon_name: &str,
     label: impl Into<SharedString>,

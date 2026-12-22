@@ -11,7 +11,7 @@ use castle_app::{RunningLibrary, SessionLauncher};
 use castle_runtime::RecentLibrary;
 use gpui::{
     AnyWindowHandle, App, AppContext, Bounds, SharedString, TitlebarOptions, WindowBounds,
-    WindowOptions, px, size,
+    WindowOptions, point, px, size,
 };
 use ui::{
     CastleApp,
@@ -149,8 +149,11 @@ fn open_desktop_window(
         WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: Some("The Castle".into()),
-                ..Default::default()
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(14.), px(17.))),
             }),
+            // The top bar is the title bar and moves the window itself.
+            app_owns_titlebar_drag: true,
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             ..Default::default()
         },

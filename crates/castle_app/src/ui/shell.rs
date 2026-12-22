@@ -53,11 +53,7 @@ impl Render for CastleApp {
             .on_action(|_: &Zoom, window, _| window.zoom_window())
             .on_mouse_move(
                 cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
-                    this.move_sidebar_pointer(
-                        event.position.x.into(),
-                        window.viewport_size().width.into(),
-                        cx,
-                    );
+                    this.move_sidebar_pointer(event.position, window, cx);
                 }),
             )
             .on_action(cx.listener(|this, _: &FocusNext, window, cx| {
@@ -177,17 +173,27 @@ impl Render for CastleApp {
             None if let Some(phone) = &self.phone => {
                 shell.child(self.render_phone(phone, heading.as_deref(), window, cx))
             }
-            None => shell.child(self.render_sidebar(cx)).child(self.render_main(
-                heading.as_deref(),
-                window,
-                cx,
-            )),
+            None => shell.child(
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(self.render_top_bar(window, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .children(self.render_sidebar(cx))
+                            .child(self.render_main(heading.as_deref(), window, cx)),
+                    ),
+            ),
         }
         .when_some(self.search_palette.as_ref(), |shell, palette| {
             shell.child(deferred(self.render_search_palette(palette, cx)))
         })
         .when(self.view_settings.open, |shell| {
-            shell.child(deferred(self.render_view_settings(cx)))
+            shell.child(deferred(self.render_view_settings(window, cx)))
         })
         .when_some(self.library_context_feedback.clone(), |shell, message| {
             shell.child(deferred(

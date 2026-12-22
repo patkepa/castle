@@ -25,6 +25,7 @@ mod media;
 #[cfg(test)]
 mod render_tests;
 mod selection;
+mod sidebar;
 mod spatial;
 mod standalone;
 mod surface;

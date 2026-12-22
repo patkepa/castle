@@ -8,6 +8,7 @@ use super::{
 };
 use crate::route::Route;
 
+mod sidebar;
 mod view;
 
 #[derive(Clone)]

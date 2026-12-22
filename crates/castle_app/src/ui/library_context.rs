@@ -477,7 +477,7 @@ mod tests {
     use std::{fs, path::Path};
 
     #[gpui::test]
-    fn note_menu_can_cancel_then_trash_and_restore_from_the_sidebar(cx: &mut gpui::TestAppContext) {
+    fn note_menu_can_cancel_then_trash_and_restore_from_settings(cx: &mut gpui::TestAppContext) {
         exercise_note_trash(cx, FormFactor::Desktop);
     }
 
@@ -564,15 +564,16 @@ mod tests {
             }
         }
         assert!(session.client().read_source("notes/trip").is_err());
-        cx.update(|window, cx| {
-            assert!(app.read(cx).route.is_library());
-            window.render_frame(cx);
-            if layout.is_phone() {
-                app.update(cx, |app, cx| app.show_trash(cx));
-            } else {
-                window.click("open-trash", cx);
+        assert!(cx.read(|cx| app.read(cx).route.is_library()));
+        if layout.is_phone() {
+            app.update(cx, |app, cx| app.show_trash(cx));
+        } else {
+            for selector in ["castle-settings", "open-trash"] {
+                let target = cx.debug_bounds(selector).unwrap().center();
+                cx.simulate_click(target, gpui::Modifiers::default());
+                cx.run_until_parked();
             }
-        });
+        }
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.render_frame(cx);

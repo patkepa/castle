@@ -10,11 +10,13 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// The apps that have a sidebar, as saved in `sidebar_hidden_apps`.
+pub const SIDEBAR_APPS: [&str; 5] = ["library", "people", "tasks", "calendar", "canvas"];
+
 const DEFAULT_SETTINGS: &str = r#"# Castle interface preferences. This file is local to this library.
 schema_version = 1
-sidebar_collapsed = false
+sidebar_hidden_apps = []
 auto_hide_sidebar = false
-hidden_navigation_tabs = []
 sidebar_note_view = "recent"
 pinned_note_ids = []
 pinned_folder_routes = []
@@ -52,11 +54,11 @@ pub enum SidebarNoteView {
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ViewPreferences {
-    pub sidebar_collapsed: bool,
+    /// The apps whose sidebar is hidden.
+    #[serde(default)]
+    pub sidebar_hidden_apps: Vec<String>,
     #[serde(default)]
     pub auto_hide_sidebar: bool,
-    #[serde(default)]
-    pub hidden_navigation_tabs: Vec<String>,
     #[serde(default)]
     pub last_opened_canvas: String,
     pub library_view_mode: LibraryViewMode,
@@ -81,9 +83,8 @@ fn enabled_by_default() -> bool {
 impl Default for ViewPreferences {
     fn default() -> Self {
         Self {
-            sidebar_collapsed: false,
+            sidebar_hidden_apps: Vec::new(),
             auto_hide_sidebar: false,
-            hidden_navigation_tabs: Vec::new(),
             last_opened_canvas: String::new(),
             library_view_mode: LibraryViewMode::default(),
             task_view_mode: TaskViewMode::default(),
@@ -100,9 +101,8 @@ impl Default for ViewPreferences {
 #[derive(Debug)]
 pub enum UpdateViewPreference {
     LastOpenedCanvas(String),
-    ToggleSidebar,
+    ToggleAppSidebar(String),
     ToggleAutoHideSidebar,
-    ToggleNavigationTab(String),
     ToggleReadingProgress,
     ToggleTableOfContents,
     LibraryMode(LibraryViewMode),
@@ -163,9 +163,9 @@ fn top_level_update(
         UpdateViewPreference::LastOpenedCanvas(path) => {
             ("last_opened_canvas", serde_json::to_string(&path)?)
         }
-        UpdateViewPreference::ToggleSidebar => (
-            "sidebar_collapsed",
-            serde_json::to_string(&!current.sidebar_collapsed)?,
+        UpdateViewPreference::ToggleAppSidebar(app) => (
+            "sidebar_hidden_apps",
+            toggle_pin(current.sidebar_hidden_apps, app)?,
         ),
         UpdateViewPreference::ToggleAutoHideSidebar => (
             "auto_hide_sidebar",
@@ -174,10 +174,6 @@ fn top_level_update(
         UpdateViewPreference::ToggleReadingProgress => (
             "reading_progress",
             serde_json::to_string(&!current.reading_progress)?,
-        ),
-        UpdateViewPreference::ToggleNavigationTab(tab) => (
-            "hidden_navigation_tabs",
-            toggle_pin(current.hidden_navigation_tabs, tab)?,
         ),
         UpdateViewPreference::ToggleTableOfContents => (
             "table_of_contents",
@@ -353,7 +349,7 @@ fn parse(source: &str) -> Result<ViewPreferences> {
             "schema_version"
                 | "sidebar_collapsed"
                 | "auto_hide_sidebar"
-                | "hidden_navigation_tabs"
+                | "sidebar_hidden_apps"
                 | "last_opened_canvas"
                 | "library_view_mode"
                 | "task_view_mode"
@@ -379,11 +375,16 @@ fn parse(source: &str) -> Result<ViewPreferences> {
             == Some(1),
         "unsupported Castle settings version"
     );
+    // One switch used to hide the sidebar everywhere.
+    let collapsed = fields.remove("sidebar_collapsed") == Some(Value::Bool(true));
+    if collapsed && !fields.contains_key("sidebar_hidden_apps") {
+        fields.insert("sidebar_hidden_apps".into(), SIDEBAR_APPS.into());
+    }
     fields.insert("task_groups".into(), Value::Object(groups));
     let mut preferences: ViewPreferences =
         serde_json::from_value(Value::Object(fields)).context("invalid Castle view settings")?;
     for entries in [
-        &mut preferences.hidden_navigation_tabs,
+        &mut preferences.sidebar_hidden_apps,
         &mut preferences.pinned_note_ids,
         &mut preferences.pinned_folder_routes,
     ] {
@@ -473,7 +474,11 @@ mod tests {
         let library = tempfile::tempdir().unwrap();
         let file = library.path().join(".castle/settings.toml");
         assert_eq!(read(library.path()).unwrap(), ViewPreferences::default());
-        update(library.path(), UpdateViewPreference::ToggleSidebar).unwrap();
+        update(
+            library.path(),
+            UpdateViewPreference::ToggleAppSidebar("library".into()),
+        )
+        .unwrap();
         let electron_settings = fs::read_to_string(&file).unwrap().replace(
             "task_project_folders = []",
             r#"task_project_folders = [{"id":"a","title":"A","projectIds":["test"]}]"#,
@@ -489,7 +494,7 @@ mod tests {
             UpdateViewPreference::LibraryMode(LibraryViewMode::Grid),
         )
         .unwrap();
-        assert!(after.sidebar_collapsed);
+        assert_eq!(after.sidebar_hidden_apps, ["library"]);
         assert_eq!(after.library_view_mode, LibraryViewMode::Grid);
         assert_eq!(after.pinned_note_ids, ["note/a"]);
         assert_eq!(read(library.path()).unwrap(), after);
@@ -511,7 +516,13 @@ mod tests {
         fs::create_dir(&directory).unwrap();
         let path = directory.join("settings.toml");
         fs::write(&path, "schema_version = 2\n").unwrap();
-        assert!(update(library.path(), UpdateViewPreference::ToggleSidebar).is_err());
+        assert!(
+            update(
+                library.path(),
+                UpdateViewPreference::ToggleAppSidebar("library".into())
+            )
+            .is_err()
+        );
         assert_eq!(fs::read_to_string(path).unwrap(), "schema_version = 2\n");
     }
 
@@ -543,32 +554,65 @@ mod tests {
     }
 
     #[test]
-    fn shares_sidebar_auto_hide_and_navigation_settings_with_electron() {
+    fn hides_the_sidebar_of_one_app_without_affecting_the_others() {
+        let library = tempfile::tempdir().unwrap();
+        let toggle = |app: &str| {
+            update(
+                library.path(),
+                UpdateViewPreference::ToggleAppSidebar(app.into()),
+            )
+            .unwrap()
+            .sidebar_hidden_apps
+        };
+        assert_eq!(toggle("canvas"), ["canvas"]);
+        assert_eq!(toggle("tasks"), ["canvas", "tasks"]);
+        assert_eq!(toggle("canvas"), ["tasks"]);
+        assert_eq!(read(library.path()).unwrap().sidebar_hidden_apps, ["tasks"]);
+    }
+
+    #[test]
+    fn a_collapsed_sidebar_from_older_settings_starts_hidden_in_every_app() {
         let library = tempfile::tempdir().unwrap();
         let directory = library.path().join(".castle");
         fs::create_dir(&directory).unwrap();
         let path = directory.join("settings.toml");
         let source = DEFAULT_SETTINGS.replace(
-            "hidden_navigation_tabs = []",
-            r#"hidden_navigation_tabs = ["future-tab","canvas"]"#,
+            "sidebar_hidden_apps = []",
+            "sidebar_collapsed = true\nhidden_navigation_tabs = [\"canvas\"]",
         );
         fs::write(&path, &source).unwrap();
+        assert_eq!(
+            read(library.path()).unwrap().sidebar_hidden_apps,
+            SIDEBAR_APPS
+        );
+        let preferences = update(
+            library.path(),
+            UpdateViewPreference::ToggleAppSidebar("library".into()),
+        )
+        .unwrap();
+        assert_eq!(
+            preferences.sidebar_hidden_apps,
+            ["people", "tasks", "calendar", "canvas"]
+        );
+        assert_eq!(read(library.path()).unwrap(), preferences);
+
+        fs::write(
+            &path,
+            source.replace("collapsed = true", "collapsed = false"),
+        )
+        .unwrap();
+        assert!(read(library.path()).unwrap().sidebar_hidden_apps.is_empty());
+    }
+
+    #[test]
+    fn auto_hide_leaves_other_settings_as_written() {
+        let library = tempfile::tempdir().unwrap();
         let preferences =
             update(library.path(), UpdateViewPreference::ToggleAutoHideSidebar).unwrap();
         assert!(preferences.auto_hide_sidebar);
-        assert!(!preferences.sidebar_collapsed);
-        let preferences = update(
-            library.path(),
-            UpdateViewPreference::ToggleNavigationTab("canvas".into()),
-        )
-        .unwrap();
-        assert_eq!(preferences.hidden_navigation_tabs, ["future-tab"]);
-        assert_eq!(read(library.path()).unwrap(), preferences);
         assert_eq!(
-            fs::read_to_string(path).unwrap(),
-            source
-                .replace("auto_hide_sidebar = false", "auto_hide_sidebar = true")
-                .replace(r#"["future-tab","canvas"]"#, r#"["future-tab"]"#)
+            fs::read_to_string(library.path().join(".castle/settings.toml")).unwrap(),
+            DEFAULT_SETTINGS.replace("auto_hide_sidebar = false", "auto_hide_sidebar = true")
         );
     }
 
@@ -605,7 +649,13 @@ mod tests {
         let settings = other.path().join("settings.toml");
         fs::write(&settings, DEFAULT_SETTINGS).unwrap();
         std::os::unix::fs::symlink(other.path(), library.path().join(".castle")).unwrap();
-        assert!(update(library.path(), UpdateViewPreference::ToggleSidebar).is_err());
+        assert!(
+            update(
+                library.path(),
+                UpdateViewPreference::ToggleAppSidebar("library".into())
+            )
+            .is_err()
+        );
         assert_eq!(fs::read_to_string(settings).unwrap(), DEFAULT_SETTINGS);
     }
 }

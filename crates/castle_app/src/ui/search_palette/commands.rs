@@ -39,8 +39,8 @@ impl PaletteAction {
             Self::CreatePerson => "Create person",
             Self::NewFolderNote { .. } => "New note in current folder",
             Self::TodayJournal => "Open today’s journal",
-            Self::ToggleSidebar if app.sidebar_collapsed() => "Show navigation sidebar",
-            Self::ToggleSidebar => "Hide navigation sidebar",
+            Self::ToggleSidebar if !app.sidebar_visible() => "Show sidebar",
+            Self::ToggleSidebar => "Hide sidebar",
             Self::ToggleOutline if app.library_state.preferences().table_of_contents => {
                 "Hide On this page panel"
             }
@@ -56,7 +56,7 @@ impl PaletteAction {
             Self::CreatePerson => "Create a minimal person record in People.",
             Self::NewFolderNote { label, .. } => return format!("Create Markdown in {label}."),
             Self::TodayJournal => "Open or create the journal entry for today.",
-            Self::ToggleSidebar => "Toggle Castle’s left navigation panel.",
+            Self::ToggleSidebar => "Toggle the sidebar in this app.",
             Self::ToggleOutline => "Toggle the note outline panel.",
         }
         .into()
@@ -70,7 +70,7 @@ impl PaletteAction {
             Self::CreatePerson => "new person people contact relationship",
             Self::NewFolderNote { .. } => "create note markdown current folder library",
             Self::TodayJournal => "today journal diary daily note",
-            Self::ToggleSidebar => "toggle panel sidebar navigation interface",
+            Self::ToggleSidebar => "toggle panel sidebar interface",
             Self::ToggleOutline => "toggle panel outline contents interface",
         }
     }
@@ -161,11 +161,11 @@ impl CastleApp {
         if let Some(action) = self.current_folder_action(library) {
             actions.push(action);
         }
-        actions.extend([
-            PaletteAction::TodayJournal,
-            PaletteAction::ToggleSidebar,
-            PaletteAction::ToggleOutline,
-        ]);
+        actions.push(PaletteAction::TodayJournal);
+        if self.sidebar_app().is_some() {
+            actions.push(PaletteAction::ToggleSidebar);
+        }
+        actions.push(PaletteAction::ToggleOutline);
         let normalized = query.to_lowercase();
         let mut rows = actions
             .into_iter()
@@ -238,16 +238,22 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let preference = match action {
-            PaletteAction::ToggleSidebar => Some(UpdateViewPreference::ToggleSidebar),
-            PaletteAction::ToggleOutline => Some(UpdateViewPreference::ToggleTableOfContents),
-            _ => None,
-        };
-        if let Some(preference) = preference {
-            self.update_preference(preference, cx);
-            self.close_search_palette(window, cx);
-            return;
+        match action {
+            PaletteAction::ToggleSidebar => self.toggle_sidebar(cx),
+            PaletteAction::ToggleOutline => {
+                self.update_preference(UpdateViewPreference::ToggleTableOfContents, cx);
+            }
+            _ => return self.begin_palette_action(action, window, cx),
         }
+        self.close_search_palette(window, cx);
+    }
+
+    fn begin_palette_action(
+        &mut self,
+        action: PaletteAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(palette) = self.search_palette.as_mut() else {
             return;
         };

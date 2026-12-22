@@ -10,10 +10,6 @@ use crate::{
 };
 use castle_runtime::{AppSnapshot, CanvasNodeKind};
 use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
-use gpui_kit::component::{
-    button::{Button, ButtonVariants},
-    menu::{DropdownMenu, PopupMenuItem},
-};
 
 impl CastleApp {
     pub(in crate::ui) fn render_canvas(
@@ -198,70 +194,6 @@ impl CastleApp {
     }
 
     fn canvas_toolbar(&self, cx: &Context<Self>) -> Div {
-        let app = cx.weak_entity();
-        let switcher = Button::new("canvas-library")
-            .ghost()
-            .compact()
-            .label("Canvases")
-            .dropdown_caret(true)
-            .debug_selector(|| "canvas-library".into())
-            .tooltip("Open canvas library")
-            .dropdown_menu(move |menu, _, cx| {
-                let Some(view) = app.upgrade() else {
-                    return menu;
-                };
-                let canvas = &view.read(cx).canvas;
-                let selected = canvas
-                    .active
-                    .as_ref()
-                    .filter(|active| active.local_path.is_none())
-                    .map(|active| active.document.file.relative_path.as_str());
-                let create = app.clone();
-                let open = app.clone();
-                let refresh = app.clone();
-                let mut menu = menu
-                    .accessibility_label("Canvas library")
-                    .min_w(px(220.))
-                    .max_h(px(420.))
-                    .scrollable(true)
-                    .item(
-                        PopupMenuItem::new("New canvas…").on_click(move |_, window, cx| {
-                            _ = create.update(cx, |view, cx| view.begin_new_canvas(window, cx));
-                        }),
-                    )
-                    .item(
-                        PopupMenuItem::new("Open local .canvas…").on_click(move |_, _, cx| {
-                            _ = open.update(cx, |view, cx| view.pick_local_canvas(cx));
-                        }),
-                    )
-                    .item(
-                        PopupMenuItem::new("Refresh canvases").on_click(move |_, _, cx| {
-                            _ = refresh.update(cx, |view, cx| view.refresh_canvas_catalog(cx));
-                        }),
-                    )
-                    .separator();
-                if canvas.files.is_empty() {
-                    return menu.label(if canvas.loading {
-                        "Reading your canvases…"
-                    } else {
-                        "No canvases in this library"
-                    });
-                }
-                for file in &canvas.files {
-                    let app = app.clone();
-                    let path = file.relative_path.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(path.clone())
-                            .checked(selected == Some(path.as_str()))
-                            .on_click(move |_, _, cx| {
-                                _ = app.update(cx, |view, cx| {
-                                    view.open_managed_canvas(path.clone(), false, cx)
-                                });
-                            }),
-                    );
-                }
-                menu
-            });
         div()
             .h(px(48.))
             .flex_none()
@@ -272,7 +204,7 @@ impl CastleApp {
             .bg(rgb(NAV))
             .border_b_1()
             .border_color(rgb(LINE))
-            .child(switcher)
+            .children(self.sidebar_toggle(cx))
     }
 
     fn canvas_dialog(&self, form: Div, cx: &mut Context<Self>) -> Div {
