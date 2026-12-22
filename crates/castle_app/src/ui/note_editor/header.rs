@@ -10,7 +10,10 @@ use gpui_kit::component::input::{self, InputEvent, Textarea, TextareaState};
 use super::{FormFactor, NoteEditor, NoteEvent};
 use crate::theme::*;
 
+mod fields;
+
 pub(super) struct Header {
+    fields: fields::Fields,
     pub(super) title: Entity<TextareaState>,
     refresh: bool,
     problem: Option<String>,
@@ -26,6 +29,7 @@ impl NoteEditor {
         if let Some(header) = &mut self.header {
             if std::mem::take(&mut header.refresh) {
                 header.problem = None;
+                header.fields.reset(&self.state, window, cx);
                 if header.title.read(cx).value() != text {
                     header.title.update(cx, |input, cx| {
                         input.set_value(text.to_owned(), window, cx);
@@ -71,6 +75,7 @@ impl NoteEditor {
             }
         });
         self.header = Some(Header {
+            fields: fields::Fields::new(&self.state, window, cx),
             title,
             refresh: false,
             problem: None,
@@ -103,6 +108,7 @@ impl NoteEditor {
             header.problem = match result {
                 Ok(changed) => {
                     if changed {
+                        header.fields.read(&self.state);
                         cx.emit(NoteEvent::Edited);
                     }
                     None
@@ -145,12 +151,12 @@ impl NoteEditor {
 
     pub(super) fn render_header(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let metrics = FormFactor::current().metrics();
         let top = div().pt(metrics.reader_inset_y);
-        let Some(header) = &self.header else {
+        let Some(header) = &mut self.header else {
             return top.into_any_element();
         };
         let library = self.host.snapshot.as_ref();
@@ -187,6 +193,7 @@ impl NoteEditor {
                     .aria_label("Note title"),
             );
         top.w_full()
+            .key_context("CastleNoteHeader")
             // Kit propagates submit so a containing form can accept it.
             // This row is the form. It must not reach the body's Enter key.
             .on_action(|_: &input::Enter, _, _| {})
@@ -225,6 +232,7 @@ impl NoteEditor {
                     note.word_count, note.reading_minutes, note.relative_path
                 )))
             })
+            .child(header.fields.render(&self.state, &self.host, window, cx))
             .when_some(header.problem.clone(), |row, problem| {
                 row.child(
                     div()

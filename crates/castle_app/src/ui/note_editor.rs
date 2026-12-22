@@ -56,7 +56,9 @@ struct Format(MarkKind);
 
 actions!(castle_note, [Indent, Outdent, LineBreak, PasteLiteral]);
 
-const CONTEXT: &str = "CastleNoteEditor";
+// The header is a row of the same list. Its controls must be able to receive
+// Enter and Tab without inserting a paragraph or indenting the body.
+const CONTEXT: &str = "CastleNoteEditor && !CastleNoteHeader";
 
 pub(super) fn bind_keys(cx: &mut App) {
     if std::env::var_os("CASTLE_NOTE_EDITOR").is_some_and(|value| value == "1") {
@@ -115,6 +117,9 @@ pub(super) fn bind_keys(cx: &mut App) {
     ];
     cx.bind_keys(formats.map(|(keys, kind)| KeyBinding::new(keys, Format(kind), Some(CONTEXT))));
     cx.bind_keys([
+        // Let Kit activate a focused button on key-up. Text inputs install
+        // their own Enter binding below this context.
+        KeyBinding::new("enter", gpui::NoAction {}, Some("CastleNoteHeader")),
         KeyBinding::new("enter", Newline, Some(CONTEXT)),
         KeyBinding::new("shift-enter", LineBreak, Some(CONTEXT)),
         KeyBinding::new("tab", Indent, Some(CONTEXT)),

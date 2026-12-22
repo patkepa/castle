@@ -1,0 +1,666 @@
+//! Properties are backed by the same document as the body. The kit inputs
+//! hold just their selections and any incomplete number or date being typed.
+
+use std::collections::{BTreeSet, HashMap};
+
+use castle_runtime::{EditorState, Property, PropertyValue, TitleSource};
+use gpui::{
+    AnyElement, App, Context, Div, Entity, Focusable, SharedString, Window, div, prelude::*, px,
+    rgb,
+};
+use gpui_kit::component::{
+    Sizable,
+    button::{Button, ButtonVariants},
+    input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    switch::Switch,
+    tag::Tag,
+};
+
+use super::super::{Host, NoteEditor};
+use crate::theme::*;
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct Slot {
+    key: String,
+    item: Option<usize>,
+}
+
+pub(super) struct Fields {
+    values: Option<Vec<Property>>,
+    tags: Vec<String>,
+    expanded: bool,
+    adding_tag: bool,
+    tag: Entity<InputState>,
+    key: Entity<InputState>,
+    inputs: HashMap<Slot, Entity<TextareaState>>,
+    focus: Option<Slot>,
+}
+
+impl Fields {
+    pub(super) fn new(
+        state: &EditorState,
+        window: &mut Window,
+        cx: &mut Context<NoteEditor>,
+    ) -> Self {
+        let tag = cx.new(|cx| InputState::new(window, cx).placeholder("Add a tag"));
+        let key = cx.new(|cx| InputState::new(window, cx).placeholder("Property name"));
+        cx.subscribe_in(&tag, window, |view, input, event, window, cx| {
+            let field = input.read(cx);
+            if field.is_composing() {
+                return;
+            }
+            let value = field.value().to_string();
+            match event {
+                InputEvent::PressEnter { .. } => view.add_tags(&value, window, cx),
+                InputEvent::Change => {
+                    if let Some((items, rest)) = value.rsplit_once(',') {
+                        view.add_tags(items, window, cx);
+                        input.update(cx, |field, cx| field.set_value(rest.to_owned(), window, cx));
+                    }
+                    view.header_changed(cx);
+                }
+                _ => {}
+            }
+        })
+        .detach();
+        cx.subscribe_in(&key, window, |view, _, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                view.add_property(window, cx);
+            }
+        })
+        .detach();
+        let mut fields = Self {
+            values: None,
+            tags: Vec::new(),
+            expanded: false,
+            adding_tag: false,
+            tag,
+            key,
+            inputs: HashMap::new(),
+            focus: None,
+        };
+        fields.read(state);
+        fields
+    }
+
+    pub(super) fn read(&mut self, state: &EditorState) {
+        self.values = state.properties();
+        self.tags = match self.value("tags") {
+            Some(PropertyValue::List(items)) => items.clone(),
+            _ => state.tags(),
+        };
+        self.inputs.retain(|slot,_| {
+            self.values.iter().flatten().any(|property| property.key == slot.key &&
+                slot.item.is_none_or(|i| matches!(&property.value, PropertyValue::List(items) if i < items.len())))
+        });
+    }
+
+    fn value(&self, key: &str) -> Option<&PropertyValue> {
+        self.values
+            .as_ref()?
+            .iter()
+            .find(|it| it.key == key)
+            .map(|it| &it.value)
+    }
+
+    fn editable_tags(&self) -> bool {
+        self.values.is_some()
+            && matches!(
+                self.value("tags"),
+                None | Some(PropertyValue::List(_) | PropertyValue::Text(_) | PropertyValue::Empty)
+            )
+    }
+
+    pub(super) fn reset(
+        &mut self,
+        state: &EditorState,
+        window: &mut Window,
+        cx: &mut Context<NoteEditor>,
+    ) {
+        self.read(state);
+        for (slot, input) in &self.inputs {
+            let Some(text) = self
+                .value(&slot.key)
+                .map(|value| displayed(value, slot.item))
+            else {
+                continue;
+            };
+            if input.read(cx).value() != text {
+                input.update(cx, |field, cx| field.set_value(text, window, cx));
+            }
+        }
+    }
+
+    fn suggestions(&self, host: &Host, cx: &App) -> Vec<String> {
+        let query = self
+            .tag
+            .read(cx)
+            .value()
+            .trim()
+            .trim_start_matches('#')
+            .to_lowercase();
+        let tags = host
+            .snapshot
+            .iter()
+            .flat_map(|library| &library.notes)
+            .flat_map(|note| &note.tags)
+            .filter(|tag| {
+                tag.to_lowercase().contains(&query)
+                    && !self.tags.iter().any(|old| old.eq_ignore_ascii_case(tag))
+            })
+            .collect::<BTreeSet<_>>();
+        tags.into_iter().take(6).cloned().collect()
+    }
+
+    pub(super) fn render(
+        &mut self,
+        state: &EditorState,
+        host: &Host,
+        window: &mut Window,
+        cx: &mut Context<NoteEditor>,
+    ) -> Div {
+        let mut row = div().flex().flex_wrap().items_center().gap_1();
+        if self.editable_tags() {
+            for (index, tag) in self.tags.iter().enumerate() {
+                let name = tag.trim_start_matches('#');
+                let remove = control(
+                    format!("note-remove-tag-{index}"),
+                    "×",
+                    format!("Remove tag {name}"),
+                )
+                .on_click(cx.listener(move |view, _, _, cx| view.remove_tag(index, cx)));
+                row = row.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .rounded_md()
+                        .bg(rgb(ACTIVE))
+                        .child(
+                            Tag::custom(
+                                rgb(ACTIVE).into(),
+                                rgb(ACCENT_HOVER).into(),
+                                rgb(ACTIVE).into(),
+                            )
+                            .small()
+                            .child(format!("#{name}")),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(move || format!("note-remove-tag-{index}").into())
+                                .child(remove),
+                        ),
+                );
+            }
+            row = row.child(
+                div().debug_selector(|| "note-add-tag".into()).child(
+                    control(
+                        "note-add-tag",
+                        if self.adding_tag { "Done" } else { "+ Tag" },
+                        "Add a tag",
+                    )
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        if let Some(header) = &mut view.header {
+                            let fields = &mut header.fields;
+                            fields.adding_tag = !fields.adding_tag;
+                            if fields.adding_tag {
+                                window.focus(&fields.tag.focus_handle(cx), cx);
+                            }
+                        }
+                        view.header_changed(cx);
+                    })),
+                ),
+            );
+        }
+        let expand = control(
+            "note-properties",
+            if self.expanded {
+                "Properties ▾"
+            } else {
+                "Properties ▸"
+            },
+            if self.expanded {
+                "Collapse properties"
+            } else {
+                "Expand properties"
+            },
+        )
+        .on_click(cx.listener(|view, _, _, cx| {
+            if let Some(header) = &mut view.header {
+                header.fields.expanded = !header.fields.expanded;
+            }
+            view.header_changed(cx);
+        }));
+        row = row.child(div().flex_1()).child(
+            div()
+                .debug_selector(|| "note-properties".into())
+                .child(expand),
+        );
+        let mut panel = div()
+            .mt_3()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .text_sm()
+            .text_color(rgb(TEXT_SECONDARY))
+            .child(row);
+        if self.adding_tag && self.editable_tags() {
+            let mut tags = div().flex().flex_wrap().items_center().gap_1().child(
+                div()
+                    .w(px(150.))
+                    .child(Input::new(&self.tag).small().aria_label("Add a tag")),
+            );
+            for tag in self.suggestions(host, cx) {
+                let selector = format!("note-suggest-{tag}");
+                let label = format!("#{tag}");
+                let suggestion = control(selector.clone(), label, format!("Add tag {tag}"))
+                    .on_click(
+                        cx.listener(move |view, _, window, cx| view.add_tags(&tag, window, cx)),
+                    );
+                tags = tags.child(
+                    div()
+                        .debug_selector(move || selector.clone().into())
+                        .child(suggestion),
+                );
+            }
+            panel = panel.child(tags);
+        }
+        if !self.expanded {
+            return panel;
+        }
+        let Some(properties) = self.values.clone() else {
+            return panel
+                .child(
+                    div()
+                        .debug_selector(|| "note-invalid-properties".into())
+                        .text_color(rgb(MUTED))
+                        .child("These properties can only be read here."),
+                )
+                .child(
+                    div()
+                        .font_family(CODE_FONT)
+                        .text_xs()
+                        .child(state.frontmatter().to_owned()),
+                );
+        };
+        for property in properties {
+            if matches!(state.title().1, TitleSource::Property(key) if key == property.key)
+                || (property.key == "tags" && self.editable_tags())
+            {
+                continue;
+            }
+            let key = property.key;
+            let name = key.clone();
+            let locked = locked_key(&key) || matches!(property.value, PropertyValue::Nested(_));
+            let value = if locked {
+                let label = format!("{} (read only)", key);
+                div()
+                    .id(SharedString::from(format!("note-locked-{key}")))
+                    .aria_label(label)
+                    .text_color(rgb(MUTED))
+                    .child(displayed(&property.value, None))
+                    .into_any_element()
+            } else {
+                self.value_control(&key, &property.value, window, cx)
+            };
+            let selector = format!("note-field-{key}");
+            let key_label = if locked {
+                format!("{key} · read only")
+            } else {
+                key.clone()
+            };
+            let field = div()
+                .w_full()
+                .flex()
+                .items_start()
+                .gap_2()
+                .child(
+                    div()
+                        .w(gpui::relative(0.27))
+                        .pt_1()
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .child(key_label),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .debug_selector(move || selector.clone().into())
+                        .child(value),
+                )
+                .when(!locked, |row| {
+                    let selector = format!("note-remove-{name}");
+                    let button = control(selector.clone(), "×", format!("Remove property {name}"))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.change_property(&name, None, cx);
+                        }));
+                    row.child(
+                        div()
+                            .debug_selector(move || selector.clone().into())
+                            .child(button),
+                    )
+                });
+            panel = panel.child(field);
+        }
+        panel.child(
+            div()
+                .flex()
+                .gap_2()
+                .items_center()
+                .border_t_1()
+                .border_color(rgb(LINE_SOFT))
+                .pt_2()
+                .child(
+                    div()
+                        .debug_selector(|| "note-property-name".into())
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            Input::new(&self.key)
+                                .small()
+                                .aria_label("New property name"),
+                        ),
+                )
+                .child(
+                    control("note-add-property", "+ Property", "Add property")
+                        .on_click(cx.listener(|view, _, window, cx| view.add_property(window, cx))),
+                ),
+        )
+    }
+
+    fn value_control(
+        &mut self,
+        key: &str,
+        value: &PropertyValue,
+        window: &mut Window,
+        cx: &mut Context<NoteEditor>,
+    ) -> AnyElement {
+        let name = key.to_owned();
+        match value {
+            PropertyValue::YesNo(checked) => {
+                let selector = format!("note-switch-{key}");
+                div()
+                    .flex()
+                    .child(
+                        div().debug_selector(move || selector.clone().into()).child(
+                            Switch::new(SharedString::from(format!("switch-{key}")))
+                                .small()
+                                .checked(*checked)
+                                .color(rgb(ACCENT))
+                                .tab_stop(true)
+                                .accessibility_label(name.clone())
+                                .on_change(cx.listener(move |view, checked: &bool, _, cx| {
+                                    view.change_property(
+                                        &name,
+                                        Some(PropertyValue::YesNo(*checked)),
+                                        cx,
+                                    );
+                                })),
+                        ),
+                    )
+                    .into_any_element()
+            }
+            PropertyValue::List(items) => {
+                let mut list = div().flex().flex_col().gap_1();
+                for (i, item) in items.iter().enumerate() {
+                    let slot = Slot {
+                        key: key.to_owned(),
+                        item: Some(i),
+                    };
+                    let input = self.text(slot, item, window, cx);
+                    let name = key.to_owned();
+                    let remove = control(
+                        format!("remove-item-{key}-{i}"),
+                        "×",
+                        format!("Remove {key} item {}", i + 1),
+                    )
+                    .on_click(
+                        cx.listener(move |view, _, _, cx| view.change_list(&name, Some(i), cx)),
+                    );
+                    list = list.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(div().min_w_0().flex_1().child(input))
+                            .child(remove),
+                    );
+                }
+                list.child(
+                    div().child(
+                        control(
+                            format!("add-item-{key}"),
+                            "+ Item",
+                            format!("Add {key} item"),
+                        )
+                        .on_click(
+                            cx.listener(move |view, _, _, cx| view.change_list(&name, None, cx)),
+                        ),
+                    ),
+                )
+                .into_any_element()
+            }
+            _ => self.text(
+                Slot {
+                    key: name,
+                    item: None,
+                },
+                &displayed(value, None),
+                window,
+                cx,
+            ),
+        }
+    }
+
+    fn text(
+        &mut self,
+        slot: Slot,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<NoteEditor>,
+    ) -> AnyElement {
+        let input = self.inputs.entry(slot.clone()).or_insert_with(|| {
+            let field = cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .auto_grow(1, 8)
+                    .submit_on_enter(true)
+                    .default_value(value.to_owned())
+            });
+            let slot = slot.clone();
+            cx.subscribe_in(&field, window, move |view, input, event, window, cx| {
+                let field = input.read(cx);
+                let Some(header) = &view.header else {
+                    return;
+                };
+                let Some(property) = header.fields.value(&slot.key) else {
+                    return;
+                };
+                match event {
+                    InputEvent::Change if !field.is_composing() => {
+                        let text = field.value().to_string();
+                        let new = match property {
+                            PropertyValue::Number(_) => PropertyValue::Number(text),
+                            PropertyValue::Date(_) => PropertyValue::Date(text),
+                            PropertyValue::List(items) => {
+                                let mut items = items.clone();
+                                let Some(item) = slot.item.and_then(|i| items.get_mut(i)) else {
+                                    return;
+                                };
+                                *item = text;
+                                PropertyValue::List(items)
+                            }
+                            _ => PropertyValue::Text(text),
+                        };
+                        view.change_property(&slot.key, Some(new), cx);
+                    }
+                    InputEvent::PressEnter { shift: false, .. } => window.focus_next(cx),
+                    InputEvent::Blur => {
+                        let saved = displayed(property, slot.item);
+                        if saved != field.value() {
+                            input.update(cx, |field, cx| field.set_value(saved, window, cx));
+                            view.header_changed(cx);
+                        }
+                    }
+                    _ => {}
+                }
+            })
+            .detach();
+            field
+        });
+        if self.focus.as_ref() == Some(&slot) {
+            self.focus = None;
+            let focus = input.focus_handle(cx);
+            cx.defer_in(window, move |_, window, cx| window.focus(&focus, cx));
+        }
+        let label = slot.item.map_or_else(
+            || slot.key.clone(),
+            |i| format!("{} item {}", slot.key, i + 1),
+        );
+        let selector = format!("note-input-{label}");
+        div()
+            .debug_selector(move || selector.clone().into())
+            .child(Textarea::new(input).small().w_full().aria_label(label))
+            .into_any_element()
+    }
+}
+
+fn control(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    accessible: impl Into<SharedString>,
+) -> Button {
+    Button::new(id.into())
+        .ghost()
+        .small()
+        .label(label)
+        .accessibility_label(accessible)
+        .tab_stop(true)
+}
+
+fn locked_key(key: &str) -> bool {
+    matches!(key, "id" | "type" | "schema_version")
+}
+
+fn displayed(value: &PropertyValue, item: Option<usize>) -> String {
+    match value {
+        PropertyValue::Text(value) | PropertyValue::Date(value) | PropertyValue::Number(value) => {
+            value.clone()
+        }
+        PropertyValue::Empty => String::new(),
+        PropertyValue::YesNo(checked) => if *checked { "Yes" } else { "No" }.to_owned(),
+        PropertyValue::List(items) => item
+            .and_then(|i| items.get(i))
+            .cloned()
+            .unwrap_or_else(|| items.join(", ")),
+        PropertyValue::Nested(lines) => lines.trim_end().to_owned(),
+    }
+}
+
+impl NoteEditor {
+    fn header_changed(&mut self, cx: &mut Context<Self>) {
+        self.list.remeasure_items(0..1);
+        cx.notify();
+    }
+
+    fn change_property(
+        &mut self,
+        key: &str,
+        value: Option<PropertyValue>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let result = self.state.set_property(key, value);
+        let changed = matches!(result, Ok(true));
+        self.header_result(result, cx);
+        changed
+    }
+
+    fn add_property(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(header) = &self.header else {
+            return;
+        };
+        let input = header.fields.key.clone();
+        let key = input.read(cx).value().trim().to_owned();
+        if header.fields.value(&key).is_some() {
+            return self.header_result(
+                Err(anyhow::anyhow!("A property named “{key}” already exists.")),
+                cx,
+            );
+        }
+        if key == "tags" || locked_key(&key) {
+            return self.header_result(
+                Err(anyhow::anyhow!("This property is managed by Castle.")),
+                cx,
+            );
+        }
+        if self.change_property(&key, Some(PropertyValue::Text(String::new())), cx) {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+            if let Some(header) = &mut self.header {
+                header.fields.focus = Some(Slot { key, item: None });
+            }
+        }
+    }
+
+    fn change_list(&mut self, key: &str, remove: Option<usize>, cx: &mut Context<Self>) {
+        let Some(header) = &mut self.header else {
+            return;
+        };
+        let Some(PropertyValue::List(mut items)) = header.fields.value(key).cloned() else {
+            return;
+        };
+        let focus = if let Some(i) = remove {
+            if i >= items.len() {
+                return;
+            }
+            items.remove(i);
+            header.fields.inputs.retain(|slot, _| slot.key != key);
+            None
+        } else {
+            items.push(String::new());
+            Some(Slot {
+                key: key.to_owned(),
+                item: Some(items.len() - 1),
+            })
+        };
+        if self.change_property(key, Some(PropertyValue::List(items)), cx)
+            && let Some(header) = &mut self.header
+        {
+            header.fields.focus = focus;
+        }
+    }
+
+    fn add_tags(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(header) = self.header.as_ref() else {
+            return;
+        };
+        let mut tags = header.fields.tags.clone();
+        let input = header.fields.tag.clone();
+        for tag in value
+            .split(',')
+            .map(|tag| tag.trim().trim_start_matches('#').trim())
+        {
+            if !tag.is_empty() && !tags.iter().any(|old| old.eq_ignore_ascii_case(tag)) {
+                tags.push(tag.to_owned());
+            }
+        }
+        if tags != header.fields.tags
+            && !self.change_property("tags", Some(PropertyValue::List(tags)), cx)
+        {
+            return;
+        }
+        input.update(cx, |input, cx| input.set_value("", window, cx));
+        window.focus(&input.focus_handle(cx), cx);
+        self.header_changed(cx);
+    }
+
+    fn remove_tag(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(header) = self.header.as_ref() else {
+            return;
+        };
+        let mut tags = header.fields.tags.clone();
+        if index < tags.len() {
+            tags.remove(index);
+            self.change_property("tags", Some(PropertyValue::List(tags)), cx);
+        }
+    }
+}

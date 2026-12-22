@@ -7,7 +7,7 @@ use gpui::{Focusable, Modifiers, TestAppContext, VisualTestContext};
 
 const SOURCE: &str = "---\ntitle: 'Walk' # keep\n---\n# Walk\n\nBody\n";
 
-fn press(label: &'static str, cx: &mut VisualTestContext) {
+pub(super) fn press(label: &'static str, cx: &mut VisualTestContext) {
     cx.update(|window, _| window.activate_window());
     let bounds = cx
         .debug_bounds(label)
@@ -135,4 +135,175 @@ fn a_new_note_opens_with_the_cursor_in_its_body(cx: &mut TestAppContext) {
     cx.simulate_input("Start");
     assert_eq!(shown(&library.editor(cx), cx), "Start|");
     assert_eq!(title(&library, cx), "Brand new");
+}
+
+pub(super) fn replace(label: &'static str, text: &str, cx: &mut VisualTestContext) {
+    press(label, cx);
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input(text);
+}
+
+#[gpui::test]
+fn tags_can_be_added_suggested_and_removed(cx: &mut TestAppContext) {
+    let source = "---\ntags:\n  - walk\n---\n# Walk\n\nBody\n";
+    let (library, cx) = open_in_app(source, true, cx);
+    let client = library.session.client();
+    let other = client.read_source("notes/harbor").unwrap();
+    client
+        .save_source(castle_runtime::SaveSourceInput {
+            note_id: other.note_id,
+            source_file: other.source_file,
+            expected_revision: other.revision,
+            markdown: "---\ntags: [harbor, walk]\n---\n# Harbor\n".into(),
+        })
+        .unwrap();
+    library.settle(cx);
+    press("note-add-tag", cx);
+    assert!(cx.debug_bounds("note-suggest-walk").is_none());
+    press("note-suggest-harbor", cx);
+    cx.simulate_input("#morning,");
+    cx.simulate_input("sunrise");
+    cx.simulate_keystrokes("enter");
+    press("note-remove-tag-0", cx);
+    library.app.update(cx, |app, cx| app.save_open_note(cx));
+    library.settle(cx);
+    assert_eq!(
+        library.read("notes/walk.md", cx),
+        source.replace("  - walk", "  - harbor\n  - morning\n  - sunrise")
+    );
+}
+
+#[gpui::test]
+fn properties_start_collapsed_and_each_kind_is_editable(cx: &mut TestAppContext) {
+    let source = "---\ncaption: 'Sea'  # keep\nsteps: 12\nday: 2026-10-10\ndone: false\npeople: ['Alex, Jr.', Kim]\n---\n# Walk\n\nBody\n";
+    let (library, cx) = open_in_app(source, true, cx);
+    assert!(cx.debug_bounds("note-field-caption").is_none());
+    press("note-properties", cx);
+    replace("note-input-caption", "Sky", cx);
+    replace("note-input-steps", "3.50", cx);
+    replace("note-input-day", "2026-12-24", cx);
+    press("note-switch-done", cx);
+    replace("note-input-people item 2", "Jo", cx);
+    cx.simulate_keystrokes("cmd-s");
+    library.settle(cx);
+    let expected = source
+        .replace("Sea", "Sky")
+        .replace("steps: 12", "steps: 3.50")
+        .replace("10-10", "12-24")
+        .replace("false", "true")
+        .replace("Kim", "Jo");
+    assert_eq!(library.read("notes/walk.md", cx), expected);
+}
+
+#[gpui::test]
+fn a_new_property_can_be_added_edited_removed_and_restored(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app("# Walk\n\nBody\n", true, cx);
+    press("note-properties", cx);
+    replace("note-property-name", "color", cx);
+    cx.simulate_keystrokes("enter");
+    library.settle(cx);
+    cx.simulate_input("green");
+    let editor = library.editor(cx);
+    assert!(
+        written(&editor, cx).contains("color: \"green\"\n"),
+        "{}",
+        written(&editor, cx)
+    );
+    press("note-remove-color", cx);
+    assert!(!written(&editor, cx).contains("color:"));
+    press("note-title", cx);
+    cx.simulate_keystrokes("cmd-z");
+    assert!(
+        written(&editor, cx).contains("color: \"green\"\n"),
+        "{}",
+        written(&editor, cx)
+    );
+}
+
+#[gpui::test]
+fn identity_and_nested_properties_are_read_only(cx: &mut TestAppContext) {
+    let source = "---\nid: notes/walk\ntype: project\nschema_version: 1\nlocation:\n  lat: 54\n---\n# Walk\n";
+    let (library, cx) = open_in_app(source, true, cx);
+    press("note-properties", cx);
+    macro_rules! locked {
+        ($key:literal) => {
+            assert!(cx.debug_bounds(concat!("note-field-", $key)).is_some());
+            assert!(cx.debug_bounds(concat!("note-input-", $key)).is_none());
+            assert!(cx.debug_bounds(concat!("note-remove-", $key)).is_none());
+        };
+    }
+    locked!("id");
+    locked!("type");
+    locked!("schema_version");
+    locked!("location");
+    assert_eq!(written(&library.editor(cx), cx), source);
+}
+
+#[gpui::test]
+fn invalid_properties_leave_the_body_editable(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(SOURCE, true, cx);
+    let invalid = "---\nx: [\n---\n# Walk\n\nBody\n";
+    std::fs::write(library.path("notes/walk.md", cx), invalid).unwrap();
+    library.app.update(cx, |app, cx| app.check_open_note(cx));
+    library.settle(cx);
+    press("note-properties", cx);
+    assert!(cx.debug_bounds("note-invalid-properties").is_some());
+    assert!(cx.debug_bounds("note-property-name").is_none());
+    let editor = library.editor(cx);
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
+    cx.simulate_input("A");
+    assert_eq!(written(&editor, cx), invalid.replace("Body", "ABody"));
+}
+
+#[gpui::test]
+fn tab_visits_tag_and_property_controls_without_indenting_the_body(cx: &mut TestAppContext) {
+    let source = "---\ntags: [morning]\ncolor: blue\n---\n# Walk\n\nBody\n";
+    let (library, cx) = open_in_app(source, true, cx);
+    cx.simulate_accessibility_activation();
+    library.settle(cx);
+    press("note-title", cx);
+    let mut previous = cx.update(|window, cx| window.focused(cx));
+    for label in ["Remove tag morning", "Add a tag", "Expand properties"] {
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| {
+            let tree = window.debug_a11y_tree_json().unwrap();
+            assert!(tree.contains(label), "{label}");
+            let focused = window.focused(cx).unwrap();
+            assert_ne!(previous.as_ref(), Some(&focused));
+            previous = Some(focused);
+        });
+    }
+    // Kit activates a focused button on key release.
+    let keystroke =
+        cx.update(|_, cx| gpui::Keystroke::parse_with_os("enter", cx.platform_info().os).unwrap());
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    library.settle(cx);
+    assert!(cx.debug_bounds("note-input-color").is_some());
+    cx.simulate_keystrokes("tab cmd-a");
+    cx.simulate_input("green");
+    cx.simulate_keystrokes("tab tab");
+    cx.simulate_input("city");
+    cx.simulate_keystrokes("enter");
+    library.settle(cx);
+    cx.simulate_input("Gdańsk");
+    let text = written(&library.editor(cx), cx);
+    assert!(text.contains("color: green"), "{text}");
+    assert!(text.contains("city: \"Gdańsk\""), "{text}");
+    assert!(text.ends_with("\n# Walk\n\nBody\n"));
+}
+
+#[gpui::test]
+fn an_incomplete_date_never_replaces_the_last_valid_date(cx: &mut TestAppContext) {
+    let source = "---\nday: 2026-02-14\n---\n# Walk\n\nBody\n";
+    let (library, cx) = open_in_app(source, true, cx);
+    press("note-properties", cx);
+    replace("note-input-day", "2026-02-3", cx);
+    assert_eq!(written(&library.editor(cx), cx), source);
+    replace("note-input-day", "2026-02-28", cx);
+    assert_eq!(written(&library.editor(cx), cx), source.replace("14", "28"));
 }
