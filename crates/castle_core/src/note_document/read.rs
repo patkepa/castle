@@ -25,7 +25,14 @@ const MAX_LINE_DEPTH: usize = 200;
 
 pub(super) fn read(source: &str) -> NoteDocument {
     let marked = source.strip_prefix('\u{feff}').unwrap_or(source);
-    let body = split_frontmatter(marked).map_or(marked, |(_, body)| body);
+    read_body(
+        source,
+        split_frontmatter(marked).map_or(marked, |(_, body)| body),
+    )
+}
+
+/// `body` is the end of `source`.
+pub(super) fn read_body(source: &str, body: &str) -> NoteDocument {
     let pieces = Parsed::parse(body)
         .and_then(|parsed| parsed.pieces())
         .unwrap_or_else(|| whole(body));

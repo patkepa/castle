@@ -840,6 +840,51 @@ proptest! {
 }
 
 #[test]
+fn reads_a_fragment_that_starts_with_a_divider() {
+    let source = "---\na: 1\n---\n";
+    let first = |document: NoteDocument| document.blocks().first().map(Block::shape);
+    assert_eq!(
+        first(NoteDocument::read_fragment(source)),
+        Some(Shape::Divider)
+    );
+    assert_eq!(first(NoteDocument::read(source)), None);
+    assert_eq!(NoteDocument::read_fragment(source).write(), source);
+}
+
+#[test]
+fn reads_text_from_a_table_cell() {
+    let mut document = NoteDocument::read("| a |\n|-|\n| b |\n");
+    let id = document.blocks()[0].id();
+    let block = document.block_mut(id).unwrap();
+    assert_eq!(block.text_at(Some((1, 0))).unwrap().text, "b");
+    assert!(block.text_at(None).is_none());
+    block.text_at_mut(Some((1, 0))).unwrap().replace(0..1, "c");
+    assert_eq!(document.write(), "| a |\n|-|\n| c |\n");
+}
+
+proptest! {
+    #[test]
+    fn swapping_blocks_back_restores_the_file(
+        source in markdown_soup(),
+        from in any::<Index>(),
+        to in any::<Index>(),
+    ) {
+        let mut document = NoteDocument::read(&source);
+        let count = document.blocks().len() + 1;
+        let (from, to) = (from.index(count), to.index(count));
+        let range = from.min(to)..from.max(to);
+        let block = document.new_block(vec![], p("x"));
+        let id = block.id();
+        let removed = document.splice(range.clone(), vec![block]);
+        prop_assert_eq!(removed.len(), range.len());
+        prop_assert_eq!(document.index_of(id), Some(range.start));
+        document.splice(range.start..range.start + 1, removed);
+        prop_assert_eq!(document.index_of(id), None);
+        prop_assert_eq!(document.write(), source);
+    }
+}
+
+#[test]
 #[ignore = "measures time"]
 fn reads_a_long_note() {
     let part = "Alex and **Sofia** walked to the [[places/garden|garden]].\n\n- [ ] Send [photos](https://e.com)\n- Call\n\n";

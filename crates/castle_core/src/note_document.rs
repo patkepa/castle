@@ -3,6 +3,8 @@
 //! Every block owns whole lines of its file. Lines of blocks nobody edits are
 //! kept, so they can be written back byte for byte.
 
+use std::ops::Range;
+
 mod read;
 #[cfg(test)]
 mod tests;
@@ -30,6 +32,11 @@ impl NoteDocument {
         read::read(source)
     }
 
+    /// Reads part of a note, so `---` on the first line is a divider.
+    pub fn read_fragment(source: &str) -> Self {
+        read::read_body(source, source)
+    }
+
     pub fn blocks(&self) -> &[Block] {
         &self.blocks
     }
@@ -47,25 +54,39 @@ impl NoteDocument {
         containers: Vec<Container>,
         content: Content,
     ) -> BlockId {
+        let block = self.new_block(containers, content);
+        let id = block.id;
+        self.blocks.insert(index, block);
+        id
+    }
+
+    /// A block that is not in the document yet.
+    pub fn new_block(&mut self, containers: Vec<Container>, content: Content) -> Block {
         let id = BlockId(self.next_id);
         self.next_id += 1;
-        self.blocks.insert(
-            index,
-            Block {
-                id,
-                containers,
-                content,
-                origin: None,
-                style: Style::default(),
-            },
-        );
-        id
+        Block {
+            id,
+            containers,
+            content,
+            origin: None,
+            style: Style::default(),
+        }
+    }
+
+    /// Swaps the blocks in `range` for `blocks` and returns what was there.
+    /// Unlike `remove`, it leaves the neighbors alone.
+    pub fn splice(&mut self, range: Range<usize>, blocks: Vec<Block>) -> Vec<Block> {
+        self.blocks.splice(range, blocks).collect()
+    }
+
+    pub fn index_of(&self, id: BlockId) -> Option<usize> {
+        self.blocks.iter().position(|block| block.id == id)
     }
 
     /// The block after it begins the containers that this one began and both
     /// were in.
     pub fn remove(&mut self, id: BlockId) -> Option<Block> {
-        let index = self.blocks.iter().position(|block| block.id == id)?;
+        let index = self.index_of(id)?;
         let removed = self.blocks.remove(index);
         if let Some(next) = self.blocks.get_mut(index) {
             take_over(&mut next.containers, &removed.containers);
@@ -180,6 +201,24 @@ impl Block {
                 Some(text)
             }
             _ => None,
+        }
+    }
+
+    /// The text of a paragraph or heading, or of a table's cell.
+    pub fn text_at(&self, cell: Option<(usize, usize)>) -> Option<&Text> {
+        let Some((row, column)) = cell else {
+            return self.text();
+        };
+        let Content::Table(table) = &self.content else {
+            return None;
+        };
+        table.rows.get(row)?.cells.get(column)
+    }
+
+    pub fn text_at_mut(&mut self, cell: Option<(usize, usize)>) -> Option<&mut Text> {
+        match cell {
+            Some((row, column)) => self.cell_mut(row, column),
+            None => self.text_mut(),
         }
     }
 
