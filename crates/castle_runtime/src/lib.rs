@@ -994,6 +994,52 @@ impl Drop for LibrarySession {
     }
 }
 
+/// Saves that reached the working tree but not the project file.
+///
+/// The client still holds the last acknowledged revision, so its retry would
+/// otherwise look like a conflict with its own text.
+#[derive(Default)]
+struct FailedSaves(HashMap<String, FailedSave>);
+
+struct FailedSave {
+    acknowledged: String,
+    written: String,
+}
+
+impl FailedSaves {
+    /// The working-tree revision a save based on `acknowledged` should replace.
+    fn expected(&self, source: &str, acknowledged: &str) -> String {
+        self.0
+            .get(source)
+            .filter(|failed| failed.acknowledged == acknowledged)
+            .map_or(acknowledged, |failed| &failed.written)
+            .to_owned()
+    }
+
+    /// Commit a written source and remember its revision if the commit fails.
+    fn commit(
+        &mut self,
+        library: &mut castle_project::Library,
+        source: String,
+        acknowledged: String,
+        written: &str,
+    ) -> Result<()> {
+        let result = library.commit();
+        if result.is_ok() {
+            self.0.remove(&source);
+        } else {
+            self.0.insert(
+                source,
+                FailedSave {
+                    acknowledged,
+                    written: written.to_owned(),
+                },
+            );
+        }
+        result
+    }
+}
+
 fn run_library_session(
     epoch: SessionEpoch,
     options: LibrarySessionOptions,
@@ -1032,6 +1078,7 @@ fn run_library_session(
         return;
     }
 
+    let mut failed_saves = FailedSaves::default();
     loop {
         if let Err(error) = cloud
             .tick(&mut service.project_library)
@@ -1129,16 +1176,20 @@ fn run_library_session(
                 workbook,
                 reply,
             } => {
-                let root = &service.publication_compilation().library_root;
-                send_reply(
-                    reply,
-                    SheetLibrary::new(root)
-                        .save(&path, &revision, &workbook)
-                        .and_then(|value| {
-                            service.project_library.commit()?;
-                            Ok(value)
-                        }),
-                );
+                let source = format!("sheets/{path}");
+                let expected = failed_saves.expected(&source, &revision);
+                let result = SheetLibrary::new(&service.publication_compilation().library_root)
+                    .save(&path, &expected, &workbook)
+                    .and_then(|value| {
+                        failed_saves.commit(
+                            &mut service.project_library,
+                            source,
+                            revision,
+                            &value.revision,
+                        )?;
+                        Ok(value)
+                    });
+                send_reply(reply, result);
             }
             LibraryCommand::ListSheets { reply } => {
                 let root = &service.publication_compilation().library_root;
@@ -1187,15 +1238,20 @@ fn run_library_session(
                 data,
                 reply,
             } => {
-                send_reply(
-                    reply,
-                    CanvasLibrary::new(&service.publication_compilation().library_root)
-                        .save(&path, &revision, data)
-                        .and_then(|value| {
-                            service.project_library.commit()?;
-                            Ok(value)
-                        }),
-                );
+                let source = format!("canvas/{path}");
+                let expected = failed_saves.expected(&source, &revision);
+                let result = CanvasLibrary::new(&service.publication_compilation().library_root)
+                    .save(&path, &expected, data)
+                    .and_then(|value| {
+                        failed_saves.commit(
+                            &mut service.project_library,
+                            source,
+                            revision,
+                            &value.revision,
+                        )?;
+                        Ok(value)
+                    });
+                send_reply(reply, result);
             }
             LibraryCommand::ReadCalendarEvent { note_id, reply } => {
                 send_reply(reply, service.read_calendar_event(&note_id));
@@ -1208,9 +1264,21 @@ fn run_library_session(
                 let result = service.save_calendar_event(fields, edit);
                 finish_mutation(&mut service, epoch, &events, reply, result);
             }
-            LibraryCommand::SaveSource { input, reply } => {
-                let result = service.save_source(input);
-                finish_mutation(&mut service, epoch, &events, reply, result);
+            LibraryCommand::SaveSource { mut input, reply } => {
+                let source = input.source_file.clone();
+                let acknowledged = input.expected_revision.clone();
+                input.expected_revision = failed_saves.expected(&source, &acknowledged);
+                let result = service.save_source(input).and_then(|value| {
+                    failed_saves.commit(
+                        &mut service.project_library,
+                        source,
+                        acknowledged,
+                        &value.revision,
+                    )?;
+                    let _ = publish_current(&service, epoch, &events);
+                    Ok(value)
+                });
+                send_reply(reply, result);
             }
             LibraryCommand::CreateSource { input, reply } => {
                 let result = service.create_source(input);
@@ -2412,6 +2480,187 @@ mod tests {
                 .content
                 .contains("Updated in the working tree.")
         );
+        session.shutdown();
+    }
+
+    /// A symlink in the working tree makes the project refuse to commit.
+    #[cfg(unix)]
+    fn block_commits(root: &Path) -> PathBuf {
+        let blocker = root.join(".unsupported");
+        std::os::unix::fs::symlink("missing", &blocker).unwrap();
+        blocker
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_note_can_be_saved_again_after_the_project_could_not_commit_it() {
+        let temporary = tempfile::tempdir().unwrap();
+        let source = temporary.path().join("Library");
+        fs::create_dir_all(source.join("notes")).unwrap();
+        fs::write(source.join("notes/hello.md"), "# Hello\n\nBefore\n").unwrap();
+        let project = import_fixture(&source);
+        let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
+            &project,
+            repository_root(),
+            temporary.path().join("cache"),
+        ));
+        let root = receive_ready(&events).library_root().to_owned();
+        let client = session.client();
+        let original = client.read_source("notes/hello").unwrap();
+        let save = |markdown: &str| {
+            client.save_source(SaveSourceInput {
+                note_id: original.note_id.clone(),
+                source_file: original.source_file.clone(),
+                markdown: markdown.into(),
+                expected_revision: original.revision.clone(),
+            })
+        };
+
+        let blocker = block_commits(&root);
+        for draft in ["# Hello\n\nFirst try\n", "# Hello\n\nSecond try\n"] {
+            let error = save(draft).unwrap_err().to_string();
+            assert!(error.contains("Unsupported file type"), "{error}");
+        }
+        fs::remove_file(blocker).unwrap();
+        save("# Hello\n\nThird try\n").unwrap();
+        // The acknowledged save ends the exception for the old revision.
+        assert!(save("# Hello\n\nStale\n").is_err());
+
+        session.shutdown();
+        let exported = temporary.path().join("exported");
+        castle_project::Project::open(&project)
+            .unwrap()
+            .export(&exported)
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(exported.join("notes/hello.md")).unwrap(),
+            "# Hello\n\nThird try\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retrying_a_failed_save_preserves_a_later_external_edit() {
+        let temporary = tempfile::tempdir().unwrap();
+        let source = temporary.path().join("Library");
+        fs::create_dir_all(source.join("notes")).unwrap();
+        fs::write(source.join("notes/hello.md"), "# Hello\n\nBefore\n").unwrap();
+        let project = import_fixture(&source);
+        let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
+            &project,
+            repository_root(),
+            temporary.path().join("cache"),
+        ));
+        let root = receive_ready(&events).library_root().to_owned();
+        let client = session.client();
+        let original = client.read_source("notes/hello").unwrap();
+        let input = SaveSourceInput {
+            note_id: original.note_id,
+            source_file: original.source_file,
+            markdown: "# Hello\n\nDraft\n".into(),
+            expected_revision: original.revision,
+        };
+
+        let blocker = block_commits(&root);
+        client.save_source(input.clone()).unwrap_err();
+        fs::remove_file(blocker).unwrap();
+        let external = "# Hello\n\nWritten by another program\n";
+        fs::write(root.join("notes/hello.md"), external).unwrap();
+
+        assert!(client.save_source(input).is_err());
+        assert_eq!(
+            fs::read_to_string(root.join("notes/hello.md")).unwrap(),
+            external
+        );
+        session.shutdown();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_canvas_can_be_saved_again_after_the_project_could_not_commit_it() {
+        let temporary = tempfile::tempdir().unwrap();
+        let source = temporary.path().join("Library");
+        fs::create_dir_all(source.join("notes")).unwrap();
+        let project = import_fixture(&source);
+        let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
+            &project,
+            repository_root(),
+            temporary.path().join("cache"),
+        ));
+        let root = receive_ready(&events).library_root().to_owned();
+        let client = session.client();
+        let canvas = client.create_canvas("Board".into()).unwrap();
+        let path = canvas.file.relative_path.clone();
+        let save = |text: &str| {
+            let mut data = canvas.data.clone();
+            let mut node = CanvasNode {
+                id: "card".into(),
+                kind: CanvasNodeKind::Text,
+                x: 0,
+                y: 0,
+                width: 200,
+                height: 100,
+                properties: Default::default(),
+            };
+            node.set_text("text", text);
+            data.nodes.push(node);
+            client.save_canvas(path.clone(), canvas.revision.clone(), data)
+        };
+
+        let blocker = block_commits(&root);
+        save("First").unwrap_err();
+        fs::remove_file(blocker).unwrap();
+        save("Second").unwrap();
+
+        let reopened = client.open_canvas(path.clone()).unwrap();
+        assert_eq!(reopened.data.nodes[0].text("text"), Some("Second"));
+        session.shutdown();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sheet_can_be_saved_again_after_the_project_could_not_commit_it() {
+        let workbook = |name: &str| SpreadsheetWorkbook {
+            sheets: vec![castle_core::Spreadsheet {
+                name: name.into(),
+                rows: Vec::new(),
+                row_count: 0,
+                column_count: 0,
+                truncated: false,
+            }],
+        };
+        let temporary = tempfile::tempdir().unwrap();
+        let source = temporary.path().join("Library");
+        fs::create_dir_all(source.join("sheets")).unwrap();
+        fs::write(
+            source.join("sheets/budget.ods"),
+            workbook("Before").to_ods().unwrap(),
+        )
+        .unwrap();
+        let project = import_fixture(&source);
+        let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
+            &project,
+            repository_root(),
+            temporary.path().join("cache"),
+        ));
+        let root = receive_ready(&events).library_root().to_owned();
+        let client = session.client();
+        let original = client.open_sheet("budget.ods".into()).unwrap();
+        let save = |name: &str| {
+            client.save_sheet(
+                "budget.ods".into(),
+                original.revision.clone(),
+                workbook(name),
+            )
+        };
+
+        let blocker = block_commits(&root);
+        save("First").unwrap_err();
+        fs::remove_file(blocker).unwrap();
+        save("Second").unwrap();
+
+        let reopened = client.open_sheet("budget.ods".into()).unwrap();
+        assert_eq!(reopened.workbook.sheets[0].name, "Second");
         session.shutdown();
     }
 }
