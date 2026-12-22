@@ -100,6 +100,20 @@ fn the_calendar_form_keeps_the_edited_note_and_its_other_properties(cx: &mut Tes
 }
 
 #[gpui::test]
+fn a_conflict_keeps_the_edited_note_open_instead_of_opening_the_form(cx: &mut TestAppContext) {
+    let (library, cx) = open_file(EVENT_FILE, "event_walk", EVENT, true, cx);
+    let other = EVENT.replace("Body", "Another version");
+    std::fs::write(library.path(EVENT_FILE, cx), &other).unwrap();
+    edit_body_and_open_form(&library, cx);
+    library.app.read_with(cx, |app, _| {
+        assert_eq!(app.route, Route::Note("event_walk".into()));
+        assert!(app.open_note.as_ref().unwrap().is_unsaved());
+    });
+    assert!(written(&library.editor(cx), cx).ends_with("New Body\n"));
+    assert_eq!(library.read(EVENT_FILE, cx), other);
+}
+
+#[gpui::test]
 fn a_form_save_refreshes_the_open_note_in_place(cx: &mut TestAppContext) {
     let (library, cx) = open_file(EVENT_FILE, "event_walk", EVENT, true, cx);
     let editor = library.editor(cx);

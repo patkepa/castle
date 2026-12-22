@@ -9,10 +9,10 @@ use unicode_normalization::UnicodeNormalization;
 use crate::{
     PropertyValue,
     calendar::markdown_description,
-    compiler::first_heading,
+    compiler::{first_heading, repeats_title},
     frontmatter::{parse_markdown, split_frontmatter},
     library_creation::snake_case,
-    normalization::{first_string, normalize_lookup},
+    normalization::first_string,
     read_properties, set_property,
     tasks::assert_time,
 };
@@ -247,15 +247,17 @@ fn edit_event(original: &str, fields: &str, title: &str, description: &str) -> R
     text.push_str(&updated);
     text.push_str(&original[start + yaml.len()..original.len() - body.len()]);
 
-    let heading = first_heading(body);
+    let old_title = if old_title.is_empty() {
+        first_heading(body)
+    } else {
+        old_title
+    };
     let has_heading = body.trim_start().starts_with("# ");
     let mut rest = body;
     if has_heading {
         let first = body.trim_start();
         let end = first.find(['\r', '\n']).unwrap_or(first.len());
-        let repeated =
-            old_title.is_empty() || normalize_lookup(&old_title) == normalize_lookup(&heading);
-        if title != old_title && repeated {
+        if title != old_title && repeats_title(&first[2..end], &old_title) {
             text.push_str(&body[..body.len() - first.len()]);
             text.push_str("# ");
             text.push_str(title);

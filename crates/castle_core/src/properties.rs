@@ -167,6 +167,42 @@ pub(crate) fn field_range(frontmatter: &str, key: &str) -> Option<Range<usize>> 
     start.map(|start| start..end)
 }
 
+/// Person and task forms supply their own serialized rows. Use the same
+/// property boundaries and comment handling as an edit in the note.
+pub(crate) fn set_field(frontmatter: &str, key: &str, replacement: Option<Vec<String>>) -> String {
+    let ending = ending_of(frontmatter);
+    let Some(mut range) = field_range(frontmatter, key) else {
+        let Some(rows) = replacement else {
+            return frontmatter.to_owned();
+        };
+        let gap = if frontmatter.is_empty() || frontmatter.ends_with('\n') {
+            ""
+        } else {
+            ending
+        };
+        return format!("{frontmatter}{gap}{}", rows.join(ending));
+    };
+    let old = &frontmatter[range.clone()];
+    let mut updated = frontmatter.to_owned();
+    if let Some(mut rows) = replacement {
+        if let Some(first) = rows.first_mut() {
+            first.push_str(Field::read(old).comment);
+        }
+        let mut lines = rows.join(ending);
+        if old.ends_with('\n') {
+            lines.push_str(ending);
+        }
+        updated.replace_range(range, &lines);
+    } else {
+        // These callers keep the last newline with the closing delimiter.
+        if !old.ends_with('\n') && frontmatter[..range.start].ends_with(ending) {
+            range.start -= ending.len();
+        }
+        updated.replace_range(range, "");
+    }
+    updated
+}
+
 fn value_of(value: &Value, lines: &str) -> PropertyValue {
     match value {
         Value::Null => PropertyValue::Empty,

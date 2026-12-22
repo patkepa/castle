@@ -164,12 +164,17 @@ fn tags_can_be_added_suggested_and_removed(cx: &mut TestAppContext) {
     cx.simulate_input("#morning,");
     cx.simulate_input("sunrise");
     cx.simulate_keystrokes("enter");
+    cx.simulate_input("seaside");
+    press("note-add-tag", cx);
     press("note-remove-tag-0", cx);
     library.app.update(cx, |app, cx| app.save_open_note(cx));
     library.settle(cx);
     assert_eq!(
         library.read("notes/walk.md", cx),
-        source.replace("  - walk", "  - harbor\n  - morning\n  - sunrise")
+        source.replace(
+            "  - walk",
+            "  - harbor\n  - morning\n  - sunrise\n  - seaside"
+        )
     );
 }
 

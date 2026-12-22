@@ -75,7 +75,7 @@ pub fn update_person_coordinates(
                 .collect()
         });
     let mut updated = set_field(source.frontmatter, key, replacement);
-    if source.opening.ends_with("\r\n") {
+    if source.opening.ends_with("\r\n") && !updated.contains("\r\n") {
         updated = updated.replace('\n', "\r\n");
     }
     ensure!(
@@ -106,6 +106,7 @@ mod tests {
             .unwrap();
             assert!(updated.ends_with("tags: [friend] # keep\r\n---\r\n# Note\r\n"));
             assert!(updated.contains("latitude: 48.85\r\n"));
+            assert!(!updated.contains("\r\r"));
             assert!(
                 update_person_coordinates(&updated, |_| panic!())
                     .unwrap()
