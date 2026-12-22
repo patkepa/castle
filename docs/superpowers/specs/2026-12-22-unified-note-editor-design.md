@@ -235,6 +235,19 @@ Built on 2026-12-22, the first half of stage 4. Times are from a release build w
 
 Castle does not watch its files. It hears about sync and its own forms, and the open note is also read again whenever Castle's window becomes active. A change by another program that nobody noticed is found by the next save, which then asks instead of overwriting it.
 
+## Title and properties result
+
+The second half of stage 4 is available with `CASTLE_NOTE_EDITOR=1`. The regular reader is still the default. Use a copy of a project when trying the editor. It writes changes to the open project.
+
+- A matching first heading appears once. Editing the title updates its original source and any matching heading. Castle adds a title property when the name came from the file or Markdown formatting would change the name on reopening. An incoming wiki link by title keeps working through an alias.
+- The title, tags, properties and body share one undo history. Enter moves from the title into the body. A new note starts there. Tab visits the header controls. A number or date that is still incomplete leaves the last valid value in the document.
+- Properties start collapsed. The note can edit text, dates, numbers, switches and individual list items. Nested values, record identity and fields managed by a form are read only. When the YAML cannot be read, the editor shows its source. Library validation can still prevent a save until the source is repaired.
+- Edit person, Edit task and Edit event save the note before opening the corresponding form. A conflict keeps the note open. A task form waits for the saved revision. Calendar edits retain a separate note body when the event description is stored as a property.
+
+The saving review covered overlapping reads and writes, quitting during a save, retries, deletion, and keeping a second copy of a record. The editor tests use temporary projects. The three release checks for document structure, taking in another version and undo each passed 60,000 randomized cases.
+
+The plain note, expanded properties, person and filename title were compared with the reader at widths of 960 and 390 pixels. The offscreen check used GPUI layout, Apple text and a temporary software renderer. It covered wrapping and alignment. The layout at 390 pixels was the desktop view in a narrow window. Device layouts, the macOS accent popup, Japanese input and VoiceOver still need hands-on checks.
+
 ## Checks
 
 - **Files:** for every note in `examples/library` and `fixtures/markdown`, opening and writing without edits gives identical bytes. Randomized edits show that reading back a written file gives the same document, and that untouched units keep their bytes.
