@@ -21,7 +21,7 @@ use gpui::{
     TouchEvent, TouchId, TouchPhase, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
     WindowControlArea, WindowInsets, WindowParams, WindowVisibility, px, size,
 };
-use gpui_apple::{
+use gpui_platform_apple::{
     main_thread_marker,
     metal_renderer::{Context as MetalContext, MetalRenderer},
 };

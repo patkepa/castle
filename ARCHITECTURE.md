@@ -57,5 +57,7 @@ See [hosting and recovery](docs/cloud-sync.md) for upgrade instructions.
 
 The root Cargo workspace pins a single toolchain. The `xtask` crate runs the
 developer commands listed in the [README](README.md). Platform-specific
-packaging lives alongside the app and in `xtask/src/gpui_bundle.rs`. The
-patched iOS backend lives in `vendor/gpui-pre-ios`.
+packaging lives alongside the app and in `xtask/src/gpui_bundle.rs`. Castle
+and GPUI Kit use the same official `gpui` crate. In `vendor/gpui_platform_ios`,
+Castle patches the matching iOS backend for native Files dialogs, file
+export and adaptive ProMotion refresh rates.

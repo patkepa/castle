@@ -2,7 +2,7 @@
 
 use super::{CallbackSlot, platform::IosPlatformState, window::IosWindowState};
 use gpui::{AppLifecyclePhase, WindowVisibility};
-use gpui_apple::main_thread_marker;
+use gpui_platform_apple::main_thread_marker;
 use objc2::{
     ClassType, DefinedClass, MainThreadOnly, Message, define_class, extern_class, extern_methods,
     msg_send,

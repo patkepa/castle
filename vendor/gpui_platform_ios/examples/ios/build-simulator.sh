@@ -3,7 +3,7 @@
 set -euo pipefail
 
 repository_root="$(git rev-parse --show-toplevel)"
-example_directory="$repository_root/crates/gpui_ios/examples/ios"
+example_directory="$repository_root/crates/gpui_platform_ios/examples/ios"
 target_directory="${CARGO_TARGET_DIR:-"$repository_root/target"}"
 if [[ "$target_directory" != /* ]]; then
     target_directory="$repository_root/$target_directory"
@@ -17,7 +17,7 @@ trap 'rm -f "$build_output"' EXIT
 
 # Corgi does not currently support iOS targets. Extra arguments are passed to Cargo.
 IPHONEOS_DEPLOYMENT_TARGET=15.0 \
-    cargo build -p gpui_ios --example ios --target aarch64-apple-ios-sim \
+    cargo build -p gpui_platform_ios --example ios --target aarch64-apple-ios-sim \
     --message-format=json-render-diagnostics "$@" > "$build_output"
 
 executable="$(python3 - "$build_output" <<'PY'

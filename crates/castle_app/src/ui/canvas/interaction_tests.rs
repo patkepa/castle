@@ -886,3 +886,64 @@ fn a_sub_task_dropped_from_a_task_card_is_created_placed_and_joined(cx: &mut Tes
         );
     });
 }
+
+#[gpui::test]
+#[ignore]
+fn zz_bench_frames(cx: &mut TestAppContext) {
+    let fonts = std::sync::Arc::new(gpui_apple::AppleTextSystem::new());
+    let mut native =
+        gpui::TestAppContext::build_with_text_system(cx.dispatcher.clone(), None, fonts.clone());
+    native.update(|cx| cx.set_global(super::text_raster::CanvasTextRaster::new(fonts)));
+    let (app, cx, _dir) = canvas_window(&mut native);
+    cx.simulate_resize(gpui::size(px(1728.), px(1080.)));
+    app.update(cx, |this, cx| {
+        let a = this.canvas.active.as_mut().unwrap();
+        let t = a.document.data.nodes[0].clone();
+        let e = a.document.data.edges[0].clone();
+        a.document.data.nodes.clear();
+        a.document.data.edges.clear();
+        for i in 0..150i64 {
+            let mut n = t.clone();
+            n.id = format!("n{i}");
+            n.x = (i % 15) * 320;
+            n.y = (i / 15) * 260;
+            n.width = 280;
+            n.height = 220;
+            n.set_text("text", &format!("# Card {i}\n\nA paragraph with **bold** text and a [link](https://example.com) that wraps over lines.\n\n- first item {i}\n- second item\n- third item"));
+            a.document.data.nodes.push(n);
+            if i > 0 {
+                let mut e = e.clone();
+                e.id = format!("e{i}");
+                e.from_node = format!("n{}", i - 1);
+                e.to_node = format!("n{i}");
+                a.document.data.edges.push(e);
+            }
+        }
+        a.change += 1;
+        a.initial_fit = false;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    for zoom in [1.0, 0.5, 0.3] {
+        let mut times = Vec::new();
+        for i in 0..40 {
+            app.update(cx, |this, cx| {
+                let a = this.canvas.active.as_mut().unwrap();
+                a.viewport.zoom = zoom;
+                a.viewport.x = i as f64 * 5.;
+                a.viewport.y = 0.;
+                cx.notify();
+            });
+            let start = std::time::Instant::now();
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            times.push(start.elapsed().as_secs_f64() * 1000.);
+        }
+        let mut t = times.split_off(10);
+        t.sort_by(f64::total_cmp);
+        println!(
+            "BENCH zoom {zoom}: median {:.1}ms p95 {:.1}ms",
+            t[15], t[28]
+        );
+    }
+}

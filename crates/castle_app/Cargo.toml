@@ -13,8 +13,9 @@ async-channel = "2.5.0"
 castle-runtime = { path = "../castle_runtime" }
 chrono.workspace = true
 gif = "0.14"
-gpui = { package = "gpui-pre", version = "=0.3.15" }
-gpui-kit = { version = "=0.12.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
+gpui = "=0.3.0"
+# Kit 1.x keeps the feature name `gpui-pre` for the official GPUI backend.
+gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
 image.workspace = true
 markdown = "1.0.0"
 percent-encoding = "2.3.2"
@@ -26,7 +27,7 @@ url = "2.5.8"
 unicode-segmentation.workspace = true
 
 [target.'cfg(target_os = "ios")'.dependencies]
-gpui-ios = { package = "gpui-pre-ios", version = "=0.3.15" }
+gpui-ios = { package = "gpui_platform_ios", version = "=0.3.0" }
 raw-window-handle = "0.6"
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -38,7 +39,7 @@ cc = "1"
 
 [dev-dependencies]
 castle-runtime = { path = "../castle_runtime", features = ["directory-test-fixtures"] }
-gpui-kit = { version = "=0.12.0", default-features = false, features = ["test-support"] }
+gpui-kit = { version = "=1.1.0", default-features = false, features = ["test-support"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-gpui-apple = { package = "gpui-pre-apple", version = "=0.3.15", features = ["font-kit"] }
+gpui-apple = { package = "gpui_platform_apple", version = "=0.3.0", features = ["font-kit"] }

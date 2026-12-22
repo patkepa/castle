@@ -5,7 +5,7 @@
 
 use anyhow::Result;
 use gpui::{Bounds, DisplayId, Pixels, PlatformDisplay, px, size};
-use gpui_apple::main_thread_marker;
+use gpui_platform_apple::main_thread_marker;
 use objc2::rc::Retained;
 use objc2_core_foundation::CGRect;
 use objc2_ui_kit::UIScreen;

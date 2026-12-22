@@ -22,7 +22,7 @@ use gpui::{
     PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem,
     PlatformWindow, PowerMode, Result, Task, ThermalState, WindowAppearance, WindowParams,
 };
-use gpui_apple::{
+use gpui_platform_apple::{
     AppleDispatcher, keychain, main_thread_marker,
     process_info::{self, ProcessInfoObserver},
 };
@@ -68,7 +68,8 @@ impl IosPlatform {
     pub fn new() -> Self {
         let dispatcher = Arc::new(AppleDispatcher::new());
 
-        let text_system: Arc<dyn PlatformTextSystem> = Arc::new(gpui_apple::AppleTextSystem::new());
+        let text_system: Arc<dyn PlatformTextSystem> =
+            Arc::new(gpui_platform_apple::AppleTextSystem::new());
 
         let state = Rc::new(IosPlatformState {
             application: IosApplicationState::default(),

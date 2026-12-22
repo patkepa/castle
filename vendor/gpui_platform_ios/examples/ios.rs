@@ -49,11 +49,13 @@ impl Render for IosExample {
 #[cfg(target_os = "ios")]
 fn main() {
     gpui_platform::application().run(|cx| {
-        gpui_ios::ios::set_status_bar_style(gpui_ios::StatusBarContentStyle::Light);
+        gpui_platform_ios::ios::set_status_bar_style(
+            gpui_platform_ios::StatusBarContentStyle::Light,
+        );
         cx.open_window(WindowOptions::default(), |_, cx| {
             cx.new(|_| IosExample { tap_count: 0 })
         })
-        .unwrap();
+        .detach_and_log_err(cx);
         cx.activate(true);
     });
 }
