@@ -101,6 +101,13 @@ impl NoteDocument {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BlockId(u64);
 
+impl BlockId {
+    /// Counts up from the first block of the document.
+    pub fn number(self) -> u64 {
+        self.0
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Block {
     id: BlockId,
@@ -202,6 +209,14 @@ impl Block {
 
     pub fn content(&self) -> &Content {
         &self.content
+    }
+
+    /// Its texts, also that of code and literal Markdown. Those of a table
+    /// come with their row and column.
+    pub fn leaves(&self) -> impl Iterator<Item = (Option<(usize, usize)>, &str)> {
+        editing::leaves(self)
+            .into_iter()
+            .map(|cell| (cell, editing::leaf_text(self, cell)))
     }
 
     /// The text of a paragraph or heading.
@@ -405,7 +420,8 @@ pub enum Container {
 }
 
 impl Container {
-    fn is_first(&self) -> bool {
+    /// Whether the block begins the container.
+    pub fn is_first(&self) -> bool {
         match self {
             Self::Quote { first } | Self::Item { first, .. } | Self::Footnote { first, .. } => {
                 *first
@@ -424,7 +440,7 @@ impl Container {
     }
 
     /// Whether two neighboring items form one list.
-    fn continues_list(&self, before: &Self) -> bool {
+    pub fn continues_list(&self, before: &Self) -> bool {
         let family = |container: &Self| match container {
             Self::Item { marker, .. } => Some(match marker {
                 Marker::Bullet(bullet) => *bullet,

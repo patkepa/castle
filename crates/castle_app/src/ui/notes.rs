@@ -17,7 +17,6 @@ use super::{
     markdown::{self, Block, Inline, LinkPosition, ListItem, TableAlignment},
     markdown_help,
     media::{NoteAssetKind, markdown_image::local_markdown_image, web_url},
-    note_editor::proof::{self, NoteProof},
     playback::{NATIVE_PLAYBACK_AVAILABLE, PlaybackOwner},
 };
 use crate::{route::Route, theme::*};
@@ -74,12 +73,8 @@ impl CastleApp {
                 .child("Note content is unavailable")
                 .into_any_element();
         };
-        if proof::MODE.is_some() {
-            let markdown = NoteProof::sample(&content.content);
-            let key = SharedString::from(format!("note-proof-{note_id}"));
-            let view =
-                window.use_keyed_state(key, cx, |_, cx| NoteProof::new(&markdown, cx));
-            return view.into_any_element();
+        if let Some(editor) = self.render_note_editor(library, note, window, cx) {
+            return editor;
         }
 
         let mut article = div()
@@ -227,7 +222,7 @@ impl CastleApp {
         )
     }
 
-    fn note_header(&self, note: &CatalogNote) -> impl IntoElement {
+    pub(super) fn note_header(&self, note: &CatalogNote) -> impl IntoElement {
         div()
             .pb_7()
             .border_b_1()
@@ -398,6 +393,21 @@ impl CastleApp {
                 .border_t_1()
                 .border_color(rgb(LINE))
                 .into_any_element(),
+        }
+    }
+
+    /// A file that a note shows, alone in its paragraph or within a line.
+    pub(super) fn note_asset(
+        &self,
+        note_id: &str,
+        source: &str,
+        alt: &str,
+        is_alone: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match self.library_state.snapshot() {
+            Some(library) if is_alone => self.render_note_asset(library, note_id, source, alt, cx),
+            _ => self.inline_image(note_id, source, alt.to_owned(), None, cx),
         }
     }
 

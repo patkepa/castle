@@ -450,22 +450,24 @@ fn empty() -> Content {
 }
 
 /// The texts of a block that the caret can be in.
-fn leaves(block: &Block) -> Vec<Cell> {
+pub(super) fn leaves(block: &Block) -> Vec<Cell> {
     match &block.content {
         Content::Divider | Content::Raw { hidden: true, .. } => Vec::new(),
+        // Cells beyond the last column are not shown.
         Content::Table(table) => table
             .rows
             .iter()
             .enumerate()
             .flat_map(|(row, cells)| {
-                (0..cells.cells().len()).map(move |column| Some((row, column)))
+                let columns = cells.cells().len().min(table.alignments.len());
+                (0..columns).map(move |column| Some((row, column)))
             })
             .collect(),
         _ => vec![None],
     }
 }
 
-fn leaf_text(block: &Block, cell: Cell) -> &str {
+pub(super) fn leaf_text(block: &Block, cell: Cell) -> &str {
     match &block.content {
         Content::Code { code, .. } => code,
         Content::Raw { text, .. } => text,

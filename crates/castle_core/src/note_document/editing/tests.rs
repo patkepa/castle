@@ -275,6 +275,20 @@ fn moves_by_characters_words_and_blocks() {
 }
 
 #[test]
+fn skips_table_cells_beyond_the_last_column() {
+    let mut state = EditorState::new(NoteDocument::read("| a |\n| - |\n| b | hidden |\n\nc\n"));
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        let head = state.selection().head;
+        seen.push(state.text_of(head).to_owned());
+        let next = state.next(head, Unit::Block, true);
+        state.select(Selection::caret(state.next(next, Unit::Character, true)));
+    }
+    assert_eq!(seen, ["a", "b", "c"]);
+    assert!(state.document().write().contains("| b | hidden |"));
+}
+
+#[test]
 fn moves_through_table_cells() {
     let mut state = EditorState::new(NoteDocument::read("| a | b |\n|-|-|\n| c |\n"));
     let mut at = state.selection().head;
