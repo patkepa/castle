@@ -827,7 +827,7 @@ fn decode(entity: &str) -> Option<char> {
 }
 
 impl Text {
-    fn push_atom(&mut self, atom: Atom) {
+    pub(super) fn push_atom(&mut self, atom: Atom) {
         self.text.push(ATOM);
         self.atoms.push(atom);
     }

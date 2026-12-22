@@ -8,7 +8,7 @@ use crate::note_document::Block;
 /// Typing or deleting in one place is one step until it stops this long.
 const PAUSE: Duration = Duration::from_secs(1);
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct History {
     undo: Vec<Step>,
     redo: Vec<Step>,
@@ -18,13 +18,17 @@ pub(super) struct History {
 }
 
 /// Everything that is undone together.
+#[derive(Clone)]
 struct Step {
     changes: Vec<Change>,
     before: Selection,
     after: Selection,
+    /// Undoing it leaves symbols that stay as they were typed.
+    is_conversion: bool,
 }
 
 /// Puts `blocks` in place of the `count` blocks from `index` on.
+#[derive(Clone)]
 struct Change {
     index: usize,
     count: usize,
@@ -57,6 +61,14 @@ impl EditorState {
     /// another one is part of it.
     pub(super) fn step<R>(&mut self, edit: impl FnOnce(&mut Self) -> R) -> R {
         self.step_of(None, edit)
+    }
+
+    /// Like `step`, for what replaces typed symbols.
+    pub(super) fn convert(&mut self, edit: impl FnOnce(&mut Self)) {
+        self.step(edit);
+        if let Some(step) = self.history.undo.last_mut() {
+            step.is_conversion = true;
+        }
     }
 
     /// Like `step`, but joins the step before if that did the same thing here
@@ -92,6 +104,7 @@ impl EditorState {
                 changes: Vec::new(),
                 before: self.selection,
                 after: self.selection,
+                is_conversion: false,
             });
         }
         self.history.is_open = true;
@@ -143,6 +156,7 @@ impl EditorState {
             self.swap_back(change);
         }
         self.restore(step.before);
+        self.declined = step.is_conversion.then_some(step.before.head.block);
         self.history.redo.push(step);
         true
     }

@@ -12,10 +12,19 @@ use super::{
     ATOM, Block, BlockId, Container, Content, MarkKind, NoteDocument, Shape, Text, take_over,
 };
 
+mod conversions;
 mod history;
 mod structure;
 #[cfg(test)]
 mod tests;
+
+/// What a caret can carry along.
+const FORMATS: [MarkKind; 4] = [
+    MarkKind::Bold,
+    MarkKind::Italic,
+    MarkKind::Strike,
+    MarkKind::Code,
+];
 
 /// A row and column of a table.
 type Cell = Option<(usize, usize)>;
@@ -58,12 +67,15 @@ pub enum Unit {
     Document,
 }
 
+#[derive(Clone)]
 pub struct EditorState {
     document: NoteDocument,
     selection: Selection,
     /// The formatting of what is typed next, if it is not that of the text
     /// before it.
     pending: Option<Vec<MarkKind>>,
+    /// A block that Enter would convert, had that not been undone.
+    declined: Option<BlockId>,
     history: History,
     changes: Vec<(Range<usize>, usize)>,
 }
@@ -80,6 +92,7 @@ impl EditorState {
             document,
             selection: Selection::caret(start),
             pending: None,
+            declined: None,
             history: History::default(),
             changes: Vec::new(),
         }
@@ -264,6 +277,16 @@ impl EditorState {
         self.swap(index..index + 1, vec![block]);
     }
 
+    fn change_text(&mut self, at: Position, edit: impl FnOnce(&mut Text)) {
+        if let Some(index) = self.document.index_of(at.block) {
+            self.change(index, |block| {
+                if let Some(text) = block.text_at_mut(at.cell) {
+                    edit(text);
+                }
+            });
+        }
+    }
+
     /// Adds text at the caret, with the formatting that is due there.
     fn put(&mut self, text: &str) {
         let at = self.selection.head;
@@ -283,12 +306,7 @@ impl EditorState {
             if let Some(kinds) = pending
                 && let Some(text) = block.text_at_mut(at.cell)
             {
-                for kind in [
-                    MarkKind::Bold,
-                    MarkKind::Italic,
-                    MarkKind::Strike,
-                    MarkKind::Code,
-                ] {
+                for kind in FORMATS {
                     text.set_mark(range.clone(), &kind, kinds.contains(&kind));
                 }
             }

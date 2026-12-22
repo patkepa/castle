@@ -765,6 +765,7 @@ enum Edit {
     LineBreak,
     Backspace(Unit),
     DeleteForward(Unit),
+    Type(&'static str),
     Indent(bool),
     Set(BlockKind),
     Check(Index),
@@ -788,6 +789,10 @@ fn some_edit() -> impl Strategy<Value = Edit> {
         1 => Just(Edit::LineBreak),
         2 => unit.clone().prop_map(Edit::Backspace),
         1 => unit.prop_map(Edit::DeleteForward),
+        3 => prop::sample::select(vec![
+            "# ", "- ", "3. ", "[ ] ", "[x] ", "> ", "**b**", "*i*", "_a_", "~~s~~", "`c`", "*", "`",
+            "***", "[a](/x)", ")", "[^1]", "---\n", "```\n", "```rust\n", " ",
+        ]).prop_map(Edit::Type),
         2 => any::<bool>().prop_map(Edit::Indent),
         2 => kind.prop_map(Edit::Set),
         1 => any::<Index>().prop_map(Edit::Check),
@@ -809,6 +814,7 @@ fn apply(state: &mut EditorState, edit: &Edit, now: Instant) {
         Edit::Insert(text) => state.insert(text, now),
         Edit::Enter => state.enter(),
         Edit::LineBreak => state.line_break(),
+        Edit::Type(text) => type_out(state, text),
         Edit::Backspace(unit) => state.backspace(*unit, now),
         Edit::DeleteForward(unit) => state.delete_forward(*unit, now),
         Edit::Indent(outdent) => {
@@ -856,4 +862,213 @@ proptest! {
         while state.undo() {}
         prop_assert_eq!(state.document.write(), &source[..]);
     }
+}
+
+/// Types one character at a time, as a keyboard does.
+fn type_out(state: &mut EditorState, text: &str) {
+    let now = Instant::now();
+    for character in text.chars() {
+        match character {
+            '\n' => state.enter(),
+            _ => state.typed(&character.to_string(), now),
+        }
+    }
+}
+
+/// `(note, typed, note with the conversion, note after one undo)`
+fn converts(cases: &[(&str, &str, &str, &str)]) {
+    for (source, typed, expected, literal) in cases {
+        let mut state = state(source);
+        let before = state.document.write();
+        type_out(&mut state, typed);
+        assert_eq!(show(&state), *expected, "{source:?} {typed:?}");
+        assert!(state.undo());
+        assert_eq!(show(&state), *literal, "undo {typed:?}");
+        type_out(&mut state, "x");
+        assert_eq!(
+            show(&state),
+            literal.replace('|', "x|"),
+            "x after {typed:?}"
+        );
+        while state.undo() {}
+        assert_eq!(state.document.write(), before);
+        while state.redo() {}
+        assert_eq!(show(&state), literal.replace('|', "x|"));
+    }
+}
+
+fn stays(cases: &[(&str, &str, &str)]) {
+    for (source, typed, expected) in cases {
+        let mut state = state(source);
+        type_out(&mut state, typed);
+        assert_eq!(show(&state), *expected, "{source:?} {typed:?}");
+    }
+}
+
+#[test]
+fn converts_block_markdown_after_its_space() {
+    converts(&[
+        ("|b", "# ", "# |b", "\\# |b"),
+        ("|b", "###### ", "###### |b", "\\###### |b"),
+        ("|b", "- ", "- |b", "\\- |b"),
+        ("|b", "* ", "* |b", "\\* |b"),
+        ("|b", "1. ", "1. |b", "1\\. |b"),
+        ("|b", "3. ", "3. |b", "3\\. |b"),
+        ("|b", "[ ] ", "- [ ] |b", "[ ] |b"),
+        ("|b", "[x] ", "- [x] |b", "[x] |b"),
+        ("|b", "> ", "> |b", "\\> |b"),
+        ("- |b", "[ ] ", "- [ ] |b", "- \\[ ] |b"),
+        ("2. |b", "[X] ", "2. [x] |b", "2. \\[X] |b"),
+        ("* a\n\n|b", "- ", "* a\n* |b", "* a\n\n\\- |b"),
+        ("4. a\n\n|b", "1. ", "4. a\n5. |b", "4. a\n\n1\\. |b"),
+        ("> |b", "- ", "> - |b", "> \\- |b"),
+        ("- a\n\n  |b", "- ", "- a\n  - |b", "- a\n\n  \\- |b"),
+    ]);
+    stays(&[
+        ("a|", " # ", "a # |"),
+        ("a\nb|", "- ", "a\nb- |"),
+        ("# |b", "- ", "# - |b"),
+        ("# |b", "# ", "# \\# |b"),
+        ("- |b", "- ", "- \\- |b"),
+        ("- |b", "# ", "- \\# |b"),
+        ("|b", "####### ", "####### |b"),
+        ("|b", "1.", "1.|b"),
+    ]);
+}
+
+#[test]
+fn converts_a_fence_and_a_divider_on_enter() {
+    for (source, typed, expected, literal) in [
+        ("a\n\nb|", "```rust\n", None, None),
+        (
+            "|",
+            "```rust\n",
+            Some("```rust\n|\n```"),
+            Some("\\```rust|"),
+        ),
+        ("|", "```\n", Some("```\n|\n```"), Some("\\```|")),
+        ("- |b", "```c++\n", None, None),
+        ("> a\n>\n> |b", "", None, None),
+        ("|", "---\n", Some("***\n\n|"), Some("---|")),
+        ("a\n\n|", "---\n", Some("a\n\n---\n\n|"), Some("a\n\n---|")),
+    ] {
+        let mut state = if source == "|" || source.ends_with("\n|") {
+            // An empty paragraph is not in the file.
+            let mut state = EditorState::new(NoteDocument::read(source.trim_end_matches('|')));
+            if source != "|" {
+                state.select(Selection::caret(end_of(&state.document.blocks[0])));
+                state.enter();
+            }
+            state
+        } else {
+            self::state(source)
+        };
+        let count = state.document.blocks.len();
+        type_out(&mut state, typed);
+        let (Some(expected), Some(literal)) = (expected, literal) else {
+            let is_text = |block: &Block| block.text().is_some();
+            assert!(state.document.blocks.iter().all(is_text), "{source:?}");
+            continue;
+        };
+        let shown = |state: &EditorState| {
+            let mut state = state.clone();
+            state.insert(&CARET.to_string(), Instant::now());
+            state.document.write().trim_end().replace(CARET, "|")
+        };
+        assert_eq!(shown(&state), expected);
+        assert!(state.undo());
+        assert_eq!(state.document.blocks.len(), count);
+        assert_eq!(shown(&state), literal);
+        // It stays as it is, even if Enter is pressed again.
+        type_out(&mut state, "\n");
+        assert_eq!(state.document.blocks.len(), count + 1);
+        assert!(
+            state
+                .document
+                .blocks
+                .iter()
+                .all(|block| block.text().is_some())
+        );
+    }
+}
+
+#[test]
+fn converts_inline_markdown_when_it_closes() {
+    converts(&[
+        ("|", "a **b**", "a **b|**", "a \\*\\*b\\*\\*|"),
+        ("|", "a *b*", "a *b|*", "a \\*b\\*|"),
+        ("|", "a _b_", "a *b|*", "a _b_|"),
+        (
+            "|",
+            "a ***b c***",
+            "a ***b c|***",
+            "a \\*\\*\\*b c\\*\\*\\*|",
+        ),
+        ("|", "a ~~b~~", "a ~~b|~~", "a \\~\\~b\\~\\~|"),
+        ("|", "a `b`", "a `b|`", "a \\`b\\`|"),
+        ("|", "a [b](/x)", "a [b](/x)|", "a \\[b](/x)|"),
+        ("|", "[b](/x_(y))", "[b](</x_(y)>)|", "\\[b](/x_(y))|"),
+        ("# |", "**b**", "# **b|**", "# \\*\\*b\\*\\*|"),
+        ("**a|b**", "*c*", "**a*c|*b**", "**a\\*c\\*|b**"),
+        ("a|", " `**b**`", "a **`b|`**", "a \\`**b**\\`|"),
+    ]);
+    stays(&[
+        ("|", "a 2 * 3 *", "a 2 * 3 *|"),
+        ("|", "snake_case_", "snake_case_|"),
+        ("|", "a ** b**", "a ** b**|"),
+        ("|", "a **", "a **|"),
+        ("|", "a ****", "a ****|"),
+        ("|", "a \\*b*", "a \\\\\\*b\\*|"),
+        ("|", "a ![b](/x)", "a !\\[b](/x)|"),
+        ("|", "a ~b~", "a \\~b\\~|"),
+    ]);
+}
+
+#[test]
+fn text_after_a_conversion_is_plain() {
+    stays(&[
+        ("|", "**b**c", "**b**c|"),
+        ("|", "`b` c", "`b` c|"),
+        ("|", "[b](/x)c", "[b](/x)c|"),
+        ("|", "**b** *c*d", "**b** *c*d|"),
+        ("**a|b**", "*c*d", "**a*c*d|b**"),
+    ]);
+}
+
+#[test]
+fn nothing_converts_in_code() {
+    stays(&[
+        ("```\n|\n```", "# **b** ", "```\n# **b** |\n```"),
+        ("a `b|c`", "**d**", "a `b**d**|c`"),
+        ("`#|b`", " ", "`# |b`"),
+    ]);
+}
+
+#[test]
+fn typing_a_footnote_that_exists_links_to_it() {
+    converts(&[
+        (
+            "a|\n\n[^1]: x",
+            "[^1]",
+            "a[^1]|\n\n[^1]: x",
+            "a\\[^1]|\n\n[^1]: x",
+        ),
+        (
+            "a|\n\n[^Bc]: x",
+            "[^bC]",
+            "a[^bC]|\n\n[^Bc]: x",
+            "a\\[^bC]|\n\n[^Bc]: x",
+        ),
+    ]);
+    stays(&[
+        ("a|", "[^1]", "a[^1]|"),
+        // A footnote is a link itself.
+        (
+            "[a|b](/x)\n\n[^1]: x",
+            "[^1]",
+            "[a\\[^1\\]|b](/x)\n\n[^1]: x",
+        ),
+        ("a|\n\n[^1]: x", "[b[^1]](/x)", "a[b[^1]](/x)|\n\n[^1]: x"),
+        ("a|\n\n[^1]: x", "[^2]", "a[^2]|\n\n[^1]: x"),
+    ]);
 }

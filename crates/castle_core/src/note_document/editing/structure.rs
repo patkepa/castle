@@ -25,6 +25,11 @@ pub enum BlockKind {
 impl EditorState {
     /// Starts a new line, paragraph or item.
     pub fn enter(&mut self) {
+        // One that was undone stays as it was typed.
+        let is_declined = self.declined.take() == Some(self.selection.head.block);
+        if !is_declined && self.convert_line() {
+            return;
+        }
         self.step(|state| {
             state.remove_selection();
             state.split();
@@ -268,7 +273,7 @@ impl EditorState {
     }
 
     /// Adds an empty paragraph beside a block and moves the caret there.
-    fn paragraph_after(&mut self, index: usize) {
+    pub(super) fn paragraph_after(&mut self, index: usize) {
         let mut containers = self.document.blocks[index].containers.clone();
         containers
             .iter_mut()
@@ -667,10 +672,7 @@ impl EditorState {
             let level = containers.len() - usize::from(is_item);
             let was = is_item.then(|| containers.remove(level));
             // Joins the list before it, if that is of this kind.
-            let before = index
-                .checked_sub(1)
-                .and_then(|index| self.document.blocks[index].containers.get(level))
-                .and_then(item_marker);
+            let before = self.marker_before(index, level);
             let marker = match (kind, before) {
                 (BlockKind::Numbers, Some(Marker::Number { value, delimiter })) => Marker::Number {
                     value: value.saturating_add(1),
@@ -714,6 +716,52 @@ impl EditorState {
             }
         }
         self.renumber(selected);
+    }
+
+    fn marker_before(&self, index: usize, level: usize) -> Option<Marker> {
+        let before = &self.document.blocks[index.checked_sub(1)?];
+        before.containers.get(level).and_then(item_marker)
+    }
+
+    /// Makes an item of a block, in the list before it if there is one.
+    pub(super) fn begin_item(&mut self, index: usize, marker: Marker, checked: Option<bool>) {
+        let level = self.document.blocks[index].containers.len();
+        let marker = match (marker, self.marker_before(index, level)) {
+            (Marker::Bullet(_), Some(Marker::Bullet(bullet))) => Marker::Bullet(bullet),
+            (Marker::Number { .. }, Some(Marker::Number { value, delimiter })) => Marker::Number {
+                value: value.saturating_add(1),
+                delimiter,
+            },
+            _ => marker,
+        };
+        let item = Container::Item {
+            marker,
+            checked,
+            first: true,
+        };
+        self.wrap(index, item);
+        self.renumber(index..index + 1);
+    }
+
+    /// Gives the item that a block begins a box.
+    pub(super) fn add_box(&mut self, index: usize, value: bool) {
+        let mut block = self.document.blocks[index].clone();
+        let mut containers = block.containers.clone();
+        if let Some(item) = containers.last_mut() {
+            set_box(item, Some(value));
+        }
+        block.set_containers(containers);
+        self.swap_joined(index..index + 1, vec![block]);
+    }
+
+    pub(super) fn wrap(&mut self, index: usize, container: Container) {
+        let mut block = self.document.blocks[index].clone();
+        let mut containers = block.containers.clone();
+        if containers.len() < MAX_DEPTH {
+            containers.push(container);
+            block.set_containers(containers);
+            self.swap_joined(index..index + 1, vec![block]);
+        }
     }
 
     fn quote(&mut self, selected: Range<usize>, is_quoted: bool) {

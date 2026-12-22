@@ -1,5 +1,7 @@
 use std::{cmp::Reverse, ops::Range};
 
+use super::write::source_of;
+
 /// Stands in [`Text::text`] for a link to a note, an image or a footnote.
 pub const ATOM: char = '\u{FFFC}';
 
@@ -194,6 +196,65 @@ impl Text {
             });
         }
         self.normalize();
+    }
+
+    /// The links that `range` is in or touches some of.
+    pub(super) fn links(&self, range: Range<usize>) -> impl Iterator<Item = &Mark> {
+        self.marks.iter().filter(move |mark| {
+            matches!(mark.kind, MarkKind::Link { .. })
+                && mark.range.start < range.end
+                && mark.range.end > range.start
+        })
+    }
+
+    pub(super) fn has_footnote(&self, range: Range<usize>) -> bool {
+        let count = |text: &str| text.matches(ATOM).count();
+        let first = count(&self.text[..range.start]);
+        self.atoms[first..first + count(&self.text[range])]
+            .iter()
+            .any(|atom| matches!(atom, Atom::Footnote { .. }))
+    }
+
+    /// Makes a link of part of the text, or none.
+    pub(super) fn set_link(&mut self, range: Range<usize>, address: Option<String>) {
+        let links = self.links(range.clone());
+        for link in links.map(|mark| mark.kind.clone()).collect::<Vec<_>>() {
+            self.set_mark(range.clone(), &link, false);
+        }
+        if let Some(address) = address {
+            let title = None;
+            self.set_mark(range, &MarkKind::Link { address, title }, true);
+        }
+    }
+
+    /// Text inside code has no atoms or line breaks. Gives the range it has
+    /// then.
+    pub(super) fn spell_out(&mut self, range: Range<usize>) -> Range<usize> {
+        let rest = self.split_off(range.end);
+        let mut inside = self.split_off(range.start);
+        inside.write_out(|atom| Some(source_of(atom)));
+        inside.join_lines();
+        let end = range.start + inside.text.len();
+        self.append(inside);
+        self.append(rest);
+        range.start..end
+    }
+
+    pub(super) fn replace_with_atom(&mut self, range: Range<usize>, atom: Atom) {
+        let is_around = |mark: &&Mark| {
+            mark.range.start < range.start.max(1)
+                && mark.range.end >= range.end
+                && mark.kind != MarkKind::HardBreak
+        };
+        let around = self.marks.iter().filter(is_around);
+        let around = around.map(|mark| mark.kind.clone()).collect::<Vec<_>>();
+        let rest = self.split_off(range.end);
+        self.replace(range.start..range.end, "");
+        self.push_atom(atom);
+        for kind in around {
+            self.set_mark(range.start..self.text.len(), &kind, true);
+        }
+        self.append(rest);
     }
 
     /// Writes out the atoms that `written` gives a text for.

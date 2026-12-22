@@ -423,7 +423,7 @@ fn with_footnotes<'a>(content: &'a Content, notes: &HashSet<String>) -> Cow<'a, 
 }
 
 /// Labels match whatever their case and spacing.
-fn footnote_key(label: &str) -> String {
+pub(super) fn footnote_key(label: &str) -> String {
     let words = label.split_whitespace().collect::<Vec<_>>();
     words.join(" ").to_lowercase()
 }
