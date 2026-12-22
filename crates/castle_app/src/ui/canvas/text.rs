@@ -3,8 +3,9 @@
 use super::text_raster::{CanvasTextRaster, RowImage, row_origins};
 use gpui::{
     App, AvailableSpace, BorrowAppContext, Bounds, Element, ElementId, GlobalElementId, Hsla,
-    InspectorElementId, LayoutId, LineLayout, Pixels, SharedString, Size, Style, TextAlign,
-    TextOverflow, TruncateFrom, WhiteSpace, Window, WrappedLine, WrappedLineLayout, px,
+    InspectorElementId, LayoutId, LineLayout, Pixels, ShapedGlyph, ShapedRun, SharedString, Size,
+    Style, TextAlign, TextOverflow, TruncateFrom, WhiteSpace, Window, WrappedLine,
+    WrappedLineLayout, px,
 };
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
@@ -34,12 +35,21 @@ fn board_pixels(value: Pixels, zoom: f32) -> Pixels {
 
 fn project(line: &mut WrappedLine, zoom: f32) {
     let source = &line.unwrapped_layout;
-    let mut runs = source.runs.clone();
-    for run in &mut runs {
-        for glyph in &mut run.glyphs {
-            glyph.position *= zoom;
-        }
-    }
+    let runs = source
+        .runs
+        .iter()
+        .map(|run| ShapedRun {
+            font_id: run.font_id,
+            glyphs: run
+                .glyphs
+                .iter()
+                .map(|glyph| ShapedGlyph {
+                    position: glyph.position * zoom,
+                    ..*glyph
+                })
+                .collect(),
+        })
+        .collect();
     **line = Arc::new(WrappedLineLayout {
         wrap_boundaries: line.wrap_boundaries.clone(),
         wrap_width: line.wrap_width.map(|width| width * zoom),

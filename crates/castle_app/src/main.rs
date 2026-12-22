@@ -25,9 +25,9 @@ enum WindowRequest {
 
 fn main() {
     #[cfg(target_os = "ios")]
-    let (launcher, configured_library, recent_libraries, runtime) = ios::startup();
+    let startup = ios::startup();
     #[cfg(not(target_os = "ios"))]
-    let (launcher, configured_library, recent_libraries, runtime) = desktop_startup();
+    let startup = desktop_startup();
 
     #[cfg(target_os = "ios")]
     let platform = gpui_ios::current_platform(false);
@@ -55,26 +55,7 @@ fn main() {
         theme::init_kit(cx);
         ui::bind_keys(cx);
         ui::app_menu::install(cx);
-        // Open one window at a time, even when Finder and the Dock send requests
-        // before GPUI finishes creating the first window.
-        cx.spawn(async move |cx| {
-            open_desktop_window(launcher.clone(), recent_libraries, runtime, cx).await?;
-            cx.update(|cx| cx.activate(true));
-            while let Ok(request) = pending_requests.recv().await {
-                let window =
-                    ensure_desktop_window(&launcher, configured_library.as_deref(), cx).await?;
-                let _ = window.update(cx, |root, window, cx| {
-                    if let WindowRequest::Open(request) = request
-                        && let Some(view) = view_in_root(root, cx)
-                    {
-                        view.update(cx, |view, cx| view.request_open(request, cx));
-                    }
-                    window.activate_window();
-                });
-            }
-            Ok(())
-        })
-        .detach_and_log_err(cx);
+        start_windows(startup, pending_requests, cx);
     });
 }
 
@@ -84,6 +65,40 @@ type Startup = (
     anyhow::Result<Vec<RecentLibrary>>,
     Result<Option<RunningLibrary>, SharedString>,
 );
+
+fn start_windows(startup: Startup, requests: async_channel::Receiver<WindowRequest>, cx: &mut App) {
+    let (launcher, configured_library, recent_libraries, runtime) = startup;
+    // Serialize window creation with Finder and Dock events that can arrive during launch.
+    cx.spawn(async move |cx| {
+        if let Err(error) =
+            open_desktop_window(launcher.clone(), recent_libraries, runtime, cx).await
+        {
+            eprintln!("Failed to open Castle's window: {error:#}");
+            cx.update(|cx| cx.quit());
+            return;
+        }
+        cx.update(|cx| cx.activate(true));
+        while let Ok(request) = requests.recv().await {
+            let window =
+                match ensure_desktop_window(&launcher, configured_library.as_deref(), cx).await {
+                    Ok(window) => window,
+                    Err(error) => {
+                        eprintln!("Failed to reopen Castle's window: {error:#}");
+                        continue;
+                    }
+                };
+            let _ = window.update(cx, |root, window, cx| {
+                if let WindowRequest::Open(request) = request
+                    && let Some(view) = view_in_root(root, cx)
+                {
+                    view.update(cx, |view, cx| view.request_open(request, cx));
+                }
+                window.activate_window();
+            });
+        }
+    })
+    .detach();
+}
 
 #[cfg(not(target_os = "ios"))]
 fn desktop_startup() -> Startup {
