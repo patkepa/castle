@@ -14,6 +14,7 @@ mod normalization;
 mod note_document;
 mod note_links;
 mod obsidian;
+mod properties;
 mod records;
 mod references;
 mod relationships;
@@ -55,6 +56,7 @@ pub use note_document::{
     MarkKind, Marker, NoteDocument, Position, Selection, Table, TableRow, Text, Unit,
 };
 pub use note_links::{NoteLinkIndex, ResolvedNoteLink};
+pub use properties::{Property, PropertyValue, read_properties, set_property};
 pub use service::{
     CastleService, CompilationDelta, CreateFolderInput, CreateFolderResult, CreateSourceInput,
     DeleteFolderInput, DeleteFolderResult, DeleteSourceInput, DeleteSourceResult, MoveSourceInput,
