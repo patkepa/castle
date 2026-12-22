@@ -33,6 +33,7 @@ icu_collator = "=2.4.1"
 icu_locale = "=2.4.1"
 image = { version = "0.25.9", default-features = false, features = ["jpeg", "png", "webp"] }
 notify = "8.2.0"
+markdown = "1.0.0"
 
 # Castle adds native Files dialogs and adaptive ProMotion timing on iOS.
 [patch.crates-io]

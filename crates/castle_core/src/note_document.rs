@@ -1,0 +1,376 @@
+//! A note as blocks of text and formatting that can be edited.
+//!
+//! Every block owns whole lines of its file. Lines of blocks nobody edits are
+//! kept, so they can be written back byte for byte.
+
+mod read;
+#[cfg(test)]
+mod tests;
+mod text;
+mod write;
+
+pub use text::{ATOM, Atom, Mark, MarkKind, Text};
+
+#[derive(Clone, Debug)]
+pub struct NoteDocument {
+    /// The byte order mark and frontmatter, as they stand in the file.
+    head: String,
+    blocks: Vec<Block>,
+    /// Whatever follows the last block's lines.
+    tail: String,
+    /// How the file's first line ends.
+    ending: &'static str,
+    /// The file does not end with a line ending.
+    ends_open: bool,
+    next_id: u64,
+}
+
+impl NoteDocument {
+    pub fn read(source: &str) -> Self {
+        read::read(source)
+    }
+
+    pub fn blocks(&self) -> &[Block] {
+        &self.blocks
+    }
+}
+
+impl NoteDocument {
+    pub fn block_mut(&mut self, id: BlockId) -> Option<&mut Block> {
+        self.blocks.iter_mut().find(|block| block.id == id)
+    }
+
+    /// Adds a block before the one at `index`.
+    pub fn insert(
+        &mut self,
+        index: usize,
+        containers: Vec<Container>,
+        content: Content,
+    ) -> BlockId {
+        let id = BlockId(self.next_id);
+        self.next_id += 1;
+        self.blocks.insert(
+            index,
+            Block {
+                id,
+                containers,
+                content,
+                origin: None,
+                style: Style::default(),
+            },
+        );
+        id
+    }
+
+    /// The block after it begins the containers that this one began and both
+    /// were in.
+    pub fn remove(&mut self, id: BlockId) -> Option<Block> {
+        let index = self.blocks.iter().position(|block| block.id == id)?;
+        let removed = self.blocks.remove(index);
+        if let Some(next) = self.blocks.get_mut(index) {
+            take_over(&mut next.containers, &removed.containers);
+        }
+        Some(removed)
+    }
+}
+
+/// Unique within its document, and never reused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BlockId(u64);
+
+#[derive(Clone, Debug)]
+pub struct Block {
+    id: BlockId,
+    containers: Vec<Container>,
+    content: Content,
+    origin: Option<Origin>,
+    style: Style,
+}
+
+/// Where a block came from in the file it was read from.
+#[derive(Clone, Debug)]
+struct Origin {
+    /// The block before it, and the lines between the two.
+    after: Option<BlockId>,
+    gap: String,
+    /// Whether it followed the item before it in its list without a blank
+    /// line.
+    tight: Option<bool>,
+    /// What stands before the content, such as `> - [ ] `.
+    lead: String,
+    /// What its containers put before its later lines.
+    indents: Vec<String>,
+    containers: Vec<Container>,
+    shape: Shape,
+    /// A table's second line, and the alignments it gives.
+    delimiter: Option<(Vec<Alignment>, String)>,
+    /// Its whole lines, until it is edited.
+    lines: Option<String>,
+}
+
+/// What decides which blocks may follow each other without a blank line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shape {
+    Empty,
+    Paragraph,
+    Heading,
+    Code,
+    Table,
+    Divider,
+    Raw,
+    Hidden,
+}
+
+/// Choices between ways to write the same thing.
+#[derive(Clone, Copy, Debug)]
+struct Style {
+    italic: char,
+    bold: char,
+    /// Hard breaks end in a backslash instead of two spaces.
+    backslash: bool,
+    /// Headings are underlined.
+    underlined: bool,
+    /// `None` when code is indented instead.
+    fence: Option<(char, usize)>,
+    /// The code reaches the end of the note without a closing fence.
+    unclosed: bool,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Self {
+            italic: '*',
+            bold: '*',
+            backslash: true,
+            underlined: false,
+            fence: Some(('`', 3)),
+            unclosed: false,
+        }
+    }
+}
+
+impl Block {
+    pub fn id(&self) -> BlockId {
+        self.id
+    }
+
+    /// Outermost first.
+    pub fn containers(&self) -> &[Container] {
+        &self.containers
+    }
+
+    pub fn content(&self) -> &Content {
+        &self.content
+    }
+
+    /// The text of a paragraph or heading.
+    pub fn text(&self) -> Option<&Text> {
+        match &self.content {
+            Content::Paragraph(text) | Content::Heading { text, .. } => Some(text),
+            _ => None,
+        }
+    }
+
+    pub fn text_mut(&mut self) -> Option<&mut Text> {
+        match &mut self.content {
+            Content::Paragraph(text) | Content::Heading { text, .. } => {
+                if let Some(origin) = &mut self.origin {
+                    origin.lines = None;
+                }
+                Some(text)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn set_content(&mut self, content: Content) {
+        self.content = content;
+        self.forget_lines();
+    }
+
+    pub fn set_containers(&mut self, containers: Vec<Container>) {
+        self.containers = containers;
+        self.forget_lines();
+    }
+
+    /// A table's cell. Other rows of the table keep their lines.
+    pub fn cell_mut(&mut self, row: usize, column: usize) -> Option<&mut Text> {
+        let Content::Table(table) = &mut self.content else {
+            return None;
+        };
+        let row = table.rows.get_mut(row)?;
+        let cell = row.cells.get_mut(column)?;
+        row.line = None;
+        if let Some(origin) = &mut self.origin {
+            origin.lines = None;
+        }
+        Some(cell)
+    }
+
+    /// Its lines in the file, unless it was edited.
+    fn original(&self) -> Option<&str> {
+        self.origin.as_ref()?.lines.as_deref()
+    }
+
+    fn origin_shape(&self) -> Option<Shape> {
+        self.origin.as_ref().map(|origin| origin.shape)
+    }
+
+    fn forget_lines(&mut self) {
+        if let Some(origin) = &mut self.origin {
+            origin.lines = None;
+        }
+    }
+
+    fn shape(&self) -> Shape {
+        match &self.content {
+            Content::Paragraph(text) if text.is_blank() => Shape::Empty,
+            Content::Paragraph(_) => Shape::Paragraph,
+            Content::Heading { .. } => Shape::Heading,
+            Content::Code { .. } => Shape::Code,
+            Content::Table(_) => Shape::Table,
+            Content::Divider => Shape::Divider,
+            Content::Raw { hidden: false, .. } => Shape::Raw,
+            Content::Raw { hidden: true, .. } => Shape::Hidden,
+        }
+    }
+}
+
+/// Begins the containers `before` began, as far as a block is in them.
+fn take_over(containers: &mut [Container], before: &[Container]) {
+    for (container, before) in containers.iter_mut().zip(before) {
+        if container.is_first() {
+            break;
+        }
+        container.set_first(before.is_first());
+    }
+}
+
+/// `first` marks the block that begins the container.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Container {
+    Quote {
+        first: bool,
+    },
+    /// Neighboring items form one list when their bullets, or the delimiters
+    /// after their numbers, match.
+    Item {
+        marker: Marker,
+        checked: Option<bool>,
+        first: bool,
+    },
+    Footnote {
+        label: String,
+        first: bool,
+    },
+}
+
+impl Container {
+    fn is_first(&self) -> bool {
+        match self {
+            Self::Quote { first } | Self::Item { first, .. } | Self::Footnote { first, .. } => {
+                *first
+            }
+        }
+    }
+
+    /// Whether a block in this container can be in the one `before` was in.
+    fn continues(&self, before: &Self) -> bool {
+        match (self, before) {
+            (Self::Quote { .. }, Self::Quote { .. }) => true,
+            (Self::Item { checked, .. }, Self::Item { checked: other, .. }) => {
+                checked == other && self.continues_list(before)
+            }
+            (Self::Footnote { label, .. }, Self::Footnote { label: other, .. }) => label == other,
+            _ => false,
+        }
+    }
+
+    /// Whether two neighboring items form one list.
+    fn continues_list(&self, before: &Self) -> bool {
+        let family = |container: &Self| match container {
+            Self::Item { marker, .. } => Some(match marker {
+                Marker::Bullet(bullet) => *bullet,
+                Marker::Number { delimiter, .. } => *delimiter,
+            }),
+            _ => None,
+        };
+        family(self).is_some() && family(self) == family(before)
+    }
+
+    fn set_first(&mut self, value: bool) {
+        match self {
+            Self::Quote { first } | Self::Item { first, .. } | Self::Footnote { first, .. } => {
+                *first = value;
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Marker {
+    Bullet(char),
+    Number { value: u64, delimiter: char },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Content {
+    Paragraph(Text),
+    Heading {
+        level: u8,
+        text: Text,
+    },
+    Code {
+        language: String,
+        /// The rest of the line that names the language.
+        info: String,
+        code: String,
+    },
+    Table(Table),
+    Divider,
+    /// Markdown shown as it is written. Link definitions are hidden.
+    Raw {
+        text: String,
+        hidden: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Table {
+    pub alignments: Vec<Alignment>,
+    /// The first row is the header.
+    pub rows: Vec<TableRow>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Alignment {
+    Default,
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Clone, Debug)]
+pub struct TableRow {
+    cells: Vec<Text>,
+    /// Its line in the file, until it is edited.
+    line: Option<String>,
+}
+
+impl PartialEq for TableRow {
+    fn eq(&self, other: &Self) -> bool {
+        self.cells == other.cells
+    }
+}
+
+impl Eq for TableRow {}
+
+impl TableRow {
+    pub fn new(cells: Vec<Text>) -> Self {
+        Self { cells, line: None }
+    }
+
+    pub fn cells(&self) -> &[Text] {
+        &self.cells
+    }
+}

@@ -43,7 +43,7 @@ fn normalize_top_level_yaml_dates(yaml: &str, frontmatter: &mut Value) {
     }
 }
 
-fn split_frontmatter(source: &str) -> Option<(&str, &str)> {
+pub(crate) fn split_frontmatter(source: &str) -> Option<(&str, &str)> {
     let normalized_start = source
         .strip_prefix("---\r\n")
         .map(|rest| (5, rest))

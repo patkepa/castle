@@ -1,0 +1,127 @@
+use std::{cmp::Reverse, ops::Range};
+
+/// Stands in [`Text::text`] for a link to a note, an image or a footnote.
+pub const ATOM: char = '\u{FFFC}';
+
+/// Text as it is shown, with its formatting beside it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Text {
+    pub text: String,
+    /// Sorted by where they start, longer ones first.
+    pub marks: Vec<Mark>,
+    /// One for every [`ATOM`] in the text, in the same order.
+    pub atoms: Vec<Atom>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mark {
+    pub range: Range<usize>,
+    pub kind: MarkKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MarkKind {
+    Link {
+        address: String,
+        title: Option<String>,
+    },
+    Bold,
+    Italic,
+    Strike,
+    Code,
+    /// Covers a line break that Markdown keeps when lines are joined.
+    HardBreak,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Atom {
+    Image {
+        alt: String,
+        address: String,
+        title: Option<String>,
+    },
+    NoteLink {
+        /// Includes the `#heading`, if there is one.
+        target: String,
+        label: Option<String>,
+        embed: bool,
+    },
+    Footnote {
+        label: String,
+    },
+}
+
+impl Text {
+    pub fn plain(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            ..Self::default()
+        }
+    }
+
+    /// `range` must lie on character boundaries. Text inserted at the end of a
+    /// mark joins it, except for links and hard breaks. Text that replaces
+    /// other text takes its formatting. Atoms inside `range` are removed.
+    pub fn replace(&mut self, range: Range<usize>, with: &str) {
+        let with = with.replace(ATOM, "");
+        let count = |text: &str| text.matches(ATOM).count();
+        let first = count(&self.text[..range.start]);
+        self.atoms
+            .drain(first..first + count(&self.text[range.clone()]));
+        self.text.replace_range(range.clone(), &with);
+
+        let inserted = range.start + with.len();
+        let shift = |offset: usize| offset - range.end + inserted;
+        self.marks.retain_mut(|mark| {
+            let Range { start, end } = mark.range;
+            let joins = match mark.kind {
+                MarkKind::HardBreak if start < range.end && end > range.start => return false,
+                MarkKind::HardBreak | MarkKind::Link { .. } => !range.is_empty(),
+                _ => true,
+            };
+            mark.range.start = if start >= range.end {
+                shift(start)
+            } else if start > range.start {
+                inserted
+            } else {
+                start
+            };
+            mark.range.end = if end > range.end || (end == range.end && joins) {
+                shift(end)
+            } else if end > range.start {
+                inserted
+            } else {
+                end
+            };
+            mark.range.start < mark.range.end
+        });
+        self.normalize();
+    }
+
+    /// Whether nothing would be left of it in a file.
+    pub(super) fn is_blank(&self) -> bool {
+        self.text.trim_matches([' ', '\t', '\n']).is_empty()
+            && !self.marks.iter().any(|mark| {
+                mark.kind == MarkKind::Code && self.text[mark.range.clone()].contains([' ', '\t'])
+            })
+    }
+
+    /// Joins marks of the same kind that touch or overlap, and sorts them.
+    pub(super) fn normalize(&mut self) {
+        self.marks
+            .sort_by(|a, b| (&a.kind, a.range.start).cmp(&(&b.kind, b.range.start)));
+        self.marks.dedup_by(|next, mark| {
+            let joins = next.kind == mark.kind
+                && next.kind != MarkKind::HardBreak
+                && next.range.start <= mark.range.end;
+            if joins {
+                mark.range.end = mark.range.end.max(next.range.end);
+            }
+            joins
+        });
+        self.marks.sort_by(|a, b| {
+            let key = |mark: &Mark| (mark.range.start, Reverse(mark.range.end));
+            (key(a), &a.kind).cmp(&(key(b), &b.kind))
+        });
+    }
+}

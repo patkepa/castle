@@ -1235,6 +1235,8 @@ dependencies = [
  "icu_locale",
  "image",
  "jsonschema",
+ "markdown",
+ "proptest",
  "regex",
  "roxmltree 0.20.0",
  "rustix 1.1.4",

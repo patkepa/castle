@@ -39,6 +39,10 @@ use serde::Deserialize;
 
 pub use castle_contracts::{CalendarEvent, CalendarEventKind, CalendarEventRecurrence};
 pub use castle_core::{
+    ATOM, Alignment, Atom, Block, BlockId, Container, Content, Mark, MarkKind, Marker,
+    NoteDocument, ResolvedNoteLink, Table, TableRow, Text,
+};
+pub use castle_core::{
     BacklinkGroup, BacklinkOccurrence, Heading, NoteContent, TrashItem, github_slug,
 };
 pub use castle_core::{
@@ -48,7 +52,7 @@ pub use castle_core::{
     CanvasDocument, CanvasEdge, CanvasMediaKind, CanvasNode, CanvasNodeKind, JsonCanvas,
     ManagedCanvas, canvas_file_name, resolve_canvas_media,
 };
-use castle_core::{CanvasLibrary, SheetLibrary};
+use castle_core::{CanvasLibrary, NoteLinkIndex, SheetLibrary};
 pub use castle_core::{
     MAX_PREVIEW_COLUMNS, MAX_PREVIEW_ROWS, ManagedSheet, SheetCellKind, SpreadsheetDocument,
     SpreadsheetWorkbook, spreadsheet_column_label,
@@ -135,6 +139,7 @@ pub struct AppSnapshot {
     sequence: u64,
     compilation: Arc<CastleCompilation>,
     relationship_views: OnceLock<Option<RelationshipViews>>,
+    note_links: OnceLock<NoteLinkIndex>,
     normalized_search_entries: OnceLock<Vec<String>>,
     note_indexes_by_id: HashMap<String, usize>,
     note_indexes_by_route: HashMap<String, usize>,
@@ -225,6 +230,7 @@ impl AppSnapshot {
             sequence: NEXT_SNAPSHOT_SEQUENCE.fetch_add(1, Ordering::Relaxed),
             compilation,
             relationship_views: OnceLock::new(),
+            note_links: OnceLock::new(),
             normalized_search_entries: OnceLock::new(),
             note_indexes_by_id,
             note_indexes_by_route,
@@ -249,6 +255,19 @@ impl AppSnapshot {
                 RelationshipViews::deserialize(&self.compilation.relationship_graph).ok()
             })
             .as_ref()
+    }
+
+    /// What a `[[link]]` in `source_file` leads to. `target` can end in a
+    /// `#heading`.
+    pub fn resolve_note_link(
+        &self,
+        target: &str,
+        embed: bool,
+        source_file: &str,
+    ) -> Option<ResolvedNoteLink> {
+        self.note_links
+            .get_or_init(|| NoteLinkIndex::new(&self.compilation))
+            .resolve(target, embed, source_file)
     }
 
     pub fn library_root(&self) -> &Path {
@@ -1450,6 +1469,8 @@ pub fn configured_session_options(
 mod tests {
     use std::{fs, time::Duration};
 
+    use castle_core::{CompileOptions, compile_library};
+
     use super::*;
 
     fn repository_root() -> PathBuf {
@@ -1934,6 +1955,42 @@ mod tests {
         session.shutdown();
         assert!(client.search(&updated, request).is_err());
         assert!(client.knowledge_insights(&updated).is_err());
+    }
+
+    #[test]
+    fn resolves_links_like_the_reader() {
+        let temporary = tempfile::tempdir().unwrap();
+        let library = temporary.path().join("library");
+        fs::create_dir_all(library.join("notes/plans")).unwrap();
+        fs::write(
+            library.join("notes/plans/garden.md"),
+            "# Garden Plan\n\n## First Steps\n\nDig.\n",
+        )
+        .unwrap();
+        fs::write(library.join("notes/today.md"), "# Today\n\nWater it.\n").unwrap();
+        let options = CompileOptions::new(&library, temporary.path());
+        let snapshot = AppSnapshot::new(
+            SessionEpoch::next(),
+            Arc::new(compile_library(&options).unwrap()),
+            library.clone(),
+            None,
+        );
+        let route = &snapshot.note_by_id("notes/plans/garden").unwrap().route;
+        let resolve = |target| snapshot.resolve_note_link(target, false, "notes/today.md");
+        let garden = |heading: Option<&str>| {
+            Some(ResolvedNoteLink::Note {
+                route: route.clone(),
+                title: "Garden Plan".into(),
+                heading: heading.map(Into::into),
+            })
+        };
+        assert_eq!(resolve("Garden Plan"), garden(None));
+        assert_eq!(resolve("garden"), garden(None));
+        assert_eq!(
+            resolve("notes/plans/garden#First Steps"),
+            garden(Some("first-steps"))
+        );
+        assert_eq!(resolve("missing"), None);
     }
 
     #[test]

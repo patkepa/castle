@@ -11,6 +11,8 @@ mod library_creation;
 mod migrations;
 mod model;
 mod normalization;
+mod note_document;
+mod note_links;
 mod obsidian;
 mod records;
 mod references;
@@ -48,6 +50,11 @@ pub use model::{
     BacklinkGroup, BacklinkOccurrence, CastleCompilation, CompilationStats, Heading, NoteContent,
 };
 pub use normalization::{github_slug, locale_compare};
+pub use note_document::{
+    ATOM, Alignment, Atom, Block, BlockId, Container, Content, Mark, MarkKind, Marker,
+    NoteDocument, Table, TableRow, Text,
+};
+pub use note_links::{NoteLinkIndex, ResolvedNoteLink};
 pub use service::{
     CastleService, CompilationDelta, CreateFolderInput, CreateFolderResult, CreateSourceInput,
     DeleteFolderInput, DeleteFolderResult, DeleteSourceInput, DeleteSourceResult, MoveSourceInput,

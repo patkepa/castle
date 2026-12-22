@@ -8,27 +8,25 @@ use regex::Regex;
 use serde_json::{Value, json};
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
-use crate::{model::SourceNote, normalization::github_slug};
+use crate::{model::SourceNote, normalization::github_slug, note_links::note_link_spans};
 
-static OBSIDIAN_LINK: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(!?)\[\[([^\]\r\n]+)\]\]").unwrap());
 static MARKDOWN_LINK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"!?\[[^\]]*\]\([^)]+\)").unwrap());
 static INLINE_CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`+[^`\r\n]*`+").unwrap());
 
 #[derive(Debug, Clone)]
-struct IndexedNote {
-    title: String,
-    route: String,
+pub(crate) struct IndexedNote {
+    pub title: String,
+    pub route: String,
     source_file: String,
 }
 
 #[derive(Debug)]
 pub(crate) struct ObsidianIndex {
-    notes: Vec<IndexedNote>,
+    pub notes: Vec<IndexedNote>,
     canonical: HashMap<String, Vec<usize>>,
     aliases: HashMap<String, Vec<usize>>,
-    assets: Vec<String>,
+    pub assets: Vec<String>,
     asset_canonical: HashMap<String, Vec<usize>>,
     asset_basenames: HashMap<String, Vec<usize>>,
 }
@@ -109,18 +107,18 @@ pub(crate) fn transform(
     let mut replacements = Vec::<(usize, usize, String)>::new();
     let mut diagnostics = Vec::new();
 
-    for capture in OBSIDIAN_LINK.captures_iter(content) {
-        let whole = capture.get(0).unwrap();
+    for link in note_link_spans(content) {
+        let whole = link.span;
         if protected
             .iter()
-            .any(|(start, end)| whole.start() >= *start && whole.start() < *end)
+            .any(|(start, end)| whole.start >= *start && whole.start < *end)
         {
             continue;
         }
-        let parsed = parse_target(&capture[2]);
-        let (line, column) = location(content, whole.start());
+        let parsed = parse_target(link.contents);
+        let (line, column) = location(content, whole.start);
         let line = line + line_offset;
-        let embedded = &capture[1] == "!";
+        let embedded = link.embed;
         if parsed.target.is_empty() && parsed.heading.is_empty() {
             diagnostics.push(diagnostic(
                 "unresolved",
@@ -146,8 +144,8 @@ pub(crate) fn transform(
                         &parsed.alias
                     };
                     replacements.push((
-                        whole.start(),
-                        whole.end(),
+                        whole.start,
+                        whole.end,
                         format!(
                             "![{}]({})",
                             escape_label(label),
@@ -203,8 +201,8 @@ pub(crate) fn transform(
                 "Unresolved Obsidian note.",
             )),
             Resolution::Resolved(note) => replacements.push((
-                whole.start(),
-                whole.end(),
+                whole.start,
+                whole.end,
                 note_link(&parsed, &index.notes[note]),
             )),
             Resolution::Ambiguous(candidates) => {
@@ -226,8 +224,8 @@ pub(crate) fn transform(
                     ),
                 ));
                 replacements.push((
-                    whole.start(),
-                    whole.end(),
+                    whole.start,
+                    whole.end,
                     note_link(&parsed, &index.notes[selected]),
                 ));
             }
@@ -247,13 +245,13 @@ pub(crate) fn transform(
     }
 }
 
-struct ParsedTarget {
-    target: String,
-    heading: String,
-    alias: String,
+pub(crate) struct ParsedTarget {
+    pub target: String,
+    pub heading: String,
+    pub alias: String,
 }
 
-fn parse_target(raw: &str) -> ParsedTarget {
+pub(crate) fn parse_target(raw: &str) -> ParsedTarget {
     let (pipe_target, alias) = raw.split_once('|').unwrap_or((raw, ""));
     let target_heading = pipe_target.strip_suffix('\\').unwrap_or(pipe_target);
     let (target, heading) = target_heading
@@ -284,13 +282,13 @@ fn note_link(parsed: &ParsedTarget, note: &IndexedNote) -> String {
     format!("[{}]({}{})", escape_label(label), note.route, heading)
 }
 
-enum Resolution {
+pub(crate) enum Resolution {
     Resolved(usize),
     Ambiguous(Vec<usize>),
     Unresolved,
 }
 
-fn resolve_note(raw: &str, source: &str, index: &ObsidianIndex) -> Resolution {
+pub(crate) fn resolve_note(raw: &str, source: &str, index: &ObsidianIndex) -> Resolution {
     let directory = source.rsplit_once('/').map(|value| value.0).unwrap_or("");
     let relative = normalize_note(&normalize_path(&format!("{directory}/{raw}")));
     let canonical = normalize_note(raw);
@@ -317,7 +315,7 @@ fn resolve_note(raw: &str, source: &str, index: &ObsidianIndex) -> Resolution {
     }
 }
 
-fn resolve_asset(raw: &str, source: &str, index: &ObsidianIndex) -> Resolution {
+pub(crate) fn resolve_asset(raw: &str, source: &str, index: &ObsidianIndex) -> Resolution {
     let directory = source.rsplit_once('/').map(|value| value.0).unwrap_or("");
     let relative = normalize_common(&normalize_path(&format!("{directory}/{raw}")));
     let canonical = normalize_common(raw);
@@ -352,7 +350,7 @@ fn resolve_asset(raw: &str, source: &str, index: &ObsidianIndex) -> Resolution {
     }
 }
 
-fn select_note(candidates: &[usize], index: &ObsidianIndex) -> usize {
+pub(crate) fn select_note(candidates: &[usize], index: &ObsidianIndex) -> usize {
     let curated = candidates
         .iter()
         .copied()
@@ -421,7 +419,7 @@ fn location(content: &str, offset: usize) -> (usize, usize) {
     (line, column)
 }
 
-fn asset_url(source: &str) -> String {
+pub(crate) fn asset_url(source: &str) -> String {
     let prefix = if source.starts_with("assets/") {
         ""
     } else {
@@ -529,6 +527,15 @@ mod tests {
         assert_eq!(parsed.target, "people/alex");
         assert_eq!(parsed.heading, "Details");
         assert_eq!(parsed.alias, "Read this");
+    }
+
+    #[test]
+    fn leaves_an_escaped_link_as_text() {
+        let index = create_index(&[], &[], Path::new("/library"));
+        let transformed = transform(r"\[[no]] \\[[yes]]", "notes/a.md", &index, 0);
+        assert_eq!(transformed.content, r"\[[no]] \\[[yes]]");
+        assert_eq!(transformed.diagnostics.len(), 1);
+        assert_eq!(transformed.diagnostics[0]["target"], "yes");
     }
 
     #[test]
