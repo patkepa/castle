@@ -15,6 +15,7 @@ use super::{
 mod clipboard;
 mod conversions;
 mod formatting;
+mod header;
 mod history;
 mod structure;
 #[cfg(test)]

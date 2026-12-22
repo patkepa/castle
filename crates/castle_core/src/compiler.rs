@@ -669,22 +669,7 @@ fn read_note(
         .strip_suffix(".mdx")
         .or_else(|| relative_path.strip_suffix(".md"))
         .unwrap_or(&relative_path);
-    let basename = relative_without_extension
-        .rsplit('/')
-        .next()
-        .unwrap_or(relative_without_extension);
-    let fallback_title = if section.id == "journal" {
-        basename.to_owned()
-    } else {
-        humanize(basename)
-    };
-    let heading_title = first_heading(&parsed.content);
-    let title = ["name", "title"]
-        .iter()
-        .map(|key| first_string(parsed.frontmatter.get(*key)))
-        .find(|value| !value.is_empty())
-        .or_else(|| (!heading_title.is_empty()).then_some(heading_title))
-        .unwrap_or(fallback_title);
+    let (title, _) = note_title(&parsed.frontmatter, &parsed.content, &source_file);
     let id = first_string(parsed.frontmatter.get("id"));
     let id = if id.is_empty() {
         format!("{}/{}", section.id, relative_without_extension)
@@ -767,7 +752,7 @@ fn read_note(
     })
 }
 
-fn normalize_aliases(value: Option<&Value>) -> Vec<String> {
+pub(crate) fn normalize_aliases(value: Option<&Value>) -> Vec<String> {
     match value {
         Some(Value::Array(values)) => values
             .iter()
@@ -795,7 +780,38 @@ fn normalize_person_status(section: &str, status: String) -> String {
     }
 }
 
-fn first_heading(content: &str) -> String {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TitleSource {
+    Property(&'static str),
+    Heading,
+    FileName,
+}
+
+pub(crate) fn note_title(frontmatter: &Value, content: &str, file: &str) -> (String, TitleSource) {
+    for key in ["name", "title"] {
+        let value = first_string(frontmatter.get(key));
+        if !value.is_empty() {
+            return (value, TitleSource::Property(key));
+        }
+    }
+    let heading = first_heading(content);
+    if !heading.is_empty() {
+        return (heading, TitleSource::Heading);
+    }
+    let name = file.rsplit('/').next().unwrap_or(file);
+    let stem = name
+        .strip_suffix(".md")
+        .or_else(|| name.strip_suffix(".mdx"))
+        .unwrap_or(name);
+    let title = if file.starts_with("journal/") {
+        stem.to_owned()
+    } else {
+        humanize(stem)
+    };
+    (title, TitleSource::FileName)
+}
+
+pub(crate) fn first_heading(content: &str) -> String {
     content
         .split('\n')
         .map(|line| line.trim_end_matches('\r'))

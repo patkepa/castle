@@ -400,6 +400,9 @@ fn scalar(text: &str, context: Place) -> String {
     let is_plain = !text.is_empty()
         && !text.contains(|c: char| c.is_control())
         && !WORDS.iter().any(|word| word.eq_ignore_ascii_case(text))
+        // The compiler expands unquoted dates to midnight UTC. A title
+        // such as "2026-12-22" is literal text.
+        && !(context == Place::Line && is_date(text))
         && match context {
             Place::Key => {
                 let line = format!("{text}: 1");

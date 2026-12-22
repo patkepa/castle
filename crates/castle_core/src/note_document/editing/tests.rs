@@ -365,9 +365,18 @@ fn some_position(state: &EditorState, block: Index, at: Index) -> Position {
     }
 }
 
+fn read_for_editing(source: &str, titled: bool) -> EditorState {
+    if titled {
+        EditorState::for_note(source, "notes/a.md")
+    } else {
+        EditorState::new(NoteDocument::read(source))
+    }
+}
+
 proptest! {
     #[test]
     fn undo_restores_the_selection_and_the_file(
+        titled in any::<bool>(),
         source in markdown_soup(),
         edits in prop::collection::vec(
             (0..3u8, any::<[Index; 4]>(), r"[ a*\n#é]{0,3}", 0..2000u64),
@@ -375,7 +384,8 @@ proptest! {
         ),
     ) {
         let mut now = Instant::now();
-        let mut state = EditorState::new(NoteDocument::read(&source));
+        let source = if titled { format!("# Mine\n\n{source}") } else { source };
+        let mut state = read_for_editing(&source, titled);
         prop_assert_eq!(state.document.write(), &source[..]);
         for (kind, [a, b, c, d], text, pause) in edits {
             now += Duration::from_millis(pause);
@@ -869,11 +879,13 @@ fn apply(state: &mut EditorState, edit: &Edit, now: Instant) {
 proptest! {
     #[test]
     fn every_structure_change_can_be_undone(
+        titled in any::<bool>(),
         source in markdown_soup(),
         edits in prop::collection::vec(some_edit(), 1..=20),
     ) {
         let now = Instant::now();
-        let mut state = EditorState::new(NoteDocument::read(&source));
+        let source = if titled { format!("# Mine\n\n{source}") } else { source };
+        let mut state = read_for_editing(&source, titled);
         for edit in &edits {
             apply(&mut state, edit, now);
             let (start, end) = state.range();
@@ -891,7 +903,7 @@ proptest! {
         match state.document.try_write() {
             _ if is_odd => {}
             Ok(written) => prop_assert!(
-                state.document.same_content(&NoteDocument::read(&written)),
+                state.document.same_content(&read_for_editing(&written, titled).document),
                 "{written:?}"
             ),
             Err(written) => prop_assert!(false, "inexact {written:?}"),
@@ -1544,14 +1556,17 @@ fn taking_in_the_same_text_changes_nothing() {
 proptest! {
     #[test]
     fn any_version_can_be_taken_in(
+        titled in any::<bool>(),
         mine in markdown_soup(),
         theirs in markdown_soup(),
         shared in markdown_soup(),
         edits in proptest::collection::vec(some_edit(), 0..4),
     ) {
-        let mine = format!("{shared}\n\n{mine}\n\n{shared}");
-        let theirs = format!("{shared}\n\n{theirs}\n\n{shared}");
-        let mut state = EditorState::new(NoteDocument::read(&mine));
+        let title = if titled { "# Mine\n\n" } else { "" };
+        let mine = format!("{title}{shared}\n\n{mine}\n\n{shared}");
+        let title = if titled { "# Theirs\n\n" } else { "" };
+        let theirs = format!("{title}{shared}\n\n{theirs}\n\n{shared}");
+        let mut state = read_for_editing(&mine, titled);
         for edit in &edits {
             apply(&mut state, edit, Instant::now());
         }

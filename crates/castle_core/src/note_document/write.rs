@@ -205,6 +205,12 @@ impl NoteDocument {
         Composed {
             text: written,
             spans,
+            body_start: self
+                .frame
+                .title
+                .as_ref()
+                .filter(|title| title.has_heading)
+                .map(|_| self.frame.head.len()),
         }
     }
 
@@ -363,12 +369,16 @@ pub(super) struct Shown<'a> {
 pub(super) struct Composed {
     pub text: String,
     spans: Vec<Range<usize>>,
+    body_start: Option<usize>,
 }
 
 impl Composed {
     /// The blocks that the file would show differently.
     fn misread(&self, shown: &[Shown]) -> Vec<usize> {
-        let read = NoteDocument::read(&self.text);
+        let read = match self.body_start {
+            Some(start) => super::read::read_body(&self.text, &self.text[start..]),
+            None => NoteDocument::read(&self.text),
+        };
         let mut at = read.frame.head.len();
         let starts = read
             .blocks

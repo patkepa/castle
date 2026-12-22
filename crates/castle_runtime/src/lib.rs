@@ -41,8 +41,9 @@ pub use castle_contracts::{CalendarEvent, CalendarEventKind, CalendarEventRecurr
 pub use castle_core::{
     ATOM, Alignment, Atom, Block, BlockId, BlockKind, Container, Content, EditorState, Mark,
     MarkKind, Marker, NoteDocument, Position, ResolvedNoteLink, Selection, SourceConflict, Table,
-    TableRow, Text, Unit,
+    TableRow, Text, TitleSource, Unit,
 };
+pub use castle_core::{Property, PropertyValue};
 pub use castle_core::{
     BacklinkGroup, BacklinkOccurrence, Heading, NoteContent, TrashItem, github_slug,
 };
@@ -269,6 +270,12 @@ impl AppSnapshot {
         self.note_links
             .get_or_init(|| NoteLinkIndex::new(&self.compilation))
             .resolve(target, embed, source_file)
+    }
+
+    pub fn is_linked_by_title(&self, note_id: &str) -> bool {
+        self.note_links
+            .get_or_init(|| NoteLinkIndex::new(&self.compilation))
+            .is_linked_by_title(&self.compilation, note_id)
     }
 
     pub fn library_root(&self) -> &Path {
