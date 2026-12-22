@@ -12,7 +12,9 @@ use super::{
     ATOM, Block, BlockId, Container, Content, MarkKind, NoteDocument, Shape, Text, take_over,
 };
 
+mod clipboard;
 mod conversions;
+mod formatting;
 mod history;
 mod structure;
 #[cfg(test)]
@@ -409,6 +411,7 @@ impl EditorState {
         }
         kept.insert(0, head);
         self.swap_joined(first..until, kept);
+        self.renumber(first..first + 1);
     }
 
     /// Swaps blocks, and begins containers anew where they no longer continue

@@ -58,9 +58,20 @@ pub(super) fn is_odd(document: &NoteDocument) -> bool {
     document.blocks.iter().any(|block| match &block.content {
         Content::Raw { text, hidden } => !hidden || text.starts_with("[^"),
         // A line that ends in a bar hides later tables from it.
-        Content::Paragraph(text) => text.text.contains('|'),
+        Content::Paragraph(text) => text.text.contains('|') || is_split_link(text),
+        Content::Heading { text, .. } => is_split_link(text),
+        // Markdown has no way to put this into code in a table.
+        Content::Table(table) => table.rows.iter().any(|row| {
+            let mut cells = row.cells().iter();
+            cells.any(|cell| cell.text.contains("\\|") && !cell.marks.is_empty())
+        }),
         _ => block.style.unclosed,
     })
+}
+
+/// Code that reads `[[`, partly bold, has nothing to keep a link apart with.
+fn is_split_link(text: &Text) -> bool {
+    text.text.contains("[[") && text.marks.iter().any(|mark| mark.kind == MarkKind::Code)
 }
 
 /// Text between blocks, which nobody would see.

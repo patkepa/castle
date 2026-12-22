@@ -465,9 +465,8 @@ impl EditorState {
         }
     }
 
-    /// The selected blocks. One where the selection ends before its text is
-    /// left out.
-    fn selected(&self) -> Range<usize> {
+    /// The selected blocks.
+    pub(super) fn selected(&self) -> Range<usize> {
         let (start, end) = self.range();
         let index = |at: Position| self.document.index_of(at.block).unwrap_or_default();
         index(start)..index(end) + 1
@@ -912,7 +911,7 @@ impl EditorState {
     }
 
     /// The first blocks of the items in the same list, and where it ends.
-    fn list_items(&self, index: usize, level: usize) -> (Vec<usize>, usize) {
+    pub(super) fn list_items(&self, index: usize, level: usize) -> (Vec<usize>, usize) {
         let blocks = &self.document.blocks;
         let follows = |index: usize| {
             let (Some(this), Some(before)) = (

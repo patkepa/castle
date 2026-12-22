@@ -297,7 +297,7 @@ impl Start {
     }
 }
 
-fn is_code(text: &Text, range: &Range<usize>) -> bool {
+pub(super) fn is_code(text: &Text, range: &Range<usize>) -> bool {
     text.marks.iter().any(|mark| {
         mark.kind == MarkKind::Code && mark.range.start < range.end && mark.range.end > range.start
     })

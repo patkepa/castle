@@ -115,7 +115,7 @@ fn deleting_across_blocks_joins_what_is_left() {
         ("```\n|ab\n```\n\nc|d", "|d"),
         ("a|b\n\n```\nc|\n```\n\nd", "a|\n\nd"),
         ("|# not a heading\n\nb|", "|"),
-        ("1. a|b\n2. c|d\n3. e", "1. a|d\n3. e"),
+        ("1. a|b\n2. c|d\n3. e", "1. a|d\n2. e"),
     ] {
         assert_eq!(delete(source), expected, "{source:?}");
     }
@@ -768,6 +768,10 @@ enum Edit {
     Type(&'static str),
     Indent(bool),
     Set(BlockKind),
+    Toggle(MarkKind),
+    Link(&'static str),
+    Cut,
+    Paste(&'static str),
     Check(Index),
 }
 
@@ -795,7 +799,15 @@ fn some_edit() -> impl Strategy<Value = Edit> {
         ]).prop_map(Edit::Type),
         2 => any::<bool>().prop_map(Edit::Indent),
         2 => kind.prop_map(Edit::Set),
+        2 => prop::sample::select(FORMATS.to_vec()).prop_map(Edit::Toggle),
+        1 => prop::sample::select(vec!["/x", "https://e.com", ""]).prop_map(Edit::Link),
         1 => any::<Index>().prop_map(Edit::Check),
+        1 => Just(Edit::Cut),
+        2 => prop::sample::select(vec![
+            "x", " **x** ", "x\n\ny", "- x\n- y", "1. x\n   - y\n2. z", "> x\n>\n> - y",
+            "# x\n\ny\n", "```\nx\n```", "---", "| a | b |\n|-|-|\n| c | d |", "- [x] y\n- [ ] z",
+            "[^1]: x\n\ny[^1]", "<!-- x -->", "https://e.com", "[a][b]\n\n[b]: /x", "a\\\nb",
+        ]).prop_map(Edit::Paste),
     ]
 }
 
@@ -821,6 +833,12 @@ fn apply(state: &mut EditorState, edit: &Edit, now: Instant) {
             state.indent(*outdent);
         }
         Edit::Set(kind) => state.set_block(*kind),
+        Edit::Toggle(kind) => state.toggle(kind.clone()),
+        Edit::Link(address) => state.link(address),
+        Edit::Cut => {
+            state.cut();
+        }
+        Edit::Paste(text) => state.paste(text),
         Edit::Check(block) => {
             let blocks = &state.document.blocks;
             let id = blocks[block.index(blocks.len())].id;
@@ -1071,4 +1089,299 @@ fn typing_a_footnote_that_exists_links_to_it() {
         ("a|\n\n[^1]: x", "[b[^1]](/x)", "a[b[^1]](/x)|\n\n[^1]: x"),
         ("a|\n\n[^1]: x", "[^2]", "a[^2]|\n\n[^1]: x"),
     ]);
+}
+
+#[test]
+fn toggling_covers_the_whole_selection_first() {
+    let toggled = |source: &str, kind: MarkKind, times: usize| {
+        let mut state = state(source);
+        for _ in 0..times {
+            state.toggle(kind.clone());
+        }
+        show(&state)
+    };
+    let bold = || MarkKind::Bold;
+    assert_eq!(toggled("a **b|c** d|", bold(), 1), "a **b|c d|**");
+    assert_eq!(toggled("a **b|c** d|", bold(), 2), "a **b|**c d|");
+    assert_eq!(toggled("a |b |c", bold(), 1), "a |**b** |c");
+    assert_eq!(toggled("|a|", MarkKind::Italic, 1), "|*a|*");
+    assert_eq!(toggled("|a| b", MarkKind::Strike, 1), "|~~a|~~ b");
+    let mut state = state("a **b|c** d|");
+    assert!(!state.is_on(&bold()));
+    state.toggle(bold());
+    assert!(state.is_on(&bold()));
+    assert!(state.undo());
+    assert_eq!(show(&state), "a **b|c** d|");
+}
+
+#[test]
+fn toggling_works_across_blocks_and_skips_code() {
+    let source = "a b\n\n```\nc\n```\n\n| d | e |\n|-|-|\n| f | g |\n\n# hi\n";
+    let mut state = EditorState::new(NoteDocument::read(source));
+    let at = |block: usize, offset| Position {
+        offset,
+        ..start_of(&state.document.blocks[block])
+    };
+    let (anchor, head) = (at(0, 2), at(3, 1));
+    state.select(Selection { anchor, head });
+    state.toggle(MarkKind::Bold);
+    assert!(state.is_on(&MarkKind::Bold));
+    assert_eq!(
+        state.document.write(),
+        "a **b**\n\n```\nc\n```\n\n| **d** | **e** |\n|-|-|\n| **f** | **g** |\n\n# **h**i\n"
+    );
+    state.toggle(MarkKind::Bold);
+    assert_eq!(
+        state.document.write(),
+        "a b\n\n```\nc\n```\n\n| d | e |\n|-|-|\n| f | g |\n\n# hi\n"
+    );
+    let mut state = self::state("```\n|a|\n```\n");
+    state.toggle(MarkKind::Bold);
+    assert_eq!(show(&state), "```\n|a|\n```");
+}
+
+#[test]
+fn toggling_without_a_selection_applies_to_the_next_text() {
+    let now = Instant::now();
+    let mut state = state("a|b");
+    state.toggle(MarkKind::Bold);
+    assert!(state.is_on(&MarkKind::Bold));
+    state.insert("x", now);
+    state.insert("y", now);
+    assert_eq!(show(&state), "a**xy|**b");
+    state.toggle(MarkKind::Bold);
+    state.toggle(MarkKind::Italic);
+    state.insert("z", now);
+    assert_eq!(show(&state), "a**xy***z|*b");
+
+    let mut state = self::state("a|b");
+    state.toggle(MarkKind::Bold);
+    let caret = state.selection();
+    state.select(caret);
+    assert!(!state.is_on(&MarkKind::Bold));
+    state.insert("x", now);
+    assert_eq!(show(&state), "ax|b");
+    let state = self::state("a **|b** c");
+    assert!(!state.is_on(&MarkKind::Bold));
+    let state = self::state("a **b|** c");
+    assert!(state.is_on(&MarkKind::Bold));
+}
+
+#[test]
+fn inline_code_keeps_links_out() {
+    let mut state = state("[a|b](/x)c|");
+    state.toggle(MarkKind::Code);
+    assert_eq!(state.document.write(), "[a](/x)`bc`");
+    let mut state = self::state("|a [[n]]\nb|");
+    state.toggle(MarkKind::Code);
+    assert_eq!(show(&state), "|`a [[n]] b|`");
+    state.toggle(MarkKind::Code);
+    assert_eq!(state.document.write(), "a \\[[n]] b");
+}
+
+#[test]
+fn links_the_selection_or_changes_the_link_at_the_caret() {
+    let linked = |source: &str, address: &str| {
+        let mut state = state(source);
+        state.link(address);
+        let written = show(&state);
+        while state.undo() {}
+        assert_eq!(show(&state), source);
+        written
+    };
+    assert_eq!(linked("a |b| c", "/x"), "a |[b](/x)| c");
+    assert_eq!(linked("a [b|c](/x) d", "/y"), "a [b|c](/y) d");
+    assert_eq!(linked("a [b|c](/x) d", ""), "a b|c d");
+    assert_eq!(linked("a |[b](/x) c|", "/y"), "a |[b c](/y)|");
+    assert_eq!(linked("a|b", "/y"), "a|b");
+    assert_eq!(
+        linked("|a[^1]b|\n\n[^1]: c", "/y"),
+        "|[a](/y)[^1][b](/y)|\n\n[^1]: c"
+    );
+    let state = state("a [b|c](/x) d");
+    assert_eq!(
+        state.link_at_caret().map(|(address, _)| address),
+        Some("/x")
+    );
+}
+
+#[test]
+fn copies_markdown_for_the_selection() {
+    let copied = |source: &str| state(source).copy();
+    assert_eq!(copied("**b|ol|d**").as_deref(), Some("**ol**"));
+    assert_eq!(copied("a| b |c").as_deref(), Some(" b "));
+    assert_eq!(copied("# |a [[b]]|").as_deref(), Some("a [[b]]"));
+    assert_eq!(copied("- |a\n- b|\n- c").as_deref(), Some("- a\n- b\n"));
+    assert_eq!(copied("- x\n  - |a\n  - b|").as_deref(), Some("- a\n- b\n"));
+    assert_eq!(copied("# a|b\n\nc|d").as_deref(), Some("# b\n\nc\n"));
+    assert_eq!(
+        copied("> |a\n>\n> b|\n\nc").as_deref(),
+        Some("> a\n>\n> b\n")
+    );
+    assert_eq!(copied("```\na\n|  b\nc|\n```").as_deref(), Some("  b\nc"));
+    assert_eq!(copied("a\n|b").as_deref(), None);
+    assert_eq!(copied("|a\n\n[x]: /y\n\nb|").as_deref(), Some("a\n\nb\n"));
+    // Links that lean on the rest of the note stand on their own.
+    assert_eq!(
+        copied("|a [b][x]\n\nc|\n\n[x]: /y").as_deref(),
+        Some("a [b](/y)\n\nc\n")
+    );
+}
+
+fn pasted(source: &str, text: &str) -> String {
+    let mut state = state(source);
+    let before = state.document.write();
+    state.paste(text);
+    let shown = show(&state);
+    while state.undo() {}
+    assert_eq!(state.document.write(), before);
+    shown
+}
+
+#[test]
+fn pastes_markdown_as_formatting() {
+    for (source, text, expected) in [
+        ("a|b", "**x**", "a**x|**b"),
+        ("a|b", " x ", "a x |b"),
+        ("**a|b**", "x", "**ax|b**"),
+        ("a|b", "`x` ", "a`x` |b"),
+        ("a|b", "one\n\n- two\n\nthree", "aone\n\n- two\n\nthree|b"),
+        ("a|b", "one\r\n\r\ntwo", "aone\n\ntwo|b"),
+        ("a|b", "x\ny", "ax\ny|b"),
+        ("a|b", "# x", "ax|b"),
+        ("# a|b", "x\ny", "# ax y|b"),
+        ("a|", "# x\n\ny", "ax\n\ny|"),
+        ("a|", "- x\n- y", "a\n\n- x\n- y|"),
+        ("a|b", "```\nx\n```", "a\n\n```\nx|\n```\n\nb"),
+        ("a|", "x\n\n---", "ax\n\n---\n\n|"),
+        ("a|b|c", "x", "ax|c"),
+        ("|a|", "# x\n\ny", "# x\n\ny|"),
+        ("a|", "   \n", "a\n|"),
+        ("a|[^1]\n\n[^1]: b", "x[^1]", "ax[^1]|[^1]\n\n[^1]: b"),
+    ] {
+        assert_eq!(pasted(source, text), expected, "{source:?} {text:?}");
+    }
+}
+
+#[test]
+fn pastes_inside_the_item_or_quote_it_is_in() {
+    for (source, text, expected) in [
+        ("- a|", "x\n\ny", "- ax\n\n  y|"),
+        ("- a|", "- x\n- y", "- a\n- x\n- y|"),
+        ("* a|\n* b", "- x\n- y", "* a\n* x\n* y|\n* b"),
+        ("1. a|\n2. b", "- x\n- y", "1. a\n2. x\n3. y|\n4. b"),
+        ("- a|", "- x\n  - y", "- a\n- x\n  - y|"),
+        ("> a|", "x\n\ny", "> ax\n>\n> y|"),
+        ("> a|", "> x\n>\n> y", "> ax\n>\n> y|"),
+        ("> a|", "- x\n- y", "> a\n>\n> - x\n> - y|"),
+    ] {
+        assert_eq!(pasted(source, text), expected, "{source:?} {text:?}");
+    }
+    let mut state = state("- a|\n- b\n");
+    state.enter();
+    state.paste("- x\n- y\n");
+    assert_eq!(show(&state), "- a\n- x\n- y|\n- b");
+}
+
+#[test]
+fn pasting_an_address_over_text_links_it() {
+    assert_eq!(
+        pasted("a |b| c", "https://e.com/x\n"),
+        "a |[b](https://e.com/x)| c"
+    );
+    assert_eq!(
+        pasted("a|", " https://e.com"),
+        "a [https://e.com](https://e.com)|"
+    );
+    assert_eq!(pasted("a |b| c", "https://e.com x"), "a https://e.com x| c");
+}
+
+#[test]
+fn pastes_a_whole_file() {
+    let mut state = EditorState::new(NoteDocument::read(""));
+    state.paste("---\r\ntitle: A\r\n---\r\n\r\n# A\r\n");
+    let texts = state
+        .document
+        .blocks
+        .iter()
+        .map(|block| leaf_text(block, None));
+    assert_eq!(texts.collect::<Vec<_>>(), ["", "title: A", "A"]);
+}
+
+#[test]
+fn pastes_literally() {
+    let mut state = state("a|b\n");
+    state.paste_literal("# x\n**y**\n\n\n- z");
+    let texts = state
+        .document
+        .blocks
+        .iter()
+        .map(|block| leaf_text(block, None));
+    assert_eq!(texts.collect::<Vec<_>>(), ["a# x\n**y**", "- zb"]);
+    assert_eq!(state.selection.head.offset, 3);
+    assert!(
+        state
+            .document
+            .blocks
+            .iter()
+            .all(|it| it.text().unwrap().marks.is_empty())
+    );
+}
+
+#[test]
+fn pastes_into_code_and_cells_as_plain_text() {
+    assert_eq!(
+        pasted("```\na|b\n```", "# x\n\n**y**"),
+        "```\na# x\n\n**y**|b\n```"
+    );
+    let mut state = EditorState::new(NoteDocument::read("| a |\n|-|\n| b |\n"));
+    state.paste("**x**\ny");
+    assert_eq!(state.text_of(state.selection.head), "**x** ya");
+}
+
+proptest! {
+    #[test]
+    fn cut_then_paste_restores_the_note(
+        source in markdown_soup(),
+        from in any::<Index>(),
+        to in any::<Index>(),
+    ) {
+        let document = NoteDocument::read(&source);
+        let texts = (0..document.blocks.len())
+            .filter(|index| document.blocks[*index].text().is_some())
+            .collect::<Vec<_>>();
+        if !(!texts.is_empty()) { return Ok(()); }
+        let (from, to) = (*from.get(&texts), *to.get(&texts));
+        let (from, to) = (from.min(to), from.max(to));
+        let blocks = &document.blocks[from..=to];
+        // Where the first item goes on from before, a list does not fit back.
+        let level = blocks[0].containers.iter().filter(|it| !it.is_first()).count();
+        if !(blocks.iter().all(|block| {
+            !matches!(block.shape(), Shape::Hidden | Shape::Empty)
+                && block.shape() != Shape::Raw
+                && block.containers.len() >= level
+                && (block.id == blocks[0].id || block.containers[..level].iter().all(|it| !it.is_first()))
+        })) { return Ok(()); }
+        if !(!is_odd(&document)) { return Ok(()); }
+        // Another block goes on where the last one was, or a line break in a
+        // heading is lost.
+        let next = document.blocks.get(to + 1);
+        if !(next.is_none_or(|next| next.containers.iter().all(Container::is_first))) { return Ok(()); }
+        if !(blocks.iter().all(|block| match &block.content {
+            Content::Heading { text, .. } => !text.text.contains('\n'),
+            _ => true,
+        })) { return Ok(()); }
+        let (anchor, head) = (start_of(&blocks[0]), end_of(&blocks[blocks.len() - 1]));
+        let mut state = EditorState::new(document);
+        let before = NoteDocument::read(&state.document.write());
+        state.select(Selection { anchor, head });
+        let Some(cut) = state.cut() else {
+            return Ok(());
+        };
+        if !(!cut.trim().is_empty() && !cut.contains("\\[^") && !cut.contains("\\[\\^")) { return Ok(()); }
+        state.paste(&cut);
+        prop_assert!(state.document.same_content(&before), "{cut:?} {:?}", state.document.write());
+        while state.undo() {}
+        prop_assert_eq!(state.document.write(), source);
+    }
 }

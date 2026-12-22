@@ -63,25 +63,41 @@ impl NoteDocument {
             .find(|index| !hopeless.contains(index))
         {
             let (next, before) = (index + 1, index.wrapping_sub(1));
-            let helpful = [&[index][..], &[next], &[before], &[index, next, before]]
-                .into_iter()
-                .find_map(|around| {
-                    let ids = around
-                        .iter()
-                        .filter_map(|index| Some(shown.get(*index)?.block.id));
-                    let more = careful.iter().copied().chain(ids).collect::<HashSet<_>>();
-                    if more.len() == careful.len() || attempts == 0 {
-                        return None;
-                    }
-                    attempts -= 1;
-                    let written = self.compose(&shown, &more);
-                    let misread = written.misread(&shown);
-                    let is_better = misread
-                        .iter()
-                        .find(|index| !hopeless.contains(*index))
-                        .is_none_or(|first| *first > index);
-                    is_better.then_some((more, written, misread))
-                });
+            let around = |indexes: &[usize]| {
+                let blocks = indexes.iter().filter_map(|index| shown.get(*index));
+                blocks.map(|block| block.block.id).collect::<Vec<_>>()
+            };
+            // The parser counts a tab after a marker as less than it is, which
+            // matters to everything below it in the item.
+            let has_tab = |block: &&Shown| {
+                let origin = block.block.origin.as_ref();
+                origin.is_some_and(|origin| origin.lead.contains('\t'))
+            };
+            let earlier = &shown[..index.min(shown.len())];
+            let tabs = earlier.iter().filter(has_tab);
+            let tabs = tabs.map(|block| block.block.id).collect::<Vec<_>>();
+            let helpful = [
+                around(&[index]),
+                around(&[next]),
+                around(&[before]),
+                around(&[index, next, before]),
+                tabs,
+            ]
+            .into_iter()
+            .find_map(|ids| {
+                let more = careful.iter().copied().chain(ids).collect::<HashSet<_>>();
+                if more.len() == careful.len() || attempts == 0 {
+                    return None;
+                }
+                attempts -= 1;
+                let written = self.compose(&shown, &more);
+                let misread = written.misread(&shown);
+                let is_better = misread
+                    .iter()
+                    .find(|index| !hopeless.contains(*index))
+                    .is_none_or(|first| *first > index);
+                is_better.then_some((more, written, misread))
+            });
             let Some(helpful) = helpful else {
                 hopeless.insert(index);
                 continue;

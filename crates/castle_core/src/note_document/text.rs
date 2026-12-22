@@ -221,9 +221,22 @@ impl Text {
         for link in links.map(|mark| mark.kind.clone()).collect::<Vec<_>>() {
             self.set_mark(range.clone(), &link, false);
         }
-        if let Some(address) = address {
-            let title = None;
-            self.set_mark(range, &MarkKind::Link { address, title }, true);
+        let Some(address) = address else {
+            return;
+        };
+        let title = None;
+        let link = MarkKind::Link { address, title };
+        // A footnote is a link itself.
+        let mut from = range.start;
+        let atoms = self.text[..range.end].match_indices(ATOM).zip(&self.atoms);
+        let footnotes = atoms
+            .filter(|((at, _), atom)| *at >= range.start && matches!(atom, Atom::Footnote { .. }))
+            .map(|((at, _), _)| at)
+            .chain([range.end])
+            .collect::<Vec<_>>();
+        for at in footnotes {
+            self.set_mark(from..at, &link, true);
+            from = at + ATOM.len_utf8();
         }
     }
 
@@ -242,7 +255,7 @@ impl Text {
 
     pub(super) fn replace_with_atom(&mut self, range: Range<usize>, atom: Atom) {
         let is_around = |mark: &&Mark| {
-            mark.range.start < range.start.max(1)
+            mark.range.start <= range.start
                 && mark.range.end >= range.end
                 && mark.kind != MarkKind::HardBreak
         };
