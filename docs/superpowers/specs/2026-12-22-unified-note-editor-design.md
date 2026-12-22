@@ -1,6 +1,6 @@
 # Unified note editor
 
-Status: approved on 2026-12-22. Stages 1 to 3 and saving are built, behind `CASTLE_NOTE_EDITOR=1`. The iPhone part of stage 1 is still open.
+Approved on 2026-12-22. The desktop editor through stage 5 is available with `CASTLE_NOTE_EDITOR=1`. The iPhone input check, touch controls and the switch from the old editor remain open.
 
 Items marked **(call)** are choices made while writing this document, not something Patryk asked for.
 
@@ -247,6 +247,18 @@ The second half of stage 4 is available with `CASTLE_NOTE_EDITOR=1`. The regular
 The saving review covered overlapping reads and writes, quitting during a save, retries, deletion, and keeping a second copy of a record. The editor tests use temporary projects. The three release checks for document structure, taking in another version and undo each passed 60,000 randomized cases.
 
 The plain note, expanded properties, person and filename title were compared with the reader at widths of 960 and 390 pixels. The offscreen check used GPUI layout, Apple text and a temporary software renderer. It covered wrapping and alignment. The layout at 390 pixels was the desktop view in a narrow window. Device layouts, the macOS accent popup, Japanese input and VoiceOver still need hands-on checks.
+
+## Menus, links and find result
+
+The desktop changes landed on 2026-12-23. The editor still saves to the open project. Use a copy when trying it.
+
+- Type `/` at the start of a line or after a space to insert a block, image or note link. Type `[[` to look up a note by name, alias or path. The arrow keys move through choices. Enter or Tab accepts one. Escape keeps the text you typed.
+- Select text to format it. Use ⌘K on a selection or in a link to edit the label and destination. Hovering over a link also offers Edit. Outside a selection or link, ⌘K still opens the palette.
+- With the cursor in the body, ⌘F searches the body, including code, table cells, note link labels and image captions. ⌘G and ⇧⌘G move between matches. The title and properties stay outside this search.
+- The table menu adds and removes rows and columns and changes alignment. Tab scrolls a wide table to the active cell. Click a code block's language to change it.
+- Insert, paste or drop an image to store it in the project. If you type while an image is being imported, Castle offers to insert it at the cursor and keeps the new text.
+
+The 18 new GPUI scenarios cover keyboard and pointer commands, link previews, heading and backlink jumps, search, tables, code languages and image imports. The structure and undo test passed 60,000 randomized cases with the new commands. The menus, selection toolbar, link form, table and find bar were checked offscreen at desktop widths of 820 and 390 pixels. The narrow check used desktop input.
 
 ## Checks
 
