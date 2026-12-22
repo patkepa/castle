@@ -1307,7 +1307,6 @@ dependencies = [
  "castle-core",
  "castle-index",
  "castle-project",
- "notify 8.2.0",
  "serde",
  "serde_json",
  "tempfile",

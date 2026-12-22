@@ -3,13 +3,9 @@
 
 /// How an impact feels, after UIKit's `UIImpactFeedbackStyle`.
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code, reason = "mirrors every UIKit style; callers use some")]
 pub(crate) enum Impact {
     Light = 0,
     Medium = 1,
-    Heavy = 2,
-    Soft = 3,
-    Rigid = 4,
 }
 
 /// Plays one `impact` at `intensity`, from 0 to 1. Call on the main thread.

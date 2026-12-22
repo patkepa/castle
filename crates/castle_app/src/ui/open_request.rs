@@ -134,8 +134,7 @@ impl CastleApp {
         if self
             .library_state
             .snapshot()
-            .and_then(|s| s.project_path.as_ref())
-            .is_some_and(|active| super::file_dialog::same_file(active, &path))
+            .is_some_and(|active| super::file_dialog::same_file(&active.project_path, &path))
         {
             self.hide_library_chooser(cx);
             return;

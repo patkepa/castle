@@ -246,10 +246,7 @@ mod tests {
                 _ => {}
             }
         };
-        assert_eq!(
-            snapshot.project_path.as_ref(),
-            Some(&project.canonicalize().unwrap())
-        );
+        assert_eq!(snapshot.project_path, project.canonicalize().unwrap());
         assert!(snapshot.library_root().join("notes/hello.md").is_file());
         assert_eq!(snapshot.repository_root(), checkout.canonicalize().unwrap());
         assert!(snapshot.note_by_id("notes/hello").is_some());

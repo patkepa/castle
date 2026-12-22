@@ -23,15 +23,22 @@ The optional [sync server](../docs/cloud-sync.md) runs separately.
 ## CLI daemon protocol
 
 The daemon receives one JSON object per stdin line and emits one JSON object per
-stdout line. Requests contain numeric `id`, string `method`, and object
-`params`; responses contain the matching `id` and either `result` or `error`.
-It emits `ready`, `snapshotChanged`, and `snapshotError` events independently.
+stdout line. Include the protocol version from the `ready` event in each request.
+Responses contain the matching `id` and either `result` or `error`.
 
-Supported methods are `getState`, `readSource`, `saveSource`, `createSource`,
-`deleteSource`, `restoreSource`, `refresh`, and `shutdown`. The mutation methods
-enforce library path containment, Markdown-only source paths, content revisions,
-complete-library validation, atomic replacement, and rollback. Deleted sources
-are retained below the ignored `.castle/trash/` directory for recovery.
+```json
+{"protocolVersion":1,"id":1,"method":"getState","params":{}}
+```
+
+The daemon writes a private snapshot under `<cache>/public`. The `ready` event
+and `getState` report its location in `publicRoot`. Watch for `contentDelta`,
+`snapshotChanged` and `snapshotError` events to follow publication. The GPUI app
+uses in-memory snapshots and does not create this export.
+
+Source methods include `readSource`, `saveSource`, `createSource`, `moveSource`,
+`deleteSource` and `restoreSource`. Deleted sources remain under
+`.castle/trash/` for recovery. Use `refresh` to rebuild the snapshot and
+`shutdown` to stop the daemon.
 
 Stdout is reserved for protocol messages. Operational failures and compiler
 diagnostics go to stderr.

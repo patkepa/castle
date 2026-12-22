@@ -13,13 +13,6 @@ anyhow.workspace = true
 castle-contracts = { path = "../castle_contracts" }
 castle-core = { path = "../castle_core" }
 castle-index = { path = "../castle_index" }
-notify.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
-
-[features]
-directory-test-fixtures = ["castle-project/directory-test-fixtures"]
-
-[dev-dependencies]
-castle-project = { path = "../castle_project", features = ["directory-test-fixtures"] }

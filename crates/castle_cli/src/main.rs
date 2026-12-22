@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail};
 use castle_contracts::{
     CreateTaskInput, DeleteTaskInput, MutateTaskInput, RestoreTaskInput, UpdatePersonInput,
 };
@@ -323,16 +323,10 @@ fn run_migrations(paths: MigrationPaths) -> Result<()> {
         bail!("Castle migration plan contains errors; no files were changed.");
     }
     if paths.apply {
-        ensure!(
-            opened.identity() != opened.root(),
-            "Record migrations require an open .castle project."
-        );
         let outcome = apply_record_migrations(&options, &plan)?;
         opened.commit()?;
         let backup = Path::new(&outcome.backup_path);
-        if opened.identity() != opened.root()
-            && let Ok(relative) = backup.strip_prefix(opened.root())
-        {
+        if let Ok(relative) = backup.strip_prefix(opened.root()) {
             println!(
                 "Migrated {} files. Backup in {} at {}",
                 outcome.changed_files,
@@ -441,7 +435,7 @@ fn run_daemon(paths: DaemonPaths) -> Result<()> {
     let service = Arc::new(Mutex::new(CastleService::open(ServiceOptions {
         library_root: library_root.clone(),
         repository_root: repository,
-        cache_root,
+        daemon_cache: Some(cache_root),
     })?));
     let library_root = service
         .lock()
@@ -464,7 +458,7 @@ fn run_daemon(paths: DaemonPaths) -> Result<()> {
             "workspace": library_root,
             "mediaBase": media_base,
             "event": "ready",
-            "data": service.lock().map_err(lock_error)?.state(),
+            "data": service.lock().map_err(lock_error)?.state()?,
         }),
     )?;
 
@@ -563,10 +557,9 @@ fn run_daemon(paths: DaemonPaths) -> Result<()> {
                 }
                 let (compile_options, snapshot_options, previous_compilation) = {
                     let service = publication_service.lock().map_err(lock_error)?;
-                    let (compile_options, snapshot_options) = service.publication_options();
                     (
-                        compile_options,
-                        snapshot_options,
+                        service.compile_options(),
+                        service.snapshot_options()?.clone(),
                         service.publication_compilation(),
                     )
                 };
@@ -627,7 +620,6 @@ fn run_daemon(paths: DaemonPaths) -> Result<()> {
                         .mutable_resource_paths
                         .iter()
                         .any(|path| path == "/generated/relationship-graph.json"),
-                    sync_assets: false,
                 };
                 let content_delta_emitted = if request.full_snapshot {
                     false
@@ -763,8 +755,7 @@ fn run_daemon(paths: DaemonPaths) -> Result<()> {
             let changed =
                 cloud.tick(&mut watcher_service.lock().map_err(lock_error)?.project_library);
             if changed.unwrap_or(false) {
-                // The project owner atomically exchanged the directory. Follow
-                // the new vnode for direct Electron-side working tree edits.
+                // Sync replaced the working directory. Watch the new directory for edits.
                 let _ = file_watcher.unwatch(&library_root);
                 file_watcher.watch(&library_root, RecursiveMode::Recursive)?;
                 refresh_deadline = Some(now);
@@ -1044,7 +1035,7 @@ fn handle_request(
             service.project_library.commit()?;
             Ok(json!({"ok":true}))
         }
-        "getState" => Ok(serde_json::to_value(service.state())?),
+        "getState" => Ok(serde_json::to_value(service.state()?)?),
         "readSource" => {
             let note_id = params
                 .get("noteId")
@@ -1088,7 +1079,10 @@ fn handle_request(
         "updatePerson" => Ok(serde_json::to_value(
             service.update_person(serde_json::from_value::<UpdatePersonInput>(params)?)?,
         )?),
-        "refresh" => Ok(serde_json::to_value(service.refresh()?)?),
+        "refresh" => {
+            service.refresh()?;
+            Ok(serde_json::to_value(service.state()?)?)
+        }
         "getIndexStatus" => daemon_index_status(publisher, index_status, embedding_runtime),
         "searchKnowledge" => Ok(serde_json::to_value(daemon_search(
             publisher,
@@ -1133,7 +1127,6 @@ fn handle_request(
         "getRelationshipGraph" => {
             Ok(TursoKnowledgeIndex::open(publisher)?.read_domain_document("relationship_graph")?)
         }
-        "cancelRequest" => Ok(json!({ "cancelled": false })),
         _ => bail!("Castle received an unknown native method: {method}"),
     }
 }

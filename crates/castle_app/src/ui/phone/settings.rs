@@ -181,10 +181,7 @@ impl CastleApp {
         library: &AppSnapshot,
         cx: &mut Context<Self>,
     ) -> Vec<Section> {
-        let project = library
-            .project_path
-            .as_deref()
-            .unwrap_or_else(|| library.library_root());
+        let project = &library.project_path;
         let library_name = project
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())

@@ -756,29 +756,21 @@ fn destination_parent(path: &Path) -> Result<PathBuf> {
         .context("Missing destination directory")
 }
 
-/// Private working tree for legacy path-based Castle consumers.
+/// A project and its private working tree for file-based editors.
 pub struct Library {
     upload_requested: bool,
     cloud_error: Option<String>,
     server: Option<media::MediaServer>,
     root: PathBuf,
-    project: Option<(Project, tempfile::TempDir, BTreeMap<String, Stamp>)>,
+    project: Project,
+    _directory: tempfile::TempDir,
+    known: BTreeMap<String, Stamp>,
 }
 impl Library {
     pub fn open(path: &Path) -> Result<Self> {
         Self::open_mode(path, false, false)
     }
     pub fn open_live(path: &Path) -> Result<Self> {
-        #[cfg(feature = "directory-test-fixtures")]
-        if path.is_dir() {
-            return Ok(Self {
-                root: path.canonicalize()?,
-                server: None,
-                project: None,
-                cloud_error: None,
-                upload_requested: false,
-            });
-        }
         Self::open_mode(path, true, true)
     }
     pub fn open_for_compilation(path: &Path) -> Result<Self> {
@@ -807,13 +799,13 @@ impl Library {
             cloud_error: None,
             upload_requested: false,
             root,
-            project: Some((project, dir, known)),
+            project,
+            _directory: dir,
+            known,
         })
     }
-    pub fn stash_dates(&self) -> Result<Option<HashMap<String, String>>> {
-        let Some((project, _, _)) = &self.project else {
-            return Ok(None);
-        };
+    pub fn stash_dates(&self) -> Result<HashMap<String, String>> {
+        let project = &self.project;
         project.rt.block_on(async {
             let mut dates = HashMap::new();
             let mut rows = project
@@ -823,7 +815,7 @@ impl Library {
             while let Some(row) = rows.next().await? {
                 dates.insert(row.get(0)?, row.get(1)?);
             }
-            Ok(Some(dates))
+            Ok(dates)
         })
     }
     /// Stage an original media file and publish a project-relative link in one edit.
@@ -837,10 +829,7 @@ impl Library {
             media::mime(name).is_some(),
             "Unsupported audio or video format"
         );
-        let (project, _, _) = self
-            .project
-            .as_ref()
-            .context("Open a .castle project first")?;
+        let project = &self.project;
         let size = source.metadata()?.len();
         ensure!(source.is_file(), "Choose a regular file");
         let relative = format!("assets/{name}");
@@ -865,11 +854,7 @@ impl Library {
 
     pub fn save_copy(&mut self, dest: &Path) -> Result<()> {
         self.commit()?;
-        self.project
-            .as_ref()
-            .context("No open Castle project")?
-            .0
-            .publish_copy(dest)
+        self.project.publish_copy(dest)
     }
     pub fn media_base(&self) -> Option<&str> {
         self.server.as_ref().map(|s| s.base.as_str())
@@ -878,19 +863,14 @@ impl Library {
         &self.root
     }
     pub fn identity(&self) -> &Path {
-        self.project
-            .as_ref()
-            .map(|(p, _, _)| p.path.as_path())
-            .unwrap_or(&self.root)
+        &self.project.path
     }
     pub fn commit(&mut self) -> Result<()> {
-        if let Some((project, _, known)) = &mut self.project {
-            let current = scan(&self.root)?;
-            if project.apply(&self.root, known, &current)? && project.sync_enabled {
-                self.upload_requested = true;
-            }
-            *known = current;
+        let current = scan(&self.root)?;
+        if self.project.apply(&self.root, &self.known, &current)? && self.project.sync_enabled {
+            self.upload_requested = true;
         }
+        self.known = current;
         Ok(())
     }
 }

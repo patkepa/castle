@@ -93,8 +93,7 @@ pub(super) fn editable_source(client: &LibraryClient) -> anyhow::Result<SourceDo
 mod tests {
     use super::*;
     use castle_runtime::{
-        ContentOperation, DeleteSourceInput, LibrarySession, LibrarySessionOptions, RuntimeEvent,
-        SaveSourceInput,
+        DeleteSourceInput, LibrarySession, LibrarySessionOptions, RuntimeEvent, SaveSourceInput,
     };
     use std::{fs, path::Path, time::Duration};
 
@@ -139,11 +138,20 @@ mod tests {
         );
         assert!(!library.join(SOURCE).exists());
 
-        let original = editable_source(&session.client()).unwrap();
+        let client = session.client();
+        let next_change = || loop {
+            if let RuntimeEvent::ContentChanged { snapshot, .. } =
+                events.recv_timeout(Duration::from_secs(30)).unwrap()
+            {
+                break snapshot;
+            }
+        };
+        let original = editable_source(&client).unwrap();
+        assert!(next_change().note_by_id(NOTE_ID).is_some());
         assert_eq!(original.markdown, MARKDOWN);
         assert_eq!(fs::read_to_string(library.join(SOURCE)).unwrap(), MARKDOWN);
         let custom = "# Custom help\n\nLibrary-specific instructions.\n";
-        session
+        client
             .save_source(SaveSourceInput {
                 note_id: original.note_id,
                 source_file: original.source_file,
@@ -151,55 +159,37 @@ mod tests {
                 markdown: custom.into(),
             })
             .unwrap();
-        let updated = editable_source(&session.client()).unwrap();
+        let updated = editable_source(&client).unwrap();
         assert_eq!(updated.markdown, custom);
         assert_eq!(fs::read_to_string(library.join(SOURCE)).unwrap(), custom);
-        loop {
-            if let RuntimeEvent::ContentChanged {
-                operation: ContentOperation::SaveSource,
-                snapshot,
-                ..
-            } = events.recv_timeout(Duration::from_secs(30)).unwrap()
-            {
-                assert_ne!(
-                    super::super::notes::reader_note(&snapshot, NOTE_ID)
-                        .unwrap()
-                        .content_path,
-                    CONTENT_PATH
-                );
-                assert!(
-                    snapshot
-                        .note_content(NOTE_ID)
-                        .unwrap()
-                        .content
-                        .contains("Library-specific instructions.")
-                );
-                break;
-            }
-        }
-        session
+        let snapshot = next_change();
+        assert_ne!(
+            super::super::notes::reader_note(&snapshot, NOTE_ID)
+                .unwrap()
+                .content_path,
+            CONTENT_PATH
+        );
+        assert!(
+            snapshot
+                .note_content(NOTE_ID)
+                .unwrap()
+                .content
+                .contains("Library-specific instructions.")
+        );
+        client
             .delete_source(DeleteSourceInput {
                 note_id: updated.note_id,
                 source_file: updated.source_file,
                 expected_revision: updated.revision,
             })
             .unwrap();
-        loop {
-            if let RuntimeEvent::ContentChanged {
-                operation: ContentOperation::DeleteSource,
-                snapshot,
-                ..
-            } = events.recv_timeout(Duration::from_secs(30)).unwrap()
-            {
-                assert_eq!(
-                    super::super::notes::reader_note(&snapshot, NOTE_ID)
-                        .unwrap()
-                        .content_path,
-                    CONTENT_PATH
-                );
-                break;
-            }
-        }
+        let snapshot = next_change();
+        assert_eq!(
+            super::super::notes::reader_note(&snapshot, NOTE_ID)
+                .unwrap()
+                .content_path,
+            CONTENT_PATH
+        );
         assert!(!library.join(SOURCE).exists());
         session.shutdown();
     }

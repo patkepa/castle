@@ -568,11 +568,8 @@ impl Transfer {
 }
 
 impl Library {
-    fn owner(&self) -> Result<&Project> {
-        Ok(&self.project.as_ref().context("Open a Castle project")?.0)
-    }
     pub fn sync_status(&self) -> Result<serde_json::Value> {
-        let p = self.owner()?;
+        let p = &self.project;
         let endpoint = p.sync_endpoint()?;
         let Some(endpoint) = endpoint else {
             return Ok(serde_json::json!({"enabled":false}));
@@ -587,7 +584,7 @@ impl Library {
     }
     pub fn enable_cloud(&mut self, endpoint: &str) -> Result<()> {
         self.commit()?;
-        let p = &mut self.project.as_mut().context("Open a project")?.0;
+        let p = &mut self.project;
         let client = Client::saved(endpoint)?;
         if let Some(existing) = p.sync_endpoint()? {
             ensure!(
@@ -609,7 +606,7 @@ impl Library {
         Ok(())
     }
     pub fn transfer(&self) -> Result<Option<Transfer>> {
-        let p = self.owner()?;
+        let p = &self.project;
         let Some(endpoint) = p.sync_endpoint()? else {
             return Ok(None);
         };
@@ -635,14 +632,14 @@ impl Library {
             return Ok(false);
         }
         self.commit()?;
-        let (p, _, known) = self.project.as_mut().context("Open a project")?;
+        let p = &mut self.project;
         let staging = tempfile::tempdir_in(
             self.root
                 .parent()
                 .context("Missing private worktree parent")?,
         )?;
         p.rt.block_on(p.apply_page(page, Some((&self.root, staging.path()))))?;
-        *known = scan(&self.root)?;
+        self.known = scan(&self.root)?;
         p.checkpoint()?;
         Ok(true)
     }
@@ -849,7 +846,7 @@ impl Project {
 
 impl Library {
     pub fn attachment_paths(&self) -> Result<Vec<String>> {
-        let p = self.owner()?;
+        let p = &self.project;
         p.rt.block_on(async {
             let mut rows =
                 p.db.query(
@@ -865,10 +862,10 @@ impl Library {
         })
     }
     pub fn keep_attachment_offline(&self, path: &str) -> Result<()> {
-        self.owner()?.keep_offline(path)
+        self.project.keep_offline(path)
     }
     pub fn export_pending(&self, destination: &Path) -> Result<()> {
-        let p = self.owner()?;
+        let p = &self.project;
         ensure!(p.sync_enabled, "Choose a cloud project");
         destination_parent(destination)?;
         let dir = tempfile::tempdir()?;

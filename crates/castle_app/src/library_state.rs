@@ -49,7 +49,7 @@ impl LibraryState {
                 match status.kind {
                     ServiceStatusKind::Unavailable => self.error = Some(status.message),
                     ServiceStatusKind::Ready | ServiceStatusKind::Opening => self.error = None,
-                    ServiceStatusKind::Stale | ServiceStatusKind::Stopped => {}
+                    ServiceStatusKind::Stopped => {}
                 }
             }
         }
@@ -129,7 +129,6 @@ mod tests {
             status: RuntimeServiceStatus {
                 kind: ServiceStatusKind::Ready,
                 message: message.into(),
-                generated_at: String::new(),
             },
         }
     }

@@ -51,14 +51,15 @@ use crate::{
 pub struct ServiceOptions {
     pub library_root: PathBuf,
     pub repository_root: PathBuf,
-    pub cache_root: PathBuf,
+    /// Only the CLI daemon publishes file-based snapshots for other processes.
+    pub daemon_cache: Option<PathBuf>,
 }
 
 pub struct CastleService {
     pub project_library: castle_project::Library,
     library_root: PathBuf,
     repository_root: PathBuf,
-    cache_root: PathBuf,
+    snapshots: Option<SnapshotOptions>,
     compilation: Arc<CastleCompilation>,
     publication_base: Option<Arc<CastleCompilation>>,
     source_files_by_note_id: BTreeMap<String, String>,
@@ -79,20 +80,28 @@ impl CastleService {
             .repository_root
             .canonicalize()
             .unwrap_or(options.repository_root);
-        fs::create_dir_all(&options.cache_root)?;
-        let cache_root = options.cache_root.canonicalize()?;
         let compilation = compile_library(&CompileOptions::for_library(
             &project_library,
             &repository_root,
         )?)?;
-        write_service_snapshot(&compilation, &cache_root)?;
+        let snapshots = if let Some(cache) = options.daemon_cache {
+            fs::create_dir_all(&cache)?;
+            let snapshots = SnapshotOptions {
+                generated_path: None,
+                public_root: cache.canonicalize()?.join("public"),
+            };
+            write_snapshot(&compilation, &snapshots)?;
+            Some(snapshots)
+        } else {
+            None
+        };
         let fingerprint = library_fingerprint(&library_root)?;
         let source_files_by_note_id = compilation.source_files_by_note_id.clone();
         Ok(Self {
             project_library,
             library_root,
             repository_root,
-            cache_root,
+            snapshots,
             compilation: Arc::new(compilation),
             publication_base: None,
             source_files_by_note_id,
@@ -104,8 +113,8 @@ impl CastleService {
         self.project_library.save_copy(destination)
     }
 
-    pub fn state(&self) -> ServiceState {
-        ServiceState {
+    pub fn state(&self) -> Result<ServiceState> {
+        Ok(ServiceState {
             protocol: ProtocolHandshake::current([
                 "typedContracts",
                 "typedMutations",
@@ -113,11 +122,11 @@ impl CastleService {
             ]),
             generated_at: self.compilation.knowledge_base.generated_at.clone(),
             public_root: self
-                .cache_root
-                .join("public")
+                .snapshot_options()?
+                .public_root
                 .to_string_lossy()
                 .into_owned(),
-        }
+        })
     }
 
     pub fn index_projection(&self) -> IndexProjection {
@@ -128,27 +137,25 @@ impl CastleService {
         Arc::clone(&self.compilation)
     }
 
-    pub fn acknowledge_current_publication(&mut self) {
-        self.publication_base = None;
+    pub fn snapshot_options(&self) -> Result<&SnapshotOptions> {
+        self.snapshots
+            .as_ref()
+            .context("This session does not publish snapshots to disk")
     }
 
-    pub fn publication_options(&self) -> (CompileOptions, SnapshotOptions) {
-        (
-            CompileOptions::new(&self.library_root, &self.repository_root)
-                .with_cached_stash_created_at(&self.compilation.stash_created_at),
-            SnapshotOptions {
-                generated_path: None,
-                public_root: self.cache_root.join("public"),
-            },
-        )
+    pub fn compile_options(&self) -> CompileOptions {
+        CompileOptions::new(&self.library_root, &self.repository_root)
+            .with_cached_stash_created_at(&self.compilation.stash_created_at)
     }
 
     pub fn adopt_publication(&mut self, compilation: CastleCompilation) -> Result<ServiceState> {
+        self.snapshot_options()?;
+        let fingerprint = library_fingerprint(&self.library_root)?;
         self.source_files_by_note_id = compilation.source_files_by_note_id.clone();
         self.compilation = Arc::new(compilation);
-        self.fingerprint = library_fingerprint(&self.library_root)?;
+        self.fingerprint = fingerprint;
         self.publication_base = None;
-        Ok(self.state())
+        self.state()
     }
 
     pub fn compilation_delta(&self, next: &CastleCompilation) -> Result<CompilationDelta> {
@@ -198,7 +205,7 @@ impl CastleService {
         Ok(library_fingerprint(&self.library_root)? != self.fingerprint)
     }
 
-    pub fn refresh(&mut self) -> Result<ServiceState> {
+    pub fn refresh(&mut self) -> Result<()> {
         let compilation = compile_library(&CompileOptions::for_library(
             &self.project_library,
             &self.repository_root,
@@ -206,12 +213,12 @@ impl CastleService {
         self.install(compilation)
     }
 
-    pub fn refresh_if_changed(&mut self) -> Result<Option<ServiceState>> {
-        let current = library_fingerprint(&self.library_root)?;
-        if current == self.fingerprint {
-            return Ok(None);
+    pub fn refresh_if_changed(&mut self) -> Result<bool> {
+        if !self.library_changed_since_publication()? {
+            return Ok(false);
         }
-        self.refresh().map(Some)
+        self.refresh()?;
+        Ok(true)
     }
 
     pub fn read_source(&self, note_id: &str) -> Result<SourceDocument> {
@@ -228,9 +235,7 @@ impl CastleService {
         validate_source_file_metadata(&input.source_file)?;
         validate_markdown(&input.markdown)?;
         validate_revision(&input.expected_revision)?;
-        // The watcher normally keeps the compilation current, but a save can
-        // arrive inside its polling interval. Do not build an incremental
-        // snapshot on top of stale data from another externally edited file.
+        // An incremental save must include changes to other working files.
         self.refresh_if_changed()?;
         log_mutation_phase("refresh_if_changed", mutation_started);
         let (source_path, source_file) = self.resolve_source(&input.note_id)?;
@@ -259,14 +264,14 @@ impl CastleService {
         atomic_replace(&source_path, input.markdown.as_bytes())?;
         log_mutation_phase("atomic_replace", replace_started);
         let install_started = Instant::now();
-        let state = self.install(compilation)?;
+        self.install(compilation)?;
         log_mutation_phase("install", install_started);
         log_mutation_phase("save_source_total", mutation_started);
         Ok(SaveSourceResult {
             note_id: input.note_id,
             source_file,
             revision: source_revision(&input.markdown),
-            generated_at: state.generated_at,
+            generated_at: self.compilation.knowledge_base.generated_at.clone(),
             source_generation: None,
             publication_pending: None,
         })
@@ -569,33 +574,28 @@ impl CastleService {
         }
 
         let validation = (|| -> Result<CastleCompilation> {
-            let options = CompileOptions::new(&self.library_root, &self.repository_root)
-                .with_cached_stash_created_at(&self.compilation.stash_created_at);
-            let compilation = compile_library(&options)?;
+            let compilation = compile_library(&self.compile_options())?;
             if compilation.source_files_by_note_id.get(&input.note_id) != Some(&source_file) {
                 bail!("Castle could not verify the newly created record.");
             }
             Ok(compilation)
         })();
         let revision = source_revision(&input.markdown);
-        let state = match validation.and_then(|compilation| self.install(compilation)) {
-            Ok(state) => state,
-            Err(reason) => {
-                (|| {
-                    assert_revision(&fs::read_to_string(&source_path)?, &revision)?;
-                    fs::remove_file(&source_path)?;
-                    Ok::<_, anyhow::Error>(())
-                })()
-                .with_context(|| format!("Could not roll back note creation: {reason:#}"))?;
-                sync_directory(source_path.parent().unwrap_or(&self.library_root));
-                return Err(reason);
-            }
-        };
+        if let Err(reason) = validation.and_then(|compilation| self.install(compilation)) {
+            (|| {
+                assert_revision(&fs::read_to_string(&source_path)?, &revision)?;
+                fs::remove_file(&source_path)?;
+                Ok::<_, anyhow::Error>(())
+            })()
+            .with_context(|| format!("Could not roll back note creation: {reason:#}"))?;
+            sync_directory(source_path.parent().unwrap_or(&self.library_root));
+            return Err(reason);
+        }
         Ok(SaveSourceResult {
             note_id: input.note_id,
             source_file,
             revision,
-            generated_at: state.generated_at,
+            generated_at: self.compilation.knowledge_base.generated_at.clone(),
             source_generation: None,
             publication_pending: None,
         })
@@ -618,10 +618,10 @@ impl CastleService {
                 return Err(reason);
             }
         };
-        let state = self.install(compilation)?;
+        self.install(compilation)?;
         Ok(CreateFolderResult {
             source_directory,
-            generated_at: state.generated_at,
+            generated_at: self.compilation.knowledge_base.generated_at.clone(),
         })
     }
 
@@ -682,9 +682,7 @@ impl CastleService {
         fs::rename(&source_path, &removed_path)?;
         sync_directory(source_path.parent().unwrap_or(&self.library_root));
 
-        let options = CompileOptions::new(&self.library_root, &self.repository_root)
-            .with_cached_stash_created_at(&self.compilation.stash_created_at);
-        let compilation = match compile_library(&options) {
+        let compilation = match compile_library(&self.compile_options()) {
             Ok(compilation) => compilation,
             Err(reason) => {
                 fs::rename(&removed_path, &source_path)?;
@@ -706,19 +704,16 @@ impl CastleService {
             return Err(reason.into());
         }
         sync_directory(trash_path.parent().unwrap_or(&self.library_root));
-        let state = match self.install(compilation) {
-            Ok(state) => state,
-            Err(reason) => {
-                fs::rename(&trash_path, &source_path)?;
-                sync_directory(source_path.parent().unwrap_or(&self.library_root));
-                let _ = self.refresh();
-                return Err(reason);
-            }
-        };
+        if let Err(reason) = self.install(compilation) {
+            fs::rename(&trash_path, &source_path)?;
+            sync_directory(source_path.parent().unwrap_or(&self.library_root));
+            let _ = self.refresh();
+            return Err(reason);
+        }
         Ok(DeleteSourceResult {
             note_id: input.note_id,
             source_file,
-            generated_at: state.generated_at,
+            generated_at: self.compilation.knowledge_base.generated_at.clone(),
             trash_id,
             source_generation: None,
             publication_pending: None,
@@ -798,9 +793,7 @@ impl CastleService {
         fs::rename(&trash_path, &source_path)?;
         sync_directory(source_path.parent().unwrap_or(&self.library_root));
 
-        let options = CompileOptions::new(&self.library_root, &self.repository_root)
-            .with_cached_stash_created_at(&self.compilation.stash_created_at);
-        let compilation = match compile_library(&options) {
+        let compilation = match compile_library(&self.compile_options()) {
             Ok(compilation)
                 if compilation.source_files_by_note_id.get(&input.note_id)
                     == Some(&source_file) =>
@@ -818,21 +811,18 @@ impl CastleService {
                 return Err(reason);
             }
         };
-        let state = match self.install(compilation) {
-            Ok(state) => state,
-            Err(reason) => {
-                fs::rename(&source_path, &trash_path)?;
-                sync_directory(trash_path.parent().unwrap_or(&self.library_root));
-                let _ = self.refresh();
-                return Err(reason);
-            }
-        };
+        if let Err(reason) = self.install(compilation) {
+            fs::rename(&source_path, &trash_path)?;
+            sync_directory(trash_path.parent().unwrap_or(&self.library_root));
+            let _ = self.refresh();
+            return Err(reason);
+        }
         prune_empty_trash_directories(trash_path.parent().unwrap_or(&trash_root), &trash_root);
         Ok(SaveSourceResult {
             note_id: input.note_id,
             source_file,
             revision: source_revision(&markdown),
-            generated_at: state.generated_at,
+            generated_at: self.compilation.knowledge_base.generated_at.clone(),
             source_generation: None,
             publication_pending: None,
         })
@@ -1237,16 +1227,17 @@ impl CastleService {
             + 1000.0
     }
 
-    fn install(&mut self, compilation: CastleCompilation) -> Result<ServiceState> {
+    fn install(&mut self, compilation: CastleCompilation) -> Result<()> {
         let fingerprint = library_fingerprint(&self.library_root)?;
-        write_service_snapshot(&compilation, &self.cache_root)?;
-        if self.publication_base.is_none() {
-            self.publication_base = Some(Arc::clone(&self.compilation));
+        if let Some(snapshots) = &self.snapshots {
+            write_snapshot(&compilation, snapshots)?;
+            self.publication_base
+                .get_or_insert_with(|| Arc::clone(&self.compilation));
         }
         self.source_files_by_note_id = compilation.source_files_by_note_id.clone();
         self.compilation = Arc::new(compilation);
         self.fingerprint = fingerprint;
-        Ok(self.state())
+        Ok(())
     }
 
     fn resolve_source(&self, note_id: &str) -> Result<(PathBuf, String)> {
@@ -1330,16 +1321,6 @@ impl CastleService {
     }
 }
 
-fn write_service_snapshot(compilation: &CastleCompilation, cache_root: &Path) -> Result<()> {
-    write_snapshot(
-        compilation,
-        &SnapshotOptions {
-            generated_path: None,
-            public_root: cache_root.join("public"),
-        },
-    )
-}
-
 fn log_mutation_phase(phase: &str, started: Instant) {
     if std::env::var_os("CASTLE_PROFILE_MUTATIONS").is_some() {
         eprintln!(
@@ -1405,10 +1386,25 @@ mod tests {
         let service = CastleService::open(ServiceOptions {
             library_root: project,
             repository_root: root.path().to_owned(),
-            cache_root: root.path().join("cache"),
+            daemon_cache: Some(root.path().join("cache")),
         })
         .unwrap();
         (root, service)
+    }
+
+    #[test]
+    fn daemon_catalog_tracks_the_open_project_and_synchronous_edits() -> Result<()> {
+        let (_root, mut service) = service_fixture();
+        let catalog = Path::new(&service.state()?.public_root).join("generated/catalog.json");
+        let read_catalog = || -> Result<castle_contracts::KnowledgeBase> {
+            Ok(serde_json::from_slice(&fs::read(&catalog)?)?)
+        };
+        assert_eq!(read_catalog()?, service.compilation.knowledge_base);
+        let created = service.create_titled_note("notes", "New entry")?;
+        let updated = read_catalog()?;
+        assert_eq!(updated, service.compilation.knowledge_base);
+        assert!(updated.notes.iter().any(|note| note.id == created.note_id));
+        Ok(())
     }
 
     #[test]
@@ -1559,7 +1555,7 @@ mod tests {
     #[test]
     fn commits_source_changes_without_waiting_for_snapshot_publication() {
         let (_root, mut service) = service_fixture();
-        let original_state = service.state();
+        let original_state = service.state().unwrap();
         let original = service.read_source("notes/hello").unwrap();
         let saved = service
             .commit_save_source(SaveSourceInput {
@@ -1571,7 +1567,10 @@ mod tests {
             .unwrap();
 
         assert_ne!(saved.revision, source_revision(&original.markdown));
-        assert_eq!(service.state().generated_at, original_state.generated_at);
+        assert_eq!(
+            service.state().unwrap().generated_at,
+            original_state.generated_at
+        );
         assert_eq!(
             fs::read_to_string(service.project_library.root().join("notes/hello.md")).unwrap(),
             "# Hello\n\nCommitted quickly.\n"
@@ -1662,7 +1661,7 @@ mod tests {
                 expected_revision: original.revision,
             })
             .unwrap();
-        let (compile_options, _) = service.publication_options();
+        let compile_options = service.compile_options();
         let compilation = compile_library(&compile_options).unwrap();
         let delta = service.compilation_delta(&compilation).unwrap();
 
@@ -1893,7 +1892,7 @@ mod tests {
         let mut service = CastleService::open(ServiceOptions {
             library_root: temp.path().join("Library.castle"),
             repository_root: temp.path().into(),
-            cache_root: temp.path().join("cache"),
+            daemon_cache: Some(temp.path().join("cache")),
         })?;
         let items = service.trash_items()?;
         assert_eq!(items.len(), 1);
@@ -2005,13 +2004,13 @@ mod tests {
     #[test]
     fn refreshes_after_external_changes() {
         let (_root, mut service) = service_fixture();
-        assert!(service.refresh_if_changed().unwrap().is_none());
+        assert!(!service.refresh_if_changed().unwrap());
         fs::write(
             service.project_library.root().join("notes/hello.md"),
             "# Hello\n\nExternally changed.\n",
         )
         .unwrap();
-        assert!(service.refresh_if_changed().unwrap().is_some());
+        assert!(service.refresh_if_changed().unwrap());
         assert!(
             service
                 .read_source("notes/hello")
@@ -2083,7 +2082,7 @@ mod tests {
         let service = CastleService::open(ServiceOptions {
             library_root: project,
             repository_root: root.path().to_owned(),
-            cache_root: root.path().join("cache"),
+            daemon_cache: Some(root.path().join("cache")),
         })
         .unwrap();
         (root, service)

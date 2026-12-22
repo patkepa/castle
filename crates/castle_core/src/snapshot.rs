@@ -11,7 +11,6 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 
-use crate::IndexProjection;
 use crate::{CastleCompilation, model::KnowledgeBase};
 use castle_contracts::{
     CONTENT_CONTRACT_VERSION, CalendarResource, GeneratedResourceDescriptor,
@@ -69,15 +68,6 @@ pub struct SnapshotDelta {
     pub changed_note_ids: HashSet<String>,
     pub search_index_changed: bool,
     pub relationship_graph_changed: bool,
-    pub sync_assets: bool,
-}
-
-pub fn write_snapshot_with_projection(
-    compilation: &CastleCompilation,
-    _projection: &IndexProjection,
-    options: &SnapshotOptions,
-) -> Result<()> {
-    write_snapshot(compilation, options)
 }
 
 /// Write a full local snapshot, including private project data and attachments.
@@ -181,11 +171,6 @@ pub fn write_incremental_snapshot(
         &serde_json::to_vec(knowledge_base)?,
     )?;
     write_domain_resources(knowledge_base, &generated_root)?;
-    if delta.sync_assets {
-        sync_assets(compilation, &options.public_root)?;
-        sync_sheets(compilation, &options.public_root)?;
-        sync_canvases(compilation, &options.public_root)?;
-    }
     Ok(())
 }
 

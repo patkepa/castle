@@ -141,7 +141,7 @@ impl CompileOptions {
 
     pub fn for_library(library: &castle_project::Library, repository: &Path) -> Result<Self> {
         let mut options = Self::new(library.root(), repository);
-        options.cached_stash_created_at = library.stash_dates()?;
+        options.cached_stash_created_at = Some(library.stash_dates()?);
         Ok(options)
     }
 

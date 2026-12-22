@@ -1,6 +1,15 @@
 use super::*;
 
 #[test]
+fn live_libraries_require_a_project_file_even_for_test_fixtures() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let folder = dir.path().join("folder.castle");
+    fs::create_dir(&folder)?;
+    assert!(Library::open_live(&folder).is_err());
+    Ok(())
+}
+
+#[test]
 fn round_trip_preserves_documents_empty_folders_and_shared_payloads() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("source");
@@ -188,11 +197,11 @@ fn failed_journal_write_rolls_back_content_and_can_be_retried() -> Result<()> {
     drop(p);
     let mut lib = Library::open(&file)?;
     fs::write(lib.root().join("notes/new.md"), "keep my edit")?;
-    let p = &lib.project.as_ref().unwrap().0;
+    let p = &lib.project;
     p.rt.block_on(p.db.execute("ALTER TABLE sync_change RENAME TO unavailable", ()))?;
     assert!(lib.commit().is_err());
     assert!(!lib.upload_requested);
-    let p = &lib.project.as_ref().unwrap().0;
+    let p = &lib.project;
     p.rt.block_on(async {
         assert!(
             p.db.query("SELECT path FROM entry WHERE path='notes/new.md'", ())

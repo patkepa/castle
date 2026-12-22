@@ -65,14 +65,6 @@ impl CastleToolService {
         bounded(self.index.search(request)?)
     }
 
-    pub fn search_knowledge_with_embedding(
-        &self,
-        request: SearchRequest,
-        embedding: QueryEmbedding,
-    ) -> Result<SearchResponse> {
-        bounded(self.index.search_with_embedding(request, embedding)?)
-    }
-
     pub fn read_note(&self, request: NoteContextRequest) -> Result<NoteContext> {
         bounded(self.index.read_note(request)?)
     }

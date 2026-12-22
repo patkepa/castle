@@ -15,13 +15,14 @@ use std::{
     sync::{
         Arc, OnceLock,
         atomic::{AtomicU64, Ordering},
-        mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender},
+        mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     },
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, anyhow};
+use castle_contracts::CreateFolderResult;
 pub use castle_contracts::{
     CatalogNote, CreateSourceInput, CreateTaskInput, DeleteFolderInput, DeleteFolderResult,
     DeleteSourceInput, DeleteSourceResult, DeleteTaskInput, DeleteTaskResult, KnowledgeBase,
@@ -30,12 +31,10 @@ pub use castle_contracts::{
     Task, TaskCommand, TaskFields, TaskMutationResult, TaskPerson, TaskRelationKind, TaskStatus,
     TaskSubtask,
 };
-use castle_contracts::{CompilationDelta, CreateFolderInput, CreateFolderResult, ServiceState};
 pub use castle_contracts::{
     PersonFields, PersonMutationResult, PersonRelation, PersonStatus, UpdatePersonInput,
 };
 use castle_core::{CastleCompilation, CastleService, ServiceOptions};
-use notify::{Event, EventKind, RecursiveMode, Watcher};
 use serde::Deserialize;
 
 pub use castle_contracts::{CalendarEvent, CalendarEventKind, CalendarEventRecurrence};
@@ -76,12 +75,6 @@ pub use view_preferences::{
 
 const COMMAND_CAPACITY: usize = 64;
 const EVENT_CAPACITY: usize = 64;
-const WATCH_DEBOUNCE: Duration = Duration::from_millis(100);
-const WATCH_IDLE_TICK: Duration = Duration::from_millis(500);
-#[cfg(not(test))]
-const WATCH_FALLBACK_SCAN: Duration = Duration::from_secs(30);
-#[cfg(test)]
-const WATCH_FALLBACK_SCAN: Duration = Duration::from_secs(1);
 static NEXT_SESSION_EPOCH: AtomicU64 = AtomicU64::new(1);
 static NEXT_SNAPSHOT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
@@ -134,7 +127,7 @@ struct DirectoryKey {
 
 #[derive(Debug)]
 pub struct AppSnapshot {
-    pub project_path: Option<PathBuf>,
+    pub project_path: PathBuf,
     pub media_base: Option<String>,
     epoch: SessionEpoch,
     sequence: u64,
@@ -151,15 +144,20 @@ pub struct AppSnapshot {
 
 impl AppSnapshot {
     fn from_service(epoch: SessionEpoch, service: &CastleService) -> Self {
-        let mut snapshot = Self::new(epoch, service.publication_compilation());
-        if service.project_library.identity() != service.project_library.root() {
-            snapshot.project_path = Some(service.project_library.identity().to_owned());
-            snapshot.media_base = service.project_library.media_base().map(str::to_owned);
-        }
-        snapshot
+        Self::new(
+            epoch,
+            service.publication_compilation(),
+            service.project_library.identity().to_owned(),
+            service.project_library.media_base().map(str::to_owned),
+        )
     }
 
-    pub fn new(epoch: SessionEpoch, compilation: Arc<CastleCompilation>) -> Self {
+    fn new(
+        epoch: SessionEpoch,
+        compilation: Arc<CastleCompilation>,
+        project_path: PathBuf,
+        media_base: Option<String>,
+    ) -> Self {
         let note_indexes_by_id = compilation
             .knowledge_base
             .notes
@@ -216,8 +214,8 @@ impl AppSnapshot {
         }
 
         Self {
-            project_path: None,
-            media_base: None,
+            project_path,
+            media_base,
             epoch,
             sequence: NEXT_SNAPSHOT_SEQUENCE.fetch_add(1, Ordering::Relaxed),
             compilation,
@@ -280,15 +278,6 @@ impl AppSnapshot {
 
     pub fn task_source_revision(&self, note_id: &str) -> Option<&str> {
         self.compilation.task_source_revision(note_id)
-    }
-
-    pub fn note_markdown(&self, note_index: usize) -> Option<&str> {
-        let note = self.notes.get(note_index)?;
-        let resource_index = self.note_resource_indexes_by_id.get(&note.id)?;
-        self.compilation
-            .note_resources
-            .get(*resource_index)
-            .map(|resource| resource.content.content.as_str())
     }
 
     pub fn note_content(&self, note_id: &str) -> Option<&NoteContent> {
@@ -432,7 +421,6 @@ fn hex_value(value: u8) -> Option<u8> {
 pub enum ServiceStatusKind {
     Opening,
     Ready,
-    Stale,
     Unavailable,
     Stopped,
 }
@@ -441,7 +429,6 @@ pub enum ServiceStatusKind {
 pub struct RuntimeServiceStatus {
     pub kind: ServiceStatusKind,
     pub message: String,
-    pub generated_at: String,
 }
 
 impl RuntimeServiceStatus {
@@ -449,43 +436,22 @@ impl RuntimeServiceStatus {
         Self {
             kind: ServiceStatusKind::Opening,
             message: "Castle is opening the library.".into(),
-            generated_at: String::new(),
         }
     }
 
-    fn ready(state: &ServiceState) -> Self {
+    fn ready() -> Self {
         Self {
             kind: ServiceStatusKind::Ready,
             message: "Castle's native library session is ready.".into(),
-            generated_at: state.generated_at.clone(),
         }
     }
 
-    fn failed(kind: ServiceStatusKind, reason: &anyhow::Error) -> Self {
+    fn unavailable(reason: &anyhow::Error) -> Self {
         Self {
-            kind,
+            kind: ServiceStatusKind::Unavailable,
             message: format!("{reason:#}"),
-            generated_at: String::new(),
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ContentOperation {
-    Refresh,
-    SaveSource,
-    CreateSource,
-    CreateFolder,
-    MoveSource,
-    DeleteSource,
-    DeleteFolder,
-    RestoreTrash,
-    RestoreSource,
-    MutateTask,
-    CreateTask,
-    DeleteTask,
-    RestoreTask,
-    UpdatePerson,
 }
 
 #[derive(Debug, Clone)]
@@ -505,8 +471,6 @@ pub enum RuntimeEvent {
     },
     ContentChanged {
         epoch: SessionEpoch,
-        operation: ContentOperation,
-        delta: Box<CompilationDelta>,
         snapshot: Arc<AppSnapshot>,
     },
 }
@@ -623,10 +587,6 @@ enum LibraryCommand {
         input: CreateSourceInput,
         reply: Reply<SaveSourceResult>,
     },
-    CreateFolder {
-        input: CreateFolderInput,
-        reply: Reply<CreateFolderResult>,
-    },
     MoveSource {
         input: MoveSourceInput,
         reply: Reply<MoveSourceResult>,
@@ -675,11 +635,8 @@ enum LibraryCommand {
     },
     UpdatePerson {
         input: UpdatePersonInput,
-        expected_revision: Option<String>,
+        expected_revision: String,
         reply: Reply<PersonMutationResult>,
-    },
-    RefreshExternalChanges {
-        reply: Option<Reply<bool>>,
     },
     CloudWake,
     Shutdown,
@@ -690,8 +647,6 @@ pub struct LibrarySession {
     search: Arc<search::LibrarySearch>,
     commands: Arc<SyncSender<LibraryCommand>>,
     worker: Option<thread::JoinHandle<()>>,
-    watcher_stop: Sender<()>,
-    watcher: Option<thread::JoinHandle<()>>,
 }
 
 #[derive(Clone)]
@@ -882,7 +837,7 @@ impl LibraryClient {
     ) -> Result<PersonMutationResult> {
         self.request(|reply| LibraryCommand::UpdatePerson {
             input,
-            expected_revision: Some(revision),
+            expected_revision: revision,
             reply,
         })
     }
@@ -978,31 +933,6 @@ impl LibrarySession {
         ));
         let (command_sender, command_receiver) = mpsc::sync_channel(COMMAND_CAPACITY);
         let (event_sender, event_receiver) = mpsc::sync_channel(EVENT_CAPACITY);
-        let (watcher_stop, watcher_stop_receiver) = mpsc::channel();
-        let (watcher_ready, watcher_ready_receiver) = mpsc::channel();
-        let library_root = options
-            .library_root
-            .canonicalize()
-            .unwrap_or_else(|_| options.library_root.clone());
-        let watcher_commands = command_sender.clone();
-        let watcher_events = event_sender.clone();
-        let watcher = (!castle_project::is_project(&library_root)).then(|| {
-            let thread = thread::Builder::new()
-                .name(format!("castle-library-watcher-{}", epoch.get()))
-                .spawn(move || {
-                    run_library_watcher(
-                        epoch,
-                        library_root,
-                        watcher_commands,
-                        watcher_events,
-                        watcher_stop_receiver,
-                        watcher_ready,
-                    );
-                })
-                .expect("Castle could not start its filesystem watcher thread");
-            let _ = watcher_ready_receiver.recv();
-            thread
-        });
         let command_sender = Arc::new(command_sender);
         let wake = Arc::downgrade(&command_sender);
         let cloud = castle_project::CloudPoller::new(move || {
@@ -1023,8 +953,6 @@ impl LibrarySession {
                 search,
                 commands: command_sender,
                 worker: Some(worker),
-                watcher_stop,
-                watcher,
             },
             event_receiver,
         )
@@ -1042,198 +970,23 @@ impl LibrarySession {
         }
     }
 
-    pub fn read_source(&self, note_id: impl Into<String>) -> Result<SourceDocument> {
-        self.request(|reply| LibraryCommand::ReadSource {
-            note_id: note_id.into(),
-            reply,
-        })
-    }
-
-    pub fn save_source(&self, input: SaveSourceInput) -> Result<SaveSourceResult> {
-        self.request(|reply| LibraryCommand::SaveSource { input, reply })
-    }
-
-    pub fn create_source(&self, input: CreateSourceInput) -> Result<SaveSourceResult> {
-        self.client().create_source(input)
-    }
-
-    pub fn create_folder(&self, input: CreateFolderInput) -> Result<CreateFolderResult> {
-        self.request(|reply| LibraryCommand::CreateFolder { input, reply })
-    }
-
-    pub fn move_source(&self, input: MoveSourceInput) -> Result<MoveSourceResult> {
-        self.request(|reply| LibraryCommand::MoveSource { input, reply })
-    }
-
-    pub fn delete_source(&self, input: DeleteSourceInput) -> Result<DeleteSourceResult> {
-        self.request(|reply| LibraryCommand::DeleteSource { input, reply })
-    }
-
-    pub fn delete_folder(&self, input: DeleteFolderInput) -> Result<DeleteFolderResult> {
-        self.request(|reply| LibraryCommand::DeleteFolder { input, reply })
-    }
-
-    pub fn restore_source(&self, input: RestoreSourceInput) -> Result<SaveSourceResult> {
-        self.request(|reply| LibraryCommand::RestoreSource { input, reply })
-    }
-
-    pub fn mutate_task(&self, input: MutateTaskInput) -> Result<TaskMutationResult> {
-        self.client().mutate_task(input)
-    }
-
-    pub fn create_task(&self, input: CreateTaskInput) -> Result<TaskMutationResult> {
-        self.request(|reply| LibraryCommand::CreateTask { input, reply })
-    }
-
-    pub fn delete_task(&self, input: DeleteTaskInput) -> Result<DeleteTaskResult> {
-        self.request(|reply| LibraryCommand::DeleteTask { input, reply })
-    }
-
-    pub fn restore_task(&self, input: RestoreTaskInput) -> Result<TaskMutationResult> {
-        self.request(|reply| LibraryCommand::RestoreTask { input, reply })
-    }
-
-    pub fn update_person(&self, input: UpdatePersonInput) -> Result<PersonMutationResult> {
-        self.request(|reply| LibraryCommand::UpdatePerson {
-            input,
-            expected_revision: None,
-            reply,
-        })
-    }
-
-    pub fn refresh_external_changes(&self) -> Result<bool> {
-        self.request(|reply| LibraryCommand::RefreshExternalChanges { reply: Some(reply) })
-    }
-
     pub fn shutdown(mut self) {
         self.search.retire();
-        let _ = self.watcher_stop.send(());
         let _ = self.commands.send(LibraryCommand::Shutdown);
-        if let Some(watcher) = self.watcher.take() {
-            let _ = watcher.join();
-        }
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
         self.search.finish_pending();
-    }
-
-    fn request<T>(&self, command: impl FnOnce(Reply<T>) -> LibraryCommand) -> Result<T> {
-        let (reply_sender, reply_receiver) = mpsc::channel();
-        self.commands
-            .send(command(reply_sender))
-            .map_err(|_| anyhow!("Castle's library session is not running."))?;
-        reply_receiver
-            .recv()
-            .map_err(|_| anyhow!("Castle's library session stopped before replying."))?
-            .map_err(anyhow::Error::msg)
     }
 }
 
 impl Drop for LibrarySession {
     fn drop(&mut self) {
         self.search.retire();
-        let _ = self.watcher_stop.send(());
         if self.worker.is_some() {
             let _ = self.commands.try_send(LibraryCommand::Shutdown);
         }
     }
-}
-
-fn run_library_watcher(
-    epoch: SessionEpoch,
-    library_root: PathBuf,
-    commands: SyncSender<LibraryCommand>,
-    events: SyncSender<RuntimeEvent>,
-    stop: Receiver<()>,
-    ready: Sender<()>,
-) {
-    let (watch_event_sender, watch_events) = mpsc::channel();
-    let mut watcher = match notify::recommended_watcher(move |result| {
-        let _ = watch_event_sender.send(result);
-    }) {
-        Ok(watcher) => watcher,
-        Err(reason) => {
-            send_watcher_error(&events, epoch, anyhow!(reason));
-            let _ = ready.send(());
-            return;
-        }
-    };
-    if let Err(reason) = watcher.watch(&library_root, RecursiveMode::Recursive) {
-        send_watcher_error(&events, epoch, anyhow!(reason));
-        let _ = ready.send(());
-        return;
-    }
-    let _ = ready.send(());
-
-    let mut refresh_deadline = None;
-    let mut fallback_deadline = Instant::now() + WATCH_FALLBACK_SCAN;
-    loop {
-        if stop.try_recv().is_ok() {
-            break;
-        }
-        let now = Instant::now();
-        let wait = refresh_deadline
-            .map(|deadline: Instant| deadline.saturating_duration_since(now))
-            .unwrap_or(WATCH_IDLE_TICK)
-            .min(WATCH_IDLE_TICK)
-            .min(fallback_deadline.saturating_duration_since(now));
-        match watch_events.recv_timeout(wait) {
-            Ok(Ok(event)) if is_library_content_event(&event, &library_root) => {
-                refresh_deadline = Some(Instant::now() + WATCH_DEBOUNCE);
-            }
-            Ok(Ok(_)) => {}
-            Ok(Err(reason)) => send_watcher_error(&events, epoch, anyhow!(reason)),
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => {
-                send_watcher_error(
-                    &events,
-                    epoch,
-                    anyhow!("Castle's filesystem watcher stopped unexpectedly."),
-                );
-                break;
-            }
-        }
-
-        let now = Instant::now();
-        let notification_due = refresh_deadline.is_some_and(|deadline| now >= deadline);
-        let fallback_due = now >= fallback_deadline;
-        if notification_due || fallback_due {
-            refresh_deadline = None;
-            fallback_deadline = now + WATCH_FALLBACK_SCAN;
-            if commands
-                .send(LibraryCommand::RefreshExternalChanges { reply: None })
-                .is_err()
-            {
-                break;
-            }
-        }
-    }
-}
-
-fn is_library_content_event(event: &Event, library_root: &Path) -> bool {
-    if matches!(event.kind, EventKind::Access(_)) {
-        return false;
-    }
-    event.paths.iter().any(|path| {
-        path.strip_prefix(library_root).is_ok_and(|relative| {
-            relative
-                .components()
-                .all(|component| !component.as_os_str().to_string_lossy().starts_with('.'))
-        })
-    })
-}
-
-fn send_watcher_error(
-    events: &SyncSender<RuntimeEvent>,
-    epoch: SessionEpoch,
-    reason: anyhow::Error,
-) {
-    let _ = send_status(
-        events,
-        epoch,
-        RuntimeServiceStatus::failed(ServiceStatusKind::Stale, &reason),
-    );
 }
 
 fn run_library_session(
@@ -1249,19 +1002,14 @@ fn run_library_session(
     let mut service = match CastleService::open(ServiceOptions {
         library_root: options.library_root,
         repository_root: options.repository_root,
-        cache_root: options.cache_root,
+        daemon_cache: None,
     }) {
         Ok(service) => service,
         Err(reason) => {
-            let _ = send_status(
-                &events,
-                epoch,
-                RuntimeServiceStatus::failed(ServiceStatusKind::Unavailable, &reason),
-            );
+            let _ = send_status(&events, epoch, RuntimeServiceStatus::unavailable(&reason));
             return;
         }
     };
-    let state = service.state();
     let snapshot = Arc::new(AppSnapshot::from_service(epoch, &service));
     let library_root = snapshot.library_root().to_owned();
     let preferences = view_preferences::read(&library_root).map_err(|error| format!("{error:#}"));
@@ -1275,7 +1023,7 @@ fn run_library_session(
     {
         return;
     }
-    if send_status(&events, epoch, RuntimeServiceStatus::ready(&state)).is_err() {
+    if send_status(&events, epoch, RuntimeServiceStatus::ready()).is_err() {
         return;
     }
 
@@ -1285,7 +1033,7 @@ fn run_library_session(
             .and_then(|changed| {
                 if changed {
                     service.refresh()?;
-                    publish_current(&mut service, epoch, &events, ContentOperation::Refresh)?;
+                    publish_current(&service, epoch, &events)?;
                 }
                 Ok(())
             })
@@ -1321,7 +1069,7 @@ fn run_library_session(
             LibraryCommand::AddMedia { source, reply } => {
                 let result = service.project_library.add_media(&source).and_then(|path| {
                     service.refresh()?;
-                    publish_current(&mut service, epoch, &events, ContentOperation::Refresh)?;
+                    publish_current(&service, epoch, &events)?;
                     Ok(path)
                 });
                 send_reply(reply, result);
@@ -1347,14 +1095,9 @@ fn run_library_session(
                 send_reply(reply, service.read_source(&note_id));
             }
             LibraryCommand::RunCreationAction { action, reply } => {
-                let operation = if matches!(action, CastleCreation::CreateTask(_)) {
-                    ContentOperation::CreateTask
-                } else {
-                    ContentOperation::CreateSource
-                };
                 let result = service.run_creation_action(action);
                 if result.as_ref().is_ok_and(|result| result.created) {
-                    finish_mutation(&mut service, epoch, &events, operation, reply, result);
+                    finish_mutation(&mut service, epoch, &events, reply, result);
                 } else {
                     send_reply(reply, result);
                 }
@@ -1365,14 +1108,7 @@ fn run_library_session(
                 reply,
             } => {
                 let result = service.create_titled_note(&directory, &title);
-                finish_mutation(
-                    &mut service,
-                    epoch,
-                    &events,
-                    ContentOperation::CreateSource,
-                    reply,
-                    result,
-                );
+                finish_mutation(&mut service, epoch, &events, reply, result);
             }
             LibraryCommand::CreateNamedFolder {
                 directory,
@@ -1380,14 +1116,7 @@ fn run_library_session(
                 reply,
             } => {
                 let result = service.create_named_folder(&directory, &name);
-                finish_mutation(
-                    &mut service,
-                    epoch,
-                    &events,
-                    ContentOperation::CreateFolder,
-                    reply,
-                    result,
-                );
+                finish_mutation(&mut service, epoch, &events, reply, result);
             }
             LibraryCommand::SaveSheet {
                 path,
@@ -1471,104 +1200,39 @@ fn run_library_session(
                 edit,
                 reply,
             } => {
-                let operation = if edit.is_some() {
-                    ContentOperation::SaveSource
-                } else {
-                    ContentOperation::CreateSource
-                };
                 let result = service.save_calendar_event(fields, edit);
-                finish_mutation(&mut service, epoch, &events, operation, reply, result);
+                finish_mutation(&mut service, epoch, &events, reply, result);
             }
             LibraryCommand::SaveSource { input, reply } => {
                 let result = service.save_source(input);
-                finish_mutation(
-                    &mut service,
-                    epoch,
-                    &events,
-                    ContentOperation::SaveSource,
-                    reply,
-                    result,
-                );
+                finish_mutation(&mut service, epoch, &events, reply, result);
             }
             LibraryCommand::CreateSource { input, reply } => {
                 let result = service.create_source(input);
-                finish_mutation(
-                    &mut service,
-                    epoch,
-                    &events,
-                    ContentOperation::CreateSource,
-                    reply,
-                    result,
-                );
-            }
-            LibraryCommand::CreateFolder { input, reply } => {
-                let result = service.create_folder(input);
-                finish_mutation(
-                    &mut service,
-                    epoch,
-                    &events,
-                    ContentOperation::CreateFolder,
-                    reply,
-                    result,
-                );
+                finish_mutation(&mut service, epoch, &events, reply, result);
             }
             LibraryCommand::MoveSource { input, reply } => {
                 let result = service.move_source(input);
-                finish_mutation(
-                    &mut service,
-                    epoch,
-                    &events,
-                    ContentOperation::MoveSource,
-                    reply,
-                    result,
-                );
+                finish_mutation(&mut service, epoch, &events, reply, result);
             }
             LibraryCommand::DeleteSource { input, reply } => {
                 let result = service.delete_source(input);
-                finish_mutation(
-                    &mut service,
-                    epoch,
-                    &events,
-                    ContentOperation::DeleteSource,
-                    reply,
-                    result,
-                );
+                finish_mutation(&mut service, epoch, &events, reply, result);
             }
             LibraryCommand::DeleteFolder { input, reply } => {
                 let result = service.delete_folder(input);
-                finish_mutation(
-                    &mut service,
-                    epoch,
-                    &events,
-                    ContentOperation::DeleteFolder,
-                    reply,
-                    result,
-                );
+                finish_mutation(&mut service, epoch, &events, reply, result);
             }
             LibraryCommand::ListTrash { reply } => {
                 send_reply(reply, service.trash_items());
             }
             LibraryCommand::RestoreTrash { id, reply } => {
                 let result = service.restore_trash_item(&id);
-                finish_mutation(
-                    &mut service,
-                    epoch,
-                    &events,
-                    ContentOperation::RestoreTrash,
-                    reply,
-                    result,
-                );
+                finish_mutation(&mut service, epoch, &events, reply, result);
             }
             LibraryCommand::RestoreSource { input, reply } => {
                 let result = service.restore_source(input);
-                finish_mutation(
-                    &mut service,
-                    epoch,
-                    &events,
-                    ContentOperation::RestoreSource,
-                    reply,
-                    result,
-                );
+                finish_mutation(&mut service, epoch, &events, reply, result);
             }
             LibraryCommand::MutateTask {
                 input,
@@ -1576,14 +1240,7 @@ fn run_library_session(
                 reply,
             } => {
                 let result = service.mutate_task_at_revision(input, expected_revision.as_deref());
-                finish_mutation(
-                    &mut service,
-                    epoch,
-                    &events,
-                    ContentOperation::MutateTask,
-                    reply,
-                    result,
-                );
+                finish_mutation(&mut service, epoch, &events, reply, result);
             }
             LibraryCommand::MoveTask {
                 task_id,
@@ -1592,8 +1249,8 @@ fn run_library_session(
                 reply,
             } => {
                 let result = (|| {
-                    if service.refresh_if_changed()?.is_some() {
-                        publish_current(&mut service, epoch, &events, ContentOperation::Refresh)?;
+                    if service.refresh_if_changed()? {
+                        publish_current(&service, epoch, &events)?;
                     }
                     let compilation = service.publication_compilation();
                     let Some((status, sort_order)) = task_order::resolve_move(
@@ -1617,93 +1274,28 @@ fn run_library_session(
                 if matches!(result, Ok(None)) {
                     send_reply(reply, result);
                 } else {
-                    finish_mutation(
-                        &mut service,
-                        epoch,
-                        &events,
-                        ContentOperation::MutateTask,
-                        reply,
-                        result,
-                    );
+                    finish_mutation(&mut service, epoch, &events, reply, result);
                 }
             }
             LibraryCommand::CreateTask { input, reply } => {
                 let result = service.create_task(input);
-                finish_mutation(
-                    &mut service,
-                    epoch,
-                    &events,
-                    ContentOperation::CreateTask,
-                    reply,
-                    result,
-                );
+                finish_mutation(&mut service, epoch, &events, reply, result);
             }
             LibraryCommand::DeleteTask { input, reply } => {
                 let result = service.delete_task(input);
-                finish_mutation(
-                    &mut service,
-                    epoch,
-                    &events,
-                    ContentOperation::DeleteTask,
-                    reply,
-                    result,
-                );
+                finish_mutation(&mut service, epoch, &events, reply, result);
             }
             LibraryCommand::RestoreTask { input, reply } => {
                 let result = service.restore_task(input);
-                finish_mutation(
-                    &mut service,
-                    epoch,
-                    &events,
-                    ContentOperation::RestoreTask,
-                    reply,
-                    result,
-                );
+                finish_mutation(&mut service, epoch, &events, reply, result);
             }
             LibraryCommand::UpdatePerson {
                 input,
                 expected_revision,
                 reply,
             } => {
-                let result = service.update_person_at_revision(input, expected_revision.as_deref());
-                finish_mutation(
-                    &mut service,
-                    epoch,
-                    &events,
-                    ContentOperation::UpdatePerson,
-                    reply,
-                    result,
-                );
-            }
-            LibraryCommand::RefreshExternalChanges { reply } => {
-                let result = service.refresh_if_changed();
-                match result {
-                    Ok(Some(_)) => {
-                        let published = publish_current(
-                            &mut service,
-                            epoch,
-                            &events,
-                            ContentOperation::Refresh,
-                        );
-                        if let Err(reason) = &published {
-                            let _ = send_status(
-                                &events,
-                                epoch,
-                                RuntimeServiceStatus::failed(ServiceStatusKind::Stale, reason),
-                            );
-                        }
-                        send_optional_reply(reply, published.map(|()| true));
-                    }
-                    Ok(None) => send_optional_reply(reply, Ok(false)),
-                    Err(reason) => {
-                        let _ = send_status(
-                            &events,
-                            epoch,
-                            RuntimeServiceStatus::failed(ServiceStatusKind::Stale, &reason),
-                        );
-                        send_optional_reply(reply, Err(reason));
-                    }
-                }
+                let result = service.update_person_at_revision(input, Some(&expected_revision));
+                finish_mutation(&mut service, epoch, &events, reply, result);
             }
             LibraryCommand::CloudWake => {}
             LibraryCommand::Shutdown => break,
@@ -1716,7 +1308,6 @@ fn run_library_session(
         RuntimeServiceStatus {
             kind: ServiceStatusKind::Stopped,
             message: "Castle's native library session stopped.".into(),
-            generated_at: service.state().generated_at,
         },
     );
 }
@@ -1725,47 +1316,27 @@ fn finish_mutation<T>(
     service: &mut CastleService,
     epoch: SessionEpoch,
     events: &SyncSender<RuntimeEvent>,
-    operation: ContentOperation,
     reply: Reply<T>,
     result: Result<T>,
 ) {
-    match result.and_then(|value| {
+    let result = result.and_then(|value| {
         service.project_library.commit()?;
+        // Closing the event receiver cannot undo a committed edit.
+        let _ = publish_current(service, epoch, events);
         Ok(value)
-    }) {
-        Ok(value) => {
-            if let Err(reason) = publish_current(service, epoch, events, operation) {
-                let _ = send_status(
-                    events,
-                    epoch,
-                    RuntimeServiceStatus::failed(ServiceStatusKind::Stale, &reason),
-                );
-            }
-            send_reply(reply, Ok(value));
-        }
-        Err(reason) => send_reply(reply, Err(reason)),
-    }
+    });
+    send_reply(reply, result);
 }
 
 fn publish_current(
-    service: &mut CastleService,
+    service: &CastleService,
     epoch: SessionEpoch,
     events: &SyncSender<RuntimeEvent>,
-    operation: ContentOperation,
 ) -> Result<()> {
-    let compilation = service.publication_compilation();
-    let delta = service.compilation_delta(&compilation)?;
     let snapshot = Arc::new(AppSnapshot::from_service(epoch, service));
-    service.acknowledge_current_publication();
     events
-        .send(RuntimeEvent::ContentChanged {
-            epoch,
-            operation,
-            delta: Box::new(delta),
-            snapshot,
-        })
-        .map_err(|_| anyhow!("Castle's runtime event receiver was closed."))?;
-    Ok(())
+        .send(RuntimeEvent::ContentChanged { epoch, snapshot })
+        .map_err(|_| anyhow!("Castle's runtime event receiver was closed."))
 }
 
 fn send_status(
@@ -1780,12 +1351,6 @@ fn send_status(
 
 fn send_reply<T>(reply: Reply<T>, result: Result<T>) {
     let _ = reply.send(result.map_err(|reason| format!("{reason:#}")));
-}
-
-fn send_optional_reply<T>(reply: Option<Reply<T>>, result: Result<T>) {
-    if let Some(reply) = reply {
-        send_reply(reply, result);
-    }
 }
 
 pub fn create_project_file(path: &Path) -> Result<()> {
@@ -1853,6 +1418,24 @@ mod tests {
         }
     }
 
+    fn receive_change(
+        session: &LibrarySession,
+        events: &Receiver<RuntimeEvent>,
+    ) -> Arc<AppSnapshot> {
+        loop {
+            match events.recv_timeout(Duration::from_secs(30)).unwrap() {
+                RuntimeEvent::ContentChanged { epoch, snapshot } => {
+                    assert_eq!(epoch, session.epoch());
+                    assert_eq!(snapshot.epoch(), epoch);
+                    return snapshot;
+                }
+                RuntimeEvent::ServiceStatus { .. }
+                | RuntimeEvent::ViewPreferencesChanged { .. } => {}
+                RuntimeEvent::LibraryReady { .. } => panic!("received two ready snapshots"),
+            }
+        }
+    }
+
     #[test]
     fn project_session_saves_markdown_and_streams_added_media_in_a_portable_copy() -> Result<()> {
         let temp = tempfile::tempdir()?;
@@ -1870,12 +1453,10 @@ mod tests {
             temp.path().join("cache"),
         ));
         let snapshot = receive_ready(&events);
-        assert_eq!(
-            snapshot.project_path.as_deref(),
-            Some(file.canonicalize()?.as_path())
-        );
-        let read = session.read_source("hello")?;
-        session.save_source(SaveSourceInput {
+        assert_eq!(snapshot.project_path, file.canonicalize()?);
+        let client = session.client();
+        let read = client.read_source("hello")?;
+        client.save_source(SaveSourceInput {
             note_id: read.note_id,
             source_file: read.source_file,
             expected_revision: read.revision,
@@ -1883,10 +1464,10 @@ mod tests {
         })?;
         let movie = temp.path().join("clip.mp4");
         fs::write(&movie, vec![42; 1_050_000])?;
-        assert_eq!(session.client().add_media(movie)?, "assets/clip.mp4");
+        assert_eq!(client.add_media(movie)?, "assets/clip.mp4");
         assert!(fs::metadata(snapshot.library_root().join("assets/clip.mp4"))?.len() < 256);
         let copy = temp.path().join("copy.castle");
-        session.client().save_project_copy(copy.clone())?;
+        client.save_project_copy(copy.clone())?;
         session.shutdown();
         let exported = temp.path().join("restored");
         castle_project::Project::open(&copy)?.export(&exported)?;
@@ -2023,11 +1604,8 @@ mod tests {
             "# Zażółć gęślą\n"
         );
         loop {
-            if let RuntimeEvent::ContentChanged {
-                operation: ContentOperation::CreateSource,
-                snapshot,
-                ..
-            } = events.recv_timeout(Duration::from_secs(30)).unwrap()
+            if let RuntimeEvent::ContentChanged { snapshot, .. } =
+                events.recv_timeout(Duration::from_secs(30)).unwrap()
                 && snapshot.note_by_id(&second.note_id).is_some()
             {
                 let notes = snapshot.notes_in_directory("notes", &["meeting_notes".into()]);
@@ -2062,18 +1640,9 @@ mod tests {
             fs::read_to_string(trash.join("zażółć_gęślą.md")).unwrap(),
             "# Zażółć gęślą\n"
         );
-        loop {
-            if let RuntimeEvent::ContentChanged {
-                operation: ContentOperation::DeleteFolder,
-                snapshot,
-                ..
-            } = events.recv_timeout(Duration::from_secs(30)).unwrap()
-            {
-                assert!(snapshot.note_by_id(&first.note_id).is_none());
-                assert!(snapshot.note_by_id(&second.note_id).is_none());
-                break;
-            }
-        }
+        let snapshot = receive_change(&session, &events);
+        assert!(snapshot.note_by_id(&first.note_id).is_none());
+        assert!(snapshot.note_by_id(&second.note_id).is_none());
         let items = client.trash_items().unwrap();
         let item = items
             .iter()
@@ -2105,6 +1674,14 @@ mod tests {
         let created = client
             .create_titled_note("notes".into(), "Move me".into())
             .unwrap();
+        let before_move = receive_change(&session, &events);
+        assert_eq!(
+            before_move
+                .note_by_id(&created.note_id)
+                .unwrap()
+                .source_file,
+            created.source_file
+        );
         let original_file = library.join(&created.source_file);
         let original = fs::read_to_string(&original_file).unwrap();
         let mut input = MoveSourceInput {
@@ -2138,19 +1715,10 @@ mod tests {
                 .unwrap()
                 .ends_with(&updated)
         );
-        loop {
-            if let RuntimeEvent::ContentChanged {
-                operation: ContentOperation::MoveSource,
-                snapshot,
-                ..
-            } = events.recv_timeout(Duration::from_secs(30)).unwrap()
-            {
-                let note = snapshot.note_by_id(&moved.note_id).unwrap();
-                assert_eq!(note.source_file, "notes/research/renamed.md");
-                assert_eq!(note.route, moved.route);
-                break;
-            }
-        }
+        let snapshot = receive_change(&session, &events);
+        let note = snapshot.note_by_id(&moved.note_id).unwrap();
+        assert_eq!(note.source_file, "notes/research/renamed.md");
+        assert_eq!(note.route, moved.route);
         session.shutdown();
     }
 
@@ -2261,16 +1829,7 @@ mod tests {
         let created = client
             .create_titled_note("notes".into(), "Cobalt chevron".into())
             .unwrap();
-        let updated = loop {
-            if let RuntimeEvent::ContentChanged {
-                snapshot,
-                operation: ContentOperation::CreateSource,
-                ..
-            } = events.recv_timeout(Duration::from_secs(30)).unwrap()
-            {
-                break snapshot;
-            }
-        };
+        let updated = receive_change(&session, &events);
         let insights = client.knowledge_insights(&updated).unwrap();
         assert_eq!(
             insights.overview.notes.total,
@@ -2288,8 +1847,12 @@ mod tests {
         );
         assert!(client.search(&initial, request.clone()).is_err());
         assert!(client.knowledge_insights(&initial).is_err());
-        let from_another_session =
-            AppSnapshot::new(SessionEpoch::next(), Arc::clone(&updated.compilation));
+        let from_another_session = AppSnapshot::new(
+            SessionEpoch::next(),
+            Arc::clone(&updated.compilation),
+            updated.project_path.clone(),
+            updated.media_base.clone(),
+        );
         assert!(
             client
                 .search(&from_another_session, request.clone())
@@ -2376,8 +1939,9 @@ mod tests {
         assert_eq!(snapshot.note_by_source(&welcome.source_file), Some(welcome));
         assert!(
             snapshot
-                .note_markdown(snapshot.note_indexes_by_id[&welcome.id])
+                .note_content(&welcome.id)
                 .unwrap()
+                .content
                 .contains("fictional group building a living guide")
         );
         assert!(!snapshot.sections.is_empty());
@@ -2403,10 +1967,10 @@ mod tests {
         let service = CastleService::open(ServiceOptions {
             library_root: project_path,
             repository_root: configuration.repository_path,
-            cache_root: cache.path().to_owned(),
+            daemon_cache: None,
         })
         .unwrap();
-        let snapshot = AppSnapshot::new(SessionEpoch::next(), service.publication_compilation());
+        let snapshot = AppSnapshot::from_service(SessionEpoch::next(), &service);
 
         let direct_note_indexes = snapshot.notes_in_directory("notes", &[]);
         assert!(
@@ -2475,7 +2039,7 @@ mod tests {
     }
 
     #[test]
-    fn successful_mutations_publish_authoritative_snapshots_and_deltas() {
+    fn edits_publish_new_snapshots_in_memory_without_exporting_the_library() {
         let temporary = tempfile::tempdir().unwrap();
         let library_root = temporary.path().join("library");
         copy_tree(&repository_root().join("examples/library"), &library_root);
@@ -2483,12 +2047,14 @@ mod tests {
         let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
             import_fixture(&library_root),
             temporary.path(),
-            cache_root,
+            &cache_root,
         ));
         let before = receive_ready(&events);
+        assert!(!cache_root.join("public").exists());
         assert!(before.note_by_id("notes/runtime_created").is_none());
 
         session
+            .client()
             .create_source(CreateSourceInput {
                 note_id: "notes/runtime_created".into(),
                 source_file: "notes/runtime_created.md".into(),
@@ -2496,31 +2062,11 @@ mod tests {
             })
             .unwrap();
 
-        loop {
-            match events.recv_timeout(Duration::from_secs(30)).unwrap() {
-                RuntimeEvent::ContentChanged {
-                    epoch,
-                    operation,
-                    delta,
-                    snapshot,
-                } => {
-                    assert_eq!(epoch, session.epoch());
-                    assert_eq!(operation, ContentOperation::CreateSource);
-                    assert!(
-                        delta
-                            .notes
-                            .upserted
-                            .iter()
-                            .any(|note| note.id == "notes/runtime_created")
-                    );
-                    assert!(snapshot.note_by_id("notes/runtime_created").is_some());
-                    break;
-                }
-                RuntimeEvent::ServiceStatus { .. }
-                | RuntimeEvent::ViewPreferencesChanged { .. } => {}
-                RuntimeEvent::LibraryReady { .. } => panic!("received two ready snapshots"),
-            }
-        }
+        let snapshot = receive_change(&session, &events);
+        assert!(snapshot.sequence() > before.sequence());
+        assert!(before.note_by_id("notes/runtime_created").is_none());
+        assert!(snapshot.note_by_id("notes/runtime_created").is_some());
+        assert!(!cache_root.join("public").exists());
         session.shutdown();
     }
 
@@ -2557,29 +2103,20 @@ mod tests {
             )
             .unwrap();
         assert_eq!(saved.note.title, fields.name);
-        loop {
-            if let RuntimeEvent::ContentChanged {
-                operation: ContentOperation::UpdatePerson,
-                snapshot,
-                ..
-            } = events.recv_timeout(Duration::from_secs(10)).unwrap()
-            {
-                assert!(
-                    snapshot
-                        .note_content(&id)
-                        .unwrap()
-                        .content
-                        .contains("Updated profile text.")
-                );
-                let view = &snapshot.relationship_views().unwrap().views["known_from"];
-                assert!(
-                    view.nodes
-                        .iter()
-                        .any(|node| node.note_id == id && node.label == fields.name)
-                );
-                break;
-            }
-        }
+        let snapshot = receive_change(&session, &events);
+        assert!(
+            snapshot
+                .note_content(&id)
+                .unwrap()
+                .content
+                .contains("Updated profile text.")
+        );
+        let view = &snapshot.relationship_views().unwrap().views["known_from"];
+        assert!(
+            view.nodes
+                .iter()
+                .any(|node| node.note_id == id && node.label == fields.name)
+        );
 
         let saved_source = client.read_source(id.clone()).unwrap();
         assert!(
@@ -2635,29 +2172,15 @@ mod tests {
             .unwrap();
         assert_eq!(result.task.status, status);
 
-        loop {
-            match events.recv_timeout(Duration::from_secs(30)).unwrap() {
-                RuntimeEvent::ContentChanged {
-                    operation,
-                    snapshot,
-                    ..
-                } => {
-                    assert_eq!(operation, ContentOperation::MutateTask);
-                    assert_eq!(
-                        snapshot
-                            .tasks
-                            .iter()
-                            .find(|candidate| candidate.id == task.id)
-                            .map(|candidate| candidate.status),
-                        Some(status)
-                    );
-                    break;
-                }
-                RuntimeEvent::ServiceStatus { .. }
-                | RuntimeEvent::ViewPreferencesChanged { .. } => {}
-                RuntimeEvent::LibraryReady { .. } => panic!("received two ready snapshots"),
-            }
-        }
+        let snapshot = receive_change(&session, &events);
+        assert_eq!(
+            snapshot
+                .tasks
+                .iter()
+                .find(|candidate| candidate.id == task.id)
+                .map(|candidate| candidate.status),
+            Some(status)
+        );
         session.shutdown();
     }
 
@@ -2815,16 +2338,7 @@ mod tests {
         assert_eq!(saved.task.estimate_minutes, 25);
         assert_eq!(saved.task.people[0].note_id, person_id);
         assert_ne!(saved.source.revision, previous_revision);
-        let updated = loop {
-            if let RuntimeEvent::ContentChanged {
-                operation: ContentOperation::MutateTask,
-                snapshot,
-                ..
-            } = events.recv_timeout(Duration::from_secs(10)).unwrap()
-            {
-                break snapshot;
-            }
-        };
+        let updated = receive_change(&session, &events);
         assert_eq!(
             updated.task_source_revision(&task.note_id),
             Some(saved.source.revision.as_str())
@@ -2852,7 +2366,7 @@ mod tests {
     }
 
     #[test]
-    fn external_markdown_edits_are_debounced_and_published() {
+    fn saving_a_note_includes_other_edits_in_the_working_tree() {
         let temporary = tempfile::tempdir().unwrap();
         let library_root = temporary.path().join("library");
         copy_tree(&repository_root().join("examples/library"), &library_root);
@@ -2872,34 +2386,27 @@ mod tests {
         let welcome_id = welcome.id.clone();
         let source_path = library_root.join(&welcome.source_file);
         let mut edited = fs::read_to_string(&source_path).unwrap();
-        edited.push_str("\n\nUpdated by the filesystem watcher test.\n");
+        edited.push_str("\n\nUpdated in the working tree.\n");
         fs::write(source_path, edited).unwrap();
-        session.refresh_external_changes().unwrap();
+        let client = session.client();
+        let other = client.read_source("notes/field_note_template").unwrap();
+        client
+            .save_source(SaveSourceInput {
+                note_id: other.note_id,
+                source_file: other.source_file,
+                markdown: format!("{}\nEdited from Castle.\n", other.markdown),
+                expected_revision: other.revision,
+            })
+            .unwrap();
 
-        loop {
-            match events.recv_timeout(Duration::from_secs(30)).unwrap() {
-                RuntimeEvent::ContentChanged {
-                    epoch,
-                    operation,
-                    snapshot,
-                    ..
-                } => {
-                    assert_eq!(epoch, session.epoch());
-                    assert_eq!(operation, ContentOperation::Refresh);
-                    let note_index = snapshot.note_index_by_id(&welcome_id).unwrap();
-                    assert!(
-                        snapshot
-                            .note_markdown(note_index)
-                            .unwrap()
-                            .contains("Updated by the filesystem watcher test.")
-                    );
-                    break;
-                }
-                RuntimeEvent::ServiceStatus { .. }
-                | RuntimeEvent::ViewPreferencesChanged { .. } => {}
-                RuntimeEvent::LibraryReady { .. } => panic!("received two ready snapshots"),
-            }
-        }
+        let snapshot = receive_change(&session, &events);
+        assert!(
+            snapshot
+                .note_content(&welcome_id)
+                .unwrap()
+                .content
+                .contains("Updated in the working tree.")
+        );
         session.shutdown();
     }
 }

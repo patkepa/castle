@@ -282,12 +282,7 @@ impl CastleApp {
 
     fn apply_runtime_event(&mut self, event: RuntimeEvent, cx: &mut Context<Self>) {
         let opened_library = match &event {
-            RuntimeEvent::LibraryReady { snapshot, .. } => Some(
-                snapshot
-                    .project_path
-                    .clone()
-                    .unwrap_or_else(|| snapshot.library_root().to_owned()),
-            ),
+            RuntimeEvent::LibraryReady { snapshot, .. } => Some(snapshot.project_path.clone()),
             _ => None,
         };
         let previous_view_mode = self.view_mode();
@@ -1256,18 +1251,12 @@ impl CastleApp {
                 cx.notify();
             }),
         ));
-        if self
-            .library_state
-            .snapshot()
-            .is_some_and(|s| s.project_path.is_some())
-        {
+        if has_open_library {
             actions = actions.child(
                 Button::new("add-project-media")
                     .label("Add media…")
                     .on_click(cx.listener(|this, _, _, cx| this.add_project_media(cx))),
             );
-        }
-        if has_open_library {
             actions = actions.child(
                 Button::new("save-project-copy")
                     .label("Save a copy…")

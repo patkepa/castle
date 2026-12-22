@@ -20,8 +20,8 @@ castle_app (GPUI) ──► castle_runtime ──► castle_core
 - `crates/castle_app` owns navigation, views and platform integration. Mac and
   iPad use the desktop layout. iPhone uses the phone shell. The macOS WebKit
   adapters provide Canvas previews and embedded video playback.
-- `crates/castle_runtime` serializes edits in a live session. It publishes
-  immutable app snapshots and rejects updates from retired sessions.
+- `crates/castle_runtime` serializes edits in a live session. The app reads
+  immutable snapshots in memory and rejects updates from retired sessions.
 - `crates/castle_core` parses Markdown, normalizes links, validates records,
   applies mutations and generates local snapshots. It owns the record schemas.
 - `crates/castle_contracts` owns Rust transport and domain types. Run
@@ -30,8 +30,9 @@ castle_app (GPUI) ──► castle_runtime ──► castle_core
 - `crates/castle_index` owns rebuildable search data. The iOS app uses
   lexical search. Desktop can also use local embeddings.
 - `crates/castle_cli` provides project import and export, validation, migration,
-  inspection, local snapshots and a daemon. `crates/castle_mcp` exposes local
-  knowledge tools. The app calls the runtime in process.
+  inspection, local snapshots and a daemon. The daemon publishes a catalog
+  under its cache directory and sends changes to clients over stdout.
+  `crates/castle_mcp` exposes local knowledge tools.
 
 ## Portable storage
 
