@@ -55,12 +55,18 @@ impl NoteEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.menu = None;
+        self.hover = Default::default();
+        self.dismissed = None;
         let at = event.position;
         let header = self.list.bounds_for_item(0);
         if header.is_some_and(|header| at.y < header.bottom()) {
             return;
         }
         let extends = event.modifiers.shift;
+        if !extends && event.click_count == 1 && self.select_image(at, window, cx) {
+            return;
+        }
         if event.click_count == 1
             && !extends
             && let Some(link) = self.link_at(at)
@@ -172,13 +178,15 @@ impl NoteEditor {
     }
 
     fn mouse_up(&mut self, _: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.drag = None;
+        if self.drag.take().is_some() {
+            cx.notify();
+        }
         if let Some(pressed) = self.pressed_link.take() {
             self.follow(pressed.link, window, cx);
         }
     }
 
-    fn follow(&mut self, link: Link, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn follow(&mut self, link: Link, window: &mut Window, cx: &mut Context<Self>) {
         let app = self.host.app.clone();
         let note = self.host.note_id.clone();
         match link {
@@ -230,6 +238,15 @@ impl NoteEditor {
                 self.drag_to(point(pointer.x, inside), cx);
             }
         }
+        if let Some(at) = self.jump.take()
+            && let Some(geometry) = self.geometry_of(at)
+        {
+            let top = geometry.position_for_index(at.offset).y;
+            if top > bounds.bottom() - geometry.line_height() {
+                self.list.scroll_by(top - bounds.center().y);
+                cx.notify();
+            }
+        }
         if self.reveal > 0 {
             self.reveal -= 1;
             self.reveal_caret(bounds, cx);
@@ -241,7 +258,23 @@ impl NoteEditor {
         let Some(geometry) = self.geometry_of(head.position) else {
             return self.show_row(self.row_of(head.position), cx);
         };
-        let top = geometry.position_for_caret(self.caret_at(head)).y;
+        let caret = geometry.position_for_caret(self.caret_at(head));
+        if let Some(scroll) = self.tables.get(&head.position.block) {
+            let frame = scroll.bounds();
+            let delta = if caret.x < frame.left() {
+                frame.left() - caret.x + px(12.)
+            } else if caret.x > frame.right() {
+                frame.right() - caret.x - px(12.)
+            } else {
+                px(0.)
+            };
+            if delta != px(0.) {
+                let x = (scroll.offset().x + delta).clamp(-scroll.max_offset().x, px(0.));
+                scroll.set_offset(point(x, px(0.)));
+                cx.notify();
+            }
+        }
+        let top = caret.y;
         let bottom = top + geometry.line_height();
         let distance = if top < bounds.top() {
             top - bounds.top()
@@ -259,7 +292,10 @@ impl NoteEditor {
     /// The selected ranges of the texts that can be on the screen.
     fn selected_ranges(&self, color: Hsla) -> HashMap<u64, Vec<(Range<usize>, Hsla)>> {
         let mut ranges = HashMap::new();
-        if self.state.selection().is_caret() {
+        let top = self.list.logical_scroll_top().item_ix;
+        let visible = top.saturating_sub(ROWS_AROUND)..top + ROWS_VISIBLE;
+        self.find.highlight(visible.clone(), &mut ranges);
+        if self.state.selection().is_caret() || self.find.is_current(self.state.selection()) {
             return ranges;
         }
         let (start, end) = self.state.range();
@@ -269,8 +305,6 @@ impl NoteEditor {
         else {
             return ranges;
         };
-        let top = self.list.logical_scroll_top().item_ix;
-        let visible = top.saturating_sub(ROWS_AROUND)..top + ROWS_VISIBLE;
         for index in first.max(visible.start)..=last.min(visible.end) {
             let Some(block) = document.blocks().get(index) else {
                 break;
@@ -423,7 +457,7 @@ impl EntityInputHandler for NoteEditor {
                 self.state.typed(text, now);
             }
         }
-        self.after_edit(cx);
+        self.after_typing(text, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -544,6 +578,7 @@ impl Element for Surface {
                 cx.notify();
             }
             view.laid_out(bounds, cx);
+            view.update_anchor(bounds, cx);
         });
         empty
     }
@@ -563,6 +598,17 @@ impl Element for Surface {
             window.paint_quad(fill(bounds, rgba(SELECTION)));
         }
         let view = self.view.read(cx);
+        if view.reading_progress
+            && let Some(progress) = crate::ui::notes::reading_progress(
+                (-view.list.scroll_px_offset_for_scrollbar().y).into(),
+                view.list.max_offset_for_scrollbar().y.into(),
+            )
+        {
+            window.paint_quad(fill(
+                Bounds::new(bounds.origin, size(bounds.size.width * progress, px(2.))),
+                rgb(ACCENT),
+            ));
+        }
         let focus = view.focus.clone();
         if focus.is_focused(window)
             && view.state.selection().is_caret()
@@ -592,8 +638,12 @@ impl Element for Surface {
                     let view = view.read(cx);
                     view.drag.is_some() || view.pressed_link.is_some()
                 };
-                if phase == DispatchPhase::Bubble && is_pressed {
-                    view.update(cx, |view, cx| view.mouse_move(event, window, cx));
+                if phase == DispatchPhase::Bubble {
+                    if is_pressed {
+                        view.update(cx, |view, cx| view.mouse_move(event, window, cx));
+                    } else if event.pressed_button.is_none() {
+                        view.update(cx, |view, cx| view.hover_link(event.position, bounds, cx));
+                    }
                 }
             }
         });

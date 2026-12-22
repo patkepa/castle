@@ -12,12 +12,12 @@ use gpui::{
 use gpui_kit::base::text::editor_host::{BlockNode, LeafGeometry, RenderContext};
 
 use self::{
-    blocks::{Host, Neighbors, Numbering},
+    blocks::{Host, Numbering, RowLayout},
     movement::{PendingLines, Step},
     surface::{Composing, Drag, PressedLink, Surface},
 };
 use super::{
-    actions::Cancel,
+    actions::{Cancel, FindNext, FindPrevious, FocusSearch, ToggleSearchPalette},
     form_factor::FormFactor,
     text_input::{Copy, Cut, Newline, Paste, Redo, SelectAll, Undo},
 };
@@ -25,8 +25,13 @@ use crate::theme::*;
 
 mod bar;
 mod blocks;
+mod find;
 mod header;
+mod images;
+mod links;
+mod menus;
 mod movement;
+mod navigation;
 mod saving;
 pub(super) mod session;
 mod surface;
@@ -152,11 +157,22 @@ pub(super) struct NoteEditor {
     host: Host,
     header: Option<header::Header>,
     focus_new_body: bool,
+    jump: Option<castle_runtime::Position>,
+    connections_below: bool,
+    reading_progress: bool,
+    find: find::Find,
+    menu: Option<menus::Menu>,
+    form: Option<links::Form>,
+    hover: links::Hover,
+    anchor: Option<gpui::Bounds<Pixels>>,
+    dismissed: Option<castle_runtime::Selection>,
+    images: images::Images,
     numbering: Numbering,
     /// What each block's texts are drawn from, until the block changes.
     rows: Vec<Option<Rc<[BlockNode]>>>,
     context: RenderContext,
     geometry: HashMap<u64, LeafGeometry>,
+    tables: HashMap<BlockId, gpui::ScrollHandle>,
     list: ListState,
     /// The caret stands at the end of a wrapped line, not at the start of the
     /// next one.
@@ -184,10 +200,21 @@ impl NoteEditor {
             focus: cx.focus_handle().tab_stop(true),
             header: None,
             focus_new_body: false,
+            jump: None,
+            connections_below: false,
+            reading_progress: false,
+            find: find::Find::default(),
+            menu: None,
+            form: None,
+            hover: links::Hover::default(),
+            anchor: None,
+            dismissed: None,
+            images: images::Images::default(),
             numbering: Numbering::of(blocks),
             rows: vec![None; count],
             context: blocks::render_context(&host, cx),
             geometry: HashMap::new(),
+            tables: HashMap::new(),
             // The header stands above the blocks, and room to click below.
             list: ListState::new(count + HEADER_ROWS + 1, ListAlignment::Top, px(400.)),
             upstream: false,
@@ -243,6 +270,7 @@ impl NoteEditor {
             return;
         }
         self.host.snapshot = Some(snapshot.clone());
+        self.find.refresh(&self.state, &self.host);
         self.rows.fill(None);
         self.list.remeasure();
         cx.notify();
@@ -262,6 +290,11 @@ impl NoteEditor {
         if changes.is_empty() {
             return false;
         }
+        self.menu = None;
+        self.form = None;
+        self.hover = Default::default();
+        self.dismissed = None;
+        self.images.changed();
         for (range, count) in changes {
             self.replace_rows(range, count);
         }
@@ -270,10 +303,15 @@ impl NoteEditor {
             self.rows.fill(None);
         }
         self.numbering = numbering;
+        self.find.refresh(&self.state, &self.host);
         true
     }
 
     fn replace_rows(&mut self, range: Range<usize>, count: usize) {
+        if range.len() != count && !self.tables.is_empty() {
+            self.tables
+                .retain(|id, _| self.state.document().index_of(*id).is_some());
+        }
         self.rows
             .splice(range.clone(), std::iter::repeat_n(None, count));
         // Rows that stay keep their place on the screen.
@@ -290,6 +328,7 @@ impl NoteEditor {
     /// The caret or the selection is somewhere else.
     fn moved(&mut self, cx: &mut Context<Self>) {
         self.stop_composing();
+        self.dismissed = None;
         self.reveal = 3;
         cx.notify();
     }
@@ -331,17 +370,19 @@ impl NoteEditor {
     fn erase(&mut self, step: Step, cx: &mut Context<Self>) {
         let now = Instant::now();
         let line_start = self.line_edge(false).position;
-        self.edit(cx, |state| match step {
-            Step::Word { forward: false } => state.backspace(Unit::Word, now),
-            Step::Word { .. } => state.delete_forward(Unit::Word, now),
+        match step {
+            Step::Word { forward: false } => self.state.backspace(Unit::Word, now),
+            Step::Word { .. } => self.state.delete_forward(Unit::Word, now),
             Step::LineEdge { .. }
-                if state.selection().is_caret() && line_start != state.selection().head =>
+                if self.state.selection().is_caret()
+                    && line_start != self.state.selection().head =>
             {
-                state.delete(line_start, now);
+                self.state.delete(line_start, now);
             }
-            Step::Character { forward: true } => state.delete_forward(Unit::Character, now),
-            _ => state.backspace(Unit::Character, now),
-        });
+            Step::Character { forward: true } => self.state.delete_forward(Unit::Character, now),
+            _ => self.state.backspace(Unit::Character, now),
+        }
+        self.after_typing("", cx);
     }
 
     fn copy(&self, cx: &mut Context<Self>) {
@@ -358,7 +399,13 @@ impl NoteEditor {
     }
 
     fn paste(&mut self, is_literal: bool, cx: &mut Context<Self>) {
-        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        if !is_literal && self.paste_image(&item, cx) {
+            return;
+        }
+        let Some(text) = item.text() else {
             return;
         };
         self.edit(cx, |state| {
@@ -409,14 +456,16 @@ impl NoteEditor {
             })
             .clone();
         let is_shown = |block: &&Block| !blocks::is_hidden(block);
-        let neighbors = Neighbors {
+        let layout = RowLayout {
+            scroll: matches!(block.content(), castle_runtime::Content::Table(_))
+                .then(|| self.tables.entry(block.id()).or_default().clone()),
             previous: blocks[..index].iter().rfind(is_shown),
             next: blocks[index + 1..].iter().find(is_shown),
         };
         blocks::row(
             block,
             &leaves,
-            neighbors,
+            layout,
             &self.numbering,
             &self.context,
             window,
@@ -459,7 +508,7 @@ impl Render for NoteEditor {
                     match index.checked_sub(HEADER_ROWS) {
                         None => editor.render_header(window, cx),
                         Some(block) if block < blocks => editor.row(block, window, cx),
-                        Some(_) => div().h(px(160.)).into_any_element(),
+                        Some(_) => editor.footer(cx),
                     }
                 });
                 let page = div().w_full().max_w(PAGE_WIDTH).px(inset).child(content);
@@ -468,7 +517,7 @@ impl Render for NoteEditor {
             }
         })
         .size_full();
-        div()
+        let editor = div()
             .id("note-editor")
             .debug_selector(|| "note-editor".into())
             .role(Role::Document)
@@ -480,20 +529,32 @@ impl Render for NoteEditor {
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_action(cx.listener(|this, action: &Move, window, cx| {
-                this.move_by(action.step, action.select, window, cx);
+                if !this.menu_move(action.step, action.select, cx) {
+                    this.move_by(action.step, action.select, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, action: &Erase, _, cx| this.erase(action.0, cx)))
             .on_action(cx.listener(|this, action: &Format, _, cx| {
                 this.edit(cx, |state| state.toggle(action.0.clone()));
             }))
-            .on_action(cx.listener(|this, _: &Newline, _, cx| {
-                this.edit(cx, EditorState::enter);
+            .on_action(cx.listener(|this, _: &ToggleSearchPalette, window, cx| {
+                if !this.focus.is_focused(window) || !this.edit_current_link(window, cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Newline, window, cx| {
+                if !this.accept(window, cx) {
+                    this.edit(cx, EditorState::enter);
+                }
             }))
             .on_action(cx.listener(|this, _: &LineBreak, _, cx| {
                 this.edit(cx, EditorState::line_break);
             }))
             // Tab never leaves the text. Escape does, and Tab goes on from there.
-            .on_action(cx.listener(|this, _: &Indent, _, cx| {
+            .on_action(cx.listener(|this, _: &Indent, window, cx| {
+                if this.accept(window, cx) {
+                    return;
+                }
                 this.edit(cx, |state| {
                     state.indent(false);
                 });
@@ -505,6 +566,8 @@ impl Render for NoteEditor {
             }))
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
                 this.stop_composing();
+                this.menu = None;
+                this.dismissed = None;
                 this.state.select_all();
                 this.goal_x = None;
                 cx.notify();
@@ -515,7 +578,12 @@ impl Render for NoteEditor {
             .on_action(cx.listener(|this, _: &PasteLiteral, _, cx| this.paste(true, cx)))
             .on_action(cx.listener(|this, _: &Undo, _, cx| this.undo(true, cx)))
             .on_action(cx.listener(|this, _: &Redo, _, cx| this.undo(false, cx)))
-            .on_action(cx.listener(|this, _: &Cancel, window, cx| this.leave(window, cx)))
+            .on_action(cx.listener(|this, _: &Cancel, window, cx| this.cancel_tools(window, cx)))
+            .on_drop(
+                cx.listener(|view, paths: &gpui::ExternalPaths, window, cx| {
+                    view.drop_images(paths, window, cx)
+                }),
+            )
             .size_full()
             .min_h_0()
             .flex_1()
@@ -523,6 +591,21 @@ impl Render for NoteEditor {
             .child(Surface {
                 view,
                 child: rows.into_any_element(),
-            })
+            });
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_h_0()
+            .flex_1()
+            .on_action(cx.listener(|view, _: &FocusSearch, window, cx| view.open_find(window, cx)))
+            .on_action(cx.listener(|view, _: &FindNext, window, cx| view.step_find(1, window, cx)))
+            .on_action(
+                cx.listener(|view, _: &FindPrevious, window, cx| view.step_find(-1, window, cx)),
+            )
+            .children(self.find_bar(cx))
+            .children(self.image_notice(cx))
+            .child(editor)
+            .children(self.tools(window, cx))
     }
 }

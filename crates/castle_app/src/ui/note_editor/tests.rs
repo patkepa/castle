@@ -17,6 +17,7 @@ use crate::{route::Route, ui::CastleApp};
 
 mod header;
 mod input;
+mod menus;
 mod records;
 mod saving;
 

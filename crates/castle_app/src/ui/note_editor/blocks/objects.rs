@@ -93,6 +93,15 @@ impl Host {
             .resolve_note_link(target, embed, &self.source_file)
     }
 
+    pub(in crate::ui::note_editor) fn label(
+        &self,
+        target: &str,
+        label: Option<&str>,
+        embed: bool,
+    ) -> SharedString {
+        note_label(target, label, self.resolve(target, embed).as_ref())
+    }
+
     pub(super) fn object(
         &self,
         atom: &Atom,

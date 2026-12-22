@@ -11,7 +11,7 @@ use super::{NoteEditor, draw, leaf_key, open_in_app, open_sized};
 use crate::route::Route;
 
 /// Opens a note 400 px wide, with the keyboard in it.
-fn open<'a>(
+pub(super) fn open<'a>(
     markdown: &str,
     cx: &'a mut TestAppContext,
 ) -> (Entity<NoteEditor>, &'a mut VisualTestContext) {

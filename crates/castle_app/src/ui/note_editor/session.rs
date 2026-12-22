@@ -158,6 +158,8 @@ impl CastleApp {
         &self,
         library: &AppSnapshot,
         note: &CatalogNote,
+        heading: Option<&str>,
+        beside: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !opens_unified(note, cx) {
@@ -184,7 +186,23 @@ impl CastleApp {
                 .into_any_element()
         };
         Some(match open.map(|open| &open.state) {
-            Some(State::Ready(ready)) => self.render_ready_note(ready, cx),
+            Some(State::Ready(ready)) => {
+                ready.editor.update(cx, |editor, cx| {
+                    let below = !beside && !self.on_phone();
+                    let progress = self.library_state.preferences().reading_progress;
+                    if editor.connections_below != below || editor.reading_progress != progress {
+                        editor.connections_below = below;
+                        editor.reading_progress = progress;
+                        let footer = editor.list.item_count() - 1;
+                        editor.list.remeasure_items(footer..footer + 1);
+                        cx.notify();
+                    }
+                    if let Some(anchor) = heading {
+                        editor.jump_to(anchor, cx);
+                    }
+                });
+                self.render_ready_note(ready, cx)
+            }
             Some(State::Unreadable(reason)) => page(
                 div()
                     .mt_5()
@@ -422,6 +440,14 @@ impl CastleApp {
         let editor = cx.new(|cx| {
             let mut editor = NoteEditor::new(&source.markdown, host, cx);
             editor.focus_new_body = created;
+            // Rendering consumes pending_heading before the async read
+            // finishes. The committed destination still has the anchor.
+            let destination = self.history().current();
+            if destination.route == self.route
+                && let Some(anchor) = &destination.heading
+            {
+                editor.jump_to(anchor, cx);
+            }
             editor
         });
         let events = cx.subscribe(&editor, |this, _, event, cx| match event {
