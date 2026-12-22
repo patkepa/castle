@@ -1,6 +1,6 @@
 # Unified note editor
 
-Status: approved on 2026-12-22. Stages 1 to 3 are built, behind `CASTLE_NOTE_EDITOR=1`. The iPhone part of stage 1 is still open.
+Status: approved on 2026-12-22. Stages 1 to 3 and saving are built, behind `CASTLE_NOTE_EDITOR=1`. The iPhone part of stage 1 is still open.
 
 Items marked **(call)** are choices made while writing this document, not something Patryk asked for.
 
@@ -203,7 +203,7 @@ Nothing measured so far speaks against GPUI Kit. The numbers leave out the time 
 
 ## Stage 3 result
 
-Checked on a Mac on 2026-12-22. Start Castle with `CASTLE_NOTE_EDITOR=1` to open notes in the new view. Nothing is saved yet, and a line above the note says so.
+Checked on a Mac on 2026-12-22. Start Castle with `CASTLE_NOTE_EDITOR=1` to open notes in the new view.
 
 Times are from the key press to the end of layout and drawing commands, in a release build and a note of 10,004 lines. They leave out the GPU and the time macOS takes to deliver a key.
 
@@ -219,7 +219,21 @@ Times are from the key press to the end of layout and drawing commands, in a rel
 | Accent popup, Japanese input | Marked text, its caret and the replaced letter pass in tests. The popups themselves have not been tried. |
 | VoiceOver | Not tried. Each block has a role and its text as label. The caret and selection are not described yet. |
 
-Not in the new view yet: the outline and connections, scrolling to the heading a link names, reading progress, saving, the title and properties (stage 4), menus and find (stage 5). Until the title is editable, a first heading that repeats it shows twice.
+Not in the new view yet: the outline and connections, scrolling to the heading a link names, reading progress, the title and properties (stage 4), menus and find (stage 5). Until the title is editable, a first heading that repeats it shows twice.
+
+## Saving result
+
+Built on 2026-12-22, the first half of stage 4. Times are from a release build with a note of 10,008 lines.
+
+| Check | Result |
+| --- | --- |
+| What a save takes from typing (main thread) | 0.7 ms to hand it over, and 2.4 ms in all to take the changed library in and draw it |
+| Writing, checking and storing the note (background) | 280 ms at most, in a library with only that note |
+| Typing during a save, failure, each choice in the bar, deletion elsewhere, moving, leaving, closing, quitting | Pass in tests with a real library in a temporary folder |
+| Thirty quick switches between two notes with typing in each | Each file holds only its own text. |
+| The bar | Looked at two of its five forms, on a wide window and at phone width, rendered off-screen. |
+
+Castle does not watch its files. It hears about sync and its own forms, and the open note is also read again whenever Castle's window becomes active. A change by another program that nobody noticed is found by the next save, which then asks instead of overwriting it.
 
 ## Checks
 

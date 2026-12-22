@@ -391,6 +391,8 @@ impl CastleApp {
                 }
             }
             NoteEvent::Left => this.save_open_note(cx),
+            // Nothing says when another program writes the file.
+            NoteEvent::Returned => this.check_open_note(cx),
         });
         State::Ready(Box::new(Ready {
             editor,

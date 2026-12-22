@@ -137,6 +137,7 @@ pub(super) enum NoteEvent {
     Edited,
     /// Another window or app has the keyboard now.
     Left,
+    Returned,
 }
 
 pub(super) struct NoteEditor {
@@ -432,9 +433,11 @@ impl Render for NoteEditor {
         self.window = Some(window.window_handle());
         self.activation.get_or_insert_with(|| {
             cx.observe_window_activation(window, |_, window, cx| {
-                if !window.is_window_active() {
-                    cx.emit(NoteEvent::Left);
-                }
+                cx.emit(if window.is_window_active() {
+                    NoteEvent::Returned
+                } else {
+                    NoteEvent::Left
+                });
             })
         });
         let view = cx.entity();

@@ -425,6 +425,30 @@ fn another_version_appears_in_place(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_change_by_another_program_shows_when_castle_is_used_again(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(WALK, true, cx);
+    cx.update(|window, _| window.activate_window());
+    cx.deactivate_window();
+    std::fs::write(library.path("notes/walk.md", cx), THEIRS).unwrap();
+    library.settle(cx);
+    cx.update(|window, _| window.activate_window());
+    library.settle(cx);
+    let editor = library.editor(cx);
+    let shown = editor.read_with(cx, |editor, _| editor.document().write());
+    assert_eq!(shown, THEIRS);
+}
+
+#[gpui::test]
+fn a_change_that_nobody_noticed_is_not_overwritten(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(WALK, true, cx);
+    std::fs::write(library.path("notes/walk.md", cx), THEIRS).unwrap();
+    type_at(&library, "harbor|", "!", cx);
+    wait(&library, 1_100, cx);
+    assert_eq!(library.read("notes/walk.md", cx), THEIRS);
+    assert!(offered(cx).contains(&"Keep mine"));
+}
+
+#[gpui::test]
 fn another_version_does_not_move_the_page(cx: &mut TestAppContext) {
     let lines = |from: usize| {
         (from..200)
