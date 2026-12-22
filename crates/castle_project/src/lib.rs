@@ -771,9 +771,18 @@ impl Library {
             .and_then(|s| s.to_str())
             .context("Choose a media file")?;
         validate_path(name)?;
+        let image = source
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "png" | "apng" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "avif"
+                )
+            });
         ensure!(
-            media::mime(name).is_some(),
-            "Unsupported audio or video format"
+            image || media::mime(name).is_some(),
+            "Unsupported image, audio or video format"
         );
         let project = &self.project;
         let size = source.metadata()?.len();
@@ -787,6 +796,19 @@ impl Library {
             .marker
             .as_deref()
             .context("Open a live project to add media")?;
+        // The image renderer reads a local file, while playback uses the
+        // streaming server. Keep images materialized just as extract() does.
+        if image {
+            let mut file = tempfile::NamedTempFile::new_in(&directory)?;
+            std::io::copy(&mut fs::File::open(source)?, &mut file)?;
+            file.persist_noclobber(&dest)?;
+            if let Err(error) = self.commit_changes() {
+                fs::remove_file(dest)?;
+                return Err(error);
+            }
+            self.checkpoint()?;
+            return Ok(relative);
+        }
         project
             .rt
             .block_on(project.db.execute("UPDATE cleanup SET pending=1", ()))?;

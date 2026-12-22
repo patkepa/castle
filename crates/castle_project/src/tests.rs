@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn added_images_are_readable_in_the_live_library_and_after_reopening() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("test.castle");
+    Project::create(&path)?;
+    let image = temp.path().join("photo 1.PNG");
+    let bytes = b"\x89PNG\r\n\x1a\n";
+    fs::write(&image, bytes)?;
+    let mut library = Library::open_live(&path)?;
+    let name = library.add_media(&image)?;
+    assert_eq!(name, "assets/photo 1.PNG");
+    assert_eq!(fs::read(library.root.join(&name))?, bytes);
+    fs::write(&image, b"different contents")?;
+    assert!(library.add_media(&image).is_err());
+    drop(library);
+    let library = Library::open_live(&path)?;
+    assert_eq!(fs::read(library.root.join(name))?, bytes);
+    Ok(())
+}
+
+#[test]
 fn live_libraries_require_a_project_file_even_for_test_fixtures() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let folder = dir.path().join("folder.castle");
