@@ -25,6 +25,7 @@ use crate::theme::*;
 
 mod bar;
 mod blocks;
+mod header;
 mod movement;
 mod saving;
 pub(super) mod session;
@@ -144,6 +145,8 @@ pub(super) struct NoteEditor {
     focus: FocusHandle,
     state: EditorState,
     host: Host,
+    header: Option<header::Header>,
+    focus_new_body: bool,
     numbering: Numbering,
     /// What each block's texts are drawn from, until the block changes.
     rows: Vec<Option<Rc<[BlockNode]>>>,
@@ -169,11 +172,13 @@ pub(super) struct NoteEditor {
 
 impl NoteEditor {
     fn new(source: &str, host: Host, cx: &mut Context<Self>) -> Self {
-        let state = EditorState::new(NoteDocument::read(source));
+        let state = EditorState::for_note(source, &host.source_file);
         let blocks = state.document().blocks();
         let count = blocks.len();
         Self {
             focus: cx.focus_handle().tab_stop(true),
+            header: None,
+            focus_new_body: false,
             numbering: Numbering::of(blocks),
             rows: vec![None; count],
             context: blocks::render_context(&host, cx),
@@ -210,6 +215,7 @@ impl NoteEditor {
         let visible = blocks.iter().skip(first).take(60);
         let visible = visible.map(Block::id).collect::<Vec<_>>();
         self.state.take_in(NoteDocument::read(markdown));
+        self.refresh_header();
         self.follow_document();
         let document = self.state.document();
         let mut kept = visible.iter().enumerate();
@@ -305,8 +311,15 @@ impl NoteEditor {
         };
         if is_done {
             // It can be the frontmatter alone that changed.
+            self.refresh_header();
+            if self.follow_document() {
+                self.upstream = false;
+                self.goal_x = None;
+                self.pending_lines = None;
+                self.moved(cx);
+            }
             cx.emit(NoteEvent::Edited);
-            self.after_edit(cx);
+            cx.notify();
         }
     }
 
@@ -405,19 +418,6 @@ impl NoteEditor {
             cx,
         )
     }
-
-    fn header(&self, cx: &mut Context<Self>) -> AnyElement {
-        let library = self.host.snapshot.as_ref();
-        let note = library.and_then(|library| library.note_by_id(&self.host.note_id));
-        let header = note.and_then(|note| {
-            let app = self.host.app.upgrade()?;
-            Some(app.read(cx).note_header(note).into_any_element())
-        });
-        div()
-            .pt(FormFactor::current().metrics().reader_inset_y)
-            .children(header)
-            .into_any_element()
-    }
 }
 
 impl EventEmitter<NoteEvent> for NoteEditor {}
@@ -431,6 +431,10 @@ impl Focusable for NoteEditor {
 impl Render for NoteEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.window = Some(window.window_handle());
+        self.prepare_header(window, cx);
+        if std::mem::take(&mut self.focus_new_body) {
+            self.enter_body(window, cx);
+        }
         self.activation.get_or_insert_with(|| {
             cx.observe_window_activation(window, |_, window, cx| {
                 cx.emit(if window.is_window_active() {
@@ -448,7 +452,7 @@ impl Render for NoteEditor {
                 let content = view.update(cx, |editor, cx| {
                     let blocks = editor.rows.len();
                     match index.checked_sub(HEADER_ROWS) {
-                        None => editor.header(cx),
+                        None => editor.render_header(window, cx),
                         Some(block) if block < blocks => editor.row(block, window, cx),
                         Some(_) => div().h(px(160.)).into_any_element(),
                     }

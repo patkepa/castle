@@ -197,7 +197,7 @@ impl CastleApp {
                 let app = cx.weak_entity();
                 let id = note.id.clone();
                 cx.defer(move |cx| {
-                    let _ = app.update(cx, |app, cx| app.open_note(id, cx));
+                    let _ = app.update(cx, |app, cx| app.open_note(id, false, cx));
                 });
                 page(div().into_any_element())
             }
@@ -343,7 +343,12 @@ impl CastleApp {
         .detach();
     }
 
-    fn open_note(&mut self, note_id: String, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn open_created_note(&mut self, note_id: String, cx: &mut Context<Self>) {
+        self.navigate(Route::Note(note_id.clone()), cx);
+        self.open_note(note_id, true, cx);
+    }
+
+    fn open_note(&mut self, note_id: String, created: bool, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else {
             return;
         };
@@ -386,7 +391,7 @@ impl CastleApp {
                 });
                 if is_waiting {
                     let state = match source {
-                        Ok(source) => this.show_note(&source, cx),
+                        Ok(source) => this.show_note(&source, created, cx),
                         Err(reason) => State::Unreadable(format!("{reason:#}")),
                     };
                     this.open_note = Some(OpenNote {
@@ -401,14 +406,23 @@ impl CastleApp {
         .detach();
     }
 
-    fn show_note(&mut self, source: &SourceDocument, cx: &mut Context<Self>) -> State {
+    fn show_note(
+        &mut self,
+        source: &SourceDocument,
+        created: bool,
+        cx: &mut Context<Self>,
+    ) -> State {
         let host = Host::new(
             cx.weak_entity(),
             source.note_id.clone(),
             source.source_file.clone(),
             self.library_state.snapshot().cloned(),
         );
-        let editor = cx.new(|cx| NoteEditor::new(&source.markdown, host, cx));
+        let editor = cx.new(|cx| {
+            let mut editor = NoteEditor::new(&source.markdown, host, cx);
+            editor.focus_new_body = created;
+            editor
+        });
         let events = cx.subscribe(&editor, |this, _, event, cx| match event {
             NoteEvent::Edited => {
                 let now = cx.background_executor().now();

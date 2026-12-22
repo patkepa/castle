@@ -15,6 +15,7 @@ use super::{
 };
 use crate::{route::Route, ui::CastleApp};
 
+mod header;
 mod input;
 mod saving;
 
@@ -99,6 +100,8 @@ fn draws_every_block_of_the_example_notes(cx: &mut TestAppContext) {
 #[gpui::test]
 fn draws_every_kind_of_block(cx: &mut TestAppContext) {
     let source = "\
+# Title
+
 # One **two**
 
 Text with `code`, [a link](https://a.b), [[Note|a note]] and a footnote[^1].

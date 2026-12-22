@@ -284,6 +284,14 @@ impl NoteEditor {
         let head = self.state.selection().head;
         let unit = match step {
             Step::Line { .. } => {
+                if !select
+                    && !forward
+                    && self.line_edge(false).position
+                        == self.state.next(head, Unit::Document, false)
+                    && self.enter_title(window, cx)
+                {
+                    return;
+                }
                 return self.move_lines(
                     PendingLines {
                         forward,

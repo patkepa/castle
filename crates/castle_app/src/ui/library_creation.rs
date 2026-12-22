@@ -232,9 +232,11 @@ impl CastleApp {
             let result = background
                 .spawn(async move {
                     match kind {
-                        EntryKind::Note => client.create_titled_note(directory, name).map(|_| ()),
+                        EntryKind::Note => client
+                            .create_titled_note(directory, name)
+                            .map(|note| Some(note.note_id)),
                         EntryKind::Folder => {
-                            client.create_named_folder(directory, name).map(|_| ())
+                            client.create_named_folder(directory, name).map(|_| None)
                         }
                     }
                 })
@@ -251,10 +253,15 @@ impl CastleApp {
                     return;
                 };
                 match result {
-                    Ok(()) => {
+                    Ok(note) => {
                         this.library_creation = None;
                         if !this.library_chooser_visible {
                             this.focus_shell(window, cx);
+                            if let Some(id) = note
+                                && cx.has_global::<super::note_editor::UnifiedNotes>()
+                            {
+                                this.open_created_note(id, cx);
+                            }
                         }
                     }
                     Err(error) => {
