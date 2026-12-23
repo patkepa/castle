@@ -18,6 +18,8 @@ gpui = "=0.3.0"
 # Kit 1.x keeps the feature name `gpui-pre` for the official GPUI backend.
 gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
 image.workspace = true
+# The date type of the Kit calendar, at the version the Kit uses.
+jiff = { version = "1.0.3", default-features = false }
 markdown.workspace = true
 percent-encoding = "2.3.2"
 regex.workspace = true

@@ -22,6 +22,23 @@ placement or reverts an unapplied inspector edit.
   ten units. Dragging a group moves cards fully inside its frame when the
   drag begins. Resizing the frame leaves its contents in place.
 
+Press **K** to place a task. A task card is edited in place:
+
+- Click the status to change it, or the round mark to finish or reopen the
+  task. The card's outline takes the colour of the status.
+- Click the date or the estimate to set it. The date also takes a time, and
+  an estimate can be typed, such as `45m` or `1h 30m`.
+- Double-click the title to rename the task. Tick checklist items on the
+  card, and make the card taller to list more of them.
+- Point at the card to add a sub-task or open the task's details.
+
+An arrow between two task cards is a relation between the tasks: one blocks
+the other (solid), is its parent (dashed), or is related to it (dotted).
+Drag from a card's edge to another card to add one. The arrow takes the
+colour of the status of the task it leaves. Click it to change what it
+means, swap its direction, or remove it. Relations are saved in the tasks,
+so every canvas that shows both tasks draws the same arrow.
+
 On desktop, press **L** to place a web link. Double-click a link card or
 choose **Browse in Canvas** in its inspector to interact with the page.
 Up to four cards can browse independently. Use the header to move a card

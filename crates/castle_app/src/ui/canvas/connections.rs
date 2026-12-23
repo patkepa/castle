@@ -37,8 +37,6 @@ pub(super) enum Connection {
         source: Source,
         target: String,
         side: Side,
-        x: i64,
-        y: i64,
     },
 }
 
@@ -86,8 +84,28 @@ impl OpenCanvas {
     }
 
     pub(super) fn wire_preview(&self) -> Option<(EdgeCurve, Option<&str>)> {
-        let Connection::Drag(wire) = &self.connection else {
-            return None;
+        let wire = match &self.connection {
+            Connection::Drag(wire) => wire,
+            // The wire stays while the menu asks what it means.
+            Connection::Relate {
+                source,
+                target,
+                side,
+            } => {
+                let find = |id: &str| self.document.data.nodes.iter().find(|n| n.id == id);
+                let anchor = |id: &str, side: Side| {
+                    find(id).map(|node| side.anchor(Rect::from(node), self.viewport))
+                };
+                let curve = EdgeCurve::between(
+                    anchor(&source.id, source.side)?,
+                    anchor(target, *side)?,
+                    source.side,
+                    *side,
+                    self.viewport.zoom,
+                );
+                return Some((curve, Some(target.as_str())));
+            }
+            _ => return None,
         };
         let node = self
             .document
@@ -188,7 +206,7 @@ impl CastleApp {
     pub(super) fn finish_wire(
         &mut self,
         event: &MouseUpEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(active) = &mut self.canvas.active else {
@@ -226,7 +244,12 @@ impl CastleApp {
             return;
         };
         if tasks {
-            active.connection = super::task_relations::relate(wire.source, target, side, x, y);
+            active.connection = Connection::Relate {
+                source: wire.source,
+                target,
+                side,
+            };
+            self.open_wire_menu((x, y), window, cx);
         } else {
             active.remember();
             if let Some(id) = active.append_connection(wire.source, &target, Some(side)) {
@@ -239,7 +262,12 @@ impl CastleApp {
 }
 
 impl CastleApp {
-    pub(super) fn click_canvas_node(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(super) fn click_canvas_node(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(active) = &mut self.canvas.active else {
             return;
         };
@@ -265,14 +293,12 @@ impl CastleApp {
                 return;
             };
             if tasks {
-                active.connection = super::task_relations::relate(
-                    Source { id: source, side },
-                    id.to_owned(),
-                    to_side,
-                    center.0,
-                    center.1,
-                );
-                cx.notify();
+                active.connection = Connection::Relate {
+                    source: Source { id: source, side },
+                    target: id.to_owned(),
+                    side: to_side,
+                };
+                self.open_wire_menu(center, window, cx);
                 return;
             }
             active.remember();

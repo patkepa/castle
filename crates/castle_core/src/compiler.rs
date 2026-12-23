@@ -837,6 +837,9 @@ fn extract_headings(content: &str) -> Vec<Heading> {
     headings
 }
 
+/// The excerpt of a note without text to take one from.
+pub const NO_EXCERPT: &str = "Open this note to read more.";
+
 fn create_excerpt(content: &str) -> String {
     let mut inside_fence = false;
     for line in content.split('\n').map(|line| line.trim_end_matches('\r')) {
@@ -861,7 +864,7 @@ fn create_excerpt(content: &str) -> String {
             strip_markdown(trimmed)
         };
         if plain.is_empty() {
-            return "Open this note to read more.".to_owned();
+            return NO_EXCERPT.to_owned();
         }
         if plain.chars().count() > 180 {
             return format!(
@@ -871,7 +874,7 @@ fn create_excerpt(content: &str) -> String {
         }
         return plain;
     }
-    "Open this note to read more.".to_owned()
+    NO_EXCERPT.to_owned()
 }
 
 fn resolve_asset_url(value: Option<&Value>, source_file: &str) -> String {

@@ -21,7 +21,7 @@ use gpui_kit::component::{
     menu::{DropdownMenu, PopupMenuItem},
 };
 
-use super::{CastleApp, status_color};
+use super::{CastleApp, TaskEdit, status_color};
 use crate::{
     theme::*,
     ui::{actions::SaveNote, controls::form_input, icons::icon},
@@ -306,6 +306,27 @@ impl CastleApp {
         );
     }
 
+    /// Replaces how two tasks relate, keeping the old relation if the library
+    /// refuses the new one.
+    pub(in crate::ui) fn change_task_relation(
+        &mut self,
+        task_id: String,
+        target_task_id: String,
+        from: TaskRelationKind,
+        to: TaskRelationKind,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_task_edit(
+            task_id,
+            TaskEdit::Relation {
+                target_task_id,
+                from,
+                to,
+            },
+            cx,
+        );
+    }
+
     /// Picks the first task the picker lists, or creates one titled as typed.
     pub(in crate::ui) fn submit_relation_picker(&mut self, cx: &mut Context<Self>) {
         let Some(picker) = self.tasks.relation_picker.as_ref() else {
@@ -378,7 +399,9 @@ impl CastleApp {
                 match result {
                     Ok(saved) => created(this, &saved, cx),
                     Err(reason) => {
-                        this.tasks.notice = Some(format!("Could not create the task: {reason:#}"));
+                        this.report_task_result(Some(format!(
+                            "Could not create the task: {reason:#}"
+                        )));
                     }
                 }
                 cx.notify();

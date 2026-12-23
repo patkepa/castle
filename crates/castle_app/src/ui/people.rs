@@ -1467,7 +1467,7 @@ impl CastleApp {
             .gap_4()
             .when_some(
                 note.filter(|note| {
-                    !note.excerpt.is_empty() && note.excerpt != "Open this note to read more."
+                    !note.excerpt.is_empty() && note.excerpt != castle_runtime::NO_EXCERPT
                 }),
                 |body, note| {
                     body.child(profile_section("Overview").child(muted(note.excerpt.clone())))

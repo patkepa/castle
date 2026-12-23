@@ -97,6 +97,7 @@ impl CastleApp {
                 )
             })
         };
+        let ports_shown = task.is_some() && active.hovered.as_deref() == Some(&node.id);
         let card = div()
             .id(SharedString::from(format!("canvas-item-{id}")))
             .tab_index(0)
@@ -147,7 +148,7 @@ impl CastleApp {
                             .as_ref()
                             .is_some_and(|a| a.connection.picking())
                         {
-                            this.click_canvas_node(&id, cx);
+                            this.click_canvas_node(&id, window, cx);
                         }
                     }))
                     .on_mouse_down(
@@ -183,8 +184,16 @@ impl CastleApp {
                         }),
                     )
             })
-            .when_some(task, |card, task| {
-                card.child(self.render_canvas_task_body(library, active, node, task, cx))
+            .map(|card| {
+                let Some(task) = task else { return card };
+                let state = super::task_cards::face::FrameState {
+                    accent,
+                    selected: selected || connect_target,
+                    hovered: active.hovered.as_deref() == Some(&node.id),
+                };
+                let face = self.render_task_face(library, active, node, task, window, cx);
+                self.frame_task_card(card, active, node, task, state, cx)
+                    .child(face)
             })
             .when(
                 !web && task.is_none()
@@ -427,7 +436,7 @@ impl CastleApp {
                                 })
                                 .absolute()
                                 .size(hit_size)
-                                .opacity(0.)
+                                .opacity(if ports_shown { 0.6 } else { 0. })
                                 .hover(|port| port.opacity(1.))
                                 .flex()
                                 .items_center()
@@ -699,7 +708,12 @@ impl CastleApp {
             )
     }
 
-    fn activate_canvas_card(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn activate_canvas_card(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(node) = self
             .canvas
             .active

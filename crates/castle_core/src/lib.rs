@@ -34,7 +34,7 @@ pub use canvas::{
 pub use canvas_media::{CanvasMediaKind, import_canvas_media, resolve_canvas_media};
 pub use castle_actions::{CastleCreation, CastleCreationResult};
 pub use compiler::{
-    CompileOptions, TitleSource, compile_changed_sources, compile_library,
+    CompileOptions, NO_EXCERPT, TitleSource, compile_changed_sources, compile_library,
     compile_source_overrides, is_library_section,
 };
 pub use configuration::{CastleConfiguration, load_castle_configuration};

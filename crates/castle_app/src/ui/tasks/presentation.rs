@@ -181,7 +181,7 @@ impl DateGroup {
     }
 }
 
-pub(super) fn due_label(task: &Task, today: NaiveDate) -> String {
+pub(in crate::ui) fn due_label(task: &Task, today: NaiveDate) -> String {
     let Some(date) = task_date(task) else {
         return "No date".into();
     };
@@ -230,7 +230,7 @@ pub(in crate::ui) fn deadline_date(task: &Task) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(tag_value(&task.tags, DEADLINE_TAG), "%Y-%m-%d").ok()
 }
 
-pub(super) fn task_date(task: &Task) -> Option<NaiveDate> {
+pub(in crate::ui) fn task_date(task: &Task) -> Option<NaiveDate> {
     let due = NaiveDate::parse_from_str(&task.target_date, "%Y-%m-%d").ok();
     due.into_iter().chain(deadline_date(task)).min()
 }

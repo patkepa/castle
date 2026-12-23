@@ -16,6 +16,7 @@ use gpui_kit::component::{
 
 use super::{
     super::{
+        fields::{ESTIMATES, estimate_label, set_due, set_due_time},
         form::{REMINDERS, REPEATS, is_reserved, quick::date_choices},
         presentation::{DEADLINE_TAG, GROUP_TAG},
     },
@@ -29,7 +30,6 @@ use crate::{
 
 /// Times a task is most often due at.
 const TIMES: [&str; 5] = ["09:00", "12:00", "15:00", "18:00", "21:00"];
-const ESTIMATES: [i64; 6] = [15, 30, 45, 60, 120, 240];
 /// The time a nudge starts from when the task has none.
 const MORNING: &str = "09:00";
 /// How many of the library's tags the tag editor suggests.
@@ -43,16 +43,6 @@ enum DateField {
     Deadline,
 }
 
-/// "30 min", "1 h" or "1 h 30 min"; "None" for no estimate.
-pub(super) fn estimate_label(minutes: i64) -> String {
-    match (minutes / 60, minutes % 60) {
-        _ if minutes <= 0 => "None".into(),
-        (0, minutes) => format!("{minutes} min"),
-        (hours, 0) => format!("{hours} h"),
-        (hours, minutes) => format!("{hours} h {minutes} min"),
-    }
-}
-
 /// `time` moved by `minutes`, staying within the day, from 09:00 when the
 /// task has no time.
 pub(super) fn nudge_time(time: &str, minutes: i64) -> String {
@@ -62,19 +52,6 @@ pub(super) fn nudge_time(time: &str, minutes: i64) -> String {
     let minute =
         (i64::from(start.hour()) * 60 + i64::from(start.minute()) + minutes).clamp(0, 24 * 60 - 1);
     format!("{:02}:{:02}", minute / 60, minute % 60)
-}
-
-/// Sets the due date, dropping the time along with it.
-fn set_due(fields: &mut TaskFields, date: Option<NaiveDate>) {
-    match date {
-        Some(date) => fields.target_date = date.format("%Y-%m-%d").to_string(),
-        None => {
-            fields.target_date.clear();
-            fields.target_time.clear();
-            fields.recurrence = None;
-            fields.reminder_minutes = None;
-        }
-    }
 }
 
 impl CastleApp {
@@ -252,15 +229,7 @@ impl CastleApp {
 
     fn time_editor(&self, fields: &TaskFields, cx: &mut Context<Self>) -> Div {
         let current = fields.target_time.clone();
-        // A time needs a day: choosing one on an undated task makes it today's.
-        let set = |time: String| {
-            move |fields: &mut TaskFields| {
-                if fields.target_date.is_empty() && !time.is_empty() {
-                    fields.target_date = Local::now().date_naive().format("%Y-%m-%d").to_string();
-                }
-                fields.target_time = time;
-            }
-        };
+        let set = |time: String| move |fields: &mut TaskFields| set_due_time(fields, time);
         let chips = TIMES
             .into_iter()
             .map(str::to_owned)
@@ -528,39 +497,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn estimates_read_in_hours_and_minutes() {
-        assert_eq!(estimate_label(0), "None");
-        assert_eq!(estimate_label(45), "45 min");
-        assert_eq!(estimate_label(120), "2 h");
-        assert_eq!(estimate_label(90), "1 h 30 min");
-    }
-
-    #[test]
     fn nudging_a_time_stays_within_the_day() {
         assert_eq!(nudge_time("", 15), "09:15");
         assert_eq!(nudge_time("14:50", 15), "15:05");
         assert_eq!(nudge_time("00:05", -15), "00:00");
         assert_eq!(nudge_time("23:50", 60), "23:59");
-    }
-
-    #[test]
-    fn clearing_the_due_date_clears_its_time() {
-        let mut fields = TaskFields {
-            title: "Task".into(),
-            description: String::new(),
-            status: castle_runtime::TaskStatus::Todo,
-            target_date: "2026-12-05".into(),
-            target_time: "09:00".into(),
-            recurrence: None,
-            reminder_minutes: None,
-            estimate_minutes: 0,
-            people_ids: Vec::new(),
-            tags: Vec::new(),
-        };
-        set_due(&mut fields, None);
-        assert_eq!(
-            (fields.target_date.as_str(), fields.target_time.as_str()),
-            ("", "")
-        );
     }
 }

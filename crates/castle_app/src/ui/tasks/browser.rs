@@ -436,7 +436,7 @@ enum ListMove {
     Step(isize),
 }
 
-pub(super) fn due_color(task: &Task, today: NaiveDate) -> u32 {
+pub(in crate::ui) fn due_color(task: &Task, today: NaiveDate) -> u32 {
     match DateGroup::for_task(task, today) {
         DateGroup::Overdue => DANGER,
         DateGroup::Today => ACCENT_HOVER,

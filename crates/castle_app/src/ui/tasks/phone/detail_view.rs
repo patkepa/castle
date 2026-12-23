@@ -16,11 +16,11 @@ use gpui_kit::component::{
 use super::{
     super::{
         TASK_STATUSES,
+        fields::estimate_label,
         form::{SelectedTask, is_reserved, quick::date_label, readable_status},
         presentation::{DateGroup, due_label},
     },
     detail::{DetailRow, TaskDetail, deadline, group},
-    pickers::estimate_label,
     row::status_mark,
 };
 use crate::{

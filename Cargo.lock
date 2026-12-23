@@ -1245,6 +1245,7 @@ dependencies = [
  "gpui_platform_ios",
  "gtk",
  "image",
+ "jiff 1.0.3",
  "markdown",
  "percent-encoding",
  "raw-window-handle",

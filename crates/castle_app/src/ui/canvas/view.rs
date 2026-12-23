@@ -40,6 +40,7 @@ impl CastleApp {
                             && a.card_dialog.is_none()
                             && a.tool.is_none()
                             && a.drag.is_none()
+                            && !a.menu_open()
                     })
                 {
                     "CastleCanvas CastleCanvasSelection"
@@ -53,6 +54,7 @@ impl CastleApp {
                 };
                 if this.canvas.creating
                     || active.card_dialog.is_some()
+                    || active.menu_open()
                     || active
                         .find
                         .as_ref()
@@ -134,6 +136,30 @@ impl CastleApp {
                                 .border_b_1()
                                 .border_color(rgb(LINE))
                                 .child(error.clone()),
+                        )
+                    })
+                    .when_some(self.canvas.task_error.clone(), |canvas, error| {
+                        canvas.child(
+                            div()
+                                .debug_selector(|| "canvas-task-error".into())
+                                .px_3()
+                                .py_2()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .text_sm()
+                                .text_color(rgb(DANGER))
+                                .border_b_1()
+                                .border_color(rgb(LINE))
+                                .child(div().flex_1().min_w_0().child(error))
+                                .child(
+                                    canvas_button("dismiss-canvas-task-error", "Dismiss", false)
+                                        .debug_selector(|| "dismiss-canvas-task-error".into())
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.canvas.task_error = None;
+                                            cx.notify();
+                                        })),
+                                ),
                         )
                     })
                     .when(self.canvas.opening, |canvas| {
@@ -459,6 +485,7 @@ impl CastleApp {
                     .child(self.render_canvas_zoom(active, cx))
                     .when(
                         !active.inline_text
+                            && !active.menu_open()
                             && (!active.selected.is_empty() || active.selected_edge.is_some()),
                         |stage| stage.child(self.render_selection_controls(active, cx)),
                     )
@@ -677,7 +704,7 @@ impl CastleApp {
     }
 }
 
-struct CanvasTooltip(gpui::SharedString);
+pub(super) struct CanvasTooltip(pub(super) gpui::SharedString);
 impl gpui::Render for CanvasTooltip {
     fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
         div()

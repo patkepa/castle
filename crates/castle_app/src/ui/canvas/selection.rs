@@ -247,8 +247,15 @@ impl CastleApp {
         let room = active.scroll.bounds().size;
         // Anchor to the selection in world space, size controls in screen space.
         let size = f32::from(self.metrics().canvas_action);
-        let width =
-            super::edges::PALETTE_WIDTH + 10. + (size + 3.) * if edge.is_some() { 2. } else { 3. };
+        // A relation's arrow takes its colour from the task it leaves.
+        let palette =
+            edge.is_none_or(|edge| super::task_relations::EdgeRelation::of(edge).is_none());
+        let width = if palette {
+            super::edges::PALETTE_WIDTH
+        } else {
+            0.
+        } + 10.
+            + (size + 3.) * if edge.is_some() { 2. } else { 3. };
         let button = |id, name, label, selected| icon_button(id, name, label, selected, size);
         let x = if left.is_finite() {
             (left + right - width) / 2.
@@ -273,7 +280,9 @@ impl CastleApp {
             .bg(rgb(0x101010))
             .border_1()
             .border_color(rgb(LINE))
-            .child(self.canvas_color_controls(selected, cx))
+            .when(palette, |bar| {
+                bar.child(self.canvas_color_controls(selected, cx))
+            })
             .when(edge.is_none(), |bar| {
                 bar.child(
                     button(

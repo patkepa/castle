@@ -6,6 +6,7 @@ mod text_raster;
 pub(crate) use text_raster::CanvasTextRaster;
 mod text;
 pub(super) use text::CanvasText;
+mod arrows;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod browser;
 mod card_scale;
@@ -76,6 +77,8 @@ pub(super) struct CanvasState {
     creating: bool,
     name: Entity<TextInput>,
     error: Option<String>,
+    /// Why the last edit to a task on the board failed.
+    task_error: Option<String>,
     confirm_reload: bool,
 }
 
@@ -101,6 +104,16 @@ struct OpenCanvas {
     gesture: Option<gestures::SurfaceGesture>,
     tool: Option<PlacementTool>,
     connection: connections::Connection,
+    /// The task card under the pointer.
+    hovered: Option<String>,
+    /// The editor open on a task card.
+    task_menu: Option<task_cards::menu::TaskMenu>,
+    /// The task card lit by a status chosen on it, while the light fades.
+    pulse: Option<task_cards::face::Pulse>,
+    /// What an arrow between two tasks can mean, while it is being chosen.
+    relation_menu: Option<task_relations::menu::RelationMenu>,
+    /// The plain arrow that becomes the relation just asked for.
+    relating: Option<String>,
     card_dialog: Option<cards::CardDialog>,
     document_menu: bool,
     details_open: bool,
@@ -148,6 +161,7 @@ impl CanvasState {
             creating: false,
             name,
             error: None,
+            task_error: None,
             confirm_reload: false,
         }
     }
@@ -164,7 +178,18 @@ impl CanvasState {
         self.creating = false;
         self.name.update(cx, |input, cx| input.clear(cx));
         self.error = None;
+        self.task_error = None;
         self.confirm_reload = false;
+    }
+
+    /// Shows why an edit to a task failed, or clears it after one succeeds.
+    pub(super) fn report_task_error(&mut self, error: Option<String>) {
+        if error.is_some()
+            && let Some(active) = &mut self.active
+        {
+            active.relating = None;
+        }
+        self.task_error = error;
     }
 }
 
@@ -200,6 +225,11 @@ impl OpenCanvas {
             gesture: None,
             tool: None,
             connection: Default::default(),
+            hovered: None,
+            task_menu: None,
+            pulse: None,
+            relation_menu: None,
+            relating: None,
             card_dialog: None,
             document_menu: false,
             details_open: false,
@@ -797,6 +827,9 @@ impl CastleApp {
         active.selected_edge = None;
         active.value = None;
         self.change_canvas(cx);
+        // Relations live on the tasks, so the board's history can't bring an
+        // arrow back without one.
+        self.sync_canvas_task_relations(cx);
     }
 
     fn begin_new_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -900,6 +933,9 @@ impl OpenCanvas {
         self.drag = None;
         self.gesture = None;
         self.connection = Default::default();
+        self.hovered = None;
+        self.task_menu = None;
+        self.relation_menu = None;
         self.tool = None;
         self.card_dialog = None;
         self.document_menu = false;
@@ -910,6 +946,13 @@ impl OpenCanvas {
         self.space_pan = false;
     }
 }
+impl OpenCanvas {
+    /// Whether a menu or editor over the board has the keyboard.
+    fn menu_open(&self) -> bool {
+        self.task_menu.is_some() || self.relation_menu.is_some()
+    }
+}
+
 impl CastleApp {
     pub(in crate::ui) fn leave_canvas_surface(&mut self) {
         if let Some(active) = &mut self.canvas.active {

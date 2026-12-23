@@ -44,7 +44,7 @@ pub use castle_core::{
     TableRow, Text, TitleSource, Unit,
 };
 pub use castle_core::{
-    BacklinkGroup, BacklinkOccurrence, Heading, NoteContent, TrashItem, github_slug,
+    BacklinkGroup, BacklinkOccurrence, Heading, NO_EXCERPT, NoteContent, TrashItem, github_slug,
     source_revision,
 };
 pub use castle_core::{
@@ -653,6 +653,13 @@ enum LibraryCommand {
         expected_revision: Option<String>,
         reply: Reply<TaskMutationResult>,
     },
+    ChangeTaskRelation {
+        task_id: String,
+        target_task_id: String,
+        from: TaskRelationKind,
+        to: TaskRelationKind,
+        reply: Reply<TaskMutationResult>,
+    },
     MoveTask {
         task_id: String,
         target: TaskMoveTarget,
@@ -935,6 +942,24 @@ impl LibraryClient {
         self.request(|reply| LibraryCommand::MutateTask {
             input,
             expected_revision,
+            reply,
+        })
+    }
+
+    /// Replaces how `target_task_id` relates to `task_id` in one write. If the
+    /// library refuses the new relation, the old one stays.
+    pub fn change_task_relation(
+        &self,
+        task_id: String,
+        target_task_id: String,
+        from: TaskRelationKind,
+        to: TaskRelationKind,
+    ) -> Result<TaskMutationResult> {
+        self.request(|reply| LibraryCommand::ChangeTaskRelation {
+            task_id,
+            target_task_id,
+            from,
+            to,
             reply,
         })
     }
@@ -1315,6 +1340,31 @@ fn run_library_session(
             } => {
                 let result = service.commit_write(|service| {
                     service.mutate_task_at_revision(input, expected_revision.as_deref())
+                });
+                writes.finish_mutation(&service, reply, result);
+            }
+            LibraryCommand::ChangeTaskRelation {
+                task_id,
+                target_task_id,
+                from,
+                to,
+                reply,
+            } => {
+                let result = service.commit_write(|service| {
+                    service.mutate_task(MutateTaskInput {
+                        task_id: task_id.clone(),
+                        command: TaskCommand::RemoveRelation {
+                            relation: from,
+                            target_task_id: target_task_id.clone(),
+                        },
+                    })?;
+                    service.mutate_task(MutateTaskInput {
+                        task_id,
+                        command: TaskCommand::AddRelation {
+                            relation: to,
+                            target_task_id,
+                        },
+                    })
                 });
                 writes.finish_mutation(&service, reply, result);
             }
@@ -2418,6 +2468,79 @@ mod tests {
                 .is_err()
         );
         assert_eq!(fs::read_to_string(path).unwrap(), external);
+        session.shutdown();
+    }
+
+    #[test]
+    fn a_changed_relation_replaces_the_old_one_or_leaves_it() {
+        use TaskRelationKind::*;
+        let temporary = tempfile::tempdir().unwrap();
+        let library = temporary.path().join("library");
+        fs::create_dir_all(library.join("tasks")).unwrap();
+        for slug in ["design", "build", "launch"] {
+            fs::write(
+                library.join(format!("tasks/{slug}.md")),
+                format!("---\ntype: task\nschema_version: 1\nid: task_{slug}\nstatus: todo\n---\n\n# {slug}\n"),
+            )
+            .unwrap();
+        }
+        let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
+            import_fixture(&library),
+            temporary.path(),
+            temporary.path().join("cache"),
+        ));
+        receive_ready(&events);
+        let client = session.client();
+        let add = |task: &str, relation, target: &str| {
+            client
+                .mutate_task(MutateTaskInput {
+                    task_id: task.into(),
+                    command: TaskCommand::AddRelation {
+                        relation,
+                        target_task_id: target.into(),
+                    },
+                })
+                .unwrap();
+            receive_change(&session, &events)
+        };
+        let change = |from, to| {
+            client.change_task_relation("task_design".into(), "task_build".into(), from, to)
+        };
+        let task = |snapshot: &AppSnapshot, id: &str| {
+            let found = snapshot.tasks.iter().find(|task| task.id == id);
+            found.unwrap().clone()
+        };
+        add("task_design", Blocking, "task_build");
+
+        change(Blocking, Child).unwrap();
+        let snapshot = receive_change(&session, &events);
+        let build = task(&snapshot, "task_build");
+        assert_eq!(build.parent_task_id, "task_design");
+        assert!(build.blocked_by_task_ids.is_empty());
+
+        change(Child, BlockedBy).unwrap();
+        let snapshot = receive_change(&session, &events);
+        assert_eq!(
+            task(&snapshot, "task_design").blocked_by_task_ids,
+            ["task_build"]
+        );
+        assert_eq!(task(&snapshot, "task_build").parent_task_id, "");
+
+        // Launch waits on Design, and Build on Launch, so Design can't also
+        // wait on Build.
+        change(BlockedBy, Related).unwrap();
+        receive_change(&session, &events);
+        add("task_design", Blocking, "task_launch");
+        add("task_launch", Blocking, "task_build");
+        let refused = change(Related, BlockedBy).unwrap_err();
+        assert!(
+            refused.to_string().contains("wait on each other"),
+            "{refused}"
+        );
+        let snapshot = add("task_design", Related, "task_launch");
+        let design = task(&snapshot, "task_design");
+        assert_eq!(design.related_task_ids, ["task_build", "task_launch"]);
+        assert!(design.blocked_by_task_ids.is_empty());
         session.shutdown();
     }
 

@@ -36,7 +36,7 @@ mod recovery;
 pub(super) use recovery::FormRecovery;
 mod schedule;
 pub(super) use schedule::{REMINDERS, REPEATS, reminder_label, repeat_label};
-mod parse;
+pub(super) mod parse;
 pub(super) mod quick;
 
 const FIELDS: [(&str, &str, &str); 8] = [

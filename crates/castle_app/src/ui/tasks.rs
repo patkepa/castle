@@ -1,6 +1,7 @@
 mod board;
 mod browser;
 mod context_menu;
+pub(super) mod fields;
 mod form;
 mod ordering;
 mod phone;
@@ -16,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 
 use castle_runtime::{
     DeleteTaskInput, DeleteTaskResult, MutateTaskInput, RestoreTaskInput, TaskCommand,
-    TaskMoveTarget, TaskStatus, TaskViewMode,
+    TaskMoveTarget, TaskRelationKind, TaskStatus, TaskViewMode,
 };
 use chrono::Local;
 use gpui::{
@@ -28,8 +29,10 @@ use gpui_kit::component::input::InputState;
 
 use super::{CastleApp, form_factor::Policy, icons::icon};
 use crate::theme::*;
+pub(super) use browser::due_color;
+pub(super) use form::quick::date_choices;
 use presentation::TaskGroup;
-pub(super) use presentation::deadline_date;
+pub(super) use presentation::{deadline_date, due_label, task_date};
 
 #[derive(Default)]
 pub(super) struct TasksState {
@@ -109,6 +112,11 @@ enum TaskEdit {
     Move {
         target: TaskMoveTarget,
         revision: String,
+    },
+    Relation {
+        target_task_id: String,
+        from: TaskRelationKind,
+        to: TaskRelationKind,
     },
 }
 
@@ -275,6 +283,13 @@ impl CastleApp {
                         TaskEdit::Move { target, revision } => {
                             client.move_task(edited_task, target, revision)
                         }
+                        TaskEdit::Relation {
+                            target_task_id,
+                            from,
+                            to,
+                        } => client
+                            .change_task_relation(edited_task, target_task_id, from, to)
+                            .map(Some),
                     }
                 })
                 .await;
@@ -305,13 +320,22 @@ impl CastleApp {
                         cx,
                     );
                 } else {
-                    this.tasks.notice = error;
+                    this.report_task_result(error);
                 }
                 cx.notify();
             });
         })
         .detach();
         cx.notify();
+    }
+
+    /// Shows why a task edit failed where it was made. The Tasks page's
+    /// notice is out of sight from a canvas.
+    fn report_task_result(&mut self, error: Option<String>) {
+        if self.route == crate::route::Route::Canvas {
+            self.canvas.report_task_error(error.clone());
+        }
+        self.tasks.notice = error;
     }
 
     fn request_delete_task(&mut self, task_id: String, cx: &mut Context<Self>) {
