@@ -53,12 +53,15 @@ impl CastleApp {
                 list.child(sidebar_message(if self.canvas.loading {
                     "Reading your canvases…"
                 } else {
-                    "No canvases in this library"
+                    "No canvases in this project"
                 }))
             })
             .children(self.canvas.files.iter().map(|file| {
                 let path = file.relative_path.clone();
-                let label = path.strip_suffix(".canvas").unwrap_or(&path).to_owned();
+                let label = match path.rsplit_once('/') {
+                    Some((folder, name)) => format!("{folder} / {}", view::board_title(name)),
+                    None => view::board_title(&path),
+                };
                 let selected = open == Some(path.as_str());
                 self.sidebar_row(
                     SharedString::from(format!("canvas-file-{path}")),

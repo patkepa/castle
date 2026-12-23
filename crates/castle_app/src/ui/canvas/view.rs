@@ -15,6 +15,15 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants},
 };
 
+pub(super) fn board_title(file: &str) -> String {
+    let stem = file.strip_suffix(".canvas").unwrap_or(file);
+    if stem.contains(['_', '-']) {
+        crate::ui::library::title_case(stem)
+    } else {
+        stem.to_owned()
+    }
+}
+
 impl CastleApp {
     pub(in crate::ui) fn render_canvas(
         &self,
@@ -320,21 +329,23 @@ impl CastleApp {
                 self.canvas_toolbar(cx)
                     .child(
                         div()
+                            .id("canvas-board-title")
                             .ml_2()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(12.))
+                            .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(active.document.file.name.clone()),
+                            .tooltip({
+                                let filename = active.document.file.name.clone();
+                                move |_, cx| {
+                                    cx.new(|_| CanvasTooltip(filename.clone().into())).into()
+                                }
+                            })
+                            .child(board_title(&active.document.file.name)),
                     )
                     .when(status != "Saved", |bar| {
-                        bar.child(
-                            div()
-                                .text_size(px(10.))
-                                .text_color(rgb(MUTED))
-                                .child(status),
-                        )
+                        bar.child(div().text_xs().text_color(rgb(MUTED)).child(status))
                     })
                     .children(
                         [
@@ -591,6 +602,7 @@ impl CastleApp {
                     })
                     .map(|(name, label, tool)| {
                         icon_button(name, name, label, active.tool == tool, size)
+                            .aria_toggled((active.tool == tool).into())
                             .border_r_1()
                             .border_color(rgb(if active.tool == tool { ACCENT } else { LINE }))
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -630,7 +642,7 @@ impl CastleApp {
                     } else {
                         control(name, label, false, 34.)
                             .w(px(52.))
-                            .text_size(px(9.))
+                            .text_xs()
                             .child(format!("{:.0}%", active.viewport.zoom * 100.))
                     };
                     b.border_r_1().border_color(rgb(LINE)).on_click(cx.listener(
@@ -665,7 +677,7 @@ impl CastleApp {
     }
 }
 
-struct CanvasTooltip(&'static str);
+struct CanvasTooltip(gpui::SharedString);
 impl gpui::Render for CanvasTooltip {
     fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
@@ -676,7 +688,7 @@ impl gpui::Render for CanvasTooltip {
             .border_color(rgb(LINE))
             .text_color(rgb(TEXT))
             .text_size(px(11.))
-            .child(self.0)
+            .child(self.0.clone())
     }
 }
 
@@ -688,6 +700,7 @@ pub(super) fn control(
 ) -> gpui::Stateful<Div> {
     div()
         .id(id)
+        .role(gpui::Role::Button)
         .aria_label(label)
         .tab_index(0)
         .cursor_pointer()
@@ -700,8 +713,8 @@ pub(super) fn control(
             b.bg(rgb(0x18232f)).border_t_2().border_color(rgb(ACCENT))
         })
         .hover(|b| b.bg(rgb(ACTIVE)))
-        .focus(|b| b.bg(rgb(ACTIVE)))
-        .tooltip(move |_, cx| cx.new(|_| CanvasTooltip(label)).into())
+        .focus_visible(|b| b.bg(rgb(ACTIVE)).border_1().border_color(rgb(ACCENT_HOVER)))
+        .tooltip(move |_, cx| cx.new(|_| CanvasTooltip(label.into())).into())
 }
 
 pub(super) fn icon_button(
