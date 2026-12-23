@@ -153,7 +153,7 @@ impl CastleApp {
                 let route = Route::from_library_path(&path, library);
                 if route == Route::NotFound {
                     self.show_context_feedback(
-                        "The Castle link was not found in this library.",
+                        "This project has no match for that Castle link.",
                         cx,
                     );
                 } else {

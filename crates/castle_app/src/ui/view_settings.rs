@@ -144,9 +144,9 @@ impl CastleApp {
                     .child("Settings"),
             )
             .child(
-                settings_section("Library")
+                settings_section("Project")
                     .child(
-                        setting_row("view-switch-library", "Switch library").on_click(cx.listener(
+                        setting_row("view-switch-library", "Switch project").on_click(cx.listener(
                             |this, _, window, cx| {
                                 this.close_view_settings(window, cx);
                                 this.show_library_chooser(cx);

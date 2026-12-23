@@ -54,9 +54,9 @@ cargo xtask check-gpui
 `cargo xtask dev` opens `examples/Library.castle` by default. Editing a note
 saves changes to that project. Use `-- --library` with a copy to experiment.
 
-The app reads and writes through a background library session. Open an
-existing project from **Switch library** in settings (the Castle icon), create an empty one, or use the
-[CLI](../README.md) to import a Markdown folder.
+Click the Castle icon in the top bar to open Settings.
+Choose **Switch project** to open or create a project.
+The [CLI](../README.md) can import a Markdown folder.
 
 ## Package for macOS
 
@@ -71,9 +71,9 @@ cargo xtask package --make
 Pass `--identity "Developer ID Application: …"` to sign with a distribution
 identity. The default `-` identity is appropriate for local smoke testing.
 
-On first launch the bundled app opens the library chooser. On later launches
-it reopens the most recently used library if it is available. Double-clicking
-a `.castle` file in Finder opens that project through the same library switcher.
+On first launch the bundled app opens the project chooser. On later launches
+it reopens the most recently used project if it is available. Double-clicking
+a `.castle` file in Finder opens that project through the same project switcher.
 Rebuild the app bundle with `cargo xtask package` to update its file associations.
 The bundle stores its desktop state and caches under `~/Library/Application Support/Castle/castle_data`.
 Use `--cache` or the absolute `CASTLE_DESKTOP_DATA_ROOT` environment variable
@@ -106,7 +106,7 @@ On iPhone, the bottom tabs open Todo, Calendar, Documents, People, and
 Agents Chat.
 The chat tab uses on-device library retrieval and opens citations in Documents.
 
-In **Switch Library**, **Open a copy from Files** imports a project into
+In **Switch Project**, **Open a copy from Files** imports a project into
 Castle’s Documents folder. New and recovered projects also live there.
 Reopen a local project from recents to keep editing the same copy. **Save a copy**
 and **Export pending edits** let you choose a destination in Files.

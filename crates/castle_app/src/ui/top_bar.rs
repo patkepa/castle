@@ -25,7 +25,9 @@ impl CastleApp {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let names = f32::from(window.viewport_size().width) >= NAMES_MIN_WIDTH;
+        let width = f32::from(window.viewport_size().width);
+        let names = width >= NAMES_MIN_WIDTH;
+        let active = self.library_state.snapshot().is_some();
         div()
             .id("top-bar")
             .h(px(TOP_BAR_HEIGHT))
@@ -39,12 +41,17 @@ impl CastleApp {
             .border_b_1()
             .border_color(rgb(LINE_SOFT))
             .child(window_drag_area().flex_none().w(px(top_bar_inset(window))))
-            .child(self.settings_popover(self.castle_button(), window, cx))
-            .child(div().w_1().flex_none())
-            .children(SidebarApp::ALL.map(|app| self.app_button(app, names, cx)))
+            .when(active, |bar| {
+                let trigger = self.castle_button();
+                bar.child(self.settings_popover(trigger, window, cx))
+                    .child(div().w_1().flex_none())
+                    .children(SidebarApp::ALL.map(|app| self.app_button(app, names, cx)))
+            })
             .child(window_drag_area().flex_1())
-            .child(self.chat_button(cx))
-            .child(self.search_button(cx))
+            .when(active, |bar| {
+                bar.child(self.chat_button(cx))
+                    .child(self.search_button(cx))
+            })
     }
 
     /// Castle's mark, which opens settings.

@@ -204,7 +204,7 @@ impl CastleApp {
                         "settings-switch-library",
                         "exchange",
                         ACCENT_HOVER,
-                        "Switch Library",
+                        "Switch Project",
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.show_library_chooser(cx))),
                 )

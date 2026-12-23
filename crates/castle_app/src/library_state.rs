@@ -17,7 +17,7 @@ impl LibraryState {
             active_epoch,
             snapshot: None,
             error,
-            status: "Opening the Castle…".into(),
+            status: "Opening project…".into(),
             preferences: ViewPreferences::default(),
             preferences_error: None,
         }

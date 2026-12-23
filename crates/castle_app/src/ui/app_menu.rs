@@ -39,7 +39,7 @@ pub(crate) fn install(cx: &mut App) {
         Menu::new("Castle").items([MenuItem::action("Quit Castle", Quit)]),
         Menu::new("File").items([
             MenuItem::action("Open File…", OpenFile),
-            MenuItem::action("Switch Library…", SwitchLibrary),
+            MenuItem::action("Switch Project…", SwitchLibrary),
             MenuItem::action("Save", SaveNote),
             MenuItem::separator(),
             MenuItem::action("Close Window", CloseWindow),

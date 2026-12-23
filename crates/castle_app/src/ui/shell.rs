@@ -16,6 +16,11 @@ use crate::theme::{CANVAS, LINE, NAV, TEXT};
 
 impl Render for CastleApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The chooser's focused row disappears while a project opens. Keep
+        // keyboard commands routed through this window between projects.
+        if self.switching_library && !self.shell_focus.is_focused(window) {
+            self.focus_shell(window, cx);
+        }
         self.journal_task_form(cx);
         self.observe_task_activation(window, cx);
         self.refresh_phone_task_text(window, cx);
