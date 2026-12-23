@@ -1,5 +1,6 @@
 use gpui::{
-    Context, MouseButton, NavigationDirection, Render, Window, deferred, div, prelude::*, rgb,
+    Animation, AnimationExt, Context, MouseButton, NavigationDirection, Render, Window, deferred,
+    div, prelude::*, rgb,
 };
 
 use super::{
@@ -215,7 +216,19 @@ impl Render for CastleApp {
                     .border_1()
                     .border_color(rgb(LINE))
                     .bg(rgb(NAV))
-                    .child(message),
+                    .child(message)
+                    .map(|toast| {
+                        if cx.reduce_motion() {
+                            return toast.into_any_element();
+                        }
+                        toast
+                            .with_animation(
+                                "feedback-in",
+                                Animation::new(std::time::Duration::from_millis(125)),
+                                |toast, progress| toast.opacity(progress),
+                            )
+                            .into_any_element()
+                    }),
             ))
         })
         .when_some(self.library_context.as_ref(), |shell, menu| {
