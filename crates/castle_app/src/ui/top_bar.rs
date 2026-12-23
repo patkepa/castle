@@ -8,7 +8,10 @@ use gpui_kit::component::{
 };
 
 use super::{
-    CastleApp, actions::ToggleSearchPalette, icons::icon, route_history::Navigation,
+    CastleApp,
+    actions::ToggleSearchPalette,
+    icons::{ProjectIcon, icon},
+    route_history::Navigation,
     sidebar::SidebarApp,
 };
 use crate::{route::Route, theme::*};
@@ -68,6 +71,7 @@ impl CastleApp {
     fn castle_button(&self, show_name: bool) -> Button {
         let open = self.view_settings.open;
         let name = self.project_name().unwrap_or("Castle");
+        let mark = ProjectIcon::from_key(&self.library_state.preferences().project_icon);
         Button::new("castle-settings")
             .debug_selector(|| "castle-settings".into())
             .track_focus(self.view_settings.trigger())
@@ -80,13 +84,7 @@ impl CastleApp {
             .accessibility_label("Castle settings")
             .aria_expanded(open)
             .tooltip(format!("{name} · Settings"))
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(TEXT))
-                    .child("TC"),
-            )
+            .child(mark.render(TEXT))
             .when(show_name, |button| {
                 button.h(px(28.)).px_2().child(
                     div()
@@ -486,6 +484,44 @@ mod tests {
             cx.run_until_parked();
             assert!(!inside(cx), "{selector}");
         }
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn project_icon_can_be_chosen_and_reset_in_compact_settings(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open(cx);
+        click(cx, "castle-settings");
+        click(cx, "view-project-icon");
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("project-icon-tc").is_none());
+            assert_eq!(window.find("project-icon-book").checked(), Some(true));
+        });
+        click(cx, "project-icon-heart");
+        fixture.receive_settings(&app, cx);
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("project-icon-heart").checked(), Some(true));
+            assert_eq!(window.find("project-icon-book").checked(), Some(false));
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.simulate_resize(size(px(500.), px(800.)));
+        click(cx, "castle-settings");
+        assert!(cx.debug_bounds("project-icon-book").is_none());
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("view-project-icon").label(),
+                Some("Project icon, Heart")
+            );
+        });
+        click(cx, "view-project-icon");
+        click(cx, "project-icon-book");
+        fixture.receive_settings(&app, cx);
+        app.read_with(cx, |app, _| {
+            assert_eq!(app.library_state.preferences().project_icon, "book")
+        });
         fixture.session.shutdown();
     }
 

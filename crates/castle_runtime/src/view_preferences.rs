@@ -54,6 +54,9 @@ pub enum SidebarNoteView {
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ViewPreferences {
+    /// The project's top bar icon. Older projects use the app's default mark.
+    #[serde(default)]
+    pub project_icon: String,
     /// The apps whose sidebar is hidden.
     #[serde(default)]
     pub sidebar_hidden_apps: Vec<String>,
@@ -83,6 +86,7 @@ fn enabled_by_default() -> bool {
 impl Default for ViewPreferences {
     fn default() -> Self {
         Self {
+            project_icon: String::new(),
             sidebar_hidden_apps: Vec::new(),
             auto_hide_sidebar: false,
             last_opened_canvas: String::new(),
@@ -100,6 +104,7 @@ impl Default for ViewPreferences {
 
 #[derive(Debug)]
 pub enum UpdateViewPreference {
+    ProjectIcon(String),
     LastOpenedCanvas(String),
     ToggleAppSidebar(String),
     ToggleAutoHideSidebar,
@@ -160,6 +165,7 @@ fn top_level_update(
     update: UpdateViewPreference,
 ) -> Result<(&'static str, String)> {
     let (key, value) = match update {
+        UpdateViewPreference::ProjectIcon(icon) => ("project_icon", serde_json::to_string(&icon)?),
         UpdateViewPreference::LastOpenedCanvas(path) => {
             ("last_opened_canvas", serde_json::to_string(&path)?)
         }
@@ -347,6 +353,7 @@ fn parse(source: &str) -> Result<ViewPreferences> {
         if matches!(
             key.as_ref(),
             "schema_version"
+                | "project_icon"
                 | "sidebar_collapsed"
                 | "auto_hide_sidebar"
                 | "sidebar_hidden_apps"
@@ -412,6 +419,22 @@ fn assignment(line: &str) -> Option<(Cow<'_, str>, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_icon_is_optional_and_saved_per_library() {
+        let project = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        assert!(read(project.path()).unwrap().project_icon.is_empty());
+        for icon in ["heart", "book"] {
+            update(
+                project.path(),
+                UpdateViewPreference::ProjectIcon(icon.into()),
+            )
+            .unwrap();
+            assert_eq!(read(project.path()).unwrap().project_icon, icon);
+            assert!(read(other.path()).unwrap().project_icon.is_empty());
+        }
+    }
 
     #[test]
     fn reopens_the_last_managed_canvas_for_each_library() {

@@ -1,12 +1,13 @@
 use castle_runtime::UpdateViewPreference;
 use gpui::{Context, Div, FocusHandle, FontWeight, SharedString, Window, div, prelude::*, px, rgb};
 
-use gpui_kit::component::{Disableable, button::Button, popover::Popover};
+use gpui_kit::component::{Disableable, Selectable, button::Button, popover::Popover};
 
 use super::{
     CastleApp,
     actions::OpenSelected,
     controls::{switch, toolbar_button},
+    icons::{ProjectIcon, icon},
     markdown_help,
     sidebar::sidebar_overlaps,
 };
@@ -14,6 +15,7 @@ use crate::{route::Route, theme::*};
 
 pub(super) struct ViewSettings {
     pub(super) open: bool,
+    choosing_icon: bool,
     pub(super) sidebar_revealed: bool,
     /// The window has no room for a sidebar beside the page.
     pub(super) narrow: bool,
@@ -24,6 +26,7 @@ impl ViewSettings {
     pub(super) fn new(cx: &mut Context<CastleApp>) -> Self {
         Self {
             open: false,
+            choosing_icon: false,
             sidebar_revealed: false,
             narrow: false,
             trigger: cx.focus_handle(),
@@ -39,6 +42,9 @@ impl CastleApp {
     pub(super) fn sync_view_settings(&mut self, window: &Window) {
         if self.search_palette.is_some() || self.library_chooser_visible {
             self.view_settings.open = false;
+        }
+        if !self.view_settings.open {
+            self.view_settings.choosing_icon = false;
         }
         let narrow = !self.on_phone() && sidebar_overlaps(window.viewport_size().width.into());
         let resized = std::mem::replace(&mut self.view_settings.narrow, narrow) != narrow;
@@ -180,6 +186,7 @@ impl CastleApp {
             )
             .child(
                 settings_section("Project")
+                    .child(self.project_icon_setting(cx))
                     .child(
                         setting_row("view-switch-library", "Switch project").on_click(cx.listener(
                             |this, _, window, cx| {
@@ -265,6 +272,73 @@ impl CastleApp {
                     .child(shortcut_row("Focus sidebar", "F6"))
                     .child(shortcut_row("Move focus region", "⇧ + ← / →")),
             )
+    }
+
+    fn project_icon_setting(&self, cx: &mut Context<Self>) -> Div {
+        let current = ProjectIcon::from_key(&self.library_state.preferences().project_icon);
+        let expanded = self.view_settings.choosing_icon;
+        let disabled = self.client.is_none() || self.switching_library;
+        let trigger = setting_row("view-project-icon", "Project icon")
+            .accessibility_label(format!("Project icon, {}", current.label))
+            .aria_expanded(expanded)
+            .disabled(disabled)
+            .child(current.render(TEXT_SECONDARY))
+            .child(icon(
+                if expanded {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                },
+                14,
+                MUTED,
+            ))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.view_settings.choosing_icon = !this.view_settings.choosing_icon;
+                cx.notify();
+            }));
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(trigger)
+            .when(expanded, |row| {
+                let choices = ProjectIcon::ALL.into_iter().map(|item| {
+                    let selected = item.key == current.key;
+                    let id = SharedString::from(format!("project-icon-{}", item.key));
+                    toolbar_button(id.clone())
+                        .debug_selector(move || id.to_string())
+                        .size(px(44.))
+                        .p_0()
+                        .rounded(px(6.))
+                        .accessibility_label(item.label)
+                        .tooltip(item.label)
+                        .disabled(disabled)
+                        .selected(selected)
+                        .toggled(selected)
+                        .when(selected, |button| {
+                            button.border_1().border_color(rgb(ACCENT)).bg(rgb(ACTIVE))
+                        })
+                        .child(item.render(if selected {
+                            ACCENT_HOVER
+                        } else {
+                            TEXT_SECONDARY
+                        }))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.update_preference(
+                                UpdateViewPreference::ProjectIcon(item.key.into()),
+                                cx,
+                            );
+                        }))
+                });
+                row.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .justify_center()
+                        .gap_1()
+                        .children(choices),
+                )
+            })
     }
 
     fn view_setting(

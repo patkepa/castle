@@ -55,6 +55,7 @@ cargo xtask check-gpui
 saves changes to that project. Use `-- --library` with a copy to experiment.
 
 Click the project icon in the top bar or press **⌘,** to open Settings.
+Choose **Project icon** to change the icon saved with this project. The default is **Book**.
 Choose **Switch project** to open or create a project.
 The [CLI](../README.md) can import a Markdown folder.
 Use **⌘N** to create a note in the current folder or in Notes. Switching sections

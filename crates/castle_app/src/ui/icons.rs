@@ -54,3 +54,63 @@ pub(super) fn icon(name: &str, size: u32, color: u32) -> Svg {
         .flex_none()
         .text_color(rgb(color))
 }
+
+#[derive(Clone, Copy)]
+pub(super) struct ProjectIcon {
+    pub key: &'static str,
+    pub label: &'static str,
+}
+
+impl ProjectIcon {
+    const fn new(key: &'static str, label: &'static str) -> Self {
+        Self { key, label }
+    }
+
+    const DEFAULT: Self = Self::new("book", "Book (default)");
+    pub const ALL: [Self; 18] = [
+        Self::DEFAULT,
+        Self::new("clipboard", "Clipboard"),
+        Self::new("edit", "Pencil"),
+        Self::new("folder-close", "Folder"),
+        Self::new("inbox", "Inbox"),
+        Self::new("database", "Database"),
+        Self::new("heart", "Heart"),
+        Self::new("person", "Person"),
+        Self::new("people", "Team"),
+        Self::new("chat", "Chat"),
+        Self::new("calendar", "Calendar"),
+        Self::new("target", "Target"),
+        Self::new("globe-network", "Globe"),
+        Self::new("map-marker", "Location"),
+        Self::new("graph", "Network"),
+        Self::new("grid-view", "Grid"),
+        Self::new("media", "Picture"),
+        Self::new("video", "Video"),
+    ];
+
+    pub fn from_key(key: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|item| item.key == key)
+            .unwrap_or(Self::DEFAULT)
+    }
+
+    pub fn render(self, color: u32) -> Svg {
+        icon(self.key, 16, color)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_icons_have_artwork_and_legacy_marks_fall_back_to_book() {
+        for key in ["", "tc", "unknown"] {
+            assert_eq!(ProjectIcon::from_key(key).key, "book");
+        }
+        for item in ProjectIcon::ALL {
+            assert!(asset(&format!("16/{}", item.key)).is_some(), "{}", item.key);
+        }
+    }
+}
