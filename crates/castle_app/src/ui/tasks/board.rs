@@ -1,12 +1,14 @@
-use castle_runtime::{Task, TaskMoveTarget, TaskStatus};
+use crate::ui::motion::{FADE, POPOVER};
+use castle_runtime::{Task, TaskDropEdge, TaskMoveTarget, TaskStatus};
 use chrono::NaiveDate;
+use gpui::{AnimationExt, SpringAnimation};
 use gpui::{Context, Div, FontWeight, Role, SharedString, Stateful, div, prelude::*, px, rgb};
 
 use super::{
     CastleApp, TASK_STATUSES,
     browser::{due_color, progress},
     form::readable_status,
-    ordering::TaskFace,
+    ordering::{CARD_GAP, TaskFace},
     presentation::{due_label, task_date},
     relations::{parent_title, waiting_label},
     status_color,
@@ -115,6 +117,25 @@ impl CastleApp {
     fn task_card(&self, task: &Task, today: NaiveDate, cx: &mut Context<Self>) -> impl IntoElement {
         let id = task.id.clone();
         let card_id = SharedString::from(format!("task-card-{id}"));
+        let gap = match self.card_gap(&id, cx) {
+            Some(TaskDropEdge::Before) => CARD_GAP,
+            Some(TaskDropEdge::After) => -CARD_GAP,
+            None => 0.,
+        };
+        let landing = self
+            .tasks
+            .landing
+            .as_ref()
+            .filter(|(moved, _)| moved == &id)
+            .map(|(_, start)| {
+                let t = cx
+                    .background_executor()
+                    .now()
+                    .duration_since(*start)
+                    .as_secs_f32()
+                    / FADE.as_secs_f32();
+                gpui::ease_out_quint()(t.min(1.))
+            });
         let card = self
             .task_card_face(task, today)
             .id(card_id.clone())
@@ -122,7 +143,6 @@ impl CastleApp {
             .when(self.task_selected(&id), |card| {
                 card.track_focus(&self.task_list_focus)
             })
-            .mb_2()
             .cursor_pointer()
             .hover(|card| card.bg(rgb(HOVER)))
             .focus(|card| card.border_color(rgb(ACCENT_HOVER)))
@@ -134,8 +154,25 @@ impl CastleApp {
                     this.task_list_focus.focus(window, cx);
                 }
             }));
-        let card = self.task_reorderable(card, task, TaskFace::Card, cx);
-        self.task_context_menu(card, task, cx)
+        // Keep both drop zones on the slot, so the gap also accepts a drop.
+        let slot = div()
+            .id(SharedString::from(format!("task-slot-{}", task.id)))
+            .mb_2()
+            .when_some(landing, |slot, t| {
+                slot.relative()
+                    .top(px(-8. * (1. - t)))
+                    .opacity(0.65 + 0.35 * t)
+            })
+            .child(
+                div()
+                    .child(self.task_context_menu(card, task, cx))
+                    .with_spring(
+                        "gap",
+                        SpringAnimation::new(POPOVER).to(gap).with_epsilon(0.1),
+                        |slot, gap| slot.pt(px(gap.max(0.))).pb(px((-gap).max(0.))),
+                    ),
+            );
+        self.task_reorderable(slot, task, TaskFace::Card, cx)
     }
 
     /// What a card looks like, on the board and while it is dragged.

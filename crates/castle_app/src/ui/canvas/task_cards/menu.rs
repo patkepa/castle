@@ -462,9 +462,9 @@ impl CastleApp {
                     _ => anchor.top(relative(1.)).mt(px(6.)),
                 })
                 .child(deferred(
-                    anchored()
-                        .snap_to_window_with_margin(px(8.))
-                        .child(div().occlude().child(editor)),
+                    anchored().snap_to_window_with_margin(px(8.)).child(
+                        crate::ui::motion::popover("task-menu-in", div().occlude().child(editor)),
+                    ),
                 ))
                 .into_any_element(),
         )

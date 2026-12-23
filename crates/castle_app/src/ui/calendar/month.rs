@@ -25,6 +25,7 @@ impl CastleApp {
     pub(super) fn render_month(
         &self,
         days: Vec<CalendarDay<'_>>,
+        month: u32,
         today: NaiveDate,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -86,7 +87,7 @@ impl CastleApp {
                             .grid_cols(7)
                             .children(
                                 days.into_iter()
-                                    .map(|day| self.month_day(day, height, today, cx)),
+                                    .map(|day| self.month_day(day, height, month, today, cx)),
                             ),
                     ),
             )
@@ -97,11 +98,12 @@ impl CastleApp {
         &self,
         mut day: CalendarDay<'_>,
         height: f32,
+        month: u32,
         today: NaiveDate,
         cx: &mut Context<Self>,
     ) -> Div {
         let date = day.date;
-        let (color, entry_color) = if date.month() == self.calendar.anchor.month() {
+        let (color, entry_color) = if date.month() == month {
             (TEXT_SECONDARY, TEXT_SECONDARY)
         } else {
             (OUTSIDE_MONTH, MUTED)

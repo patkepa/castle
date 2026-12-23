@@ -15,10 +15,10 @@ impl CastleApp {
     pub(super) fn render_calendar_year(
         &self,
         library: &AppSnapshot,
+        year: i32,
         today: NaiveDate,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let year = self.calendar.anchor.year();
         let months = (1..=12)
             .filter_map(|month| NaiveDate::from_ymd_opt(year, month, 1))
             .collect::<Vec<_>>();

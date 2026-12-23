@@ -17,6 +17,7 @@ use super::{
     actions::{OpenSearchResult, ToggleSearchPalette},
     controls::icon_button,
     icons::icon,
+    motion::POPOVER,
 };
 use crate::{route::Route, theme::*};
 use commands::{ActiveAction, PaletteAction};
@@ -319,12 +320,26 @@ impl CastleApp {
     }
 
     pub(super) fn render_search_palette(
-        &self,
-        palette: &SearchPalette,
+        &mut self,
+        window: &Window,
         cx: &mut Context<Self>,
-    ) -> Div {
-        let loading = palette.pending && palette.rows.is_empty() && palette.projects.is_none();
-        div()
+    ) -> Option<Div> {
+        let open = self.search_palette.is_some();
+        if self.search_reveal.advance(
+            POPOVER,
+            open,
+            cx.reduce_motion() || self.library_chooser_visible || self.chat_visible(),
+            cx.background_executor().now(),
+        ) {
+            window.request_animation_frame();
+        }
+        let shown = self.search_reveal.shown();
+        if !open && shown == 0. {
+            return None;
+        }
+        // Dismiss the input and results immediately so that the fading
+        // backdrop can't catch a keystroke or click meant for the page.
+        let layer = div()
             .absolute()
             .inset_0()
             .flex()
@@ -334,22 +349,35 @@ impl CastleApp {
             .child(
                 div()
                     .id("search-backdrop")
+                    .debug_selector(|| "search-backdrop".into())
                     .absolute()
                     .inset_0()
-                    .occlude()
-                    .bg(rgba(0x000000b8))
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.close_search_palette(window, cx)),
-                    ),
-            )
-            .child(
+                    .bg(rgba((184. * shown).round() as u32))
+                    .when(open, |backdrop| {
+                        backdrop.occlude().on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.close_search_palette(window, cx)
+                            }),
+                        )
+                    }),
+            );
+        let Some(palette) = self.search_palette.as_ref() else {
+            return Some(layer);
+        };
+        let loading = palette.pending && palette.rows.is_empty() && palette.projects.is_none();
+        let scale = 0.98 + 0.02 * shown;
+        Some(
+            layer.child(
                 div()
                     .id("search-palette")
+                    .debug_selector(|| "search-palette".into())
                     .key_context("CastlePalette")
                     .occlude()
-                    .w(px(720.0))
-                    .max_w(gpui::relative(0.94))
-                    .max_h(gpui::relative(0.85))
+                    .opacity(shown)
+                    .mt(px(6. * (1. - shown)))
+                    .w(px(720. * scale))
+                    .max_w(gpui::relative(0.94 * scale))
+                    .max_h(gpui::relative(0.85 * scale))
                     .flex()
                     .flex_col()
                     .overflow_hidden()
@@ -432,7 +460,8 @@ impl CastleApp {
                             )
                         })
                     }),
-            )
+            ),
+        )
     }
 
     fn palette_input(&self, palette: &SearchPalette, cx: &mut Context<Self>) -> Input {

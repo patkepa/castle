@@ -64,6 +64,7 @@ struct ReaderAnchors<'a> {
 struct InlineNavigation<'a> {
     mention: Option<&'a MentionTarget<'a>>,
     footnotes: Option<&'a FootnoteNavigation>,
+    highlight: Option<(LinkPosition, gpui::Rgba)>,
 }
 
 impl CastleApp {
@@ -174,18 +175,42 @@ impl CastleApp {
                 scroll: &self.note_scroll,
             });
         let mut requested_heading = heading.filter(|_| mention.is_none());
+        // The scroll request lasts one frame. Keep just the destination
+        // around for the tint, without asking the reader to scroll again.
+        let destination = window.use_keyed_state(
+            SharedString::from(format!("reader-destination-{note_id}")),
+            cx,
+            |_, _| None::<(String, std::time::Instant)>,
+        );
+        if let Some(anchor) = heading {
+            destination.update(cx, |last, cx| {
+                *last = Some((anchor.to_owned(), cx.background_executor().now()));
+            });
+        }
+        let tint = destination.read(cx).as_ref().and_then(|(anchor, start)| {
+            super::motion::destination_tint(*start, window, cx).map(|color| (anchor.clone(), color))
+        });
         let blocks = markdown::parse(&content.content);
         let footnotes = matches!(blocks.last(), Some(Block::Footnotes(_)))
             .then(|| FootnoteNavigation::for_scroll(self.note_scroll.clone()));
         let inline = InlineNavigation {
             mention: mention.as_ref(),
             footnotes: footnotes.as_ref(),
+            highlight: tint.as_ref().and_then(|(anchor, color)| {
+                LinkPosition::from_anchor(anchor).map(|position| (position, *color))
+            }),
         };
         for (index, mut block) in blocks.into_iter().enumerate() {
             let mut anchor = None;
+            let mut background = None;
             if let Block::Heading { line, id, .. } = &mut block {
                 if let Some(compiled_id) = headings.get(line) {
                     id.clone_from(compiled_id);
+                }
+                if let Some((target, color)) = &tint
+                    && target == id
+                {
+                    background = Some(*color);
                 }
                 if requested_heading == Some(id.as_str()) {
                     let target = ScrollAnchor::for_handle(self.note_scroll.clone());
@@ -195,19 +220,22 @@ impl CastleApp {
                     requested_heading = None;
                 }
             }
-            article = article.child(div().id(("markdown-block", index)).child(
-                self.render_reader_block(
-                    block,
-                    index,
-                    ReaderAnchors {
-                        heading: anchor,
-                        inline,
-                    },
-                    note_id,
-                    library,
-                    cx,
-                ),
-            ));
+            article = article.child(
+                div()
+                    .id(("markdown-block", index))
+                    .when_some(background, |row, color| row.bg(color).rounded_sm())
+                    .child(self.render_reader_block(
+                        block,
+                        index,
+                        ReaderAnchors {
+                            heading: anchor,
+                            inline,
+                        },
+                        note_id,
+                        library,
+                        cx,
+                    )),
+            );
         }
 
         // Without room beside the note, its connections go below it. The phone
@@ -750,6 +778,7 @@ impl CastleApp {
             InlineNavigation {
                 mention: None,
                 footnotes,
+                highlight: None,
             },
             cx,
         )
@@ -900,6 +929,12 @@ impl CastleApp {
                     );
                     let source_id = source_id.to_owned();
                     let link = markdown_link(id.clone(), inside_canvas)
+                        .when_some(
+                            inline
+                                .highlight
+                                .filter(|(target, _)| Some(*target) == position),
+                            |link, (_, color)| link.bg(color).rounded_sm(),
+                        )
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if inside_canvas {
                                 cx.stop_propagation();
@@ -1416,7 +1451,7 @@ impl RenderOnce for NoteLinkElement {
                                 .anchor(Anchor::BottomLeft)
                                 .offset(point(px(0.), px(-6.)))
                                 .snap_to_window()
-                                .child(card),
+                                .child(super::motion::popover("note-preview-in", card)),
                         )),
                     )
                 })

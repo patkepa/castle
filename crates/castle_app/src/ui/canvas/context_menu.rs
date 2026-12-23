@@ -114,7 +114,7 @@ impl CastleApp {
                 menu = menu.item(item("Group selection", Self::group_canvas_selection));
             }
             menu.item(item("Zoom to selection", |this, cx| {
-                this.fit_canvas(true, cx)
+                this.focus_canvas(true, cx)
             }))
             .separator()
             .item(item("Bring to front", |this, cx| {

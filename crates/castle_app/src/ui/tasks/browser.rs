@@ -25,23 +25,33 @@ use crate::{
 };
 
 enum ListRow<'a> {
-    Header(DateGroup),
+    Header(DateGroup, f32),
     Task(&'a Task),
 }
 
-fn list_rows(mut tasks: Vec<&Task>, today: NaiveDate) -> Vec<ListRow<'_>> {
+fn list_rows<'a>(
+    mut tasks: Vec<&'a Task>,
+    today: NaiveDate,
+    state: &super::TasksState,
+) -> Vec<ListRow<'a>> {
     // The incoming order already reflects each task's persisted sort order.
     // Within a day, tasks waiting on unfinished blockers follow those ready.
-    tasks.sort_by_key(|task| (DateGroup::for_task(task, today), task.waiting));
-    let mut group = None;
+    let section = |task: &Task| {
+        state
+            .completing
+            .get(&task.id)
+            .map_or_else(|| DateGroup::for_task(task, today), |c| c.group)
+    };
+    tasks.sort_by_key(|task| (section(task), task.waiting));
     let mut rows = Vec::new();
-    for task in tasks {
-        let next = DateGroup::for_task(task, today);
-        if group != Some(next) {
-            rows.push(ListRow::Header(next));
-            group = Some(next);
-        }
-        rows.push(ListRow::Task(task));
+    for group in tasks.chunk_by(|a, b| section(a) == section(b)) {
+        // Let the heading leave with the last row in the section.
+        let remaining = group
+            .iter()
+            .map(|task| state.completing.get(&task.id).map_or(1., |c| c.remaining))
+            .fold(0., f32::max);
+        rows.push(ListRow::Header(section(group[0]), remaining));
+        rows.extend(group.iter().copied().map(ListRow::Task));
     }
     rows
 }
@@ -58,6 +68,9 @@ impl CastleApp {
             .tasks
             .iter()
             .filter(|task| {
+                if task.status == TaskStatus::Done && self.tasks.completing.contains_key(&task.id) {
+                    return task_matches(task, None, &query);
+                }
                 self.tasks.group.matches(task, today)
                     && (!self.tasks.hide_completed
                         || self.tasks.group == TaskGroup::Completed
@@ -79,6 +92,7 @@ impl CastleApp {
     }
 
     pub(in crate::ui) fn reset_task_selection(&mut self, cx: &mut Context<Self>) {
+        self.tasks.completing.clear();
         let id = self.library_state.snapshot().and_then(|library| {
             let today = Local::now().date_naive();
             default_task(&self.visible_tasks(library, today, cx))
@@ -185,7 +199,7 @@ impl CastleApp {
         today: NaiveDate,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let rows = list_rows(tasks, today);
+        let rows = list_rows(tasks, today, &self.tasks);
         let has_selected = self.tasks.selected.as_ref().is_some_and(|selection| {
             rows.iter()
                 .any(|row| matches!(row, ListRow::Task(task) if task.id == selection.id))
@@ -273,9 +287,11 @@ impl CastleApp {
             })
             .children(rows.into_iter().map(|row| {
                 match row {
-                    ListRow::Header(group) => div()
+                    ListRow::Header(group, remaining) => div()
                         .flex_none()
-                        .h(px(38.))
+                        .h(px(38. * remaining))
+                        .overflow_hidden()
+                        .opacity(remaining)
                         .px_4()
                         .flex()
                         .items_center()
@@ -295,6 +311,11 @@ impl CastleApp {
                         let selected = self.task_selected(&id);
                         let row_id = SharedString::from(format!("task-list-{id}"));
                         let row = task_row_frame(selected)
+                            .when_some(self.tasks.completing.get(&id), |row, completion| {
+                                row.h(px(ROW_HEIGHT * completion.remaining))
+                                    .overflow_hidden()
+                                    .opacity(completion.remaining)
+                            })
                             .id(row_id.clone())
                             .debug_selector(move || row_id.to_string())
                             .when(selected, |row| row.track_focus(&self.task_list_focus))
@@ -400,12 +421,12 @@ impl CastleApp {
             return;
         };
         let today = Local::now().date_naive();
-        let tasks = list_rows(self.visible_tasks(library, today, cx), today)
+        let tasks = list_rows(self.visible_tasks(library, today, cx), today, &self.tasks)
             .into_iter()
             .enumerate()
             .filter_map(|(index, row)| match row {
                 ListRow::Task(task) => Some((index, task.id.as_str())),
-                ListRow::Header(_) => None,
+                ListRow::Header(..) => None,
             })
             .collect::<Vec<_>>();
         if tasks.is_empty() {
@@ -453,10 +474,12 @@ pub(super) fn progress(task: &Task) -> Option<String> {
     })
 }
 
+const ROW_HEIGHT: f32 = 56.;
+
 fn task_row_frame(selected: bool) -> Div {
     div()
         .flex_none()
-        .h(px(56.))
+        .h(px(ROW_HEIGHT))
         .w_full()
         .flex()
         .items_center()

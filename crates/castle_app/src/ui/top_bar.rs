@@ -64,10 +64,7 @@ impl CastleApp {
                 bar.child(self.settings_popover(trigger, window, cx))
                     .child(self.sidebar_toggle(cx))
                     .when(roomy, |bar| bar.child(div().w_1().flex_none()))
-                    .children(SidebarApp::ALL.map(|app| {
-                        self.app_button(app, names, cx)
-                            .when(!roomy, |button| button.px(px(6.)))
-                    }))
+                    .child(self.app_tabs(names, roomy, cx))
             })
             .child(window_drag_area().flex_1())
             .when(active, |bar| {
@@ -116,10 +113,26 @@ impl CastleApp {
         SidebarApp::ALL.iter().position(|app| *app == current)
     }
 
-    fn app_button(&self, app: SidebarApp, names: bool, cx: &mut Context<Self>) -> Button {
+    fn app_tabs(&self, names: bool, roomy: bool, cx: &mut Context<Self>) -> Div {
+        let selected = self.selected_app_tab();
+        let buttons = div()
+            .flex()
+            .gap_1()
+            .children(SidebarApp::ALL.into_iter().enumerate().map(|(index, app)| {
+                self.app_button(app, names, selected == Some(index), cx)
+                    .when(!roomy, |button| button.px(px(6.)))
+            }));
+        super::motion::selection("top-bar-selection", buttons, selected)
+    }
+
+    fn app_button(
+        &self,
+        app: SidebarApp,
+        names: bool,
+        current: bool,
+        cx: &mut Context<Self>,
+    ) -> Button {
         let available = self.library_state.snapshot().is_some() && !self.switching_library;
-        let current =
-            !self.library_chooser_visible && SidebarApp::for_route(&self.route) == Some(app);
         let color = if current { TEXT } else { MUTED };
         Button::new(app.id())
             .debug_selector(move || format!("app-{}", app.id()))
@@ -130,8 +143,9 @@ impl CastleApp {
             .rounded(px(6.))
             .accessibility_label(app.label())
             .selected(current)
+            .aria_selected(current)
             .disabled(!available)
-            .when(current, |button| button.bg(rgb(ACTIVE)))
+            .when(current, |button| button.bg(gpui::transparent_black()))
             .when(names, |button| {
                 button.child(
                     div()
@@ -214,7 +228,10 @@ impl CastleApp {
         let button = self
             .top_bar_icon("top-bar-search", label, open)
             .aria_expanded(open)
-            .child(motion::search(open, if open { TEXT } else { MUTED }))
+            .child(motion::search(
+                self.search_reveal.shown(),
+                if open { TEXT } else { MUTED },
+            ))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.toggle_search_palette(&ToggleSearchPalette, window, cx);
             }));
@@ -371,10 +388,30 @@ mod tests {
 
     fn draw_frames(cx: &mut VisualTestContext, count: usize) {
         for _ in 0..count {
-            cx.executor().advance_clock(Duration::from_millis(16));
-            cx.update(|window, cx| window.simulate_next_frame(cx));
-            cx.run_until_parked();
+            crate::ui::motion::advance_frame(cx, 16);
         }
+    }
+
+    #[gpui::test]
+    fn feedback_rises_and_then_leaves_after_its_timer_expires(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open(cx);
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        app.update(cx, |app, cx| app.show_context_feedback("Copied", cx));
+        cx.run_until_parked();
+        let entering = cx.debug_bounds("feedback-toast").expect("entering").top();
+        draw_frames(cx, 10);
+        let shown = cx.debug_bounds("feedback-toast").expect("settled").top();
+        assert!(shown < entering);
+        // Stop exactly at the three-second deadline, including the entrance.
+        cx.executor()
+            .advance_clock(Duration::from_millis(3000 - 10 * 16));
+        cx.run_until_parked();
+        assert!(app.read_with(cx, |app, _| app.library_context_feedback.is_none()));
+        draw_frames(cx, 5);
+        assert!(cx.debug_bounds("feedback-toast").expect("leaving").top() > shown);
+        draw_frames(cx, 6);
+        assert!(cx.debug_bounds("feedback-toast").is_none());
+        fixture.session.shutdown();
     }
 
     #[gpui::test]
@@ -421,12 +458,118 @@ mod tests {
     }
 
     #[gpui::test]
+    fn chat_can_reverse_while_sliding_and_releases_the_backdrop_immediately(
+        cx: &mut TestAppContext,
+    ) {
+        let (app, cx, fixture) = open(cx);
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        click(cx, "top-bar-chat");
+        cx.simulate_input("draft");
+        draw_frames(cx, 4);
+        let partial = cx.debug_bounds("chat-panel").unwrap();
+        assert_eq!(partial.size.width, px(440.));
+        assert!(partial.left() < px(1240.) && partial.right() > px(1240.));
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                assert!(app.close_ai_chat(window, cx));
+            })
+        });
+        draw_frames(cx, 5);
+        assert!(cx.debug_bounds("ai-chat-backdrop").is_none());
+        assert!(cx.debug_bounds("chat-panel").unwrap().left() > partial.left());
+        click(cx, "top-bar-chat");
+        draw_frames(cx, 30);
+        assert_eq!(cx.debug_bounds("chat-panel").unwrap().right(), px(1240.));
+        cx.update(|window, cx| {
+            cx.set_reduce_motion(true);
+            app.update(cx, |app, cx| app.toggle_ai_chat(window, cx));
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("chat-panel").is_none());
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn the_tab_background_moves_between_stationary_buttons(cx: &mut TestAppContext) {
+        let (_, cx, fixture) = open(cx);
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        let from = cx.debug_bounds("app-library").unwrap();
+        let to = cx.debug_bounds("app-tasks").unwrap();
+        let background = |cx: &mut VisualTestContext| {
+            cx.update(|window, _| {
+                let scale = window.scale_factor();
+                window
+                    .painted_quads()
+                    .into_iter()
+                    .find(|quad| {
+                        quad.background == rgb(ACTIVE).into()
+                            && quad.bounds.top() == from.top().scale(scale)
+                    })
+                    .expect("selected tab background")
+                    .bounds
+            })
+        };
+        let scale = cx.update(|window, _| window.scale_factor());
+        assert_eq!(background(cx), from.scale(scale));
+        click(cx, "app-tasks");
+        draw_frames(cx, 3);
+        let sliding = background(cx);
+        assert!(
+            sliding.left() > from.left().scale(scale) && sliding.left() < to.left().scale(scale)
+        );
+        assert_eq!(cx.debug_bounds("app-tasks").unwrap(), to);
+        draw_frames(cx, 28);
+        assert_eq!(background(cx), to.scale(scale));
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn switching_library_layout_resizes_the_visible_tiles(cx: &mut TestAppContext) {
+        use crate::ui::library::ViewMode;
+        let (app, cx, fixture) = open(cx);
+        let layout = |cx: &mut VisualTestContext, mode| {
+            app.update(cx, |app, cx| {
+                let mut preferences = app.library_state.preferences().clone();
+                preferences.library_view_mode = mode;
+                app.apply_runtime_event(
+                    RuntimeEvent::ViewPreferencesChanged {
+                        epoch: fixture.session.epoch(),
+                        preferences: Ok(preferences),
+                    },
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+        let width =
+            |cx: &mut VisualTestContext| cx.debug_bounds("section-tile-notes").unwrap().size.width;
+        layout(cx, ViewMode::List);
+        let list = width(cx);
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        layout(cx, ViewMode::Grid);
+        draw_frames(cx, 4);
+        let between = width(cx);
+        draw_frames(cx, 28);
+        let grid = width(cx);
+        assert!(
+            list > between && between > grid,
+            "{list:?} {between:?} {grid:?}"
+        );
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        layout(cx, ViewMode::List);
+        assert_eq!(width(cx), list);
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
     fn search_turns_into_a_dismiss_button_above_the_backdrop(cx: &mut TestAppContext) {
         let (app, cx, fixture) = open(cx);
         cx.update(|_, cx| cx.set_reduce_motion(false));
         let before = cx.debug_bounds("top-bar-search").unwrap();
         click(cx, "top-bar-search");
         draw_frames(cx, 4);
+        let width = cx.debug_bounds("search-palette").unwrap().size.width;
+        assert!(width > px(705.) && width < px(720.));
         assert!(cx.debug_bounds("search-glyph-search").is_some());
         assert!(cx.debug_bounds("search-glyph-cross").is_some());
         assert_eq!(cx.debug_bounds("top-bar-search").unwrap(), before);
@@ -443,6 +586,10 @@ mod tests {
 
         cx.update(|_, cx| cx.set_reduce_motion(true));
         click(cx, "top-bar-search");
+        assert_eq!(
+            cx.debug_bounds("search-palette").unwrap().size.width,
+            px(720.)
+        );
         assert!(cx.debug_bounds("search-glyph-search").is_none());
         assert!(cx.debug_bounds("search-glyph-cross").is_some());
         cx.simulate_keystrokes("escape");
@@ -890,6 +1037,34 @@ mod tests {
         cx.run_until_parked();
         let week = cx.debug_bounds("month-create-2026-12-02").unwrap();
         assert_eq!(week.size.height, px(79.));
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn the_calendar_moves_in_date_order_and_expands_a_selected_day(cx: &mut TestAppContext) {
+        let (_, cx, fixture) = open_december(cx);
+        choose_view(cx, "Month");
+        let grid = cx.debug_bounds("calendar-month-grid").unwrap();
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        click(cx, "calendar-next");
+        draw_frames(cx, 2);
+        assert!(cx.debug_bounds("calendar-month-grid").unwrap().left() > grid.left());
+        click(cx, "calendar-previous");
+        draw_frames(cx, 2);
+        assert!(cx.debug_bounds("calendar-month-grid").unwrap().left() < grid.left());
+        draw_frames(cx, 20);
+        assert_eq!(cx.debug_bounds("calendar-month-grid").unwrap(), grid);
+        click(cx, "month-day-2026-12-10");
+        draw_frames(cx, 2);
+        let partial = cx.debug_bounds("calendar-time-grid").unwrap();
+        assert!(partial.left() > grid.left() && partial.size.width < grid.size.width);
+        assert!(cx.debug_bounds("calendar-month-grid").is_some());
+        draw_frames(cx, 20);
+        assert!(cx.debug_bounds("calendar-month-grid").is_none());
+        assert_eq!(
+            cx.debug_bounds("calendar-time-grid").unwrap().size.width,
+            grid.size.width
+        );
         fixture.session.shutdown();
     }
 

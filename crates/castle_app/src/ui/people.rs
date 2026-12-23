@@ -14,6 +14,7 @@ pub(super) use editor::LeavePersonEditor;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
+use std::time::Instant;
 
 use castle_runtime::{
     AppSnapshot, RelationshipEdge, RelationshipEdgeKind as Edge, RelationshipNode,
@@ -44,6 +45,8 @@ use super::{
 };
 use crate::{route::Route, theme::*};
 use model::{RelationshipIndex, matches_query, visible_category};
+
+const PROFILE_WIDTH: f32 = 365.;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -99,6 +102,7 @@ pub(super) struct PeopleState {
     hovered: Option<String>,
     avatars: HashMap<String, PathBuf>,
     graph_origin: Point<Pixels>,
+    centering: Option<(Point<Pixels>, Instant)>,
     touch: touch::GraphTouch,
 }
 
@@ -172,11 +176,13 @@ impl PeopleState {
             hovered: None,
             avatars: HashMap::new(),
             graph_origin: Point::default(),
+            centering: None,
             touch: touch::GraphTouch::default(),
         }
     }
 
     pub(super) fn leave(&mut self, cx: &mut Context<CastleApp>) {
+        self.centering = None;
         self.hovered = None;
         self.focused_node = None;
         self.drag = None;
@@ -222,6 +228,7 @@ impl PeopleState {
     }
 
     fn reset_simulation(&mut self) {
+        self.centering = None;
         self.hovered = None;
         self.auto_fit = true;
         self.pins.clear();
@@ -237,8 +244,21 @@ impl PeopleState {
             .unwrap_or((node.x, node.y))
     }
 
+    fn inspector_space(&self, width: f32) -> f32 {
+        if self.phone_view.is_none()
+            && self.mode == Mode::Graph
+            && width > 900.
+            && self.selected.is_some()
+        {
+            246.
+        } else {
+            0.
+        }
+    }
+
     /// Frames the laid-out graph in its viewport; returns whether it could.
     fn fit_graph(&mut self) -> bool {
+        self.centering = None;
         let Some(((left, top), (right, bottom))) = self.simulation.extent(&self.pins) else {
             return false;
         };
@@ -248,13 +268,8 @@ impl PeopleState {
         if width < 1. || height < 1. {
             return false;
         }
-        let full = self.phone_view.is_none() && self.mode == Mode::Graph;
         let left_pad = 48.;
-        let right_pad = if full && width > 900. && self.selected.is_some() {
-            294.
-        } else {
-            48.
-        };
+        let right_pad = left_pad + self.inspector_space(width);
         let (top_pad, bottom_pad) = (54., 54.);
         let scale = ((width - left_pad - right_pad).max(40.) / (right - left).max(64.))
             .min((height - top_pad - bottom_pad).max(40.) / (bottom - top).max(64.))
@@ -399,6 +414,45 @@ impl CastleApp {
                 self.people.auto_fit = false;
             }
         }
+        self.center_selected_person(window, cx);
+    }
+
+    fn center_selected_person(&mut self, window: &Window, cx: &Context<Self>) {
+        let people = &mut self.people;
+        let Some((from, start)) = people.centering.take() else {
+            return;
+        };
+        let Some(id) = people.selected.as_deref() else {
+            return;
+        };
+        let Some((x, y)) = people
+            .pins
+            .get(id)
+            .copied()
+            .or_else(|| people.simulation.position(id))
+        else {
+            return;
+        };
+        let room = people.graph_scroll.bounds().size;
+        // Center in the space beside the floating details on a wide graph.
+        let reserved = px(people.inspector_space(f32::from(room.width)));
+        let target = point(
+            (room.width - reserved) / 2. - px(x * people.zoom),
+            room.height / 2. - px(y * people.zoom),
+        );
+        let t = cx
+            .background_executor()
+            .now()
+            .duration_since(start)
+            .as_secs_f32()
+            / super::motion::TRAVEL.as_secs_f32();
+        if t >= 1. || cx.reduce_motion() {
+            people.graph_origin = target;
+        } else {
+            people.graph_origin = from + (target - from) * gpui::ease_in_out(t);
+            people.centering = Some((from, start));
+            window.request_animation_frame();
+        }
     }
 
     /// The People graph's viewport, while it is on screen.
@@ -434,6 +488,7 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) {
         self.people.auto_fit = false;
+        self.people.centering = None;
         self.people.touch.stop_fling();
         let previous = self.people.zoom;
         self.people.zoom = (previous * factor).clamp(0.15, 1.8);
@@ -491,6 +546,12 @@ impl CastleApp {
             return;
         }
         self.people.selected = Some(id.to_owned());
+        if self.people.graph_visible() {
+            self.people.touch.stop_fling();
+            self.people.auto_fit = false;
+            self.people.centering =
+                Some((self.people.graph_origin, cx.background_executor().now()));
+        }
         self.people.profile_scroll = ScrollHandle::new();
         cx.notify();
     }
@@ -645,13 +706,23 @@ impl CastleApp {
                             })
                             .child(main),
                     )
-                    .when(
-                        mode == Mode::Split || selected.is_some() || self.people.editor.is_some(),
-                        |workspace| {
-                            workspace
-                                .child(self.render_person_profile(library, &index, selected, cx))
-                        },
-                    ),
+                    .map(|workspace| {
+                        if self.people.editor.is_some()
+                            || (mode == Mode::Split && browser != Browser::Graph)
+                        {
+                            return workspace
+                                .child(self.render_person_profile(library, &index, selected, cx));
+                        }
+                        let profile = selected.map(|node| {
+                            self.render_person_profile(library, &index, Some(node), cx)
+                        });
+                        workspace.child(super::motion::inspector(
+                            "people-profile",
+                            PROFILE_WIDTH,
+                            NAV,
+                            profile,
+                        ))
+                    }),
             )
     }
 
@@ -974,6 +1045,7 @@ impl CastleApp {
                                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                                     this.people.graph_focus.focus(window, cx);
                                     this.people.auto_fit = false;
+                                    this.people.centering = None;
                                     this.people.drag = Some(GraphDrag {
                                         start: event.position,
                                         target: DragTarget::Node {
@@ -1044,6 +1116,7 @@ impl CastleApp {
                                 this.fit_people_graph(cx);
                                 return;
                             }
+                            this.people.centering = None;
                             this.people.drag = Some(GraphDrag {
                                 start: event.position,
                                 target: DragTarget::Background(this.people.graph_origin),
@@ -1315,7 +1388,7 @@ impl CastleApp {
             .or_else(|| library.note_by_route(&node.href));
         let header_avatar = library.asset_path(&node.avatar_url);
         let body = self.person_profile_body(library, index, node, cx);
-        div()
+        let profile = div()
             .flex()
             .flex_col()
             .min_h_0()
@@ -1329,7 +1402,7 @@ impl CastleApp {
             )
             .when(
                 self.people.mode != Mode::Split || self.people.browser == Browser::Graph,
-                |pane| pane.w(px(365.)).flex_none(),
+                |pane| pane.w(px(PROFILE_WIDTH)).flex_none(),
             )
             .child(
                 div()
@@ -1416,8 +1489,13 @@ impl CastleApp {
                     .track_scroll(&self.people.profile_scroll)
                     .p_4()
                     .child(body),
-            )
-            .into_any_element()
+            );
+        if self.people.mode == Mode::Split && self.people.browser != Browser::Graph {
+            super::motion::floating_panel("profile-in", profile.relative(), px(0.))
+                .into_any_element()
+        } else {
+            profile.into_any_element()
+        }
     }
 
     fn person_profile_body(

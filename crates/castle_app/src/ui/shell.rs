@@ -1,6 +1,5 @@
 use gpui::{
-    Animation, AnimationExt, Context, MouseButton, NavigationDirection, Render, Window, deferred,
-    div, prelude::*, rgb,
+    Context, MouseButton, NavigationDirection, Render, Window, deferred, div, prelude::*, px, rgb,
 };
 
 use super::{
@@ -16,6 +15,7 @@ use super::{
     },
     file_dialog::ProjectSave,
     library_creation::EntryKind,
+    motion,
     route_history::HistoryDirection,
 };
 use crate::theme::{CANVAS, LINE, NAV, TEXT};
@@ -42,13 +42,23 @@ impl Render for CastleApp {
         let heading = self.pending_heading.take();
         self.open_linked_calendar_event(window, cx);
         self.animate_people_graph(window, cx);
-        self.animate_canvas(window);
+        self.animate_canvas(window, cx);
         self.ensure_canvas_catalog(cx);
         self.ensure_sheets(cx);
         self.ensure_knowledge_insights(cx);
         self.reconcile_playlist_note_panel();
         self.sync_view_settings(window);
         self.animate_sidebar(window, cx);
+        self.animate_library(window, cx);
+        self.animate_tasks(window, cx);
+        let search = self.render_search_palette(window, cx);
+        let feedback = self.library_context_feedback.clone();
+        let fade = motion::change(feedback.clone(), motion::FADE, window, cx);
+        let toast = match (feedback, fade) {
+            (Some(message), fade) => Some((message, fade.map_or(1., |(_, t)| t))),
+            (None, Some((Some(message), t))) => Some((message, 1. - t)),
+            _ => None,
+        };
         if self.search_palette.is_some()
             || self.view_settings.open
             || self.chat_visible()
@@ -250,18 +260,18 @@ impl Render for CastleApp {
                     ),
             ),
         }
-        .when_some(self.search_palette.as_ref(), |shell, palette| {
-            shell.child(deferred(self.render_search_palette(palette, cx)))
-        })
+        .children(search.map(deferred))
         .when(self.view_settings.open, |shell| {
             // Keep the outside click that dismisses the popover off the page underneath.
             shell.child(div().absolute().inset_0().occlude())
         })
-        .when_some(self.library_context_feedback.clone(), |shell, message| {
+        .when_some(toast, |shell, (message, shown)| {
             shell.child(deferred(
                 div()
                     .absolute()
-                    .bottom_4()
+                    .bottom(px(6. + 10. * shown))
+                    .opacity(shown)
+                    .debug_selector(|| "feedback-toast".into())
                     .right_4()
                     .p_3()
                     .text_sm()
@@ -269,27 +279,14 @@ impl Render for CastleApp {
                     .border_1()
                     .border_color(rgb(LINE))
                     .bg(rgb(NAV))
-                    .child(message)
-                    .map(|toast| {
-                        if cx.reduce_motion() {
-                            return toast.into_any_element();
-                        }
-                        toast
-                            .with_animation(
-                                "feedback-in",
-                                Animation::new(std::time::Duration::from_millis(125)),
-                                |toast, progress| toast.opacity(progress),
-                            )
-                            .into_any_element()
-                    }),
+                    .child(message),
             ))
         })
         .when_some(self.library_context.as_ref(), |shell, menu| {
             shell.child(deferred(self.render_library_context(menu, cx)))
         })
-        .when(
-            !self.on_phone() && self.chat_visible() && !self.library_chooser_visible,
-            |shell| shell.child(deferred(self.render_ai_chat(cx))),
-        )
+        .when(!self.on_phone(), |shell| {
+            shell.children(self.render_ai_chat(window, cx).map(deferred))
+        })
     }
 }

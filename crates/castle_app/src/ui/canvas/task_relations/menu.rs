@@ -36,7 +36,10 @@ impl RelationMenu {
             anchored()
                 .position(position)
                 .snap_to_window_with_margin(px(8.))
-                .child(div().occlude().child(self.popup.clone())),
+                .child(crate::ui::motion::popover(
+                    "relation-in",
+                    div().occlude().child(self.popup.clone()),
+                )),
         )
         .into_any_element()
     }

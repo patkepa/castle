@@ -102,11 +102,10 @@ impl CastleApp {
                     .when_some(
                         selected.filter(|node| self.people.node_visible(node)),
                         |stage, node| {
-                            stage.child(self.graph_inspector(
-                                node,
-                                index,
-                                view.categories.len(),
-                                cx,
+                            stage.child(crate::ui::motion::floating_panel(
+                                "graph-inspector-in",
+                                self.graph_inspector(node, index, view.categories.len(), cx),
+                                px(16.),
                             ))
                         },
                     ),

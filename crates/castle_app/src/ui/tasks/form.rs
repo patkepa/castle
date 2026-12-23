@@ -250,6 +250,7 @@ impl TaskForm {
     }
 }
 
+#[derive(Clone, PartialEq)]
 pub(super) struct SelectedTask {
     pub(super) id: String,
     pub(super) checklist: Entity<TextInput>,
@@ -922,7 +923,7 @@ fn form_error(text: &str) -> Div {
 fn task_panel(id: &'static str, layout: super::PanelLayout) -> Stateful<Div> {
     div()
         .id(id)
-        .w(px(360.))
+        .w(px(super::INSPECTOR_WIDTH))
         .min_h_0()
         .flex_none()
         .when(layout == super::PanelLayout::FullScreen, |panel| {

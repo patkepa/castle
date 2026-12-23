@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::motion::advance_frame;
 use castle_app::SessionLauncher;
 use castle_runtime::{LibrarySession, LibrarySessionOptions, RuntimeEvent, TaskViewMode};
 use gpui_kit::test::TestWindowExt;
@@ -8,6 +9,18 @@ use std::{fs, path::Path, time::Duration};
 fn exercise_tasks(
     cx: &mut gpui::TestAppContext,
     exercise: impl FnOnce(Entity<CastleApp>, &mut gpui::VisualTestContext, &LibrarySession),
+) -> std::sync::Arc<AppSnapshot> {
+    exercise_with_events(cx, |app, cx, session, _| exercise(app, cx, session))
+}
+
+fn exercise_with_events(
+    cx: &mut gpui::TestAppContext,
+    exercise: impl FnOnce(
+        Entity<CastleApp>,
+        &mut gpui::VisualTestContext,
+        &LibrarySession,
+        &std::sync::mpsc::Receiver<RuntimeEvent>,
+    ),
 ) -> std::sync::Arc<AppSnapshot> {
     let temp = tempfile::tempdir().unwrap();
     let library = temp.path().join("library");
@@ -41,7 +54,7 @@ fn exercise_tasks(
             }
         }
     };
-    let (session, ready, _events) = open();
+    let (session, ready, events) = open();
     cx.update(crate::theme::init_kit);
     cx.update(crate::ui::bind_keys);
     let mut content = None;
@@ -71,7 +84,7 @@ fn exercise_tasks(
         window.render_frame(cx);
     });
 
-    exercise(app, cx, &session);
+    exercise(app, cx, &session, &events);
     session.shutdown();
     let (reopened, ready, _reopened_events) = open();
     let RuntimeEvent::LibraryReady { snapshot, .. } = ready else {
@@ -213,6 +226,71 @@ fn status_picker_cancels_confirms_and_saves_on_reopen(cx: &mut gpui::TestAppCont
             .status,
         TaskStatus::InProgress
     );
+}
+
+#[gpui::test]
+fn closing_the_inspector_gives_the_list_its_width_back_gradually(cx: &mut gpui::TestAppContext) {
+    exercise_tasks(cx, |_app, cx, _| {
+        let width = |cx: &mut gpui::VisualTestContext| {
+            cx.debug_bounds("task-list-task_next").unwrap().size.width
+        };
+        let open = width(cx);
+        cx.update(|window, cx| {
+            cx.set_reduce_motion(false);
+            window.click("close-task-inspector", cx);
+        });
+        cx.run_until_parked();
+        advance_frame(cx, 60);
+        let partial = width(cx);
+        for _ in 0..28 {
+            advance_frame(cx, 16);
+        }
+        let closed = width(cx);
+        assert!(
+            open < partial && partial < closed,
+            "{open:?} {partial:?} {closed:?}"
+        );
+        assert_eq!(closed - open, px(crate::ui::tasks::INSPECTOR_WIDTH));
+        let next = cx.debug_bounds("task-list-task_next").unwrap().center();
+        cx.simulate_click(next, Default::default());
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        advance_frame(cx, 16);
+        assert_eq!(width(cx), open);
+    });
+}
+
+#[gpui::test]
+fn a_completed_task_checks_in_place_before_its_row_collapses(cx: &mut gpui::TestAppContext) {
+    exercise_with_events(cx, |app, cx, _, events| {
+        cx.update(|window, cx| {
+            cx.set_reduce_motion(false);
+            app.update(cx, |app, _| app.tasks.hide_completed = true);
+            window.click("complete-task_explore_castle", cx);
+        });
+        cx.run_until_parked();
+        loop {
+            let event = events.recv_timeout(Duration::from_secs(8)).unwrap();
+            if matches!(event, RuntimeEvent::ContentChanged { .. }) {
+                app.update(cx, |app, cx| app.apply_runtime_event(event, cx));
+                break;
+            }
+        }
+        cx.run_until_parked();
+        let row = "task-list-task_explore_castle";
+        advance_frame(cx, 160);
+        let full = cx.debug_bounds(row).unwrap().size.height;
+        assert_eq!(full, px(56.));
+        advance_frame(cx, 140);
+        let partial = cx.debug_bounds(row).unwrap().size.height;
+        assert!(partial > px(0.) && partial < full);
+        advance_frame(cx, 100);
+        assert!(cx.debug_bounds(row).is_none());
+        app.read_with(cx, |app, _| {
+            assert_eq!(app.tasks.selected.as_ref().unwrap().id, "task_next")
+        });
+        advance_frame(cx, 180);
+        assert!(cx.debug_bounds("task-list-task_next").is_some());
+    });
 }
 
 #[gpui::test]
@@ -381,6 +459,7 @@ fn narrow_list_waits_for_selection_and_inline_edit_only_changes_its_field(
 #[gpui::test]
 fn a_dragged_task_keeps_its_look_and_shows_where_it_lands(cx: &mut gpui::TestAppContext) {
     let saved = exercise_tasks(cx, |app, cx, session| {
+        cx.update(|_, cx| cx.set_reduce_motion(false));
         for (mode, prefix) in [
             (TaskViewMode::List, "task-list"),
             (TaskViewMode::Kanban, "task-card"),
@@ -407,7 +486,7 @@ fn a_dragged_task_keeps_its_look_and_shows_where_it_lands(cx: &mut gpui::TestApp
             let button = gpui::MouseButton::Left;
             let start = source.center();
             // The lower half of the next task, so the drop lands after it.
-            let end = target.center() + gpui::point(px(0.), px(8.));
+            let end = target.center() + gpui::point(px(0.), px(1.));
             cx.simulate_mouse_down(start, button, Default::default());
             cx.simulate_mouse_move(
                 start + gpui::point(px(0.), px(6.)),
@@ -427,6 +506,11 @@ fn a_dragged_task_keeps_its_look_and_shows_where_it_lands(cx: &mut gpui::TestApp
                 cx.simulate_mouse_move(gpui::point(px(2.), px(2.)), button, Default::default());
                 cx.simulate_mouse_up(gpui::point(px(2.), px(2.)), button, Default::default());
             } else {
+                for _ in 0..6 {
+                    advance_frame(cx, 16);
+                }
+                let gap = cx.debug_bounds("task-drop-line").unwrap();
+                assert!(gap.top() > line.top(), "{gap:?} {line:?}");
                 cx.simulate_mouse_up(end, button, Default::default());
             }
             cx.run_until_parked();

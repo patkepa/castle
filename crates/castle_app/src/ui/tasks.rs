@@ -8,6 +8,7 @@ mod phone;
 mod presentation;
 mod recovery;
 mod reminders;
+mod transitions;
 pub(crate) use reminders::install_task_notifications;
 pub(super) mod relations;
 mod sidebar;
@@ -27,12 +28,14 @@ use gpui::{
 
 use gpui_kit::component::input::InputState;
 
-use super::{CastleApp, form_factor::Policy, icons::icon};
+use super::{CastleApp, form_factor::Policy, icons::icon, motion};
 use crate::theme::*;
 pub(super) use browser::due_color;
 pub(super) use form::quick::date_choices;
 use presentation::TaskGroup;
 pub(super) use presentation::{deadline_date, due_label, task_date};
+
+const INSPECTOR_WIDTH: f32 = 360.;
 
 #[derive(Default)]
 pub(super) struct TasksState {
@@ -40,6 +43,8 @@ pub(super) struct TasksState {
     /// Tasks just completed on the phone, kept crossed out in the section
     /// they were in until they settle into Completed.
     lingering: HashMap<String, presentation::DateGroup>,
+    completing: HashMap<String, transitions::Completion>,
+    landing: Option<(String, std::time::Instant)>,
     /// Whether the phone list shows its completed tasks, or only a row
     /// counting them.
     completed_open: bool,
@@ -82,6 +87,8 @@ impl TasksState {
     /// Navigation has already checked for unsaved edits. Close transient
     /// controls, leaving the selected row and scroll position intact.
     pub(super) fn leave(&mut self) {
+        self.completing.clear();
+        self.landing = None;
         self.relation_picker = None;
         self.form = None;
         self.pending_delete = None;
@@ -121,7 +128,7 @@ enum TaskEdit {
 }
 
 impl CastleApp {
-    pub(super) fn render_tasks(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_tasks(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(library) = self.library_state.snapshot() else {
             return div().p_8().child("Tasks are loading…").into_any_element();
         };
@@ -141,6 +148,46 @@ impl CastleApp {
         } else {
             self.render_task_panel(library, cx)
         };
+        let selection = self
+            .tasks
+            .selected
+            .as_ref()
+            .filter(|_| panel.is_some() && self.tasks.form.is_none())
+            .cloned();
+        let swap = motion::change(selection.clone(), motion::FADE, window, cx);
+        let width = if compact {
+            self.task_content_width(window)
+        } else {
+            INSPECTOR_WIDTH
+        };
+        let panel = panel.map(|panel| {
+            let mut layers = div()
+                .relative()
+                .flex()
+                .w(px(width))
+                .bg(rgb(PANEL))
+                .occlude();
+            let mut opacity = 1.;
+            if selection.is_some()
+                && let Some((Some(old), t)) = swap
+                && let Some(task) = library.tasks.iter().find(|task| task.id == old.id)
+            {
+                opacity = gpui::ease_in_out(t);
+                layers = layers.child(
+                    div()
+                        .id("prior-task")
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .opacity(1. - opacity)
+                        .child(
+                            self.render_task_inspector(task, &old, PanelLayout::Sidebar, cx)
+                                .w_full(),
+                        ),
+                );
+            }
+            layers.child(panel.w_full().occlude().opacity(opacity))
+        });
         div()
             .id("tasks-page")
             .min_h_0()
@@ -189,18 +236,13 @@ impl CastleApp {
                     .min_w_0()
                     .relative()
                     .child(browser)
-                    .when_some(panel, |row, panel| {
+                    .map(|row| {
                         if compact {
-                            row.child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .flex()
-                                    .justify_end()
-                                    .child(panel.w_full().max_w_full().occlude()),
-                            )
+                            row.child(div().absolute().inset_0().flex().justify_end().child(
+                                motion::inspector("compact-task-panel", width, PANEL, panel),
+                            ))
                         } else {
-                            row.child(panel)
+                            row.child(motion::inspector("task-panel", width, PANEL, panel))
                         }
                     }),
             )
@@ -260,6 +302,10 @@ impl CastleApp {
         if !self.tasks.busy.insert(task_id.clone()) {
             return;
         }
+        let moving = matches!(edit, TaskEdit::Move { .. });
+        if let TaskEdit::Command(TaskCommand::ChangeStatus { status }) = &edit {
+            self.prepare_completion(&task_id, *status, cx);
+        }
         let added_title = match &edit {
             TaskEdit::Command(TaskCommand::AddSubtask { title }) => Some(title.clone()),
             _ => None,
@@ -298,6 +344,15 @@ impl CastleApp {
                     return;
                 }
                 this.tasks.busy.remove(&task_id);
+                if result.is_err() {
+                    this.tasks.completing.remove(&task_id);
+                } else if moving
+                    && this.route.is_tasks()
+                    && !cx.reduce_motion()
+                    && this.library_state.preferences().task_view_mode == TaskViewMode::Kanban
+                {
+                    this.tasks.landing = Some((task_id.clone(), cx.background_executor().now()));
+                }
                 if result.is_ok()
                     && let Some(title) = &added_title
                     && let Some(selection) = this

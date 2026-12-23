@@ -3,23 +3,17 @@
 
 use std::time::Instant;
 
-use gpui::{Context, SpringConfig, SpringState, Window};
+use gpui::{Context, Window};
 
 use super::{super::CastleApp, SidebarApp};
-
-/// Critically damped, so the panel never swings past its edge.
-const SLIDE: SpringConfig = SpringConfig::new(600., 49., 1.);
-/// About a pixel of the panel, so a slide does not creep to its end.
-const REST: f32 = 0.004;
+use crate::ui::motion::{PANEL_SLIDE, Reveal};
 
 /// Where the sidebar is between hidden (0) and open (1).
 #[derive(Default)]
 pub(in crate::ui) struct SidebarMotion {
     /// The app on screen, and whether its sidebar covers the page.
     place: Option<(SidebarApp, bool)>,
-    spring: SpringState,
-    /// When the last frame of a slide was drawn. `None` at rest.
-    drawn_at: Option<Instant>,
+    slide: Reveal,
 }
 
 impl SidebarMotion {
@@ -32,26 +26,13 @@ impl SidebarMotion {
         reduce_motion: bool,
         now: Instant,
     ) -> bool {
-        let target = if open { 1. } else { 0. };
         let moved = std::mem::replace(&mut self.place, place) != place;
-        let elapsed = self.drawn_at.map_or(0., |drawn| {
-            now.saturating_duration_since(drawn).as_secs_f32()
-        });
-        self.spring = SLIDE.step(self.spring, target, elapsed);
-        if moved || reduce_motion || SLIDE.is_settled(self.spring, target, REST) {
-            self.spring = SpringState {
-                position: target,
-                velocity: 0.,
-            };
-            self.drawn_at = None;
-            return false;
-        }
-        self.drawn_at = Some(now);
-        true
+        self.slide
+            .advance(PANEL_SLIDE, open, moved || reduce_motion, now)
     }
 
     pub(super) fn shown(&self) -> f32 {
-        self.spring.position.clamp(0., 1.)
+        self.slide.shown()
     }
 }
 

@@ -23,6 +23,7 @@ mod markdown;
 mod markdown_help;
 mod media;
 mod model_preview;
+mod motion;
 mod note_editor;
 mod note_navigation;
 mod note_placement;
@@ -124,6 +125,7 @@ pub struct CastleApp {
     folder_removal_error: Option<String>,
     search_input: Entity<TextInput>,
     search_palette: Option<search_palette::SearchPalette>,
+    search_reveal: motion::Reveal,
     /// The iPhone Search tab's field and results.
     phone_search: Option<phone::PhoneSearch>,
     search_diagnostics: search_palette::diagnostics::SearchDiagnostics,
@@ -139,6 +141,7 @@ pub struct CastleApp {
     focus_regions: focus_regions::FocusRegions,
     library_selection: usize,
     library_scroll: UniformListScrollHandle,
+    library_motion: LibraryMotion,
     task_search_input: Entity<TextInput>,
     task_list_focus: FocusHandle,
     tasks: tasks::TasksState,
@@ -268,6 +271,7 @@ impl CastleApp {
             folder_removal_error: None,
             search_input,
             search_palette: None,
+            search_reveal: motion::Reveal::default(),
             phone_search: on_phone.then(|| phone::PhoneSearch::new(cx)),
             search_diagnostics: search_palette::diagnostics::SearchDiagnostics::default(),
             view_settings: view_settings::ViewSettings::new(cx),
@@ -282,6 +286,7 @@ impl CastleApp {
             focus_regions: focus_regions::FocusRegions::new(cx),
             library_selection: 0,
             library_scroll: UniformListScrollHandle::new(),
+            library_motion: LibraryMotion::default(),
             task_search_input,
             task_list_focus: cx.focus_handle(),
             tasks: tasks::TasksState::new(policy),
@@ -301,8 +306,18 @@ impl CastleApp {
             _ => None,
         };
         let previous_view_mode = self.view_mode();
+        let previous_pin_count = self.library_state.preferences().pinned_note_ids.len();
+        let settings_changed = matches!(event, RuntimeEvent::ViewPreferencesChanged { .. });
         let content_changed = matches!(event, RuntimeEvent::ContentChanged { .. });
         if self.library_state.apply(event) {
+            // Pinning appends to the list. Don't replay existing pins on open.
+            let pinned = &self.library_state.preferences().pinned_note_ids;
+            if settings_changed
+                && pinned.len() > previous_pin_count
+                && let Some(id) = pinned.last()
+            {
+                self.mark_pinned_note(id.clone(), cx);
+            }
             if opened_library.is_some() || content_changed {
                 self.sync_task_reminders(false, cx);
                 self.update_search_index(cx);
@@ -311,6 +326,9 @@ impl CastleApp {
                 self.reconcile_playlist_playback(cx);
             }
             if self.view_mode() != previous_view_mode {
+                if settings_changed {
+                    self.remember_library_offset();
+                }
                 self.library_scroll = UniformListScrollHandle::new();
                 let columns = if self.view_mode() == ViewMode::Grid {
                     3
@@ -516,6 +534,7 @@ impl CastleApp {
         self.cloud_endpoint = None;
         self.cloud_label.clear();
         self.library_state.begin_switch(&path.to_string_lossy());
+        self.library_motion = LibraryMotion::default();
         self.desktop_history = RouteHistory::default();
         // A new library starts afresh, but keeps the tabs where they were.
         self.phone = self
@@ -545,6 +564,7 @@ impl CastleApp {
         self.library_context_feedback = None;
         self.library_context_timer = None;
         self.search_palette = None;
+        self.search_reveal = motion::Reveal::default();
         self.removal_pending = false;
         self.folder_removal_error = None;
         self.reset_library_filter(cx);

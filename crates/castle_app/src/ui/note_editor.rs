@@ -154,6 +154,7 @@ pub(super) struct NoteEditor {
     header: Option<header::Header>,
     focus_new_body: bool,
     jump: Option<castle_runtime::Position>,
+    destination: Option<(BlockId, Instant)>,
     connections_below: bool,
     reading_progress: bool,
     find: find::Find,
@@ -198,6 +199,7 @@ impl NoteEditor {
             header: None,
             focus_new_body: false,
             jump: None,
+            destination: None,
             connections_below: false,
             reading_progress: false,
             find: find::Find::default(),
@@ -328,6 +330,7 @@ impl NoteEditor {
 
     /// The caret or the selection is somewhere else.
     fn moved(&mut self, cx: &mut Context<Self>) {
+        self.destination = None;
         self.stop_composing();
         self.dismissed = None;
         self.reveal = 3;
@@ -464,7 +467,7 @@ impl NoteEditor {
             previous: blocks[..index].iter().rfind(is_shown),
             next: blocks[index + 1..].iter().find(is_shown),
         };
-        blocks::row(
+        let row = blocks::row(
             block,
             &leaves,
             layout,
@@ -472,7 +475,20 @@ impl NoteEditor {
             &self.context,
             window,
             cx,
-        )
+        );
+        if let Some((id, start)) = self.destination
+            && block.id() == id
+            && let Some(color) = super::motion::destination_tint(start, window, cx)
+        {
+            return div()
+                .debug_selector(|| "note-jump-highlight".into())
+                .w_full()
+                .rounded_sm()
+                .bg(color)
+                .child(row)
+                .into_any_element();
+        }
+        row
     }
 }
 

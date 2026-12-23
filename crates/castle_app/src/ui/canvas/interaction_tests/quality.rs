@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::motion::advance_frame;
 use gpui_kit::test::TestWindowExt;
 
 #[gpui::test]
@@ -145,6 +146,44 @@ fn resizing_a_board_keeps_the_same_world_center(cx: &mut TestAppContext) {
         (center.0 - after.0).abs() < 1. && (center.1 - after.1).abs() < 1.,
         "{center:?} -> {after:?}"
     );
+}
+
+#[gpui::test]
+fn panning_interrupts_a_camera_move_and_reduced_motion_finishes_it(cx: &mut TestAppContext) {
+    let (app, cx, _fixture) = canvas_window(cx);
+    cx.update(|window, cx| {
+        cx.set_reduce_motion(false);
+        window.simulate_next_frame(cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_click(position(&app, cx, 100, 50), Modifiers::default());
+    let view = |cx: &gpui::VisualTestContext| {
+        cx.read(|cx| app.read(cx).canvas.active.as_ref().unwrap().viewport)
+    };
+    let start = view(cx);
+    cx.simulate_keystrokes("shift-2");
+    assert_eq!(view(cx), start);
+    advance_frame(cx, 100);
+    let moving = view(cx);
+    assert_ne!(moving, start);
+    app.update(cx, |view, cx| {
+        view.canvas
+            .active
+            .as_mut()
+            .unwrap()
+            .pan_canvas(gpui::point(px(24.), px(0.)));
+        cx.notify();
+    });
+    let panned = view(cx);
+    advance_frame(cx, 500);
+    assert_eq!(view(cx), panned);
+    cx.simulate_keystrokes("shift-2");
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    advance_frame(cx, 16);
+    let end = view(cx);
+    assert_ne!(moving, end);
+    app.update(cx, |app, cx| app.fit_canvas(true, cx));
+    assert_eq!(view(cx), end);
 }
 
 #[gpui::test]

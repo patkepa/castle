@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::motion::advance_frame;
 use castle_app::SessionLauncher;
 use castle_runtime::{LibrarySession, LibrarySessionOptions, RuntimeEvent};
 use gpui::{Modifiers, TestAppContext};
@@ -67,6 +68,7 @@ fn graph_camera_and_inspector_follow_pointer_controls(cx: &mut TestAppContext) {
         window.render_frame(cx);
     });
     assert!(cx.debug_bounds("focused-graph-label").is_some());
+    cx.update(|_, cx| cx.set_reduce_motion(false));
     cx.simulate_click(root, Modifiers::default());
     assert_eq!(
         cx.read(|cx| app.read(cx).people.selected.clone())
@@ -79,12 +81,17 @@ fn graph_camera_and_inspector_follow_pointer_controls(cx: &mut TestAppContext) {
         cx.read(|cx| app.read(cx).people.graph_scroll.bounds()),
         viewport
     );
+    advance_frame(cx, 100);
+    assert!(cx.read(|cx| app.read(cx).people.centering.is_some()));
+    assert!(cx.debug_bounds("graph-inspector").unwrap().left() < inspector.left());
     let start = viewport.origin + point(px(18.), viewport.size.height - px(20.));
     let end = start + point(px(32.), px(-10.));
     let origin = cx.read(|cx| app.read(cx).people.graph_origin);
     cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
     cx.simulate_mouse_move(end, MouseButton::Left, Default::default());
     cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+    advance_frame(cx, 300);
+    assert!(cx.read(|cx| app.read(cx).people.centering.is_none()));
     assert_eq!(
         cx.read(|cx| app.read(cx).people.graph_origin),
         origin + (end - start)

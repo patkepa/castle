@@ -306,6 +306,24 @@ fn open_file<'a>(
 }
 
 #[gpui::test]
+fn heading_jumps_highlight_the_destination_without_editing_the_note(cx: &mut TestAppContext) {
+    let source = "# Walk\n\nSome text.\n\n## Harbor\n\nMore text.\n";
+    let (library, cx) = open_in_app(source, cx);
+    let editor = library.editor(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(false));
+    editor.update(cx, |editor, cx| editor.jump_to("harbor", cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("note-jump-highlight").is_some());
+    crate::ui::motion::advance_frame(cx, 800);
+    assert!(cx.debug_bounds("note-jump-highlight").is_none());
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    editor.update(cx, |editor, cx| editor.jump_to("harbor", cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("note-jump-highlight").is_none());
+    assert_eq!(library.read("notes/walk.md", cx), source);
+}
+
+#[gpui::test]
 fn markdown_opens_in_place_and_bundled_help_stays_in_the_reader(cx: &mut TestAppContext) {
     let (library, cx) = open_in_app("# Walk\n\nTo the [[harbor]].\n", cx);
     assert!(cx.debug_bounds("note-editor").is_some());

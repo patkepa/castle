@@ -698,6 +698,7 @@ pub(super) fn floating(
     placement: Placement,
     body: impl IntoElement,
 ) -> AnyElement {
+    let body = crate::ui::motion::popover("editor-popup-in", div().child(body));
     let gap = if window.last_input_was_touch() {
         px(12.)
     } else {

@@ -82,31 +82,29 @@ pub fn pin(subject: String, pinned: bool) -> impl IntoElement {
     )
 }
 
-pub fn search(open: bool, color: u32) -> impl IntoElement {
-    div().size(px(16.)).flex_none().relative().with_spring(
-        "search-dismiss",
-        transition(open),
-        move |slot, phase: AnimationPhase| {
-            let layer = |name: &'static str, amount: f32, turn| {
-                let scale = 0.65 + 0.35 * amount;
-                icon(name, 16, color)
-                    .debug_selector(move || format!("search-glyph-{name}"))
-                    .absolute()
-                    .with_transformation(
-                        Transformation::scale(size(scale, scale))
-                            .with_rotation(radians(turn))
-                            .with_alpha(amount),
-                    )
-            };
-            let p = phase.0;
-            slot.when(p < 1., |slot| {
-                slot.child(layer("search", 1. - p, p * FRAC_PI_4))
-            })
-            .when(p > 0., |slot| {
-                slot.child(layer("cross", p, (p - 1.) * FRAC_PI_4))
-            })
-        },
-    )
+/// The palette and the dismiss icon share a spring, even on a quick reversal.
+pub fn search(p: f32, color: u32) -> impl IntoElement {
+    let layer = |name: &'static str, amount: f32, turn| {
+        let scale = 0.65 + 0.35 * amount;
+        icon(name, 16, color)
+            .debug_selector(move || format!("search-glyph-{name}"))
+            .absolute()
+            .with_transformation(
+                Transformation::scale(size(scale, scale))
+                    .with_rotation(radians(turn))
+                    .with_alpha(amount),
+            )
+    };
+    div()
+        .size(px(16.))
+        .flex_none()
+        .relative()
+        .when(p < 1., |slot| {
+            slot.child(layer("search", 1. - p, p * FRAC_PI_4))
+        })
+        .when(p > 0., |slot| {
+            slot.child(layer("cross", p, (p - 1.) * FRAC_PI_4))
+        })
 }
 
 /// Fold the front cover out around its bottom edge.

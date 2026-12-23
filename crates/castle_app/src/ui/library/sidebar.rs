@@ -120,6 +120,9 @@ impl CastleApp {
                     row.anchor_scroll(Some(self.focus_regions.sidebar_notes_anchor.clone()))
                 })
                 .debug_selector(|| format!("sidebar-note-{}", note.id))
+                .when_some(self.pinned_tint(&note.id), |row, tint| {
+                    row.bg(tint).relative().left(px(32. * tint.a))
+                })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.navigate(destination.clone(), cx);
                 }))
@@ -127,7 +130,8 @@ impl CastleApp {
         div()
             .border_t_1()
             .border_color(rgb(LINE_SOFT))
-            .child(
+            .child(crate::ui::motion::selection(
+                "sidebar-notes-selection",
                 div().px_2().pt_2().pb_1().flex().gap_1().children(
                     [
                         (SidebarNoteView::Recent, "time", "Recent"),
@@ -141,12 +145,14 @@ impl CastleApp {
                             label,
                             selected,
                         )
+                        .when(selected, |button| button.bg(gpui::transparent_black()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.update_preference(UpdateViewPreference::SidebarNotes(choice), cx);
                         }))
                     }),
                 ),
-            )
+                Some(usize::from(view == SidebarNoteView::Pinned)),
+            ))
             .child(list)
     }
 

@@ -107,6 +107,7 @@ impl OpenCanvas {
     }
 
     pub(super) fn zoom_canvas(&mut self, pointer: Option<Point<Pixels>>, zoom: f64) -> bool {
+        self.motion.stop_camera();
         let zoom = zoom.clamp(self.min_zoom, 2.);
         if zoom == self.viewport.zoom {
             return false;
@@ -191,48 +192,13 @@ impl CastleApp {
 impl OpenCanvas {
     /// Moves the board with a finger, by `delta` on screen.
     pub(super) fn pan_canvas(&mut self, delta: Point<Pixels>) {
+        self.motion.stop_camera();
         self.viewport.x -= f64::from(f32::from(delta.x)) / self.viewport.zoom;
         self.viewport.y -= f64::from(f32::from(delta.y)) / self.viewport.zoom;
     }
 }
 
 impl CastleApp {
-    /// Carries a finger's fling on across the board, frame by frame.
-    pub(in crate::ui) fn animate_canvas(&mut self, window: &mut Window) {
-        if self.route != crate::route::Route::Canvas {
-            return;
-        }
-        let Some(active) = &mut self.canvas.active else {
-            return;
-        };
-        if let Some(step) = active.touch.step_fling() {
-            active.pan_canvas(step);
-            window.request_animation_frame();
-        }
-    }
-
-    pub(super) fn fit_canvas(&mut self, selection: bool, cx: &mut Context<Self>) {
-        let Some(active) = &mut self.canvas.active else {
-            return;
-        };
-        if selection && active.selected.is_empty() {
-            return;
-        }
-        let room = active.scroll.bounds().size;
-        let nodes = active
-            .document
-            .data
-            .nodes
-            .iter()
-            .filter(|n| !selection || active.selected.contains(&n.id));
-        active.viewport = super::viewport::CanvasViewport::fit_to(
-            nodes,
-            f32::from(room.width) as f64,
-            f32::from(room.height) as f64,
-        );
-        active.min_zoom = active.viewport.zoom.min(0.25);
-        cx.notify();
-    }
     pub(super) fn choose_canvas_tool(
         &mut self,
         kind: Option<PlacementTool>,
@@ -273,6 +239,7 @@ impl CastleApp {
         let Some(active) = &mut self.canvas.active else {
             return;
         };
+        active.motion.stop_camera();
         let start = active.canvas_world_point(Some(event.position));
         if active.card_dialog.is_some() || active.connection.dragging() {
             return;
@@ -326,8 +293,7 @@ impl CastleApp {
                     });
                     return;
                 }
-                active.viewport.x -= f32::from(delta.x) as f64 / active.viewport.zoom;
-                active.viewport.y -= f32::from(delta.y) as f64 / active.viewport.zoom;
+                active.pan_canvas(delta);
                 Some(SurfaceGesture::Pan {
                     previous: event.position,
                     button,
@@ -453,6 +419,9 @@ impl CastleApp {
         resize: Option<Handle>,
         cx: &mut Context<Self>,
     ) {
+        if let Some(active) = &mut self.canvas.active {
+            active.motion.stop_camera();
+        }
         if resize.is_some()
             || !self
                 .canvas

@@ -107,8 +107,10 @@ impl CastleApp {
             .on_action(
                 cx.listener(|this, _: &CanvasDelete, _, cx| this.delete_canvas_selection(cx)),
             )
-            .on_action(cx.listener(|this, _: &CanvasFitAll, _, cx| this.fit_canvas(false, cx)))
-            .on_action(cx.listener(|this, _: &CanvasFitSelection, _, cx| this.fit_canvas(true, cx)))
+            .on_action(cx.listener(|this, _: &CanvasFitAll, _, cx| this.focus_canvas(false, cx)))
+            .on_action(
+                cx.listener(|this, _: &CanvasFitSelection, _, cx| this.focus_canvas(true, cx)),
+            )
             .on_action(cx.listener(|this, _: &Undo, _, cx| this.canvas_history_step(false, cx)))
             .on_action(cx.listener(|this, _: &Redo, _, cx| this.canvas_history_step(true, cx)))
             .flex()
@@ -485,7 +487,8 @@ impl CastleApp {
                         |stage| stage.child(self.render_selection_controls(active, cx)),
                     )
                     .when(active.details_open, |stage| {
-                        stage.child(
+                        stage.child(crate::ui::motion::floating_panel(
+                            "canvas-inspector-in",
                             div()
                                 .absolute()
                                 .top_2()
@@ -501,10 +504,15 @@ impl CastleApp {
                                 .when_some(active.selected_edge(), |pane, edge| {
                                     pane.child(self.render_edge_inspector(active, edge, cx))
                                 }),
-                        )
+                            px(8.),
+                        ))
                     })
                     .when(active.document_menu, |stage| {
-                        stage.child(self.canvas_document_menu(active, cx))
+                        stage.child(crate::ui::motion::floating_panel(
+                            "canvas-menu-in",
+                            self.canvas_document_menu(active, cx),
+                            px(8.),
+                        ))
                     })
                     .when_some(active.find.as_ref(), |stage, find| {
                         stage.child(self.render_canvas_find(find, cx))
@@ -683,7 +691,7 @@ impl CastleApp {
             )
             .child(
                 icon_button("canvas-fit", "zoom-to-fit", "Zoom to fit", false, 34.)
-                    .on_click(cx.listener(|this, _, _, cx| this.fit_canvas(false, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.focus_canvas(false, cx))),
             )
             .when(!active.selected.is_empty(), |bar| {
                 bar.child(
@@ -693,7 +701,7 @@ impl CastleApp {
                         .accessibility_label("Zoom to selection")
                         .tooltip("Zoom to selection (Shift+2)")
                         .child(icon("maximize", 16, MUTED))
-                        .on_click(cx.listener(|this, _, _, cx| this.fit_canvas(true, cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.focus_canvas(true, cx))),
                 )
             })
     }

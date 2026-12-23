@@ -88,6 +88,7 @@ impl CastleApp {
                         .checked(!hidden)
                         .on_click(move |_, _, cx| {
                             let _ = app.update(cx, |view, cx| {
+                                view.tasks.completing.clear();
                                 view.tasks.hide_completed = !view.tasks.hide_completed;
                                 view.reconcile_task_selection(cx);
                                 cx.notify();
@@ -145,6 +146,7 @@ impl CastleApp {
     }
 
     fn filter_tasks(&mut self, status: Option<TaskStatus>, cx: &mut Context<Self>) {
+        self.tasks.completing.clear();
         self.tasks.filter = status;
         self.tasks.list_scroll = gpui::ScrollHandle::new();
         self.reconcile_task_selection(cx);

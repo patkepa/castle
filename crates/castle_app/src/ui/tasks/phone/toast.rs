@@ -122,9 +122,23 @@ impl CastleApp {
     /// The toast showing now, if any, for the phone shell to place.
     pub(in crate::ui) fn render_phone_task_toast(
         &self,
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let toast = self.tasks.toast.as_ref()?;
+        let current = self
+            .tasks
+            .toast
+            .as_ref()
+            .map(|toast| (toast.serial, toast.text.clone()));
+        let transition =
+            crate::ui::motion::change(current.clone(), crate::ui::motion::FADE, window, cx);
+        let (serial, text) = current.or_else(|| transition?.0)?;
+        let closing = self.tasks.toast.is_none();
+        let undo = self
+            .tasks
+            .toast
+            .as_ref()
+            .is_some_and(|toast| toast.undo.is_some());
         let card = div()
             .w_full()
             .h(px(52.))
@@ -145,9 +159,9 @@ impl CastleApp {
                     .truncate()
                     .text_sm()
                     .text_color(rgb(TEXT))
-                    .child(toast.text.clone()),
+                    .child(text),
             )
-            .when(toast.undo.is_some(), |card| {
+            .when(undo, |card| {
                 card.child(
                     Button::new("phone-task-undo")
                         .ghost()
@@ -159,14 +173,18 @@ impl CastleApp {
                         .on_click(cx.listener(|this, _, _, cx| this.undo_task_toast(cx))),
                 )
             })
-            .when(toast.undo.is_none(), |card| card.pr_4());
+            .when(!undo, |card| card.pr_4());
         Some(
             card.with_spring(
-                ("phone-task-toast", toast.serial as usize),
-                SpringAnimation::new(RISE)
-                    .to(0.0_f32)
-                    .from(1.0)
-                    .with_epsilon(0.001),
+                ("phone-task-toast", serial as usize),
+                SpringAnimation::new(if closing {
+                    crate::ui::motion::POPOVER
+                } else {
+                    RISE
+                })
+                .to(if closing { 1.0_f32 } else { 0. })
+                .from(1.0)
+                .with_epsilon(0.001),
                 |card, offset: f32| card.mt(px(16. * offset)).opacity(1. - offset),
             )
             .into_any_element(),

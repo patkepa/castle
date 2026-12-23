@@ -5,6 +5,7 @@ mod month;
 mod phone;
 mod selection;
 mod sidebar;
+mod transition;
 mod year;
 
 use std::time::Duration;
@@ -194,11 +195,49 @@ impl CastleApp {
     pub(super) fn render_calendar(
         &self,
         library: &AppSnapshot,
-        window: &gpui::Window,
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let view = self.calendar.view;
-        let anchor = self.calendar.anchor;
+        let body = self.calendar_transition(library, window, cx);
+        let (width, panel) = if let Some(form) = &self.calendar.form {
+            (332., Some(self.render_calendar_form(library, form, cx)))
+        } else {
+            (
+                272.,
+                self.selected_calendar_event(library)
+                    .map(|event| self.render_event_details(event, cx)),
+            )
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .bg(rgb(CANVAS))
+            .child(self.render_calendar_toolbar(window, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(body)
+                    .child(super::motion::inspector(
+                        "calendar-panel",
+                        width,
+                        NAV,
+                        panel,
+                    )),
+            )
+            .child(self.render_calendar_feedback(cx))
+    }
+
+    fn calendar_body(
+        &self,
+        library: &AppSnapshot,
+        view: View,
+        anchor: NaiveDate,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let now = Local::now();
         let today = now.date_naive();
         let dates = match view {
@@ -220,37 +259,21 @@ impl CastleApp {
                 ),
             })
             .collect::<Vec<_>>();
-        let body = match view {
+        match view {
             View::Day | View::Week => {
-                self.render_time_grid(days, today, now.hour() * 60 + now.minute(), cx)
+                // The fading grid must not change the live scroll bounds.
+                let scroll = if view == self.calendar.view {
+                    self.calendar.time_scroll.clone()
+                } else {
+                    let old = ScrollHandle::new();
+                    old.set_offset(self.calendar.time_scroll.offset());
+                    old
+                };
+                self.render_time_grid(days, today, now.hour() * 60 + now.minute(), &scroll, cx)
             }
-            View::Month => self.render_month(days, today, cx),
-            View::Year => self.render_calendar_year(library, today, cx),
-        };
-        let selected = self.selected_calendar_event(library);
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .bg(rgb(CANVAS))
-            .child(self.render_calendar_toolbar(window, cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(body)
-                    .when_some(self.calendar.form.as_ref(), |row, form| {
-                        row.child(self.render_calendar_form(library, form, cx))
-                    })
-                    .when(self.calendar.form.is_none(), |row| {
-                        row.when_some(selected, |row, event| {
-                            row.child(self.render_event_details(event, cx))
-                        })
-                    }),
-            )
-            .child(self.render_calendar_feedback(cx))
+            View::Month => self.render_month(days, anchor.month(), today, cx),
+            View::Year => self.render_calendar_year(library, anchor.year(), today, cx),
+        }
     }
 
     fn selected_calendar_event<'a>(&self, library: &'a AppSnapshot) -> Option<&'a CalendarEvent> {
@@ -534,10 +557,11 @@ impl CastleApp {
         days: Vec<CalendarDay<'_>>,
         today: NaiveDate,
         now_minute: u32,
+        scroll: &ScrollHandle,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         // Seven columns need less drawn around them than one.
-        let week = self.calendar.view == View::Week;
+        let week = days.len() == 7;
         let (line, margin) = if week {
             (LINE_SOFT, CANVAS)
         } else {
@@ -684,6 +708,7 @@ impl CastleApp {
             }));
         div()
             .id("calendar-time-grid")
+            .debug_selector(|| "calendar-time-grid".into())
             .flex_1()
             .min_h_0()
             .min_w_0()
@@ -702,7 +727,7 @@ impl CastleApp {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
-                            .track_scroll(&self.calendar.time_scroll)
+                            .track_scroll(scroll)
                             .pb(self.scroll_clearance())
                             .child(tracks),
                     ),

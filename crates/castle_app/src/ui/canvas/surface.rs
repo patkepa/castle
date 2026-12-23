@@ -72,7 +72,10 @@ impl CastleApp {
             .collect::<Vec<_>>();
         let mut lines = connections
             .iter()
-            .map(|(edge, curve, inks)| Arrow::new(active, edge, *curve, *inks))
+            .map(|(edge, curve, inks)| {
+                let drawn = curve.prefix(active.motion.reveal(&edge.id));
+                Arrow::new(active, edge, drawn, *inks)
+            })
             .collect::<Vec<_>>();
         let wire = active.wire_preview();
         let target = wire.and_then(|(_, target)| target);
@@ -125,6 +128,7 @@ impl CastleApp {
                             {
                                 let size = active.scroll.bounds().size;
                                 if size != room {
+                                    active.motion.stop_camera();
                                     active.viewport = active.viewport.resized(
                                         &active.document.data.nodes,
                                         room,
@@ -275,6 +279,7 @@ impl CastleApp {
             })
             .child(edges)
             .children(connections.into_iter().filter_map(|(edge, curve, inks)| {
+                if active.motion.reveal(&edge.id) < 0.5 { return None; }
                 self.render_arrow_mark(active, edge, curve, inks.map(|(ink, _)| ink), cx)
             }))
             .children(

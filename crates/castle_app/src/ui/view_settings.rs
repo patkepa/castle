@@ -274,6 +274,7 @@ impl CastleApp {
                     .child(shortcut_row("Focus sidebar", "F6"))
                     .child(shortcut_row("Move focus region", "⇧ + ← / →")),
             )
+            .map(|menu| super::motion::popover("settings-in", menu))
     }
 
     fn project_icon_setting(&self, cx: &mut Context<Self>) -> Div {

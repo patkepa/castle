@@ -25,6 +25,7 @@ impl CastleApp {
         &self,
         library: &AppSnapshot,
         beneath: bool,
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Div {
         // Beneath the form lies the event it edits, if any; beneath the
@@ -54,17 +55,6 @@ impl CastleApp {
             )
         } else {
             let date = self.calendar.anchor;
-            let now = Local::now();
-            let draft = self.calendar_draft(cx);
-            let day = CalendarDay {
-                date,
-                items: scheduled_items(
-                    &library.calendar_events,
-                    &library.tasks,
-                    draft.as_ref(),
-                    date,
-                ),
-            };
             let bar = TopBar::new();
             let page = page
                 .child(
@@ -79,12 +69,7 @@ impl CastleApp {
                                 .child(date.format("%a, %b %-d").to_string()),
                         ),
                 )
-                .child(self.render_time_grid(
-                    vec![day],
-                    now.date_naive(),
-                    now.hour() * 60 + now.minute(),
-                    cx,
-                ));
+                .child(self.calendar_transition(library, window, cx));
             (bar, page)
         };
         div()

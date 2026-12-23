@@ -29,6 +29,7 @@ pub(super) use magnify::listen as listen_magnify;
 mod markdown;
 mod media;
 mod model;
+mod motion;
 mod ports;
 #[cfg(test)]
 mod render_tests;
@@ -95,6 +96,7 @@ struct OpenCanvas {
     selected_edge: Option<String>,
     value: Option<Entity<TextInput>>,
     viewport: CanvasViewport,
+    motion: motion::CanvasMotion,
     spatial: std::cell::RefCell<spatial::SpatialIndex>,
     min_zoom: f64,
     #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -218,6 +220,7 @@ impl OpenCanvas {
             selected_edge: None,
             value: None,
             viewport,
+            motion: Default::default(),
             spatial: Default::default(),
             min_zoom: viewport.zoom.min(0.25),
             #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -915,6 +918,7 @@ impl OpenCanvas {
             if !self.document.data.nodes.iter().any(|node| node.id == id)
                 && !self.document.data.edges.iter().any(|edge| edge.id == id)
             {
+                self.motion.introduce(id.clone());
                 return id;
             }
         }

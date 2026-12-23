@@ -25,8 +25,14 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let rect = active.rect_for(node);
-        let viewport = active.viewport;
-        let position = viewport.position(rect.x, rect.y);
+        let mut viewport = active.viewport;
+        let mut position = viewport.position(rect.x, rect.y);
+        if active.drag.is_none() {
+            let inset = (1. - active.motion.reveal(&node.id)) as f64 * 0.035;
+            position.x += px((rect.width as f64 * inset * viewport.zoom) as f32);
+            position.y += px((rect.height as f64 * inset * viewport.zoom) as f32);
+            viewport.zoom *= 1. - 2. * inset;
+        }
         let selected = active.selected.contains(&node.id);
         let accent = node
             .text("color")

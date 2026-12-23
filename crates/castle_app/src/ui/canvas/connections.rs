@@ -180,6 +180,7 @@ impl CastleApp {
             return;
         }
         if let Some(active) = &mut self.canvas.active {
+            active.motion.stop_camera();
             active.connection = Connection::Drag(Wire {
                 source,
                 start,

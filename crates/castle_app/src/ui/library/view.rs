@@ -280,11 +280,11 @@ impl CastleApp {
                         .take(((row + 1) * columns).min(sections.len()))
                         .skip(row * columns)
                     {
-                        container =
-                            container.child(this.framed_tile(
-                                this.section_tile(section, index == selected, cx),
-                                row,
-                            ));
+                        container = container.child(this.framed_tile(
+                            this.section_tile(section, index == selected, cx),
+                            index,
+                            columns,
+                        ));
                     }
                     container
                 })
@@ -302,9 +302,9 @@ impl CastleApp {
 
     /// Holds a tile in its row. The first row draws the top of the frame over
     /// its tiles, so the frame ends where the tiles do.
-    fn framed_tile(&self, tile: AnyElement, row: usize) -> Div {
-        div().relative().min_w_0().w_full().child(tile).when(
-            row == 0 && self.metrics().framed_lists,
+    fn framed_tile(&self, tile: AnyElement, index: usize, columns: usize) -> Div {
+        let tile = div().relative().min_w_0().w_full().child(tile).when(
+            index < columns && self.metrics().framed_lists,
             |tile| {
                 tile.child(
                     div()
@@ -316,7 +316,8 @@ impl CastleApp {
                         .bg(rgb(LINE)),
                 )
             },
-        )
+        );
+        self.moving_tile(tile, index, columns)
     }
 
     fn section_tile(
@@ -356,7 +357,7 @@ impl CastleApp {
         .role(gpui::Role::Button)
         .aria_label(section.label.clone())
         .aria_description(detail.clone())
-        .min_h(px(self.library_row_height(if grid { 3 } else { 1 })))
+        .min_h(self.tile_height())
         .flex()
         .when(grid, |tile| tile.flex_col().items_start().justify_between())
         .when(!grid, |tile| tile.items_center().gap_3())
@@ -446,7 +447,7 @@ impl CastleApp {
                                 .note_tile(note, index == selected, cx)
                                 .into_any_element(),
                         };
-                        container = container.child(this.framed_tile(tile, row));
+                        container = container.child(this.framed_tile(tile, index, columns));
                     }
                     container
                 })
@@ -547,7 +548,7 @@ impl CastleApp {
             .role(gpui::Role::Button)
             .aria_label(title.clone())
             .aria_description(detail.clone())
-            .min_h(px(self.library_row_height(if grid { 3 } else { 1 })))
+            .min_h(self.tile_height())
             .flex()
             .when(grid, |tile| tile.flex_col().items_start())
             .when(!grid, |tile| tile.items_center().gap_3())

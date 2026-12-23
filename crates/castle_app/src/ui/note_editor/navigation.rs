@@ -46,6 +46,7 @@ impl NoteEditor {
         });
         self.reveal = 0;
         self.pending_lines = None;
+        self.destination = target.map(|at| (at.block, cx.background_executor().now()));
         self.jump = target.filter(|p| p.cell.is_some() || p.offset > 0);
         cx.notify();
     }

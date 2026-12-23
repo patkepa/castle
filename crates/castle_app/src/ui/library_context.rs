@@ -405,7 +405,7 @@ impl CastleApp {
                 anchored()
                     .position(menu.position)
                     .snap_to_window()
-                    .child(surface),
+                    .child(super::motion::popover("context-in", surface)),
             )
     }
 }

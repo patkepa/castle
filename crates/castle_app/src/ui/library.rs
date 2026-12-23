@@ -10,6 +10,8 @@ use crate::route::Route;
 
 #[cfg(test)]
 mod layout_tests;
+mod motion;
+pub(super) use motion::LibraryMotion;
 mod sidebar;
 mod view;
 

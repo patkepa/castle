@@ -166,7 +166,7 @@ impl CastleApp {
                     .render_phone_todo(library, beneath, cx)
                     .into_any_element(),
                 PhoneTab::Calendar => self
-                    .render_phone_calendar(library, beneath, cx)
+                    .render_phone_calendar(library, beneath, window, cx)
                     .into_any_element(),
                 PhoneTab::Documents if beneath => self
                     .render_phone_documents_beneath(library, phone, cx)
@@ -322,7 +322,7 @@ impl CastleApp {
             .then(|| self.render_phone_quick_task(library, window, cx))
             .flatten();
         let toast = (tab == PhoneTab::Todo)
-            .then(|| self.render_phone_task_toast(cx))
+            .then(|| self.render_phone_task_toast(window, cx))
             .flatten()
             .filter(|_| phone.back_progress.is_none() && phone.popping.is_none());
         div()
