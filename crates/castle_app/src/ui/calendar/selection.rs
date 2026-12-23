@@ -4,9 +4,10 @@
 use castle_runtime::CalendarEventFields;
 use gpui::{ClickEvent, InteractiveElement, MouseMoveEvent};
 
-use super::{model::DRAFT_ID, *};
-
-const SLOT_MINUTES: u32 = 15;
+use super::{
+    model::{DRAFT_ID, SLOT_MINUTES},
+    *,
+};
 
 /// What the pointer picks: a quarter hour in Day and Week, a whole day in Month.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -138,6 +139,9 @@ impl CastleApp {
         spot: Spot,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        if self.calendar.resize.is_some() {
+            return area;
+        }
         area.cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
@@ -189,7 +193,11 @@ impl CastleApp {
     }
 
     pub(super) fn cancel_calendar_selection(&mut self, cx: &mut Context<Self>) -> bool {
-        let cancelled = self.calendar.selection.take().is_some();
+        if self.calendar.saving {
+            return false;
+        }
+        let cancelled =
+            self.calendar.selection.take().is_some() || self.calendar.resize.take().is_some();
         if cancelled {
             cx.notify();
         }

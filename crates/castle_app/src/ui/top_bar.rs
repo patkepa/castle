@@ -1143,6 +1143,61 @@ mod tests {
     }
 
     #[gpui::test]
+    fn resizing_a_calendar_event_previews_cancels_and_saves(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open_december(cx);
+        cx.simulate_resize(size(px(1240.), px(1700.)));
+        cx.run_until_parked();
+        let note = app.read_with(cx, |app, _| {
+            app.library_state
+                .snapshot()
+                .unwrap()
+                .calendar_events
+                .iter()
+                .find(|event| event.id == "event_10")
+                .unwrap()
+                .note_id
+                .clone()
+        });
+        let entry: &'static str = format!("calendar-entry-2026-12-23-{note}").leak();
+        let bounds = cx.debug_bounds(entry).unwrap();
+        let modifiers = Modifiers::default();
+        // Extend across the next event, then abandon the change.
+        let bottom = gpui::point(bounds.center().x, bounds.bottom() - px(2.));
+        let later = bottom + gpui::point(px(0.), px(28.));
+        cx.simulate_mouse_down(bottom, MouseButton::Left, modifiers);
+        cx.run_until_parked();
+        cx.simulate_mouse_move(later, MouseButton::Left, modifiers);
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds(entry).unwrap().size.height, px(84.));
+        cx.simulate_keystrokes("escape");
+        cx.simulate_mouse_up(later, MouseButton::Left, modifiers);
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds(entry).unwrap(), bounds);
+        assert!(cx.debug_bounds("calendar-date").is_none());
+
+        choose_view(cx, "Day");
+        let bounds = cx.debug_bounds(entry).unwrap();
+        let top = gpui::point(bounds.center().x, bounds.top() + px(2.));
+        let earlier = top - gpui::point(px(0.), px(15.));
+        cx.simulate_mouse_down(top, MouseButton::Left, modifiers);
+        cx.run_until_parked();
+        cx.simulate_mouse_move(earlier, MouseButton::Left, modifiers);
+        cx.run_until_parked();
+        let preview = cx.debug_bounds(entry).unwrap();
+        assert_eq!(preview.top(), bounds.top() - px(14.));
+        assert_eq!(preview.bottom(), bounds.bottom());
+        cx.simulate_mouse_up(earlier, MouseButton::Left, modifiers);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("calendar-date").is_none());
+        let (saved, _) = fixture.session.client().read_calendar_event(note).unwrap();
+        assert_eq!(saved.start_time, "09:45");
+        assert_eq!(saved.end_time.as_deref(), Some("11:00"));
+        click(cx, entry);
+        assert_eq!(event_times(cx), ["2026-12-23", "09:45", "", "11:00"]);
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
     fn a_drag_across_a_week_shows_the_event_it_makes(cx: &mut TestAppContext) {
         let (_app, cx, fixture) = open_december(cx);
         // Tall enough to show every hour.

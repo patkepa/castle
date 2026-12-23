@@ -5,6 +5,7 @@ use chrono::{Datelike, Days, Months, NaiveDate, NaiveDateTime, Timelike};
 
 use crate::theme::ACCENT;
 
+pub(super) const SLOT_MINUTES: u32 = 15;
 pub(super) const DAY_END: u32 = 24 * 60;
 const SCHEDULED_TASK: u32 = 0x6faa87;
 /// Stands in for the note of an event that has not been saved.
@@ -114,6 +115,9 @@ pub(super) struct Item<'a> {
     pub(super) kind: ItemKind,
     pub(super) start: u32,
     pub(super) end: u32,
+    // Midnight cuts through a multi-day event without creating a draggable edge.
+    pub(super) starts_here: bool,
+    pub(super) ends_here: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -214,7 +218,7 @@ fn occurrence(event: &CalendarEvent, day: NaiveDate) -> Option<(NaiveDate, Naive
 
 /// The last day an event with an end date covers, and when it ends that day.
 /// One that ends at midnight covers all of the day before.
-fn event_end(event: &CalendarEvent) -> Option<(NaiveDate, u32)> {
+pub(super) fn event_end(event: &CalendarEvent) -> Option<(NaiveDate, u32)> {
     let date = NaiveDate::parse_from_str(event.end_date.as_deref()?, "%Y-%m-%d").ok()?;
     match event.end_time.as_deref().and_then(minute) {
         None | Some(0) => Some((date.pred_opt()?, DAY_END)),
@@ -244,12 +248,14 @@ fn event_item(event: &CalendarEvent, day: NaiveDate) -> Option<Item<'_>> {
         title: &event.title,
         kind: ItemKind::Event,
         start,
-        end: end.max(start + 15).min(DAY_END),
+        end: end.max(start + SLOT_MINUTES).min(DAY_END),
+        starts_here: day == start_date,
+        ends_here: day == end_date,
     })
 }
 
 pub(super) fn scheduled_items<'a>(
-    events: &'a [CalendarEvent],
+    events: impl IntoIterator<Item = &'a CalendarEvent>,
     tasks: &'a [Task],
     draft: Option<&'a CalendarEvent>,
     day: NaiveDate,
@@ -261,7 +267,7 @@ pub(super) fn scheduled_items<'a>(
             ..item
         });
     let mut items = events
-        .iter()
+        .into_iter()
         .filter_map(|event| event_item(event, day))
         .chain(draft)
         .chain(task_items(tasks, day))
@@ -296,6 +302,8 @@ fn task_items(tasks: &[Task], day: NaiveDate) -> impl Iterator<Item = Item<'_>> 
             kind,
             start,
             end,
+            starts_here: true,
+            ends_here: true,
         })
     })
 }
@@ -458,6 +466,8 @@ mod tests {
         let continuation = event_item(&event, date("2026-12-15")).unwrap();
         assert_eq!((start.start, start.end), (23 * 60 + 30, DAY_END));
         assert_eq!((continuation.start, continuation.end), (0, 30));
+        assert!(start.starts_here && !start.ends_here);
+        assert!(!continuation.starts_here && continuation.ends_here);
         assert!(event_item(&event, date("2026-12-21")).is_none());
     }
 
@@ -519,6 +529,8 @@ mod tests {
             kind: ItemKind::Event,
             start,
             end,
+            starts_here: true,
+            ends_here: true,
         };
         let placements = place(vec![item(15, 60), item(30, 45), item(45, 70), item(70, 90)]);
         assert_eq!(

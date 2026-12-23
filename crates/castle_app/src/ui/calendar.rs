@@ -3,6 +3,7 @@ mod model;
 pub(in crate::ui) use model::month_days;
 mod month;
 mod phone;
+mod resize;
 mod selection;
 mod sidebar;
 mod transition;
@@ -56,6 +57,7 @@ pub(super) struct CalendarState {
     error: Option<String>,
     /// What a press or drag on the calendar covers until it is released.
     selection: Option<Selection>,
+    resize: Option<Box<resize::Resize>>,
     hovered_slot: Option<Spot>,
     browsed: Option<sidebar::BrowsedMonth>,
 }
@@ -89,6 +91,7 @@ impl CalendarState {
             saving: false,
             error: None,
             selection: None,
+            resize: None,
             hovered_slot: None,
             browsed: None,
         }
@@ -134,6 +137,7 @@ impl CalendarState {
     pub(super) fn resume(&mut self, cx: &mut Context<CastleApp>) {
         self.form = None;
         self.selection = None;
+        self.resize = None;
         self.hovered_slot = None;
         self.open_linked_event = false;
         self.selected_event = None;
@@ -255,7 +259,13 @@ impl CastleApp {
             .map(|date| CalendarDay {
                 date,
                 items: scheduled_items(
-                    &library.calendar_events,
+                    library
+                        .calendar_events
+                        .iter()
+                        .map(|event| match &self.calendar.resize {
+                            Some(drag) if drag.original.note_id == event.note_id => &drag.preview,
+                            _ => event,
+                        }),
                     &library.tasks,
                     draft.as_ref(),
                     date,
@@ -655,9 +665,9 @@ impl CastleApp {
                         )
                     }))
             });
-        let dragging = self.calendar.selection.is_some();
+        let dragging = self.calendar.selection.is_some() || self.calendar.resize.is_some();
         let tracks = self
-            .ends_selection(div(), cx)
+            .ends_selection(self.resize_tracks(cx), cx)
             .flex()
             .child(labels)
             .children(days.into_iter().map(|day| {
@@ -780,7 +790,7 @@ impl CastleApp {
     /// Keeps presses on what lies over a day from starting an event beneath
     /// it. A drag already under way passes through.
     fn covers_spots<E: InteractiveElement>(&self, element: E) -> E {
-        if self.calendar.selection.is_some() {
+        if self.calendar.selection.is_some() || self.calendar.resize.is_some() {
             element
         } else {
             element.block_mouse_except_scroll()
@@ -806,7 +816,7 @@ impl CastleApp {
             .w_full()
             .overflow_hidden()
             .rounded_sm();
-        if item.kind == ItemKind::Draft {
+        if item.kind == ItemKind::Draft || self.calendar.resize.is_some() {
             return entry;
         }
         entry
@@ -833,6 +843,11 @@ impl CastleApp {
         height: Option<Pixels>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let resizing = self
+            .calendar
+            .resize
+            .as_ref()
+            .is_some_and(|drag| drag.original.note_id == item.note_id);
         let short = height.is_some_and(|height| height < px(38.));
         let entry = self
             .calendar_entry(item, day, cx)
@@ -852,7 +867,7 @@ impl CastleApp {
                     .font_weight(FontWeight::SEMIBOLD)
                     .truncate()
                     .line_height(px(14.))
-                    .child(if short && item.kind == ItemKind::Draft {
+                    .child(if short && (item.kind == ItemKind::Draft || resizing) {
                         format!("{} · {}", item.time(), item.title)
                     } else if short {
                         format!("{} · {}", minutes_label(item.start), item.title)
@@ -869,6 +884,13 @@ impl CastleApp {
                         .child(item.time()),
                 )
             });
+        let entry = if let Some(height) = height
+            && item.kind == ItemKind::Event
+        {
+            self.event_resize_handles(entry, item, height, cx)
+        } else {
+            entry
+        };
         self.calendar_entry_menu(entry, item, cx)
     }
 
