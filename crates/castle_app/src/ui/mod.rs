@@ -858,8 +858,7 @@ impl CastleApp {
             .child(self.render_content(heading, window, cx))
     }
 
-    /// A row above the page: the sidebar button, history and breadcrumbs,
-    /// with room for the page's own controls.
+    /// A row above the page: history and breadcrumbs, with room for the page's own controls.
     fn page_toolbar(&self, cx: &mut Context<Self>) -> gpui::Div {
         div()
             .h(px(44.0))
@@ -872,7 +871,6 @@ impl CastleApp {
             .border_b_1()
             .border_color(rgb(LINE_SOFT))
             .bg(rgb(NAV))
-            .children(self.sidebar_toggle(cx))
             .child(self.render_route_history_buttons(cx).flex_none())
             .child(self.render_breadcrumb(cx))
     }

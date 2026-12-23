@@ -9,7 +9,7 @@ use super::{
     controls::{switch, toolbar_button},
     icons::{ProjectIcon, icon},
     markdown_help,
-    sidebar::sidebar_overlaps,
+    sidebar::{SidebarMotion, sidebar_overlaps},
 };
 use crate::{route::Route, theme::*};
 
@@ -17,6 +17,7 @@ pub(super) struct ViewSettings {
     pub(super) open: bool,
     choosing_icon: bool,
     pub(super) sidebar_revealed: bool,
+    pub(super) sidebar_motion: SidebarMotion,
     /// The window has no room for a sidebar beside the page.
     pub(super) narrow: bool,
     trigger: FocusHandle,
@@ -28,6 +29,7 @@ impl ViewSettings {
             open: false,
             choosing_icon: false,
             sidebar_revealed: false,
+            sidebar_motion: SidebarMotion::default(),
             narrow: false,
             trigger: cx.focus_handle(),
         }

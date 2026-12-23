@@ -146,6 +146,7 @@ and **Export pending edits** let you choose a destination in Files.
 ### Developing phone screens
 
 Desktop and iPad share the shell in `src/ui/top_bar.rs` and `src/ui/sidebar.rs`.
+The sidebar and its button in the top bar slide together, driven by `src/ui/sidebar/motion.rs`.
 Each app supplies its sidebar's contents from its own `sidebar` module. The iPhone shell in `src/ui/phone/`
 owns the bottom tabs, their route histories, and document navigation. Each
 route maps explicitly to a phone tab in `phone/navigation.rs`.

@@ -166,6 +166,7 @@ impl CastleApp {
             name: name.clone(),
         }) {
             Ok(()) => {
+                self.library_state.preference_queued();
                 self.tasks.group_draft = None;
                 self.select_task_group(TaskGroup::Custom(name), cx);
                 cx.notify();

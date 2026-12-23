@@ -1,15 +1,20 @@
 //! The sidebar beside each app. The frame here owns its width, visibility and
 //! rows; the app on screen supplies the contents from its own `sidebar` module.
 
+mod motion;
+
 use castle_runtime::UpdateViewPreference;
 use gpui::{
     AnyElement, Context, Div, FontWeight, Role, SharedString, Stateful, Window, div, prelude::*,
     px, rgb, rgba,
 };
 use gpui_kit::component::{
-    Sizable,
+    Disableable,
     button::{Button, ButtonVariants},
 };
+
+pub(super) use motion::SidebarMotion;
+use motion::sidebar_glyph;
 
 use super::{CastleApp, actions, icons::icon, top_bar::TOP_BAR_HEIGHT};
 use crate::{route::Route, theme::*};
@@ -17,6 +22,8 @@ use crate::{route::Route, theme::*};
 const SIDEBAR_WIDTH: f32 = 240.;
 /// Below this width the sidebar opens over the page instead of beside it.
 const BESIDE_MIN_WIDTH: f32 = 800.;
+/// How dark the page gets under an open sidebar, out of 255.
+const BACKDROP_ALPHA: u8 = 0x99;
 
 /// An app in the top bar. Each has a sidebar of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,12 +136,12 @@ impl CastleApp {
         }
     }
 
-    /// The room the sidebar takes from the page.
+    /// The room the sidebar takes from the page, which changes as it slides.
     pub(super) fn sidebar_width(&self) -> f32 {
-        if self.sidebar_visible() && !self.view_settings.narrow {
-            SIDEBAR_WIDTH
-        } else {
+        if self.view_settings.narrow {
             0.
+        } else {
+            (SIDEBAR_WIDTH * self.view_settings.sidebar_motion.shown()).round()
         }
     }
 
@@ -161,7 +168,12 @@ impl CastleApp {
             self.view_settings.sidebar_revealed = !self.view_settings.sidebar_revealed;
             cx.notify();
         } else {
-            self.update_preference(UpdateViewPreference::ToggleAppSidebar(app.id().into()), cx);
+            let saving =
+                self.update_preference(UpdateViewPreference::ToggleAppSidebar(app.id().into()), cx);
+            if saving {
+                self.library_state.toggle_app_sidebar(app.id());
+                cx.notify();
+            }
         }
     }
 
@@ -190,57 +202,93 @@ impl CastleApp {
         }
     }
 
-    /// The button at the left of an app's toolbar that shows or hides its
-    /// sidebar. iPad has no other way to do so without a keyboard.
-    pub(super) fn sidebar_toggle(&self, cx: &Context<Self>) -> Option<Button> {
-        self.sidebar_app()?;
+    /// The top bar button that shows or hides the sidebar. iPad has no other
+    /// way to do so without a keyboard. It keeps its place on pages without a
+    /// sidebar, so the app names beside it stay put.
+    pub(super) fn sidebar_toggle(&self, cx: &Context<Self>) -> Button {
+        let available = self.sidebar_app().is_some();
         let visible = self.sidebar_visible();
-        let label = if visible {
+        let label = if !available {
+            "This page has no sidebar"
+        } else if visible {
             "Hide sidebar"
         } else {
             "Show sidebar"
         };
+        Button::new("sidebar-toggle")
+            .debug_selector(|| "sidebar-toggle".into())
+            .ghost()
+            .flex_none()
+            .size(px(30.))
+            .p_0()
+            .rounded(px(6.))
+            .accessibility_label(label)
+            .aria_expanded(visible)
+            .tooltip(label)
+            .disabled(!available)
+            .child(
+                sidebar_glyph(self.view_settings.sidebar_motion.shown(), MUTED)
+                    .when(!available, |glyph| glyph.opacity(0.4)),
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
+    }
+
+    /// The sidebar beside the page. It slides off the left edge as the page
+    /// takes its room.
+    pub(super) fn render_sidebar_beside(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let sidebar = self.render_sidebar(cx)?;
         Some(
-            Button::new("sidebar-toggle")
-                .debug_selector(|| "sidebar-toggle".into())
-                .ghost()
-                .small()
+            div()
+                .relative()
+                .h_full()
                 .flex_none()
-                .accessibility_label(label)
-                .aria_expanded(visible)
-                .tooltip(label)
-                .child(icon("panel-stats", 16, MUTED))
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                .w(px(self.sidebar_width()))
+                .overflow_hidden()
+                .child(div().absolute().top_0().bottom_0().right_0().child(sidebar)),
         )
     }
 
     /// The sidebar in a narrow window, over a backdrop that closes it.
     pub(super) fn render_sidebar_overlay(&self, cx: &mut Context<Self>) -> Option<Div> {
         let sidebar = self.render_sidebar(cx)?;
+        let shown = self.view_settings.sidebar_motion.shown();
         Some(
             div()
                 .absolute()
                 .inset_0()
-                .flex()
+                .overflow_hidden()
                 .child(
                     div()
                         .id("sidebar-backdrop")
                         .debug_selector(|| "sidebar-backdrop".into())
                         .absolute()
                         .inset_0()
-                        .occlude()
-                        .bg(rgba(0x00000099))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.close_sidebar_overlay(cx);
-                            this.focus_shell(window, cx);
-                        })),
+                        .bg(rgba((f32::from(BACKDROP_ALPHA) * shown) as u32))
+                        // The page is usable again as soon as the sidebar starts to close.
+                        .when(self.sidebar_visible(), |backdrop| {
+                            backdrop
+                                .occlude()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.close_sidebar_overlay(cx);
+                                    this.focus_shell(window, cx);
+                                }))
+                        }),
                 )
-                .child(div().h_full().flex_none().occlude().child(sidebar)),
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(px((SIDEBAR_WIDTH * (shown - 1.)).round()))
+                        .occlude()
+                        .child(sidebar),
+                ),
         )
     }
 
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.sidebar_visible() {
+        // A closing sidebar stays until it has slid away.
+        if !self.sidebar_visible() && self.view_settings.sidebar_motion.shown() == 0. {
             return None;
         }
         let library = self.library_state.snapshot()?;

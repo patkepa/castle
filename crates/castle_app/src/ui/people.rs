@@ -494,7 +494,7 @@ impl CastleApp {
         cx.notify();
     }
 
-    fn set_people_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+    pub(super) fn set_people_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
         if mode == self.people.mode {
             return;
         }
@@ -592,7 +592,6 @@ impl CastleApp {
                     .py_2()
                     .border_b_1()
                     .border_color(rgb(LINE))
-                    .children(self.sidebar_toggle(cx))
                     .children(self.people_view_tabs(cx)),
             )
             .when(mode == Mode::Split, |workspace| {

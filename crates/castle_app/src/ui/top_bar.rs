@@ -19,6 +19,8 @@ use crate::{route::Route, theme::*};
 pub(crate) const TOP_BAR_HEIGHT: f32 = 48.;
 /// Below this width app names give way to icons, as in iPad Split View.
 const NAMES_MIN_WIDTH: f32 = 640.;
+/// Below this width the buttons sit closer, as in the narrowest iPad window.
+const ROOMY_MIN_WIDTH: f32 = 360.;
 /// Keep the section buttons visible even with a long project name.
 const PROJECT_NAME_MIN_WIDTH: f32 = 840.;
 /// Room for the macOS window buttons.
@@ -40,6 +42,7 @@ impl CastleApp {
     ) -> impl IntoElement {
         let width = f32::from(window.viewport_size().width);
         let names = width >= NAMES_MIN_WIDTH;
+        let roomy = width >= ROOMY_MIN_WIDTH;
         let active = self.library_state.snapshot().is_some();
         div()
             .id("top-bar")
@@ -57,8 +60,12 @@ impl CastleApp {
             .when(active, |bar| {
                 let trigger = self.castle_button(width >= PROJECT_NAME_MIN_WIDTH);
                 bar.child(self.settings_popover(trigger, window, cx))
-                    .child(div().w_1().flex_none())
-                    .children(SidebarApp::ALL.map(|app| self.app_button(app, names, cx)))
+                    .child(self.sidebar_toggle(cx))
+                    .when(roomy, |bar| bar.child(div().w_1().flex_none()))
+                    .children(SidebarApp::ALL.map(|app| {
+                        self.app_button(app, names, cx)
+                            .when(!roomy, |button| button.px(px(6.)))
+                    }))
             })
             .child(window_drag_area().flex_1())
             .when(active, |bar| {
@@ -233,7 +240,7 @@ mod tests {
     use gpui_kit::test::TestWindowExt;
 
     use super::*;
-    use crate::ui::form_factor::FormFactor;
+    use crate::ui::{form_factor::FormFactor, people};
 
     struct Fixture {
         session: LibrarySession,
@@ -278,6 +285,7 @@ mod tests {
         };
         cx.update(crate::theme::init_kit);
         cx.update(crate::ui::bind_keys);
+        cx.update(|cx| cx.set_reduce_motion(true));
         let mut content = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
             let view = cx.new(|cx| {
@@ -315,6 +323,80 @@ mod tests {
             .center();
         cx.simulate_click(target, Modifiers::default());
         cx.run_until_parked();
+    }
+
+    fn draw_frames(cx: &mut VisualTestContext, count: usize) {
+        for _ in 0..count {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
+    fn the_sidebar_and_its_button_slide_together(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open(cx);
+        click(cx, "app-tasks");
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        let pane = |cx: &mut VisualTestContext| {
+            f32::from(cx.debug_bounds("sidebar-glyph-pane").unwrap().size.width)
+        };
+        let open_pane = pane(cx);
+
+        // The slide starts before the setting is saved.
+        click(cx, "sidebar-toggle");
+        draw_frames(cx, 4);
+        let sliding = cx.debug_bounds("castle-sidebar").unwrap();
+        let room = cx.read(|cx| app.read(cx).sidebar_width());
+        assert!(room > 0. && room < 240., "{room}");
+        assert_eq!(sliding.size.width, px(240.));
+        assert_eq!(sliding.right(), px(room));
+        let sliding_pane = pane(cx);
+        assert!(sliding_pane < open_pane);
+
+        fixture.receive_settings(&app, cx);
+        draw_frames(cx, 30);
+        assert!(cx.debug_bounds("castle-sidebar").is_none());
+        assert!(pane(cx) < sliding_pane);
+        assert_eq!(
+            cx.update(|window, cx| window.simulate_next_frame(cx)),
+            0,
+            "a sidebar at rest must not keep drawing"
+        );
+
+        // An app with an open sidebar shows it at once.
+        click(cx, "app-calendar");
+        assert_eq!(cx.debug_bounds("castle-sidebar").unwrap().left(), px(0.));
+        assert_eq!(pane(cx), open_pane);
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn the_sidebar_button_keeps_its_place_on_the_people_map(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open(cx);
+        click(cx, "app-people");
+        let before = cx.debug_bounds("app-library").unwrap();
+        app.update(cx, |app, cx| app.set_people_mode(people::Mode::Map, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("castle-sidebar").is_none());
+        assert_eq!(cx.debug_bounds("app-library").unwrap(), before);
+        click(cx, "sidebar-toggle");
+        assert!(cx.debug_bounds("castle-sidebar").is_none());
+        let project = cx.debug_bounds("castle-settings").unwrap();
+        let toggle = cx.debug_bounds("sidebar-toggle").unwrap();
+        assert!(project.right() <= toggle.left() && toggle.right() <= before.left());
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn every_button_fits_the_narrowest_ipad_window(cx: &mut TestAppContext) {
+        let (_, cx, fixture) = open(cx);
+        // iPad has no window buttons, like a full-screen Mac window.
+        cx.update(|window, _| window.toggle_fullscreen());
+        cx.simulate_resize(size(px(320.), px(800.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("top-bar-search").unwrap().right() <= px(320.));
+        fixture.session.shutdown();
     }
 
     #[gpui::test]
@@ -385,6 +467,7 @@ mod tests {
         let (app, cx, fixture) = open(cx);
         click(cx, "app-tasks");
         click(cx, "sidebar-toggle");
+        assert!(cx.debug_bounds("castle-sidebar").is_none());
         fixture.receive_settings(&app, cx);
         assert!(cx.debug_bounds("castle-sidebar").is_none());
         click(cx, "app-calendar");

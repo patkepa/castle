@@ -282,7 +282,7 @@ impl CastleApp {
             }
             MenuCommand::Place(kind, note) => self.begin_note_placement(kind, note, window, cx),
             MenuCommand::Pin(path) => {
-                self.update_preference(UpdateViewPreference::ToggleFolderPin(path), cx)
+                self.update_preference(UpdateViewPreference::ToggleFolderPin(path), cx);
             }
             MenuCommand::Create(kind, route) => {
                 self.open_library_creation_at(kind, &route, window, cx)

@@ -8,6 +8,11 @@ pub(crate) struct LibraryState {
     error: Option<String>,
     status: String,
     preferences: ViewPreferences,
+    /// `sidebar_hidden_apps` as last read from the project. `preferences` can
+    /// be ahead of it while a change is being saved.
+    saved_sidebar_hidden_apps: Vec<String>,
+    /// Settings sent to the project that it has not answered yet.
+    queued_preferences: usize,
     preferences_error: Option<String>,
 }
 
@@ -19,6 +24,8 @@ impl LibraryState {
             error,
             status: "Opening project…".into(),
             preferences: ViewPreferences::default(),
+            saved_sidebar_hidden_apps: Vec::new(),
+            queued_preferences: 0,
             preferences_error: None,
         }
     }
@@ -42,6 +49,7 @@ impl LibraryState {
                 self.error = None;
             }
             RuntimeEvent::ViewPreferencesChanged { preferences, .. } => {
+                self.queued_preferences = self.queued_preferences.saturating_sub(1);
                 self.apply_preferences(preferences);
             }
             RuntimeEvent::ServiceStatus { status, .. } => {
@@ -61,12 +69,14 @@ impl LibraryState {
         self.snapshot = None;
         self.error = None;
         self.preferences = ViewPreferences::default();
+        self.saved_sidebar_hidden_apps.clear();
         self.preferences_error = None;
         self.status = format!("Opening {library}…");
     }
 
     pub(crate) fn activate(&mut self, epoch: SessionEpoch) {
         self.active_epoch = Some(epoch);
+        self.queued_preferences = 0;
         self.snapshot = None;
         self.error = None;
     }
@@ -97,10 +107,33 @@ impl LibraryState {
     fn apply_preferences(&mut self, result: Result<ViewPreferences, String>) {
         match result {
             Ok(preferences) => {
-                self.preferences = preferences;
+                let shown = std::mem::replace(&mut self.preferences, preferences);
+                self.saved_sidebar_hidden_apps = std::mem::replace(
+                    &mut self.preferences.sidebar_hidden_apps,
+                    shown.sidebar_hidden_apps,
+                );
                 self.preferences_error = None;
             }
             Err(error) => self.preferences_error = Some(error),
+        }
+        // An answer to an earlier change must not undo a later one.
+        if self.queued_preferences == 0 {
+            self.preferences.sidebar_hidden_apps = self.saved_sidebar_hidden_apps.clone();
+        }
+    }
+
+    /// Notes a setting the project will answer with `ViewPreferencesChanged`.
+    pub(crate) fn preference_queued(&mut self) {
+        self.queued_preferences += 1;
+    }
+
+    /// Shows or hides an app's sidebar without waiting for it to be saved.
+    pub(crate) fn toggle_app_sidebar(&mut self, app: &str) {
+        let hidden = &mut self.preferences.sidebar_hidden_apps;
+        let count = hidden.len();
+        hidden.retain(|hidden| hidden != app);
+        if hidden.len() == count {
+            hidden.push(app.into());
         }
     }
 
@@ -156,6 +189,49 @@ mod tests {
         assert!(state.apply(status_event(active, "ready")));
         assert_eq!(state.status(), "ready");
         assert!(state.error().is_none());
+    }
+
+    fn hidden_sidebars(epoch: SessionEpoch, apps: &[&str]) -> RuntimeEvent {
+        RuntimeEvent::ViewPreferencesChanged {
+            epoch,
+            preferences: Ok(ViewPreferences {
+                sidebar_hidden_apps: apps.iter().map(|app| (*app).into()).collect(),
+                ..Default::default()
+            }),
+        }
+    }
+
+    #[test]
+    fn answers_to_earlier_toggles_do_not_undo_the_latest_one() {
+        let epoch = SessionEpoch::next();
+        let mut state = LibraryState::new(Some(epoch), None);
+        for expected in [vec!["tasks"], vec![], vec!["tasks"]] {
+            state.preference_queued();
+            state.toggle_app_sidebar("tasks");
+            assert_eq!(state.preferences().sidebar_hidden_apps, expected);
+        }
+        for saved in [&["tasks"][..], &[], &["tasks"]] {
+            state.apply(hidden_sidebars(epoch, saved));
+            assert_eq!(state.preferences().sidebar_hidden_apps, ["tasks"]);
+        }
+        // With nothing left to save, the project has the last word.
+        state.apply(hidden_sidebars(epoch, &[]));
+        assert!(state.preferences().sidebar_hidden_apps.is_empty());
+    }
+
+    #[test]
+    fn a_sidebar_returns_to_its_saved_state_when_saving_fails() {
+        let epoch = SessionEpoch::next();
+        let mut state = LibraryState::new(Some(epoch), None);
+        state.apply(hidden_sidebars(epoch, &["people"]));
+        state.preference_queued();
+        state.toggle_app_sidebar("tasks");
+        state.apply(RuntimeEvent::ViewPreferencesChanged {
+            epoch,
+            preferences: Err("The disk is full".into()),
+        });
+        assert_eq!(state.preferences().sidebar_hidden_apps, ["people"]);
+        assert_eq!(state.preferences_error(), Some("The disk is full"));
     }
 
     #[test]

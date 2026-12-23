@@ -116,10 +116,6 @@ impl CastleApp {
             .min_w_0()
             .min_h_0()
             .flex_col()
-            .when(
-                self.canvas.active.is_none() || self.canvas.opening,
-                |page| page.child(self.canvas_toolbar(cx)),
-            )
             .child(
                 div()
                     .flex()
@@ -252,7 +248,7 @@ impl CastleApp {
             .when(!loading, |welcome| welcome.child(actions))
     }
 
-    fn canvas_toolbar(&self, cx: &Context<Self>) -> Div {
+    fn canvas_toolbar(&self) -> Div {
         div()
             .h(px(48.))
             .flex_none()
@@ -263,7 +259,6 @@ impl CastleApp {
             .bg(rgb(NAV))
             .border_b_1()
             .border_color(rgb(LINE))
-            .children(self.sidebar_toggle(cx))
     }
 
     fn canvas_dialog(&self, form: Div, cx: &mut Context<Self>) -> Div {
@@ -352,7 +347,7 @@ impl CastleApp {
             .min_h_0()
             .min_w_0()
             .child(
-                self.canvas_toolbar(cx)
+                self.canvas_toolbar()
                     .child(
                         div()
                             .id("canvas-board-title")

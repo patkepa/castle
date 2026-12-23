@@ -47,6 +47,7 @@ impl Render for CastleApp {
         self.ensure_knowledge_insights(cx);
         self.reconcile_playlist_note_panel();
         self.sync_view_settings(window);
+        self.animate_sidebar(window, cx);
         if self.search_palette.is_some()
             || self.view_settings.open
             || self.chat_visible()
@@ -233,7 +234,7 @@ impl Render for CastleApp {
                             .relative()
                             .flex()
                             .when(!self.view_settings.narrow, |row| {
-                                row.children(self.render_sidebar(cx))
+                                row.children(self.render_sidebar_beside(cx))
                             })
                             .child(self.render_main(heading.as_deref(), window, cx))
                             .when(self.view_settings.narrow, |row| {

@@ -17,17 +17,26 @@ impl CastleApp {
         }
     }
 
+    /// Queues a setting to be saved. Returns whether it was accepted.
     pub(super) fn update_preference(
         &mut self,
         update: UpdateViewPreference,
         cx: &mut Context<Self>,
-    ) {
-        if let Some(client) = &self.client
-            && let Err(error) = client.update_view_preference(update)
-        {
-            self.library_state
-                .set_preferences_error(format!("{error:#}"));
-            cx.notify();
+    ) -> bool {
+        let Some(client) = &self.client else {
+            return false;
+        };
+        match client.update_view_preference(update) {
+            Ok(()) => {
+                self.library_state.preference_queued();
+                true
+            }
+            Err(error) => {
+                self.library_state
+                    .set_preferences_error(format!("{error:#}"));
+                cx.notify();
+                false
+            }
         }
     }
 

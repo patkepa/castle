@@ -272,6 +272,7 @@ castle_app/src/
     shell.rs              Window root, actions, workspace slots
     top_bar.rs            App switcher, settings, chat and search buttons
     sidebar.rs            Shared frame for each app's sidebar
+    sidebar/motion.rs     Slide shared by the sidebar and its top bar button
     button.rs
     input.rs
     list.rs

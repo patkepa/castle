@@ -270,7 +270,6 @@ impl CastleApp {
             .border_b_1()
             .border_color(rgb(LINE))
             .bg(rgb(NAV))
-            .children(self.sidebar_toggle(cx))
             .when(groups, |bar| bar.child(self.task_options(true, cx)))
             .child(self.task_filters(compact, cx))
             .child(div().flex_1())

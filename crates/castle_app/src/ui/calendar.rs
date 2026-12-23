@@ -421,7 +421,6 @@ impl CastleApp {
         calendar_toolbar()
             .px_3()
             .py_2()
-            .children(self.sidebar_toggle(cx))
             .child(self.calendar_date_controls(cx))
             .child(
                 div()
