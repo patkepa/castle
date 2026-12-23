@@ -406,8 +406,8 @@ impl CastleApp {
                         Button::new("canvas-find")
                             .ghost()
                             .small()
-                            .accessibility_label("Find on canvas")
-                            .tooltip("Find on canvas (⌘F)")
+                            .accessibility_label("Find on board")
+                            .tooltip("Find on board")
                             .child(icon("search", 16, MUTED))
                             .on_click(cx.listener(|this, _, w, cx| this.open_canvas_find(w, cx))),
                     )
