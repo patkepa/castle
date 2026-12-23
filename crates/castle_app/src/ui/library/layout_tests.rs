@@ -171,7 +171,7 @@ fn library_tiles_match_their_row_height(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
-fn the_new_note_field_cancels_or_creates_once_without_opening_the_selected_note(
+fn the_new_note_field_cancels_or_creates_and_opens_only_the_new_note(
     cx: &mut gpui::TestAppContext,
 ) {
     let temp = tempfile::tempdir().unwrap();
@@ -201,7 +201,11 @@ fn the_new_note_field_cancels_or_creates_once_without_opening_the_selected_note(
         cx.run_until_parked();
         app.read_with(cx, |app, _| {
             assert!(app.library_creation.is_none());
-            assert_eq!(app.route, folder);
+            if key == "enter" {
+                assert_eq!(app.route, Route::Note("notes/packing_list".into()));
+            } else {
+                assert_eq!(app.route, folder);
+            }
         });
         assert_eq!(
             session.client().read_source("notes/packing_list").is_ok(),
