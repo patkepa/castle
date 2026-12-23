@@ -1,5 +1,5 @@
 use castle_runtime::{UpdateViewPreference, is_library_section};
-use gpui::{Context, div, prelude::*, rgb};
+use gpui::{Context, div, prelude::*, px, rgb};
 use gpui_kit::component::{Selectable, button::Button};
 
 use super::{CastleApp, controls::toolbar_button, icons::motion, library::ViewMode};
@@ -54,16 +54,24 @@ impl CastleApp {
             .pinned_note_ids
             .contains(note_id);
         let note_id = note_id.clone();
+        let label = if pinned { "Unpin note" } else { "Pin note" };
         Some(
-            preference_button(
-                "pin-note",
-                motion::pin(note_id.clone(), pinned),
-                if pinned { "Unpin note" } else { "Pin note" },
-                pinned,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.update_preference(UpdateViewPreference::ToggleNotePin(note_id.clone()), cx);
-            })),
+            toolbar_button("pin-note")
+                .debug_selector(|| "pin-note".into())
+                .size(px(28.))
+                .p_0()
+                .accessibility_label(label)
+                .tooltip(label)
+                .selected(pinned)
+                .toggled(pinned)
+                .when(pinned, |button| button.bg(rgb(ACTIVE)))
+                .child(motion::pin(note_id.clone(), pinned))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.update_preference(
+                        UpdateViewPreference::ToggleNotePin(note_id.clone()),
+                        cx,
+                    );
+                })),
         )
     }
 
