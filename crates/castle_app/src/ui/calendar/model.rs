@@ -1,7 +1,12 @@
+use std::collections::HashSet;
+
 use castle_runtime::{CalendarEvent, CalendarEventRecurrence, Task};
 use chrono::{Datelike, Days, Months, NaiveDate, NaiveDateTime, Timelike};
 
+use crate::theme::ACCENT;
+
 pub(super) const DAY_END: u32 = 24 * 60;
+const SCHEDULED_TASK: u32 = 0x6faa87;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum View {
@@ -121,6 +126,22 @@ pub(super) enum ItemKind {
 impl Item<'_> {
     pub(super) fn all_day(&self) -> bool {
         matches!(self.kind, ItemKind::AllDayTask | ItemKind::Deadline)
+    }
+
+    pub(super) fn heading(&self) -> String {
+        if self.kind == ItemKind::Deadline {
+            format!("Deadline · {}", self.title)
+        } else {
+            self.title.to_owned()
+        }
+    }
+
+    pub(super) fn marker(&self) -> u32 {
+        if self.kind == ItemKind::Event {
+            ACCENT
+        } else {
+            SCHEDULED_TASK
+        }
     }
 
     pub(super) fn label(&self, day: NaiveDate) -> String {
@@ -257,12 +278,52 @@ fn task_items(tasks: &[Task], day: NaiveDate) -> impl Iterator<Item = Item<'_>> 
     })
 }
 
-pub(super) fn has_items(events: &[CalendarEvent], tasks: &[Task], day: NaiveDate) -> bool {
-    let date = day.to_string();
-    events.iter().any(|event| occurrence(event, day).is_some())
-        || tasks.iter().any(|task| {
-            task.target_date == date || crate::ui::tasks::deadline_date(task) == Some(day)
-        })
+/// The days from `first` through `last` with an event, a planned task or a
+/// deadline. A year asks once rather than searching every record for each day.
+pub(super) fn busy_days(
+    events: &[CalendarEvent],
+    tasks: &[Task],
+    first: NaiveDate,
+    last: NaiveDate,
+) -> HashSet<NaiveDate> {
+    let parse = |value: &str| NaiveDate::parse_from_str(value, "%Y-%m-%d").ok();
+    let mut busy = HashSet::new();
+    for event in events {
+        let Some(original) = parse(&event.date) else {
+            continue;
+        };
+        let days = event_end_date(event).map_or(0, |end| (end - original).num_days().max(0) as u64);
+        let weekly = event.recurrence == Some(CalendarEventRecurrence::Weekly);
+        let last_start = if weekly {
+            let limit = event.repeat_until.as_deref().and_then(parse);
+            limit.map_or(last, |limit| limit.min(last))
+        } else {
+            original
+        };
+        let mut start = Some(original);
+        while let Some(date) = start.filter(|date| *date <= last_start) {
+            let end = date.checked_add_days(Days::new(days)).unwrap_or(date);
+            busy.extend(
+                date.max(first)
+                    .iter_days()
+                    .take_while(|day| *day <= end.min(last)),
+            );
+            start = date.checked_add_days(Days::new(7)).filter(|_| weekly);
+        }
+    }
+    busy.extend(
+        tasks
+            .iter()
+            .flat_map(|task| {
+                [
+                    parse(&task.target_date),
+                    crate::ui::tasks::deadline_date(task),
+                ]
+            })
+            .flatten()
+            .filter(|day| (first..=last).contains(day)),
+    );
+    busy
 }
 
 const UPCOMING_DAYS: u64 = 7;
@@ -421,7 +482,7 @@ mod tests {
         );
         assert!(days[1].1[0].kind == ItemKind::Deadline);
         let next = day.succ_opt().unwrap();
-        assert!(has_items(&[], &tasks, next));
+        assert!(busy_days(&[], &tasks, next, next).contains(&next));
         let items = scheduled_items(&[], &tasks, next);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].title, "Write");
@@ -463,6 +524,35 @@ mod tests {
             kind: castle_runtime::CalendarEventKind::Work,
             people: Vec::new(),
         }
+    }
+
+    #[test]
+    fn busy_days_are_the_days_the_calendar_shows_entries() {
+        let mut weekly = event("weekly", "2025-11-05", "09:00", "10:00");
+        weekly.recurrence = Some(CalendarEventRecurrence::Weekly);
+        let mut ended = event("ended", "2026-01-31", "23:00", "01:00");
+        ended.end_date = Some("2026-02-01".into());
+        ended.recurrence = Some(CalendarEventRecurrence::Weekly);
+        ended.repeat_until = Some("2026-03-07".into());
+        let mut trip = event("trip", "2025-12-30", "08:00", "18:00");
+        trip.end_date = Some("2026-01-02".into());
+        let mut away = event("away", "2026-12-30", "08:00", "18:00");
+        away.end_date = Some("2027-01-04".into());
+        let events = [weekly, ended, trip, away];
+        let tasks = [Task {
+            title: "File".into(),
+            tags: vec!["deadline:2026-06-12".into()],
+            target_date: "2026-06-05".into(),
+            ..Default::default()
+        }];
+        let (first, last) = (date("2026-01-01"), date("2026-12-31"));
+        let shown = first
+            .iter_days()
+            .take_while(|day| *day <= last)
+            .filter(|day| !scheduled_items(&events, &tasks, *day).is_empty())
+            .collect::<HashSet<_>>();
+        assert_eq!(busy_days(&events, &tasks, first, last), shown);
+        assert!(shown.contains(&date("2026-06-12")) && shown.contains(&date("2026-03-08")));
     }
 
     fn listed(events: &[CalendarEvent], now: &str) -> Vec<(String, Vec<String>)> {

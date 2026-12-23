@@ -6,7 +6,7 @@ use gpui_kit::component::{
 };
 
 use super::{
-    model::{has_items, upcoming},
+    model::{busy_days, upcoming},
     *,
 };
 use crate::ui::sidebar::{sidebar_label, sidebar_message};
@@ -60,6 +60,12 @@ impl CastleApp {
     ) -> Div {
         let month = self.calendar.mini_month();
         let anchor = self.calendar.anchor;
+        let dates = month_days(month, true);
+        let busy = dates
+            .first()
+            .zip(dates.last())
+            .map(|(first, last)| busy_days(&library.calendar_events, &library.tasks, *first, *last))
+            .unwrap_or_default();
         let arrow = |id: &'static str, icon_name, label: &'static str, forward| {
             Button::new(id)
                 .debug_selector(move || id.into())
@@ -106,17 +112,10 @@ impl CastleApp {
                     .grid()
                     .grid_cols(7)
                     .text_size(px(11.))
-                    .children(WEEKDAYS.map(|day| {
-                        div()
-                            .pb_1()
-                            .text_center()
-                            .text_color(rgb(MUTED))
-                            .child(day[..1].to_owned())
-                    }))
-                    .children(month_days(month, true).into_iter().map(|date| {
+                    .children(weekday_initials())
+                    .children(dates.into_iter().map(|date| {
                         let selected = date == anchor;
                         let in_month = date.month() == month.month();
-                        let busy = has_items(&library.calendar_events, &library.tasks, date);
                         div()
                             .id(SharedString::from(format!("mini-day-{date}")))
                             .debug_selector(move || format!("mini-day-{date}"))
@@ -130,30 +129,21 @@ impl CastleApp {
                                 day.track_focus(&self.focus_regions.sidebar_first)
                             })
                             .h(px(30.))
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .justify_center()
                             .rounded_md()
                             .cursor_pointer()
-                            .text_color(rgb(if date == today {
-                                ACCENT_HOVER
-                            } else if in_month {
-                                TEXT_SECONDARY
-                            } else {
-                                0x5c5c5c
-                            }))
-                            .when(date == today, |day| day.font_weight(FontWeight::BOLD))
                             .when(selected, |day| day.bg(rgb(ACTIVE)))
                             .hover(|style| style.bg(rgb(HOVER)))
                             .focus(|style| style.bg(rgb(LINE)))
-                            .child(date.day().to_string())
-                            .child(
-                                div()
-                                    .size(px(3.))
-                                    .rounded_full()
-                                    .when(busy, |dot| dot.bg(rgb(ACCENT))),
-                            )
+                            .child(small_day(
+                                date,
+                                date == today,
+                                busy.contains(&date),
+                                if in_month {
+                                    TEXT_SECONDARY
+                                } else {
+                                    OUTSIDE_MONTH
+                                },
+                            ))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.calendar.anchor = date;
                                 this.calendar.browsed = None;

@@ -1385,7 +1385,7 @@ impl CastleApp {
             Route::Sheet(_) | Route::SheetLibrary(_) => self.render_sheets(cx),
             Route::RelationshipGraph => self.render_people(library, cx).into_any_element(),
             Route::KnowledgeInsights => self.render_knowledge_insights(cx).into_any_element(),
-            Route::Calendar { .. } => self.render_calendar(library, cx).into_any_element(),
+            Route::Calendar { .. } => self.render_calendar(library, window, cx).into_any_element(),
             Route::NotFound => div()
                 .p_8()
                 .child(div().text_xl().child("Page not found"))

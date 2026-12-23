@@ -1,5 +1,8 @@
 use super::*;
-use crate::ui::phone::{PhoneTab, TopBar};
+use crate::ui::{
+    controls::outlined_button,
+    phone::{PhoneTab, TopBar},
+};
 
 impl CalendarState {
     pub(in crate::ui) fn phone_day(
@@ -86,4 +89,49 @@ impl CastleApp {
             .child(bar)
             .child(page.child(self.render_calendar_feedback(cx)))
     }
+
+    fn calendar_date_controls(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                outlined_button("calendar-previous", false)
+                    .h(px(34.))
+                    .tooltip(format!(
+                        "Previous {}",
+                        self.calendar.view.label().to_lowercase()
+                    ))
+                    .child(icon("chevron-left", 16, TEXT_SECONDARY))
+                    .on_click(cx.listener(|this, _, _, cx| this.step_calendar(false, cx))),
+            )
+            .child(
+                calendar_button("calendar-today", "Today", false)
+                    .on_click(cx.listener(|this, _, _, cx| this.show_calendar_today(cx))),
+            )
+            .child(
+                outlined_button("calendar-next", false)
+                    .h(px(34.))
+                    .tooltip(format!(
+                        "Next {}",
+                        self.calendar.view.label().to_lowercase()
+                    ))
+                    .child(icon("chevron-right", 16, TEXT_SECONDARY))
+                    .on_click(cx.listener(|this, _, _, cx| this.step_calendar(true, cx))),
+            )
+    }
+}
+
+fn calendar_toolbar() -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .px_5()
+        .py_3()
+        .border_b_1()
+        .border_color(rgb(LINE))
+        .bg(rgb(NAV))
 }

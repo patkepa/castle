@@ -274,12 +274,20 @@ mod tests {
     }
 
     fn open(cx: &mut TestAppContext) -> (Entity<CastleApp>, &mut VisualTestContext, Fixture) {
+        open_with(cx, |_| {})
+    }
+
+    fn open_with(
+        cx: &mut TestAppContext,
+        add_notes: impl FnOnce(&Path),
+    ) -> (Entity<CastleApp>, &mut VisualTestContext, Fixture) {
         let folder = tempfile::tempdir().unwrap();
         let library = folder.path().join("library");
         let cache = folder.path().join("cache");
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         fs::create_dir_all(library.join("notes")).unwrap();
         fs::write(library.join("notes/trip.md"), "# Trip\n").unwrap();
+        add_notes(&library);
         let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
             crate::ui::import_test_project(&library),
             &repo,
@@ -738,6 +746,140 @@ mod tests {
         fixture.session.shutdown();
     }
 
+    /// Opens the calendar on 23 December 2026, which has eight events. The
+    /// 11th has a task.
+    fn open_december(
+        cx: &mut TestAppContext,
+    ) -> (Entity<CastleApp>, &mut VisualTestContext, Fixture) {
+        let (app, cx, fixture) = open_with(cx, |library| {
+            fs::create_dir_all(library.join("events/2026")).unwrap();
+            fs::create_dir_all(library.join("tasks")).unwrap();
+            for hour in 10..18 {
+                fs::write(
+                    library.join(format!("events/2026/event_{hour}.md")),
+                    format!(
+                        "---\ntype: calendar_event\nschema_version: 1\nid: event_{hour}\n\
+                         title: Event {hour}\ndate: \"2026-12-23\"\nstart: \"{hour}:00\"\n\
+                         kind: work\n---\n\n# Event {hour}\n"
+                    ),
+                )
+                .unwrap();
+            }
+            fs::write(
+                library.join("tasks/call.md"),
+                "---\ntype: task\nschema_version: 1\nid: task_call\ntitle: Call\n\
+                 status: todo\ndue_date: \"2026-12-11\"\n---\n\n# Call\n",
+            )
+            .unwrap();
+        });
+        app.update(cx, |app, cx| {
+            let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 23);
+            app.navigate(Route::Calendar { date, event: None }, cx);
+        });
+        cx.run_until_parked();
+        (app, cx, fixture)
+    }
+
+    fn choose_view(cx: &mut VisualTestContext, view: &'static str) {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click(view, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn shows_view(cx: &mut VisualTestContext, view: &'static str) -> bool {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find(view).checked() == Some(true)
+        })
+    }
+
+    #[gpui::test]
+    fn a_month_fits_the_window_whatever_its_days_hold(cx: &mut TestAppContext) {
+        let (_app, cx, fixture) = open_december(cx);
+        choose_view(cx, "Month");
+        for (width, height) in [(1240., 800.), (1240., 1100.), (500., 800.)] {
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.run_until_parked();
+            let grid = cx.debug_bounds("calendar-month-grid").unwrap();
+            let busy = cx.debug_bounds("month-create-2026-12-23").unwrap();
+            let last = cx.debug_bounds("month-create-2027-01-03").unwrap();
+            assert_eq!(grid.bottom(), px(height));
+            assert_eq!(busy.size.height, last.size.height);
+            assert!(last.bottom() <= grid.bottom() && last.right() <= px(width) + px(1.));
+            assert!(
+                grid.bottom() - last.bottom() < px(5.),
+                "the weeks fill the grid"
+            );
+            let more = cx.debug_bounds("month-more-2026-12-23").unwrap();
+            assert!(more.bottom() <= busy.bottom(), "the count is not cut off");
+        }
+        // Too short for five weeks of two lines: the month scrolls instead.
+        cx.simulate_resize(size(px(1240.), px(360.)));
+        cx.run_until_parked();
+        let week = cx.debug_bounds("month-create-2026-12-02").unwrap();
+        assert_eq!(week.size.height, px(79.));
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn a_month_opens_days_and_starts_events(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open_december(cx);
+        for day in ["month-day-2026-12-10", "month-more-2026-12-23"] {
+            choose_view(cx, "Month");
+            click(cx, day);
+            assert!(shows_view(cx, "Day"), "{day}");
+        }
+        choose_view(cx, "Month");
+        click(cx, "month-create-2026-12-10");
+        assert!(shows_view(cx, "Month"));
+        cx.update(|window, _| {
+            assert_eq!(window.find("calendar-date").value(), Some("2026-12-10"));
+            assert_eq!(window.find("calendar-start").value(), Some("09:00"));
+        });
+        cx.simulate_keystrokes("escape");
+        // An entry opens itself, not a new event beneath it.
+        let task = app.read_with(cx, |app, _| {
+            app.library_state.snapshot().unwrap().tasks[0]
+                .note_id
+                .clone()
+        });
+        click(cx, format!("calendar-entry-2026-12-11-{task}").leak());
+        app.read_with(cx, |app, _| {
+            assert_eq!(app.route, Route::Tasks);
+        });
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn the_calendar_arrows_stay_under_the_pointer(cx: &mut TestAppContext) {
+        let (_app, cx, fixture) = open_december(cx);
+        choose_view(cx, "Month");
+        let next = cx.debug_bounds("calendar-next").unwrap();
+        for _ in 0..12 {
+            click(cx, "calendar-next");
+            assert_eq!(cx.debug_bounds("calendar-next").unwrap(), next);
+        }
+        assert!(cx.debug_bounds("month-day-2027-12-23").is_some());
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn a_year_opens_its_months_and_days(cx: &mut TestAppContext) {
+        let (_app, cx, fixture) = open_december(cx);
+        choose_view(cx, "Year");
+        cx.update(|window, cx| window.click("year-month-2026-02-01", cx));
+        assert!(shows_view(cx, "Month"));
+        assert!(cx.debug_bounds("month-day-2026-02-14").is_some());
+        choose_view(cx, "Year");
+        click(cx, "year-day-2026-03-05");
+        assert!(shows_view(cx, "Day"));
+        choose_view(cx, "Month");
+        assert!(cx.debug_bounds("month-day-2026-03-05").is_some());
+        fixture.session.shutdown();
+    }
+
     #[gpui::test]
     fn calendar_buttons_keep_grid_and_form_interactions(cx: &mut TestAppContext) {
         let (app, cx, fixture) = open(cx);
@@ -749,7 +891,6 @@ mod tests {
             assert_eq!(window.find("Year").checked(), Some(true));
             let year = chrono::Local::now().format("%Y").to_string();
             let month = gpui::SharedString::from(format!("year-month-{year}-01-01"));
-            assert!(window.find(month.clone()).bounds().size.height > px(90.));
             window.click(month, cx);
             window.render_frame(cx);
             assert_eq!(window.find("Month").checked(), Some(true));

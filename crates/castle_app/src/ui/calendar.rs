@@ -1,10 +1,12 @@
 mod form;
 mod model;
 pub(in crate::ui) use model::month_days;
+mod month;
 mod phone;
 mod sidebar;
+mod year;
 
-use std::{collections::HashSet, time::Duration};
+use std::time::Duration;
 
 use castle_runtime::{AppSnapshot, CalendarEvent, CalendarEventKind};
 use chrono::{Datelike, Local, NaiveDate, Timelike};
@@ -12,11 +14,16 @@ use gpui::{
     AnyElement, Context, Div, FontWeight, MouseButton, Pixels, ScrollHandle, SharedString,
     Stateful, div, point, prelude::*, px, relative, rgb,
 };
-use gpui_kit::component::{button::Button, menu::ContextMenuExt, tooltip::Tooltip};
+use gpui_kit::component::{
+    Selectable, Sizable,
+    button::{Button, ButtonVariants},
+    menu::ContextMenuExt,
+    tooltip::Tooltip,
+};
 
 use super::{
     CastleApp,
-    controls::{compact_button, outlined_button},
+    controls::{compact_button, icon_button},
     form_factor::Policy,
     icons::icon,
     library_context::{castle_link, popup_copy, popup_item},
@@ -27,27 +34,16 @@ use model::{DAY_END, Item, ItemKind, View, minutes_label, place, scheduled_items
 const HOUR_HEIGHT: f32 = 56.0;
 const TIME_LABEL_WIDTH: f32 = 56.0;
 const SLOT_MINUTES: u32 = 15;
-const SCHEDULED_TASK: u32 = 0x6faa87;
 const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-const POLISH_MONTHS: [&str; 12] = [
-    "Styczeń",
-    "Luty",
-    "Marzec",
-    "Kwiecień",
-    "Maj",
-    "Czerwiec",
-    "Lipiec",
-    "Sierpień",
-    "Wrzesień",
-    "Październik",
-    "Listopad",
-    "Grudzień",
-];
+/// Days that belong to the months on either side.
+const OUTSIDE_MONTH: u32 = 0x5c5c5c;
 
 pub(super) struct CalendarState {
     anchor: NaiveDate,
     view: View,
     time_scroll: ScrollHandle,
+    /// The height the weeks of a month share, measured as they are drawn.
+    month_height: f32,
     selected_event: Option<String>,
     open_linked_event: bool,
     clock: Option<gpui::Task<()>>,
@@ -79,6 +75,7 @@ impl CalendarState {
             anchor,
             view,
             time_scroll,
+            month_height: 600.,
             selected_event: None,
             open_linked_event: false,
             clock: None,
@@ -206,7 +203,12 @@ impl CastleApp {
         }
     }
 
-    pub(super) fn render_calendar(&self, library: &AppSnapshot, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_calendar(
+        &self,
+        library: &AppSnapshot,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let view = self.calendar.view;
         let anchor = self.calendar.anchor;
         let now = Local::now();
@@ -224,13 +226,12 @@ impl CastleApp {
                 items: scheduled_items(&library.calendar_events, &library.tasks, date),
             })
             .collect::<Vec<_>>();
-        let detail = period_detail(library, &days, view, anchor, today);
         let body = match view {
             View::Day | View::Week => {
                 self.render_time_grid(days, today, now.hour() * 60 + now.minute(), cx)
             }
             View::Month => self.render_month(days, today, cx),
-            View::Year => self.render_calendar_year(today, cx),
+            View::Year => self.render_calendar_year(library, today, cx),
         };
         let selected = self.selected_calendar_event(library);
         div()
@@ -239,7 +240,7 @@ impl CastleApp {
             .flex_1()
             .min_h_0()
             .bg(rgb(CANVAS))
-            .child(self.render_calendar_toolbar(detail, cx))
+            .child(self.render_calendar_toolbar(window, cx))
             .child(
                 div()
                     .flex()
@@ -416,90 +417,97 @@ impl CastleApp {
         false
     }
 
-    fn render_calendar_toolbar(&self, detail: String, cx: &mut Context<Self>) -> Div {
+    fn render_calendar_toolbar(&self, window: &gpui::Window, cx: &mut Context<Self>) -> Div {
+        const ONE_ROW_MIN_WIDTH: f32 = 760.;
         let view = self.calendar.view;
-        calendar_toolbar()
+        // Room for the longest title, so the arrows stay under the pointer.
+        let title_width = match view {
+            View::Day | View::Week => 250.,
+            View::Month => 156.,
+            View::Year => 56.,
+        };
+        let (previous, next) = match view {
+            View::Day => ("Previous day", "Next day"),
+            View::Week => ("Previous week", "Next week"),
+            View::Month => ("Previous month", "Next month"),
+            View::Year => ("Previous year", "Next year"),
+        };
+        div()
+            .flex_none()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
             .px_3()
             .py_2()
-            .child(self.calendar_date_controls(cx))
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .bg(rgb(NAV))
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w(px(200.))
-                    .gap_1()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(view.period_label(self.calendar.anchor)),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child(detail),
-                    ),
+                    .when(self.page_width(window) >= ONE_ROW_MIN_WIDTH, |title| {
+                        title.min_w(px(title_width))
+                    })
+                    .text_base()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(view.period_label(self.calendar.anchor)),
             )
             .child(
                 div()
                     .flex()
+                    .items_center()
+                    .child(
+                        icon_button("calendar-previous", "chevron-left", previous, false)
+                            .on_click(cx.listener(|this, _, _, cx| this.step_calendar(false, cx))),
+                    )
+                    .child(
+                        Button::new("calendar-today")
+                            .ghost()
+                            .small()
+                            .label("Today")
+                            .on_click(cx.listener(|this, _, _, cx| this.show_calendar_today(cx))),
+                    )
+                    .child(
+                        icon_button("calendar-next", "chevron-right", next, false)
+                            .on_click(cx.listener(|this, _, _, cx| this.step_calendar(true, cx))),
+                    ),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
                     .gap_1()
-                    .children(View::ALL.into_iter().map(|candidate| {
-                        calendar_button(candidate.label(), candidate.label(), view == candidate)
+                    .children(View::ALL.map(|candidate| {
+                        Button::new(candidate.label())
+                            .ghost()
+                            .small()
+                            .label(candidate.label())
                             .toggled(view == candidate)
+                            .selected(view == candidate)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.calendar.view = candidate;
                                 cx.notify();
                             }))
-                    })),
+                    }))
+                    .child(div().ml_1().child(self.calendar_create_button(cx))),
             )
-            .child(self.calendar_create_button(cx))
     }
 
-    fn calendar_date_controls(&self, cx: &mut Context<Self>) -> Div {
-        div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .child(
-                outlined_button("calendar-previous", false)
-                    .h(px(34.))
-                    .tooltip(format!(
-                        "Previous {}",
-                        self.calendar.view.label().to_lowercase()
-                    ))
-                    .child(icon("chevron-left", 16, TEXT_SECONDARY))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.calendar.anchor =
-                            this.calendar.view.shift(this.calendar.anchor, false);
-                        cx.notify();
-                    })),
-            )
-            .child(
-                calendar_button("calendar-today", "Today", false).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.calendar.anchor = Local::now().date_naive();
-                        cx.notify();
-                    },
-                )),
-            )
-            .child(
-                outlined_button("calendar-next", false)
-                    .h(px(34.))
-                    .tooltip(format!(
-                        "Next {}",
-                        self.calendar.view.label().to_lowercase()
-                    ))
-                    .child(icon("chevron-right", 16, TEXT_SECONDARY))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.calendar.anchor = this.calendar.view.shift(this.calendar.anchor, true);
-                        cx.notify();
-                    })),
-            )
+    fn step_calendar(&mut self, forward: bool, cx: &mut Context<Self>) {
+        self.calendar.anchor = self.calendar.view.shift(self.calendar.anchor, forward);
+        cx.notify();
+    }
+
+    fn show_calendar_today(&mut self, cx: &mut Context<Self>) {
+        self.calendar.anchor = Local::now().date_naive();
+        cx.notify();
+    }
+
+    fn open_calendar_day(&mut self, date: NaiveDate, cx: &mut Context<Self>) {
+        self.calendar.anchor = date;
+        self.calendar.view = View::Day;
+        cx.notify();
     }
 
     fn calendar_create_button(&self, cx: &mut Context<Self>) -> Button {
@@ -534,18 +542,30 @@ impl CastleApp {
         now_minute: u32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let wide = self.calendar.view == View::Week;
+        // Seven columns need less drawn around them than one.
+        let week = self.calendar.view == View::Week;
+        let (line, margin) = if week {
+            (LINE_SOFT, CANVAS)
+        } else {
+            (LINE, NAV)
+        };
+        let column = |column: Div| {
+            column
+                .flex_1()
+                .min_w_0()
+                .when(!week, |column| column.border_l_1().border_color(rgb(line)))
+        };
         let labels = div()
             .w(px(TIME_LABEL_WIDTH))
             .flex_none()
-            .bg(rgb(NAV))
+            .bg(rgb(margin))
             .children((0..24).map(|hour| {
                 div()
                     .h(px(HOUR_HEIGHT))
                     .px_2()
                     .pt_1()
                     .border_t_1()
-                    .border_color(rgb(LINE))
+                    .border_color(rgb(line))
                     .text_xs()
                     .text_color(rgb(MUTED))
                     .child(minutes_label(hour * 60))
@@ -554,20 +574,23 @@ impl CastleApp {
             .flex()
             .flex_none()
             .h(px(42.0))
-            .bg(rgb(NAV))
+            .bg(rgb(margin))
             .border_b_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(line))
             .child(div().w(px(TIME_LABEL_WIDTH)).flex_none())
             .children(days.iter().map(|day| {
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .px_2()
-                    .border_l_1()
-                    .border_color(rgb(LINE))
-                    .text_sm()
+                let heading = column(div()).flex().items_center().px_2().text_sm();
+                if week {
+                    return heading
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .text_color(rgb(MUTED))
+                                .child(day.date.format("%a").to_string()),
+                        )
+                        .child(day_number(day.date, day.date == today, TEXT).size(px(26.)));
+                }
+                heading
                     .text_color(rgb(if day.date == today {
                         ACCENT_HOVER
                     } else {
@@ -586,8 +609,8 @@ impl CastleApp {
                     .max_h(px(112.))
                     .overflow_y_scroll()
                     .border_b_1()
-                    .border_color(rgb(LINE))
-                    .bg(rgb(NAV))
+                    .border_color(rgb(line))
+                    .bg(rgb(margin))
                     .child(
                         div()
                             .w(px(TIME_LABEL_WIDTH))
@@ -598,21 +621,12 @@ impl CastleApp {
                             .child("All day"),
                     )
                     .children(days.iter().map(|day| {
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .p_1()
-                            .gap_1()
-                            .border_l_1()
-                            .border_color(rgb(LINE))
-                            .children(
-                                day.items
-                                    .iter()
-                                    .filter(|item| item.all_day())
-                                    .map(|item| self.calendar_note(*item, day.date, None, cx)),
-                            )
+                        column(div()).flex().flex_col().p_1().gap_1().children(
+                            day.items
+                                .iter()
+                                .filter(|item| item.all_day())
+                                .map(|item| self.calendar_note(*item, day.date, None, cx)),
+                        )
                     }))
             });
         let tracks = div()
@@ -660,7 +674,7 @@ impl CastleApp {
                             .id(SharedString::from(format!("calendar-slot-{date}-{time}")))
                             .h(px(HOUR_HEIGHT / 4.0))
                             .when(slot % 4 == 0, |row| {
-                                row.tab_index(0).border_t_1().border_color(rgb(LINE))
+                                row.tab_index(0).border_t_1().border_color(rgb(line))
                             })
                             .when(selected, |row| row.bg(rgb(ACTIVE)))
                             .cursor_pointer()
@@ -729,12 +743,7 @@ impl CastleApp {
                             .bg(rgb(ACCENT)),
                     );
                 }
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .border_l_1()
-                    .border_color(rgb(LINE))
-                    .child(timeline)
+                column(div()).child(timeline)
             }));
         div()
             .id("calendar-time-grid")
@@ -747,7 +756,7 @@ impl CastleApp {
                     .flex()
                     .flex_col()
                     .h_full()
-                    .min_w(px(if wide { 712.0 } else { 300.0 }))
+                    .min_w(px(if week { 712.0 } else { 300.0 }))
                     .child(headings)
                     .children(all_day)
                     .child(
@@ -764,189 +773,43 @@ impl CastleApp {
             .into_any_element()
     }
 
-    fn render_month(
-        &self,
-        days: Vec<CalendarDay<'_>>,
-        today: NaiveDate,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let anchor = self.calendar.anchor;
-        div()
-            .id("calendar-month-grid")
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .overflow_scroll()
-            .child(
-                div()
-                    .min_w(px(560.0))
-                    .child(
-                        div()
-                            .grid()
-                            .grid_cols(7)
-                            .bg(rgb(NAV))
-                            .children(WEEKDAYS.map(|label| {
-                                div()
-                                    .px_3()
-                                    .py_2()
-                                    .text_xs()
-                                    .text_color(rgb(MUTED))
-                                    .child(label)
-                            })),
-                    )
-                    .child(
-                        div()
-                            .grid()
-                            .grid_cols(7)
-                            .children(days.into_iter().map(|day| {
-                                let date = day.date;
-                                div()
-                                    .min_w_0()
-                                    .min_h(px(100.0))
-                                    .p_2()
-                                    .flex()
-                                    .flex_col()
-                                    .items_start()
-                                    .gap_1()
-                                    .border_t_1()
-                                    .border_r_1()
-                                    .border_color(rgb(LINE))
-                                    .bg(rgb(if date.month() == anchor.month() {
-                                        CANVAS
-                                    } else {
-                                        PANEL
-                                    }))
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .flex()
-                                            .justify_between()
-                                            .child(
-                                                calendar_button(
-                                                    SharedString::from(format!("month-day-{date}")),
-                                                    date.day().to_string(),
-                                                    date == today,
-                                                )
-                                                .accessibility_label(
-                                                    date.format("%A, %B %-d, %Y").to_string(),
-                                                )
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.calendar.anchor = date;
-                                                    this.calendar.view = View::Day;
-                                                    cx.notify();
-                                                })),
-                                            )
-                                            .child(
-                                                outlined_button(
-                                                    SharedString::from(format!(
-                                                        "month-create-{date}"
-                                                    )),
-                                                    false,
-                                                )
-                                                .h(px(34.))
-                                                .tooltip(format!(
-                                                    "New event on {}",
-                                                    date.format("%B %-d, %Y")
-                                                ))
-                                                .child(icon("plus", 12, TEXT_SECONDARY))
-                                                .on_click(cx.listener(
-                                                    move |this, _, window, cx| {
-                                                        this.new_calendar_event(
-                                                            date,
-                                                            9 * 60,
-                                                            None,
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    },
-                                                )),
-                                            ),
-                                    )
-                                    .children(
-                                        day.items
-                                            .into_iter()
-                                            .map(|item| self.calendar_note(item, date, None, cx)),
-                                    )
-                            })),
-                    ),
-            )
-            .into_any_element()
+    fn shows_event(&self, item: &Item<'_>) -> bool {
+        item.kind == ItemKind::Event
+            && self.calendar.selected_event.as_deref() == Some(item.note_id)
     }
 
-    fn render_calendar_year(&self, today: NaiveDate, cx: &mut Context<Self>) -> AnyElement {
-        let year = self.calendar.anchor.year();
+    /// An entry that opens its event or task. Each view adds its own look.
+    fn calendar_entry(
+        &self,
+        item: Item<'_>,
+        day: NaiveDate,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let note_id = item.note_id.to_owned();
+        let is_event = item.kind == ItemKind::Event;
+        let label = SharedString::from(item.label(day));
+        let id = SharedString::from(format!("calendar-entry-{day}-{note_id}"));
         div()
-            .id("calendar-year-grid")
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .overflow_scroll()
-            .p_4()
-            .child(
-                div().min_w(px(520.0)).grid().grid_cols(3).gap_3().children(
-                    (1..=12)
-                        .filter_map(|month| NaiveDate::from_ymd_opt(year, month, 1))
-                        .map(|date| {
-                            let title = format!(
-                                "{} / {}",
-                                date.format("%B"),
-                                POLISH_MONTHS[date.month0() as usize]
-                            );
-                            let current =
-                                date.month() == today.month() && date.year() == today.year();
-                            gpui_kit::base::Button::new(SharedString::from(format!(
-                                "year-month-{date}"
-                            )))
-                            .accessibility_label(title.clone())
-                            .rounded(px(2.))
-                            .bg(rgb(if current { 0x172433 } else { NAV }))
-                            .text_size(px(10.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(if current { TEXT } else { TEXT_SECONDARY }))
-                            .cursor_pointer()
-                            .hover(|style| style.bg(rgb(HOVER)))
-                            .focus(|style| style.border_color(rgb(ACCENT_HOVER)))
-                            .child(title)
-                            .flex_col()
-                            .items_start()
-                            .gap_2()
-                            .p_3()
-                            .border_1()
-                            .border_color(rgb(LINE))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.calendar.anchor = date;
-                                this.calendar.view = View::Month;
-                                cx.notify();
-                            }))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .grid()
-                                    .grid_cols(7)
-                                    .children(WEEKDAYS.map(|day| {
-                                        div()
-                                            .text_center()
-                                            .text_color(rgb(MUTED))
-                                            .child(day[..1].to_owned())
-                                    }))
-                                    .children(month_days(date, true).into_iter().map(|day| {
-                                        let in_month = day.month() == date.month();
-                                        div()
-                                            .text_center()
-                                            .text_color(rgb(if day == today {
-                                                ACCENT_HOVER
-                                            } else {
-                                                TEXT_SECONDARY
-                                            }))
-                                            .when(in_month, |cell| {
-                                                cell.child(day.day().to_string())
-                                            })
-                                    })),
-                            )
-                        }),
-                ),
-            )
-            .into_any_element()
+            .id(id.clone())
+            .debug_selector(move || id.to_string())
+            .role(gpui::Role::Button)
+            .aria_label(label.clone())
+            .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+            .tab_index(0)
+            .w_full()
+            .block_mouse_except_scroll()
+            .cursor_pointer()
+            .overflow_hidden()
+            .rounded_sm()
+            .hover(|style| style.bg(rgb(HOVER)))
+            .focus(|style| style.bg(rgb(HOVER)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if is_event {
+                    this.edit_calendar_event(note_id.clone(), window, cx);
+                } else {
+                    this.show_task_in_tasks(&note_id, window, cx);
+                }
+            }))
     }
 
     fn calendar_note(
@@ -956,42 +819,18 @@ impl CastleApp {
         height: Option<Pixels>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let note_id = item.note_id.to_owned();
-        let is_event = item.kind == ItemKind::Event;
-        let selected = is_event && self.calendar.selected_event.as_deref() == Some(item.note_id);
-        let marker = if is_event { ACCENT } else { SCHEDULED_TASK };
         let short = height.is_some_and(|height| height < px(38.));
-        let label = SharedString::from(item.label(day));
-        let entry = div()
-            .id(SharedString::from(format!(
-                "calendar-entry-{day}-{note_id}"
-            )))
-            .role(gpui::Role::Button)
-            .aria_label(label.clone())
-            .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
-            .tab_index(0)
-            .w_full()
+        let entry = self
+            .calendar_entry(item, day, cx)
             .when_some(height, |entry, height| entry.h(height.max(px(14.))))
             .when(short, |entry| entry.flex().flex_col().justify_center())
-            .block_mouse_except_scroll()
-            .cursor_pointer()
-            .overflow_hidden()
-            .rounded_sm()
             .px(px(6.0))
             .border_l_2()
-            .border_color(rgb(marker))
-            .bg(rgb(if selected { PANEL } else { ACTIVE }))
-            .hover(|style| style.bg(rgb(HOVER)))
-            .focus(|style| style.bg(rgb(HOVER)))
-            .on_click(cx.listener({
-                let note_id = note_id.clone();
-                move |this, _, window, cx| {
-                    if is_event {
-                        this.edit_calendar_event(note_id.clone(), window, cx);
-                    } else {
-                        this.show_task_in_tasks(&note_id, window, cx);
-                    }
-                }
+            .border_color(rgb(item.marker()))
+            .bg(rgb(if self.shows_event(&item) {
+                PANEL
+            } else {
+                ACTIVE
             }))
             .child(
                 div()
@@ -1001,10 +840,8 @@ impl CastleApp {
                     .line_height(px(14.))
                     .child(if short {
                         format!("{} · {}", minutes_label(item.start), item.title)
-                    } else if item.kind == ItemKind::Deadline {
-                        format!("Deadline · {}", item.title)
                     } else {
-                        item.title.to_owned()
+                        item.heading()
                     }),
             )
             .when(height.is_some() && !short, |entry| {
@@ -1016,9 +853,20 @@ impl CastleApp {
                         .child(item.time()),
                 )
             });
-        if !is_event {
+        self.calendar_entry_menu(entry, item, cx)
+    }
+
+    /// Adds an event's context menu. Tasks have none here.
+    fn calendar_entry_menu(
+        &self,
+        entry: Stateful<Div>,
+        item: Item<'_>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if item.kind != ItemKind::Event {
             return entry.into_any_element();
         }
+        let note_id = item.note_id.to_owned();
         let app = cx.weak_entity();
         entry
             .key_context("CastleCalendarEntry")
@@ -1074,20 +922,6 @@ impl CastleApp {
     }
 }
 
-fn calendar_toolbar() -> Div {
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap_3()
-        .px_5()
-        .py_3()
-        .border_b_1()
-        .border_color(rgb(LINE))
-        .bg(rgb(NAV))
-}
-
 fn calendar_button(
     id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
@@ -1096,66 +930,45 @@ fn calendar_button(
     compact_button(id, label, highlighted).h(px(34.)).px_3()
 }
 
-fn period_detail(
-    library: &AppSnapshot,
-    days: &[CalendarDay<'_>],
-    view: View,
-    anchor: NaiveDate,
-    today: NaiveDate,
-) -> String {
-    if view == View::Year {
-        return "12 months".to_owned();
-    }
-    if view == View::Month {
-        let in_month = |date: &str| {
-            NaiveDate::parse_from_str(date, "%Y-%m-%d")
-                .is_ok_and(|date| date.year() == anchor.year() && date.month() == anchor.month())
-        };
-        let events = library
-            .calendar_events
-            .iter()
-            .filter(|event| in_month(&event.date))
-            .count();
-        let tasks = library
-            .tasks
-            .iter()
-            .filter(|task| {
-                in_month(&task.target_date)
-                    || super::tasks::deadline_date(task).is_some_and(|date| {
-                        date.year() == anchor.year() && date.month() == anchor.month()
-                    })
-            })
-            .count();
-        return format_counts(events, tasks);
-    }
-    let mut events = HashSet::new();
-    let mut tasks = HashSet::new();
-    for day in days {
-        for item in &day.items {
-            match item.kind {
-                ItemKind::Event => {
-                    events.insert(item.note_id);
-                }
-                ItemKind::Task
-                | ItemKind::TaskStart
-                | ItemKind::AllDayTask
-                | ItemKind::Deadline => {
-                    tasks.insert(item.note_id);
-                }
-            }
-        }
-    }
-    let counts = format_counts(events.len(), tasks.len());
-    match view {
-        View::Day if anchor == today => format!("Today · {counts}"),
-        View::Day if today.succ_opt() == Some(anchor) => format!("Tomorrow · {counts}"),
-        View::Day | View::Week => format!("Week {} · {counts}", anchor.iso_week().week()),
-        _ => counts,
-    }
+/// A day's number, in a filled circle when it is today. The caller sizes it.
+fn day_number(date: NaiveDate, today: bool, color: u32) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .text_color(rgb(if today { CANVAS } else { color }))
+        .when(today, |number| {
+            number.bg(rgb(ACCENT)).font_weight(FontWeight::SEMIBOLD)
+        })
+        .child(date.day().to_string())
 }
 
-fn format_counts(events: usize, tasks: usize) -> String {
-    let events_label = if events == 1 { "event" } else { "events" };
-    let tasks_label = if tasks == 1 { "task" } else { "tasks" };
-    format!("{events} {events_label} · {tasks} {tasks_label}")
+/// A day in a small month: its number above a dot when it has entries.
+fn small_day(date: NaiveDate, today: bool, busy: bool, color: u32) -> Div {
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(2.))
+        .child(day_number(date, today, color).size(px(20.)))
+        .child(
+            div()
+                .size(px(3.))
+                .rounded_full()
+                .when(busy, |dot| dot.bg(rgb(ACCENT))),
+        )
+}
+
+fn weekday_initials() -> [Div; 7] {
+    WEEKDAYS.map(|day| {
+        div()
+            .pb_1()
+            .text_center()
+            .text_color(rgb(MUTED))
+            .child(day[..1].to_owned())
+    })
 }
