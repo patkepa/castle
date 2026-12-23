@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use castle_runtime::{CatalogNote, locale_compare};
+use castle_runtime::{CatalogNote, MAX_CHAT_SOURCES, locale_compare};
 use gpui::{App, Context, Div, Focusable, KeyBinding, Window, div, prelude::*, px, rgb};
 
 use super::{CastleApp, SubmitAiChat};
@@ -15,7 +15,6 @@ use crate::{
 const COMPOSER: &str = "CastleAiComposer > CastleTextInput";
 const PICKER: &str = "CastleAiPicker > CastleTextInput";
 const MAX_MATCHES: usize = 6;
-pub(super) const MAX_ATTACHMENTS: usize = 10;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LocalCommand {
@@ -173,7 +172,7 @@ impl CastleApp {
                 let Some(library) = self.library_state.snapshot() else {
                     return Vec::new();
                 };
-                if self.ai_chat.attached.len() >= MAX_ATTACHMENTS {
+                if self.ai_chat.attached.len() >= MAX_CHAT_SOURCES {
                     return Vec::new();
                 }
                 let query = query.to_lowercase();
@@ -253,14 +252,15 @@ impl CastleApp {
 
     pub(super) fn attach_chat_note(&mut self, id: String, title: String) {
         let attached = &mut self.ai_chat.attached;
-        if attached.len() < MAX_ATTACHMENTS && !attached.iter().any(|(existing, _)| existing == &id)
+        if attached.len() < MAX_CHAT_SOURCES
+            && !attached.iter().any(|(existing, _)| existing == &id)
         {
             attached.push((id, title));
         }
     }
 
     fn attach_current_chat_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let crate::route::Route::Note(id) = &self.route
+        if let crate::route::Route::Note(id) = self.chat_context_route()
             && let Some(library) = self.library_state.snapshot()
             && let Some(note) = library.note_by_id(id)
         {
@@ -304,7 +304,7 @@ impl CastleApp {
             LocalCommand::Clear => {
                 self.ai_chat.clear_conversation();
                 self.ai_chat.attached.clear();
-                self.ai_chat.search_library = false;
+                self.ai_chat.reset_scope();
                 self.set_chat_draft("", window, cx);
             }
         }
@@ -329,7 +329,7 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.chat_visible() || self.ai_chat.show_audit {
+        if !self.chat_visible() || !self.ai_chat.composing() {
             return false;
         }
         let draft = self.ai_chat.draft.read(cx).text();
@@ -386,8 +386,8 @@ impl CastleApp {
             .when_some(query, |composer, query| {
                 let empty = match query {
                     Query::Command(_) => "No matching commands.",
-                    Query::Mention { .. } if self.ai_chat.attached.len() >= MAX_ATTACHMENTS => {
-                        "Ten notes are already attached."
+                    Query::Mention { .. } if self.ai_chat.attached.len() >= MAX_CHAT_SOURCES => {
+                        "The attachment limit has been reached."
                     }
                     Query::Mention { .. } => "No matching unselected notes.",
                 };

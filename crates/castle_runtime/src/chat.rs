@@ -1,9 +1,11 @@
+mod agent;
 mod audit;
-mod codex;
+pub mod chatgpt;
+mod tools;
+pub use agent::{ChatUpdate, RigProvider};
 pub use audit::{
     CHAT_AUDIT_RETENTION, ChatAudit, ChatAuditEntry, ChatOutcome, ChatProviderKind, ChatRun,
 };
-pub use codex::CodexProvider;
 
 use std::collections::HashSet;
 
@@ -27,12 +29,19 @@ pub struct ChatRequest {
     pub current_note_id: Option<String>,
     pub attached_note_ids: Vec<String>,
     pub search_library: bool,
+    pub web_search: bool,
 }
 
 pub struct ChatAnswer {
     pub text: String,
     pub citations: Vec<ChatCitation>,
+    pub web_citations: Vec<WebCitation>,
     pub unsupported_citation_handles: Vec<String>,
+}
+
+pub struct WebCitation {
+    pub title: String,
+    pub url: String,
 }
 
 pub struct ChatCitation {
@@ -51,7 +60,14 @@ impl LibraryClient {
         request: ChatRequest,
         run: &ChatRun,
     ) -> Result<ChatAnswer> {
-        let sources = self.chat_sources(snapshot, &request, run)?;
+        self.validate_chat(snapshot, &request, run)?;
+        let sources = if request.search_library || !request.attached_note_ids.is_empty() {
+            self.search
+                .with_index(snapshot, |index| retrieve(index, &request, run))?
+        } else {
+            Vec::new()
+        };
+        check_cancelled(run)?;
         Ok(summarize(request.question.trim(), sources))
     }
 
@@ -59,59 +75,39 @@ impl LibraryClient {
         &self,
         snapshot: &AppSnapshot,
         request: ChatRequest,
-        provider: &CodexProvider,
+        provider: &RigProvider,
         consent: ExternalConsent,
         run: &ChatRun,
+        update: impl FnMut(ChatUpdate),
     ) -> Result<ChatAnswer> {
         ensure!(consent == ExternalConsent::Granted, "Request wasn’t sent.");
-        let sources = self.chat_sources(snapshot, &request, run)?;
-        let passages = sources
-            .iter()
-            .enumerate()
-            .map(|(index, source)| {
-                serde_json::json!({
-                    "handle": format!("C{}", index + 1),
-                    "title": source.title,
-                    "text": source.markdown,
-                })
-            })
-            .collect::<Vec<_>>();
-        let payload = serde_json::to_vec(&serde_json::json!({
-            "question": request.question.trim(),
-            "sources": passages,
-        }))?;
-        let text = provider.answer(payload, run)?;
-        Ok(cite_external_answer(text, sources))
+        self.validate_chat(snapshot, &request, run)?;
+        let tools = (request.search_library || !request.attached_note_ids.is_empty())
+            .then(|| self.search.chat_tools(snapshot))
+            .transpose()?;
+        provider.answer(request, tools, run, update)
     }
 
-    fn chat_sources(
+    fn validate_chat(
         &self,
         snapshot: &AppSnapshot,
         request: &ChatRequest,
         run: &ChatRun,
-    ) -> Result<Vec<NoteContext>> {
+    ) -> Result<()> {
         let question = request.question.trim();
         ensure!(
             !question.is_empty() && question.encode_utf16().count() <= 8_000,
             "Enter a question of up to 8,000 characters."
         );
         ensure!(
-            request.attached_note_ids.len() <= 10,
-            "Castle chat accepts up to ten attached notes."
+            request.attached_note_ids.len() <= MAX_CHAT_SOURCES,
+            "Castle chat accepts up to {MAX_CHAT_SOURCES} attached notes."
         );
         ensure!(
             snapshot.epoch() == self.epoch(),
             "The library changed before chat started."
         );
-        check_cancelled(run)?;
-        let sources = if request.search_library || !request.attached_note_ids.is_empty() {
-            self.search
-                .with_index(snapshot, |index| retrieve(index, request, run))?
-        } else {
-            Vec::new()
-        };
-        check_cancelled(run)?;
-        Ok(sources)
+        check_cancelled(run)
     }
 }
 
@@ -194,6 +190,7 @@ fn summarize(question: &str, sources: Vec<NoteContext>) -> ChatAnswer {
         return ChatAnswer {
             text: "I couldn’t find supporting Castle context for that question. Try naming a note, person, project, or a more specific phrase.".into(),
             citations: Vec::new(),
+            web_citations: Vec::new(),
             unsupported_citation_handles: Vec::new(),
         };
     }
@@ -225,6 +222,7 @@ fn summarize(question: &str, sources: Vec<NoteContext>) -> ChatAnswer {
     ChatAnswer {
         text,
         citations,
+        web_citations: Vec::new(),
         unsupported_citation_handles: Vec::new(),
     }
 }
@@ -272,6 +270,7 @@ fn cite_external_answer(text: String, sources: Vec<NoteContext>) -> ChatAnswer {
     ChatAnswer {
         text,
         citations,
+        web_citations: Vec::new(),
         unsupported_citation_handles,
     }
 }
@@ -282,8 +281,11 @@ mod tests {
     use crate::{LibrarySession, LibrarySessionOptions, RuntimeEvent};
     use std::{fs, path::Path, time::Duration};
 
-    #[test]
-    fn local_chat_reads_only_the_requested_scope_and_cites_the_snapshot() {
+    pub(super) fn fixture() -> (
+        tempfile::TempDir,
+        LibrarySession,
+        std::sync::Arc<AppSnapshot>,
+    ) {
         let temporary = tempfile::tempdir().unwrap();
         let library = temporary.path().join("library");
         fs::create_dir_all(library.join("notes")).unwrap();
@@ -294,7 +296,7 @@ mod tests {
         .unwrap();
         fs::write(
             library.join("notes/budget.md"),
-            "# Juniper budget\n\nThe juniper budget is nine tokens.\n",
+            "# Juniper budget\n\nThe juniper budget is nine tokens.\nSeparate second line.\n",
         )
         .unwrap();
         let project = library.with_extension("castle");
@@ -312,12 +314,22 @@ mod tests {
                 break snapshot;
             }
         };
-        let request = |attached_note_ids: &[&str], search_library| ChatRequest {
+        (temporary, session, snapshot)
+    }
+
+    pub(super) fn request(attached_note_ids: &[&str], search_library: bool) -> ChatRequest {
+        ChatRequest {
             question: "juniper budget".into(),
             current_note_id: Some("notes/budget".into()),
             attached_note_ids: attached_note_ids.iter().map(|id| (*id).into()).collect(),
             search_library,
-        };
+            web_search: false,
+        }
+    }
+
+    #[test]
+    fn local_chat_reads_only_the_requested_scope_and_cites_the_snapshot() {
+        let (_folder, session, snapshot) = fixture();
         let client = session.client();
         let audit = ChatAudit::default();
         let empty_run = audit.begin(ChatProviderKind::Local);
@@ -363,8 +375,6 @@ mod tests {
         assert_eq!(entries[1].read_calls, 1);
         assert_eq!(entries[2].read_calls, 0);
 
-        #[cfg(unix)]
-        check_external_scope(&client, &snapshot, temporary.path(), &request);
         let cancelled = audit.begin(ChatProviderKind::Local);
         cancelled.cancel();
         assert!(
@@ -373,101 +383,5 @@ mod tests {
                 .is_err()
         );
         session.shutdown();
-    }
-
-    #[cfg(unix)]
-    fn check_external_scope(
-        client: &LibraryClient,
-        snapshot: &AppSnapshot,
-        directory: &Path,
-        request: &impl Fn(&[&str], bool) -> ChatRequest,
-    ) {
-        use std::os::unix::fs::PermissionsExt;
-        let fake = directory.join("fake-codex");
-        fs::write(&fake, r#"#!/bin/sh
-printf '%s\n' "$@" > "$0.args"
-/bin/cat > "$0.input"
-printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"Evidence [C1] and [C7]."}}'
-"#).unwrap();
-        fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
-        let provider = CodexProvider::from_path(fake).unwrap();
-        let payload = directory.join("fake-codex.input");
-        let audit = ChatAudit::default();
-        let denied = audit.begin(ChatProviderKind::Codex);
-        assert!(
-            client
-                .external_chat(
-                    snapshot,
-                    request(&["notes/selected"], true),
-                    &provider,
-                    ExternalConsent::Denied,
-                    &denied
-                )
-                .is_err()
-        );
-        denied.cancel();
-        assert!(!payload.exists());
-        let cancelled = audit.begin(ChatProviderKind::Codex);
-        cancelled.cancel();
-        assert!(
-            client
-                .external_chat(
-                    snapshot,
-                    request(&["notes/selected"], true),
-                    &provider,
-                    ExternalConsent::Granted,
-                    &cancelled
-                )
-                .is_err()
-        );
-        assert!(!payload.exists());
-        let approved = audit.begin(ChatProviderKind::Codex);
-
-        let answer = client
-            .external_chat(
-                snapshot,
-                request(&["notes/selected"], false),
-                &provider,
-                ExternalConsent::Granted,
-                &approved,
-            )
-            .unwrap();
-        assert_eq!(answer.citations[0].handle, "C1");
-        assert_eq!(answer.citations[0].note_id, "notes/selected");
-        assert_eq!(answer.unsupported_citation_handles, ["C7"]);
-        approved.record_response(answer.text.chars().count());
-        approved.complete(
-            answer.citations.len(),
-            answer.unsupported_citation_handles.len(),
-        );
-        let audit = audit.entries();
-        assert!(audit[0].external_dispatch);
-        assert_eq!(audit[0].outcome, ChatOutcome::Completed);
-        assert!(
-            audit[1..]
-                .iter()
-                .all(|entry| !entry.external_dispatch && entry.read_calls == 0)
-        );
-        let input: serde_json::Value = serde_json::from_slice(&fs::read(payload).unwrap()).unwrap();
-        assert_eq!(input["question"], "juniper budget");
-        assert_eq!(input["sources"].as_array().unwrap().len(), 1);
-        assert_eq!(input["sources"][0]["handle"], "C1");
-        assert!(
-            input["sources"][0]["text"]
-                .as_str()
-                .unwrap()
-                .contains("Selected-only detail.")
-        );
-        let args = fs::read_to_string(directory.join("fake-codex.args")).unwrap();
-        for flag in [
-            "--ephemeral",
-            "--ignore-user-config",
-            "features.shell_tool=false",
-            "web_search=\"disabled\"",
-            "mcp_servers={}",
-        ] {
-            assert!(args.lines().any(|arg| arg == flag));
-        }
-        assert!(!args.contains("juniper budget"));
     }
 }

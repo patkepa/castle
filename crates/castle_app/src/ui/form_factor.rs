@@ -139,8 +139,6 @@ pub(in crate::ui) struct Policy {
     pub selects_first_task: bool,
     /// The chat searches the library unless told otherwise.
     pub chat_searches_library: bool,
-    /// The chat may use providers installed on this machine, such as Codex.
-    pub external_chat_providers: bool,
     /// The library always shows a list, whatever the saved view mode.
     pub fixed_list_view: bool,
     /// Library pages offer New note and New folder buttons. The phone offers
@@ -156,7 +154,6 @@ const DESKTOP_POLICY: Policy = Policy {
     task_toasts: false,
     selects_first_task: true,
     chat_searches_library: false,
-    external_chat_providers: true,
     fixed_list_view: false,
     library_creation_buttons: true,
     // iPad shares the Mac layout and uses UIKit's keyboard API.
@@ -169,7 +166,6 @@ const PHONE_POLICY: Policy = Policy {
     task_toasts: true,
     selects_first_task: false,
     chat_searches_library: true,
-    external_chat_providers: false,
     fixed_list_view: true,
     library_creation_buttons: false,
     requests_virtual_keyboard: true,

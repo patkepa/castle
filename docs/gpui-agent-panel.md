@@ -1,59 +1,97 @@
-# Connect Codex and Claude to the Castle agent panel
+# Castle chat and the embedded Rig agent
 
-Implementation proposal for the GPUI desktop app, 2026-12-01.
+Castle links Rig into the Rust app on macOS, iPad and iPhone. End users
+need no command-line tools, plug-ins or local model installation. Local
+retrieval works offline. For model answers, select a connection under
+[AI settings](../crates/castle_app/src/ui/ai_chat/settings.rs).
 
-The first release should let someone open the existing chat panel, choose Codex or Claude, and ask “Which tasks are still open for this project?” On a machine with a supported signed-in account and a published library index, the first question should work immediately. Castle supplies the current library automatically. The answer streams into the panel and its sources open as Castle notes.
+## Account and consent
 
-## Reuse the panel, agent runtimes, and index
+| Connection | Model | Usage |
+| --- | --- | --- |
+| Continue with ChatGPT | First visible model in the account's model list | Eligible ChatGPT plan usage or credits |
+| OpenAI API key | `gpt-5.4-mini` | OpenAI API billing |
+| Anthropic API key | `claude-sonnet-5-6` | Anthropic API billing, separate from a Claude subscription |
 
-| Component | Implementation |
+The [ChatGPT sign-in flow](../crates/castle_runtime/src/chat/chatgpt/login.rs)
+uses [OpenAI's public client registration](https://developers.openai.com/siwc/token-sharing-open-source/sign-in),
+browser authorization with PKCE and a temporary loopback callback.
+Castle verifies the ID token and granted scopes before selecting the account.
+Each saved registration has its own identity and renewable session.
+**Manage usage** opens ChatGPT settings. **Sign out** attempts revocation
+and clears local tokens. **Forget account** removes a signed-out registration.
+
+For API access, select the provider, paste the key into the masked field and
+choose **Save key**. This checks the format locally. The first approved
+request tests access. **Use saved key** switches providers, **Replace key**
+rotates a key and **Forget key** removes it.
+
+Credentials and the selected connection stay in Apple Keychain, outside
+libraries, exports, sync and audit entries. **Use local retrieval** keeps
+credentials for later. A failed request never switches billing accounts.
+
+The [chat panel](../crates/castle_app/src/ui/ai_chat.rs) asks for approval
+before retrieving or sending context for every external question. Cancel
+keeps the draft and attachments. A new question starts with the two
+external search switches off. Earlier exchanges remain visible in Castle
+and stay out of subsequent prompts.
+
+| Selection | What the agent receives |
 | --- | --- |
-| GPUI panel | Extend [AiChat](../crates/castle_app/src/ui/ai_chat.rs) with a provider selector, connection status, tool activity, and permission prompts. Reuse its composer, note picker, cancellation, citation navigation, and library reset. Keep the local chat option usable offline. Use GPUI Kit controls where they fit. |
-| Agent connection | Add a desktop-side Rust ACP client using the stable protocol supported by both adapters. It owns the adapter process, handshake, session, and cancellation. Deliver updates on the GPUI event loop and run process I/O off the UI thread. |
-| Provider runtime | Launch the selected provider's maintained ACP adapter over stdio. The provider handles inference, conversation context, and tool selection. Resolve an installed executable first. For a missing adapter, offer installation of a tested, pinned release and retry the pending connection. |
-| Castle data | Reuse the local [Castle MCP server](../crates/castle_mcp/src/lib.rs) and its [CLI entry point](../crates/castle_cli/src/main.rs). It already exposes library search, note sections, related notes, people, events, and tasks. Each session gets the server declaration for its active library. |
+| Question alone | The message and Castle's instructions |
+| Attached notes | Bounded passages with titles, note IDs, line ranges and citation handles |
+| Library search | Read-only tools for the active library's notes, people, tasks, calendar events, and relationships |
+| Web search | The selected provider's hosted web search tool, subject to model and account permissions. Public searches can use information from the question or enabled library context. |
 
-Use the official Rust client and the two adapters directly. Zed’s higher-level panel depends on its editor, terminal, and project model. Castle already has its own equivalents for the UI and note navigation. [Rust ACP SDK](https://github.com/agentclientprotocol/rust-sdk) · [Codex adapter](https://github.com/agentclientprotocol/codex-acp) · [Claude adapter](https://github.com/agentclientprotocol/claude-agent-acp) · [Zed panel dependencies](https://github.com/zed-industries/zed/blob/main/crates/agent_ui/Cargo.toml)
+The web tool looks up public sources. It has no access to the user's
+browser session, logins or tabs. Never enable web search for sensitive
+information that must stay out of public queries.
 
-## Connect an account
+### Phone screenshots
 
-1. Selecting a provider starts its adapter. Try creating the session with the provider's existing supported login. If authentication is required, use a sign-in method advertised during ACP initialization and supported for Castle's distribution. Let the provider run its login flow, then retry session creation with the same draft and library.
-2. Show the provider and active library beside the composer. On first connection to that library, explain that the selected agent can search it and send retrieved passages to its provider. Tie this choice to the provider and library. The existing external-chat consent covers bounded excerpts for an individual request. Preserve that meaning for the existing flow and use a distinct consent for agent-directed retrieval.
-3. Keep credentials with the provider. Distinguish an expired login, exhausted subscription allowance, missing adapter, and unavailable library index when the adapter supplies that information. Preserve the draft on failure. Switching to paid API usage requires an explicit user choice.
+These GPUI tests use a sample library and simulated credentials. The review
+shows how to search the web while keeping library access off.
 
-| Provider | Subscription path to support |
+| AI settings | Review before sending |
 | --- | --- |
-| Codex | Use the Codex adapter with the provider-supported ChatGPT sign-in path. OpenAI documents continuing app-server authentication for existing local or open-source integrations and recommends Sign in with ChatGPT. For a new commercial or hosted distribution, verify access to the supported Sign in with ChatGPT integration before shipping the subscription option. [OpenAI app-server authentication](https://learn.chatgpt.com/docs/app-server#authentication) |
-| Claude | A user running the Agent SDK with their own eligible Claude login can consume plan allowance. Offering Claude subscription sign-in or rate limits as a Castle product feature requires prior Anthropic approval. Enable that product option once approved. An explicitly selected API-key connection can use the same adapter and Castle tools in the meantime. [Claude plan usage](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan) · [Anthropic developer guidance](https://code.claude.com/docs/en/agent-sdk/overview#get-started) |
+| <img src="phone-settings.png" width="275" alt="Choose a ChatGPT plan or an API key in Castle chat"> | <img src="phone-review.png" width="275" alt="Approve web search with no attachments and library search disabled"> |
 
-## Attach the active library before the first prompt
+## Runtime boundaries
 
-1. Add a narrow runtime accessor beside the [search index publisher](../crates/castle_runtime/src/search.rs). Given the active library session, ensure its current snapshot has a published lexical index and return the library path, index root, library key, and published generation together. Reuse the runtime's publication logic. Semantic embeddings can finish in the background.
-2. Initialize ACP and create a session with an absolute working directory and the following stdio entry in `session/new`. Substitute actual paths as individual arguments. Resolve the matching Castle CLI from the desktop distribution or development build. Ship that binary alongside the packaged app. [ACP session setup](https://agentclientprotocol.com/protocol/session-setup)
+The [agent](../crates/castle_runtime/src/chat/agent.rs) uses Rig's streaming
+tool loop. Each question has its own agent, a two-minute inference timeout,
+a six-turn limit and a 96 KiB text limit. API-key calls request up to 4,096
+output tokens. Both OpenAI modes use the Responses API with `store: false`.
+[ChatGPT plan requests](../crates/castle_runtime/src/chat/agent/plan.rs)
+use developer tool declarations and omit unsupported output limits.
+Claude uses the Messages API and can make up to five hosted searches per call.
+Cancelling drops the stream. Requests already sent may still incur charges.
 
-   ```json
-   {
-     "name": "castle",
-     "command": "/absolute/path/to/castle",
-     "args": [
-       "mcp",
-       "--library", "/absolute/path/to/library",
-       "--indexes", "/absolute/path/to/knowledge/indexes",
-       "--library-key", "<active-library-key>"
-     ],
-     "env": []
-   }
-   ```
+[Library tools](../crates/castle_runtime/src/chat/tools.rs) share one
+immutable index generation through `CastleToolService`. The app supplies
+these tools directly in process. There are no shell, arbitrary file, or
+edit tools. The agent can make up to 12 library lookups. Together, attached
+notes and tool results can contribute up to eight passages and 32,000 bytes
+of serialized source data. Rig can resend those passages on later model
+calls in the same question. Treat note and web content as untrusted.
 
-3. For research sessions, use a dedicated empty working directory and configure each provider's supported tool and permission settings to restrict file, shell, and edit access. The MCP server itself provides bounded reads. A working directory alone does not constrain an agent's own tools. Verify effective permissions with each adapter before labeling this mode read-only.
-4. Send the first prompt after session setup with the selected note ID, if applicable. Give the agent a short instruction to use Castle tools for library questions and cite returned note IDs. Resolve citations against the active snapshot before enabling navigation. Show tool names and sources alongside the answer. Preserve the existing audit distinction between selected context and retrieved context.
-5. Bind incoming events to the provider, library, and session that initiated them. On library switch or disconnect, cancel the turn, close the session, release child processes, and ignore late events. The MCP process opens an immutable index generation at startup. When a newer generation is published, finish the active turn on its original snapshot and reconnect against the new generation before the next question. Surface a new conversation boundary if the adapter requires a fresh session.
+Only citation handles from passages returned to this agent link to notes.
+Web links come from provider URL annotations and are limited to HTTP(S).
+The in-memory audit keeps active runs plus up to 100 finished entries with
+provider, model, outcome, timing, dispatch state, web permission and counts. A
+library switch cancels the current run and clears its conversation and audit.
 
-## Implementation order and acceptance
+## Verification
 
-1. **Prove retrieval with each adapter.** Use an indexed fixture with a uniquely named project and task. Run a small ACP client through initialization, authentication when needed, session creation, and one prompt. Verify a Castle tool call in the transcript and a result traceable to the fixture note. Record the working SDK and adapter versions and the account type used.
-2. **Wire both providers into the existing panel.** Keep one ACP session across follow-up questions. Stream answer and tool updates, handle permission requests, and route Stop to ACP cancellation. Test a warm login and a signed-out login, a denied permission, cancellation, and retry after an adapter exits. Verify that opening Castle again with a supported signed-in account requires no MCP configuration.
-3. **Verify the library boundary and freshness.** Start with an unindexed library, ask a question, and confirm the panel waits for the runtime publisher. Edit the fixture and verify the next turn sees the update. Switch to a library with a conflicting project name during a turn. The next answer and every clickable citation must belong to the newly selected library. Run the same checks from a packaged app where the CLI is outside the shell's PATH.
-4. **Defer coding controls to a separate panel mode.** The same adapter can later run in a user-selected checkout with edit and terminal permissions. The first release is complete when both supported provider configurations can answer from Castle and open the correct source from the first turn.
+Run `cargo test -p castle-runtime -p castle-app` on macOS. A scripted HTTP
+transport exercises Rig's OpenAI and Anthropic streaming decoders, tool
+calls and web citations without spending credits. Tests also cover callback
+validation, credential isolation and the desktop and phone controls.
 
-Use a scripted ACP peer for repeatable session and UI tests, plus a manual smoke test for each real provider and sign-in configuration. Run `cargo xtask check-gpui` for the native implementation. Provider account eligibility and production approval require separate verification from protocol tests.
+For a signed build, start with an empty Keychain. Verify local retrieval,
+then sign in, restart Castle and cancel at review. Check the account and
+model in settings. With a test library, approve a note question and a
+separate public web query. Open each citation. Switch accounts, sign out,
+then reconnect to the saved registration. Repeat with each API key and
+confirm that forgetting the active key returns to local retrieval even
+when another key remains saved.

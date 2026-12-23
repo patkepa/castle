@@ -8,6 +8,30 @@ Browse notes and folders in **Library** (**Documents** on iPhone). Open
 The former Shortcuts collection is ignored. Its files remain in existing
 projects and can be retrieved with `castle project export`.
 
+## Castle chat
+
+Open Castle chat in the top bar or **Agents Chat** on iPhone. You can
+retrieve local excerpts and follow note citations without an account.
+
+Open **AI settings** to choose how the built-in Rig agent connects.
+
+- **Continue with ChatGPT** opens the browser for sign-in. Eligible requests
+  use your ChatGPT plan or credits. Use **Manage usage** to review limits.
+- **OpenAI API key** uses your OpenAI API billing account.
+- **Anthropic API key** connects to Claude through the Anthropic API. A Claude
+  subscription alone does not provide API access.
+
+For either API, paste the key and choose **Save key**. API charges can
+include web searches. Castle keeps credentials in Apple Keychain.
+**Use local retrieval** switches back to offline search. You can sign
+out of ChatGPT or forget an API key independently.
+
+Each question starts fresh. Add notes with `@`, enable **Library search**
+for read-only lookups, or enable **Web search** for public sources.
+Review the scope and choose **Send question**. If both switches are on,
+details from your library could appear in web queries. The switches reset
+after sending. See [agent and data access](../../docs/gpui-agent-panel.md).
+
 ## Canvas
 
 Double-click empty space and start typing, or right-click to place a card.
@@ -104,7 +128,7 @@ does not matter.
 
 On iPhone, the bottom tabs open Todo, Calendar, Documents, People, and
 Agents Chat.
-The chat tab uses on-device library retrieval and opens citations in Documents.
+The chat tab opens note citations in Documents.
 
 In **Switch Library**, **Open a copy from Files** imports a project into
 Castle’s Documents folder. New and recovered projects also live there.
