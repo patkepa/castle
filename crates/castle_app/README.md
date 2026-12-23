@@ -8,6 +8,23 @@ Browse notes and folders in **Library** (**Documents** on iPhone). Open
 The former Shortcuts collection is ignored. Its files remain in existing
 projects and can be retrieved with `castle project export`.
 
+## Castle chat
+
+Open Castle chat in the top bar or **Agents Chat** on iPhone. You can
+retrieve local excerpts and follow note citations without an account.
+
+To use the built-in Rig agent, open **AI settings**, paste an OpenAI API
+key and choose **Save key**. Castle keeps the key in Apple Keychain.
+OpenAI bills requests and web searches to the API account. Use **Replace
+key** to rotate credentials, turn **Use OpenAI** off to work locally for
+this session, or choose **Forget key** to remove the saved key.
+
+Each question starts fresh. Add notes with `@`, enable **Library search**
+for read-only lookups, or enable **Web search** for public sources.
+Review the scope and choose **Send to OpenAI**. If both switches are on,
+details from your library could appear in web queries. The switches reset
+after sending. See [agent and data access](../../docs/gpui-agent-panel.md).
+
 ## Canvas
 
 Double-click empty space and start typing, or right-click to place a card.
@@ -104,7 +121,7 @@ does not matter.
 
 On iPhone, the bottom tabs open Todo, Calendar, Documents, People, and
 Agents Chat.
-The chat tab uses on-device library retrieval and opens citations in Documents.
+The chat tab opens note citations in Documents.
 
 In **Switch Library**, **Open a copy from Files** imports a project into
 Castle’s Documents folder. New and recovered projects also live there.

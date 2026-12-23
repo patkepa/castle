@@ -105,7 +105,27 @@ struct PublishedIndex {
     embeddings: Option<EmbeddingRuntime>,
 }
 
+impl PublishedIndex {
+    fn tools(&self) -> CastleToolService {
+        let mut tools = CastleToolService::new(Arc::new(self.index.clone()));
+        if let Some(provider) = self
+            .embeddings
+            .as_ref()
+            .and_then(|runtime| runtime.provider().ok().flatten())
+        {
+            tools = tools.with_embedding_provider(provider);
+        }
+        tools
+    }
+}
+
 impl LibrarySearch {
+    /// Pin one immutable generation for the turn, releasing the publication
+    /// lock before the first network request.
+    pub(super) fn chat_tools(&self, snapshot: &AppSnapshot) -> Result<CastleToolService> {
+        self.with_generation(snapshot, |published| Ok(published.tools()))
+    }
+
     pub(super) fn new(
         epoch: SessionEpoch,
         knowledge_root: PathBuf,
@@ -145,15 +165,7 @@ impl LibrarySearch {
             if request.mode == SearchMode::Lexical {
                 return published.index.search(request);
             }
-            let mut tools = CastleToolService::new(Arc::new(published.index.clone()));
-            if let Some(provider) = published
-                .embeddings
-                .as_ref()
-                .and_then(|runtime| runtime.provider().ok().flatten())
-            {
-                tools = tools.with_embedding_provider(provider);
-            }
-            tools.search_knowledge(request)
+            published.tools().search_knowledge(request)
         })
     }
 

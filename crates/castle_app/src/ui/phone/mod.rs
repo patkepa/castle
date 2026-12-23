@@ -73,6 +73,11 @@ impl CastleApp {
         };
         let old = phone.active;
         self.route = phone.select(tab);
+        if tab == PhoneTab::Chat {
+            self.load_chat_key(cx);
+        } else if old == PhoneTab::Chat {
+            self.ai_chat.dismiss_chat_panels();
+        }
         self.library_context = None;
         self.search_palette = None;
         if old != tab {

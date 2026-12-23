@@ -1,13 +1,12 @@
 mod audit;
 mod picker;
+mod settings;
 
 pub(super) use picker::bind_composer_keys;
 
-use std::time::Duration;
-
 use castle_runtime::{
-    ChatAudit, ChatCitation, ChatProviderKind, ChatRequest, ChatRun, CodexProvider,
-    ExternalConsent, MAX_CHAT_CONTEXT_BYTES, MAX_CHAT_SOURCES,
+    ChatAudit, ChatCitation, ChatProviderKind, ChatRequest, ChatRun, ChatUpdate, ExternalConsent,
+    MAX_CHAT_CONTEXT_BYTES, MAX_CHAT_SOURCES, RigProvider, WebCitation,
 };
 use gpui::{
     Context, Div, Entity, Focusable, FontWeight, ScrollHandle, Stateful, Window, div, prelude::*,
@@ -34,8 +33,10 @@ pub(super) struct AiChat {
     active: Option<ChatRun>,
     audit: ChatAudit,
     show_audit: bool,
-    external_provider: Option<CodexProvider>,
-    waiting_for_consent: bool,
+    account: settings::Account,
+    review: Option<(ChatRequest, ChatRun)>,
+    activity: Option<String>,
+    web_search: bool,
     scroll: ScrollHandle,
     picker_index: usize,
     picker_scroll: ScrollHandle,
@@ -45,6 +46,7 @@ struct Exchange {
     question: String,
     answer: String,
     citations: Vec<ChatCitation>,
+    web_citations: Vec<WebCitation>,
     unsupported_citation_handles: Vec<String>,
 }
 
@@ -67,19 +69,35 @@ impl AiChat {
             active: None,
             audit: ChatAudit::default(),
             show_audit: false,
-            external_provider: policy
-                .external_chat_providers
-                .then(CodexProvider::discover)
-                .flatten(),
-            waiting_for_consent: false,
+            account: settings::Account::default(),
+            review: None,
+            activity: None,
+            web_search: false,
             scroll: ScrollHandle::new(),
             picker_index: 0,
             picker_scroll: ScrollHandle::new(),
         }
     }
 
+    fn reset_scope(&mut self) {
+        self.search_library = self.account.provider().is_none() && self.default_library_search;
+        self.web_search = false;
+    }
+
+    fn composing(&self) -> bool {
+        !self.show_audit && self.review.is_none() && self.account.input.is_none()
+    }
+
+    pub(in crate::ui) fn dismiss_chat_panels(&mut self) {
+        if let Some((_, run)) = self.review.take() {
+            run.cancel();
+        }
+        self.account.input = None;
+        self.show_audit = false;
+    }
+
     fn cancel(&mut self) {
-        self.waiting_for_consent = false;
+        self.activity = None;
         if let Some(active) = self.active.take() {
             active.cancel();
             if let Some(message) = self.messages.last_mut() {
@@ -96,8 +114,8 @@ impl AiChat {
         self.clear_conversation();
         self.overlay_open = false;
         self.attached.clear();
-        self.search_library = self.default_library_search;
-        self.show_audit = false;
+        self.reset_scope();
+        self.dismiss_chat_panels();
         self.audit = ChatAudit::default();
         self.scroll = ScrollHandle::new();
         self.picker_scroll = ScrollHandle::new();
@@ -120,6 +138,7 @@ impl Drop for AiChat {
 
 impl CastleApp {
     pub(super) fn open_chat_overlay(&mut self, cx: &mut Context<Self>) {
+        self.load_chat_key(cx);
         self.ai_chat.overlay_open = true;
         cx.notify();
     }
@@ -161,6 +180,7 @@ impl CastleApp {
         if !self.chat_visible() {
             return false;
         }
+        self.ai_chat.dismiss_chat_panels();
         if self.on_phone() {
             self.close_phone_chat(cx);
         } else {
@@ -172,26 +192,23 @@ impl CastleApp {
     }
 
     fn start_ai_chat(&mut self, _: &SubmitAiChat, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.chat_visible() || self.ai_chat.show_audit || self.search_palette.is_some() {
+        if !self.chat_visible()
+            || !self.ai_chat.composing()
+            || self.search_palette.is_some()
+            || self.ai_chat.account.busy
+        {
             return;
         }
         let text = self.ai_chat.draft.read(cx).text().trim().to_owned();
         if self.try_local_chat_command(&text, window, cx) || self.ai_chat.active.is_some() {
             return;
         }
-        let (Some(client), Some(snapshot)) =
-            (self.client.clone(), self.library_state.snapshot().cloned())
-        else {
+        let Some(snapshot) = self.library_state.snapshot() else {
             return;
         };
-        if text.is_empty() && self.ai_chat.attached.is_empty() {
+        if self.client.is_none() || (text.is_empty() && self.ai_chat.attached.is_empty()) {
             return;
         }
-        let question = if text.is_empty() {
-            "Summarize the attached notes.".into()
-        } else {
-            text
-        };
         let current_note_id = match self.chat_context_route() {
             Route::Note(id) if self.ai_chat.search_library && snapshot.note_by_id(id).is_some() => {
                 Some(id.clone())
@@ -199,139 +216,184 @@ impl CastleApp {
             _ => None,
         };
         let request = ChatRequest {
-            question: question.clone(),
+            question: if text.is_empty() {
+                "Summarize the attached notes.".into()
+            } else {
+                text
+            },
             current_note_id,
-            attached_note_ids: self.ai_chat.attached.drain(..).map(|(id, _)| id).collect(),
-            search_library: std::mem::replace(
-                &mut self.ai_chat.search_library,
-                self.ai_chat.default_library_search,
-            ),
+            attached_note_ids: self
+                .ai_chat
+                .attached
+                .iter()
+                .map(|(id, _)| id.clone())
+                .collect(),
+            search_library: self.ai_chat.search_library,
+            web_search: self.ai_chat.web_search,
+        };
+        if self.ai_chat.account.provider().is_some() {
+            let run = self.ai_chat.audit.begin(ChatProviderKind::Rig);
+            self.ai_chat.review = Some((request, run));
+            cx.notify();
+        } else {
+            let run = self.ai_chat.audit.begin(ChatProviderKind::Local);
+            self.dispatch_chat(request, run, None, cx);
+        }
+    }
+
+    fn dispatch_chat(
+        &mut self,
+        request: ChatRequest,
+        active: ChatRun,
+        provider: Option<RigProvider>,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(client), Some(snapshot)) =
+            (self.client.clone(), self.library_state.snapshot().cloned())
+        else {
+            active.cancel();
+            return;
         };
         self.ai_chat.draft.update(cx, |draft, cx| draft.clear(cx));
+        self.ai_chat.attached.clear();
+        self.ai_chat.reset_scope();
         self.ai_chat.messages.push(Exchange {
-            question,
+            question: request.question.clone(),
             answer: String::new(),
             citations: Vec::new(),
+            web_citations: Vec::new(),
             unsupported_citation_handles: Vec::new(),
         });
         self.ai_chat.scroll.scroll_to_bottom();
-        let provider = self.ai_chat.external_provider.clone();
-        let provider_kind = if provider.is_some() {
-            ChatProviderKind::Codex
-        } else {
-            ChatProviderKind::Local
-        };
-        let active = self.ai_chat.audit.begin(provider_kind);
         self.ai_chat.active = Some(active.clone());
-        let prompt = provider.as_ref().map(|_| {
-            self.ai_chat.waiting_for_consent = true;
-            let detail = external_scope(&request);
-            confirm_external_chat(window, cx, &detail)
-        });
-        let background = cx.background_executor().clone();
         let retrieval = active.clone();
         let epoch = client.epoch();
+        let (send, receive) = async_channel::bounded(32);
+        let work = cx.background_executor().spawn(async move {
+            match provider {
+                Some(provider) => client.external_chat(
+                    &snapshot,
+                    request,
+                    &provider,
+                    ExternalConsent::Granted,
+                    &retrieval,
+                    move |event| {
+                        let _ = send.send_blocking(event);
+                    },
+                ),
+                None => client.local_chat(&snapshot, request, &retrieval),
+            }
+        });
         cx.spawn(async move |this, cx| {
-            if let Some(prompt) = prompt {
-                let approved = prompt.await;
-                let proceed = this
+            while let Ok(event) = receive.recv().await {
+                let accepted = this
                     .update(cx, |this, cx| {
-                        if this.library_state.active_epoch() != Some(epoch)
-                            || !this
-                                .ai_chat
-                                .active
-                                .as_ref()
-                                .is_some_and(|request| request.same_request(&active))
-                        {
+                        if this.library_state.active_epoch() != Some(epoch) {
                             return false;
                         }
-                        this.ai_chat.waiting_for_consent = false;
-                        if !approved {
-                            active.cancel();
-                            this.update_ai_exchange(&active, cx, |message| {
-                                message.answer = "Request wasn’t sent.".into();
-                            });
-                            this.ai_chat.active = None;
+                        match event {
+                            ChatUpdate::Text(text) => {
+                                let applied = this.update_ai_exchange(&active, cx, |message| {
+                                    message.answer.push_str(&text)
+                                });
+                                if applied {
+                                    this.ai_chat.activity = None;
+                                }
+                                applied
+                            }
+                            ChatUpdate::Tool(name) => {
+                                if !this
+                                    .ai_chat
+                                    .active
+                                    .as_ref()
+                                    .is_some_and(|run| run.same_request(&active))
+                                {
+                                    return false;
+                                }
+                                this.ai_chat.activity = Some(name);
+                                cx.notify();
+                                true
+                            }
                         }
-                        cx.notify();
-                        approved
                     })
                     .unwrap_or(false);
-                if !proceed {
+                if !accepted {
+                    active.cancel();
                     return;
                 }
             }
-            let external = provider.is_some();
-            let result = background
-                .spawn(async move {
-                    match provider {
-                        Some(provider) => client.external_chat(
-                            &snapshot,
-                            request,
-                            &provider,
-                            ExternalConsent::Granted,
-                            &retrieval,
-                        ),
-                        None => client.local_chat(&snapshot, request, &retrieval),
-                    }
-                })
-                .await;
-            match result {
-                Ok(answer) => {
-                    let mut characters = answer.text.chars().peekable();
-                    while characters.peek().is_some() && !active.is_cancelled() {
-                        let chunk = characters
-                            .by_ref()
-                            .take(if external { 96 } else { 48 })
-                            .collect::<String>();
-                        let accepted = this
-                            .update(cx, |this, cx| {
-                                if this.library_state.active_epoch() != Some(epoch) {
-                                    return false;
-                                }
-                                let applied = this.update_ai_exchange(&active, cx, |message| {
-                                    message.answer.push_str(&chunk)
-                                });
-                                if applied {
-                                    active.record_response(chunk.chars().count());
-                                }
-                                applied
-                            })
-                            .unwrap_or(false);
-                        if !accepted {
-                            return;
-                        }
-                        if !external {
-                            background.timer(Duration::from_millis(8)).await;
-                        }
-                    }
-                    let _ = this.update(cx, |this, cx| {
-                        let cited = answer.citations.len();
-                        let unsupported = answer.unsupported_citation_handles.len();
-                        if this.update_ai_exchange(&active, cx, |message| {
-                            message.citations = answer.citations;
-                            message.unsupported_citation_handles =
-                                answer.unsupported_citation_handles;
-                        }) {
-                            active.complete(cited, unsupported);
-                            this.ai_chat.active = None;
-                        }
-                    });
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.library_state.active_epoch() != Some(epoch) {
+                    return;
                 }
-                Err(error) => {
-                    let _ = this.update(cx, |this, cx| {
-                        if this.update_ai_exchange(&active, cx, |message| {
-                            message.answer = format!("{error:#}")
-                        }) {
-                            active.fail();
-                            this.ai_chat.active = None;
-                        }
-                    });
+                if this.update_ai_exchange(&active, cx, |message| match result {
+                    Ok(answer) => {
+                        // A tool turn may have streamed a preamble. Only the
+                        // final turn is the answer the citations refer to.
+                        message.answer = answer.text;
+                        message.citations = answer.citations;
+                        message.web_citations = answer.web_citations;
+                        message.unsupported_citation_handles = answer.unsupported_citation_handles;
+                        active.record_response(message.answer.chars().count());
+                        active.complete(
+                            message.citations.len(),
+                            message.unsupported_citation_handles.len(),
+                        );
+                    }
+                    Err(error) => {
+                        message.answer = error.to_string();
+                        active.fail();
+                    }
+                }) {
+                    this.ai_chat.activity = None;
+                    this.ai_chat.active = None;
                 }
-            }
+            });
         })
         .detach();
         cx.notify();
+    }
+
+    fn render_chat_review(&self, request: &ChatRequest, cx: &mut Context<Self>) -> Stateful<Div> {
+        div()
+            .id("ai-review")
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap_3()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Send this question to OpenAI?"),
+            )
+            .child(div().text_sm().child(external_scope(request)))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(button("ai-deny", "Cancel").on_click(cx.listener(
+                        |this, _, window, cx| {
+                            this.ai_chat.dismiss_chat_panels();
+                            window.focus(&this.ai_chat.draft.focus_handle(cx), cx);
+                            cx.notify();
+                        },
+                    )))
+                    .child(button("ai-approve", "Send to OpenAI").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            let Some((request, run)) = this.ai_chat.review.take() else {
+                                return;
+                            };
+                            let Some(provider) = this.ai_chat.account.provider().cloned() else {
+                                run.cancel();
+                                return;
+                            };
+                            this.dispatch_chat(request, run, Some(provider), cx);
+                        },
+                    ))),
+            )
     }
 
     fn update_ai_exchange(
@@ -403,20 +465,45 @@ impl CastleApp {
             .child(
                 div()
                     .flex()
-                    .gap_2()
-                    .child(
-                        button(
-                            "ai-audit-toggle",
-                            if self.ai_chat.show_audit {
-                                "Back to chat"
-                            } else {
-                                "Audit"
-                            },
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.ai_chat.show_audit = !this.ai_chat.show_audit;
-                            cx.notify();
-                        })),
+                    .gap_1()
+                    .when(
+                        self.ai_chat.review.is_none() && self.ai_chat.active.is_none(),
+                        |row| {
+                            row.child(
+                                button(
+                                    "ai-settings",
+                                    if self.ai_chat.account.input.is_some() {
+                                        "Back"
+                                    } else {
+                                        "AI settings"
+                                    },
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| this.toggle_ai_settings(window, cx),
+                                )),
+                            )
+                        },
+                    )
+                    .when(
+                        self.ai_chat.account.input.is_none() && self.ai_chat.review.is_none(),
+                        |row| {
+                            row.child(
+                                button(
+                                    "ai-audit-toggle",
+                                    if self.ai_chat.show_audit {
+                                        "Back to chat"
+                                    } else {
+                                        "Audit"
+                                    },
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.ai_chat.show_audit = !this.ai_chat.show_audit;
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                        },
                     )
                     .child(button("close-ai-chat", "Close").on_click(cx.listener(
                         |this, _, window, cx| {
@@ -467,12 +554,14 @@ impl CastleApp {
             .child(header)
             .child(div().text_xs().text_color(rgb(MUTED)).child(if !available {
                 "Open a library to use Castle chat."
-            } else if self.ai_chat.external_provider.is_some() {
-                "OpenAI Codex · Confirm before sending"
             } else {
-                "Local retrieval · Sources stay on this device"
+                self.ai_chat.account.status()
             }));
-        if self.ai_chat.show_audit {
+        if let Some(input) = &self.ai_chat.account.input {
+            panel.child(self.render_ai_settings(input, cx))
+        } else if let Some((request, _)) = &self.ai_chat.review {
+            panel.child(self.render_chat_review(request, cx))
+        } else if self.ai_chat.show_audit {
             panel.child(self.render_ai_audit(cx))
         } else {
             panel
@@ -510,17 +599,17 @@ impl CastleApp {
 
     fn render_ai_messages(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let status = self.ai_chat.active.is_some().then(|| {
-            if self.ai_chat.waiting_for_consent {
-                "Waiting for approval…"
+            if let Some(tool) = &self.ai_chat.activity {
+                format!("Using {}…", tool.replace('_', " "))
             } else if self
                 .ai_chat
                 .messages
                 .last()
-                .is_some_and(|message| message.answer.is_empty())
+                .is_some_and(|m| m.answer.is_empty())
             {
-                "Preparing sources…"
+                "Preparing response…".to_owned()
             } else {
-                "Writing response…"
+                "Writing response…".to_owned()
             }
         });
         div()
@@ -534,7 +623,9 @@ impl CastleApp {
             .gap_3()
             .when(self.ai_chat.messages.is_empty(), |messages| {
                 messages.child(div().text_sm().text_color(rgb(MUTED)).child(
-                    if self.ai_chat.search_library {
+                    if self.ai_chat.account.provider().is_some() {
+                        "Ask OpenAI a question. Attach a note or enable library or web search for this message."
+                    } else if self.ai_chat.search_library {
                         "Ask a question about your library."
                     } else {
                         "Attach a note or turn on library search to answer from your notes."
@@ -555,7 +646,7 @@ impl CastleApp {
                             |(citation_index, citation)| {
                                 let note_id = citation.note_id.clone();
                                 div()
-                                    .id(("ai-citation", citation_index))
+                                    .id(gpui::SharedString::from(format!("ai-citation-{index}-{citation_index}")))
                                     .tab_index(0)
                                     .cursor_pointer()
                                     .text_xs()
@@ -596,6 +687,15 @@ impl CastleApp {
                                     .children(answer.map(|text| div().child(text.to_owned()))),
                             )
                             .children(citations)
+                            .children(exchange.web_citations.iter().enumerate().map(|(i, link)| {
+                                let url = link.url.clone();
+                                let host = url::Url::parse(&url).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default();
+                                div().id(gpui::SharedString::from(format!("ai-web-{index}-{i}")))
+                                    .tab_index(0).cursor_pointer().text_xs().text_color(rgb(ACCENT_HOVER))
+                                    .hover(|link| link.underline()).focus(|link| link.underline())
+                                    .child(if link.title.is_empty() { host } else { format!("{} · {host}", link.title) })
+                                    .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url)))
+                            }))
                             .when(!exchange.unsupported_citation_handles.is_empty(), |item| {
                                 item.child(div().text_xs().text_color(rgb(MUTED)).child(format!(
                                     "Unverified citations: {}",
@@ -632,6 +732,16 @@ impl CastleApp {
                     cx.notify();
                 })),
             )
+            .when(self.ai_chat.account.provider().is_some(), |row| {
+                row.child(
+                    switch("ai-search-web", "Web search", self.ai_chat.web_search).on_change(
+                        cx.listener(|this, enabled: &bool, _, cx| {
+                            this.ai_chat.web_search = *enabled;
+                            cx.notify();
+                        }),
+                    ),
+                )
+            })
             .when(busy, |row| {
                 row.child(
                     button("ai-cancel", "Cancel").on_click(cx.listener(|this, _, _, cx| {
@@ -640,7 +750,7 @@ impl CastleApp {
                     })),
                 )
             })
-            .when(available && !busy, |row| {
+            .when(available && !busy && !self.ai_chat.account.busy, |row| {
                 row.child(button("ai-send", "Send").on_click(
                     cx.listener(|this, _, window, cx| {
                         this.start_ai_chat(&SubmitAiChat, window, cx)
@@ -665,69 +775,26 @@ fn external_scope(request: &ChatRequest) -> String {
         preview.push('…');
     }
     let search = if request.search_library {
-        format!("Search Castle for up to {MAX_CHAT_SOURCES} relevant note excerpts.")
+        "OpenAI may search and read notes, tasks, events, people and relationships in this library."
     } else {
-        "Library search is off.".into()
+        "Library search is off."
+    };
+    let web = if request.web_search {
+        "Web search is on. OpenAI may use details from this request in search queries."
+    } else {
+        "Web search is off."
+    };
+    let context = if request.search_library || !request.attached_note_ids.is_empty() {
+        format!(
+            "Castle may send up to {MAX_CHAT_SOURCES} relevant note excerpts ({MAX_CHAT_CONTEXT_BYTES} bytes total), including titles and note IDs."
+        )
+    } else {
+        "Castle will send your question without library data.".to_owned()
     };
     format!(
-        "“{preview}”\n\nAttached notes: {}.\n{search}\n\nCastle will send this message, selected note titles, and up to {MAX_CHAT_CONTEXT_BYTES} bytes of note excerpts.",
+        "“{preview}”\n\nAttached notes: {}. {search}\n\n{web}\n\n{context} Earlier messages stay on this device. OpenAI API charges apply.",
         request.attached_note_ids.len(),
     )
-}
-
-#[cfg(target_os = "macos")]
-fn confirm_external_chat(
-    window: &mut Window,
-    _: &mut Context<CastleApp>,
-    detail: &str,
-) -> impl Future<Output = bool> + use<> {
-    use std::ffi::{CString, c_char, c_void};
-
-    use futures_channel::oneshot;
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-
-    unsafe extern "C" {
-        fn castle_confirm_external_chat(
-            host_view: *mut c_void,
-            detail: *const c_char,
-            callback: unsafe extern "C" fn(*mut c_void, bool),
-            context: *mut c_void,
-        );
-    }
-    unsafe extern "C" fn finish(context: *mut c_void, approved: bool) {
-        // AppKit completes the sheet once, or rejects it immediately without a host window.
-        let sender = unsafe { Box::from_raw(context.cast::<oneshot::Sender<bool>>()) };
-        let _ = sender.send(approved);
-    }
-    let (sender, receiver) = oneshot::channel();
-    if let Ok(handle) = HasWindowHandle::window_handle(window)
-        && let RawWindowHandle::AppKit(handle) = handle.as_raw()
-        && let Ok(detail) = CString::new(detail)
-    {
-        let context = Box::into_raw(Box::new(sender)).cast();
-        unsafe {
-            castle_confirm_external_chat(handle.ns_view.as_ptr(), detail.as_ptr(), finish, context);
-        }
-    }
-    async move { receiver.await.unwrap_or(false) }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn confirm_external_chat(
-    window: &mut Window,
-    cx: &mut Context<CastleApp>,
-    detail: &str,
-) -> impl Future<Output = bool> + use<> {
-    use gpui::{PromptButton, PromptLevel};
-
-    let reply = window.prompt(
-        PromptLevel::Warning,
-        "Send this message to OpenAI Codex?",
-        Some(detail),
-        &[PromptButton::cancel("Cancel"), PromptButton::new("Send")],
-        cx,
-    );
-    async move { reply.await.ok() == Some(1) }
 }
 
 #[cfg(test)]
@@ -787,6 +854,7 @@ mod tests {
             current_note_id: None,
             attached_note_ids: vec!["notes/quiet".into()],
             search_library: false,
+            web_search: false,
         };
         let detail = external_scope(&request);
         assert!(detail.contains("Attached notes: 1."));
@@ -794,6 +862,11 @@ mod tests {
         assert!(detail.contains("…"));
         assert!(!detail.contains("excluded tail"));
         assert!(!detail.contains("notes/quiet"));
+        assert!(detail.contains("Web search is off."));
+        request.web_search = true;
+        assert!(external_scope(&request).contains("in search queries"));
+        request.attached_note_ids.clear();
+        assert!(external_scope(&request).contains("without library data"));
         request.search_library = true;
         assert!(external_scope(&request).contains("up to 8 relevant note excerpts"));
     }
