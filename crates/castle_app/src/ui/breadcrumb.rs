@@ -1,12 +1,11 @@
 //! Library and note paths. Each menu browses the level of its button.
 
-use std::{f32::consts::PI, time::Duration};
+use std::time::Duration;
 
 use castle_runtime::{AppSnapshot, locale_compare};
 use gpui::{
-    AnimationExt, AnimationPhase, ClickEvent, Context, DismissEvent, Entity, FocusHandle,
-    Focusable, FontWeight, MouseButton, Role, ScrollHandle, SpringAnimation, Subscription, Task,
-    Transformation, Window, div, prelude::*, px, radians, rgb,
+    ClickEvent, Context, DismissEvent, Entity, FocusHandle, Focusable, FontWeight, MouseButton,
+    Role, ScrollHandle, Subscription, Task, Window, div, prelude::*, px, rgb,
 };
 use gpui_kit::{
     base::Popup,
@@ -19,7 +18,6 @@ use gpui_kit::{
 use super::{
     CastleApp,
     controls::toolbar_button,
-    icons::icon,
     library::{note_directory, title_case},
     motion, notes,
 };
@@ -145,7 +143,7 @@ impl CastleApp {
             .whitespace_nowrap()
             .flex()
             .items_center()
-            .gap(px(2.))
+            .gap_2()
             .text_sm()
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(TEXT));
@@ -164,13 +162,15 @@ impl CastleApp {
             return row
                 .child(
                     toolbar_button("breadcrumb-app")
+                        .h(px(26.))
+                        .px(px(5.))
                         .label(app.label.clone())
                         .text_color(rgb(MUTED))
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.navigate(parent.clone(), cx)),
                         ),
                 )
-                .child(icon("chevron-right", 10, MUTED))
+                .child(separator())
                 .child(div().truncate().child(note.label.clone()));
         }
 
@@ -183,16 +183,18 @@ impl CastleApp {
         );
         let scroll = window.use_keyed_state(key, cx, |_, _| {
             let scroll = ScrollHandle::new();
-            scroll.scroll_to_item(path.len().saturating_sub(1));
+            // Each preceding level contributes a button and a slash.
+            scroll.scroll_to_item(2 * path.len().saturating_sub(1));
             scroll
         });
-        row.overflow_x_scroll()
-            .track_scroll(scroll.read(cx))
-            .children(
-                path.into_iter()
-                    .enumerate()
-                    .map(|(level, crumb)| self.breadcrumb_button(level, crumb, cx)),
-            )
+        let mut row = row.overflow_x_scroll().track_scroll(scroll.read(cx));
+        for (level, crumb) in path.into_iter().enumerate() {
+            if level > 0 {
+                row = row.child(separator());
+            }
+            row = row.child(self.breadcrumb_button(level, crumb, cx));
+        }
+        row
     }
 
     fn breadcrumb_button(&self, level: usize, crumb: Crumb, cx: &mut Context<Self>) -> Popup {
@@ -202,30 +204,19 @@ impl CastleApp {
             .filter(|menu| menu.level == level);
         let open = menu.is_some();
         let current = crumb.route == self.route;
-        // Keep enough of long names visible to tell adjacent levels apart.
-        let min_width = match (current, crumb.label.chars().count()) {
-            (true, 9..) => 128.,
-            (false, 9..) => 84.,
-            _ => 60.,
-        };
+        let long_label = crumb.label.chars().count() > 14;
         let button = toolbar_button(("breadcrumb", level))
             .debug_selector(move || format!("breadcrumb-{level}"))
-            .px(px(6.))
+            .h(px(26.))
+            .px(px(if current { 0. } else { 5. }))
             .flex_grow(1.)
             .min_w_0()
             .flex_shrink(1.)
-            .rounded(px(6.))
             .label(crumb.label.clone())
             .accessibility_label(format!("Browse {}", crumb.label))
             .aria_expanded(open)
             .open(open)
-            .text_color(rgb(if open {
-                ACCENT_HOVER
-            } else if current {
-                TEXT
-            } else {
-                MUTED
-            }))
+            .text_color(rgb(if current || open { TEXT } else { MUTED }))
             .when(open, |button| button.bg(rgb(ACTIVE)))
             .when(self.breadcrumb_menu.is_none(), |button| {
                 if current {
@@ -234,7 +225,6 @@ impl CastleApp {
                     button.tooltip(format!("Shift-click to open {}", crumb.label))
                 }
             })
-            .child(caret(current, open))
             // Like Kit's dropdowns, open on press. The menu handles an
             // outside press on its own trigger by dismissing itself.
             .on_mouse_down(
@@ -254,7 +244,13 @@ impl CastleApp {
             }));
         Popup::new(("breadcrumb-popup", level), button)
             .flex()
-            .min_w(px(min_width))
+            .map(|popup| {
+                if long_label {
+                    popup.min_w(px(if current { 96. } else { 72. }))
+                } else {
+                    popup.flex_none()
+                }
+            })
             .max_w(px(if current { 360. } else { 162. }))
             .offset(px(6.))
             .on_hover(cx.listener(move |this, hovered, window, cx| {
@@ -390,19 +386,6 @@ impl CastleApp {
     }
 }
 
-fn caret(current: bool, open: bool) -> impl IntoElement {
-    let (name, turn) = if current {
-        ("chevron-down", PI)
-    } else {
-        ("chevron-right", PI / 2.)
-    };
-    icon(name, 10, MUTED).with_spring(
-        "breadcrumb-caret",
-        SpringAnimation::new(motion::POPOVER).to(open),
-        move |glyph, phase: AnimationPhase| {
-            glyph
-                .text_color(phase.interpolate_clamped(rgb(MUTED), rgb(ACCENT_HOVER)))
-                .with_transformation(Transformation::rotate(radians(phase.0 * turn)))
-        },
-    )
+fn separator() -> impl IntoElement {
+    div().flex_none().text_color(rgb(LINE)).child("/")
 }
