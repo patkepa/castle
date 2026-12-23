@@ -108,6 +108,14 @@ impl CastleApp {
             })
     }
 
+    fn selected_app_tab(&self) -> Option<usize> {
+        if self.library_chooser_visible {
+            return None;
+        }
+        let current = SidebarApp::for_route(&self.route)?;
+        SidebarApp::ALL.iter().position(|app| *app == current)
+    }
+
     fn app_button(&self, app: SidebarApp, names: bool, cx: &mut Context<Self>) -> Button {
         let available = self.library_state.snapshot().is_some() && !self.switching_library;
         let current =
@@ -140,6 +148,26 @@ impl CastleApp {
                     .child(icon(app.icon(), 16, color))
             })
             .on_click(cx.listener(move |this, _, window, cx| this.open_app(app, window, cx)))
+    }
+
+    pub(super) fn step_app_tab(
+        &mut self,
+        step: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.on_phone()
+            || self.library_state.snapshot().is_none()
+            || !self.can_navigate_from_shell()
+        {
+            return;
+        }
+        let Some(current) = self.selected_app_tab() else {
+            return;
+        };
+        let tabs = SidebarApp::ALL;
+        let next = (current as isize + step).rem_euclid(tabs.len() as isize) as usize;
+        self.open_app(tabs[next], window, cx);
     }
 
     fn open_app(&mut self, app: SidebarApp, window: &mut Window, cx: &mut Context<Self>) {
@@ -464,6 +492,48 @@ mod tests {
             app.read_with(cx, |app, _| app.route.clone()),
             Route::library_root()
         );
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn app_shortcuts_follow_the_tab_order_and_wrap_at_both_ends(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open(cx);
+        let note = Route::Note("notes/trip".into());
+        app.update(cx, |app, cx| app.navigate(note.clone(), cx));
+        cx.run_until_parked();
+
+        for (keys, expected) in [
+            ("alt-cmd-left", Route::Canvas),
+            ("alt-cmd-right", note.clone()),
+            ("alt-cmd-right", Route::RelationshipGraph),
+            ("alt-cmd-right", Route::Tasks),
+            ("alt-cmd-left", Route::RelationshipGraph),
+            ("alt-cmd-left", note),
+        ] {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            assert_eq!(app.read_with(cx, |app, _| app.route.clone()), expected);
+        }
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn app_shortcuts_work_on_the_people_map_after_dismissing_search(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open(cx);
+        click(cx, "app-people");
+        app.update(cx, |app, cx| app.set_people_mode(people::Mode::Map, cx));
+        cx.run_until_parked();
+
+        cx.simulate_keystrokes("cmd-k alt-cmd-right");
+        cx.run_until_parked();
+        app.read_with(cx, |app, _| {
+            assert!(app.search_palette.is_some());
+            assert_eq!(app.route, Route::RelationshipGraph);
+        });
+
+        cx.simulate_keystrokes("escape alt-cmd-right");
+        cx.run_until_parked();
+        assert_eq!(app.read_with(cx, |app, _| app.route.clone()), Route::Tasks);
         fixture.session.shutdown();
     }
 

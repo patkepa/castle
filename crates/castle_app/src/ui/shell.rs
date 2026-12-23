@@ -7,7 +7,8 @@ use super::{
     CastleApp,
     actions::{
         FocusNext, FocusPrevious, FocusRegionLeft, FocusRegionRight, FocusSidebar, NavigateBack,
-        NavigateForward, ToggleAiChat, TogglePlaylistFullscreen, ToggleSidebar,
+        NavigateForward, NextAppTab, PreviousAppTab, ToggleAiChat, TogglePlaylistFullscreen,
+        ToggleSidebar,
     },
     app_menu::{
         MarkdownHelp, Minimize, NewNote, NewProject, OpenFile, OpenSettings, SaveProjectCopy,
@@ -149,6 +150,12 @@ impl Render for CastleApp {
                     }))
                     .on_action(cx.listener(|this, _: &FocusRegionRight, window, cx| {
                         this.focus_main_region(window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &PreviousAppTab, window, cx| {
+                        this.step_app_tab(-1, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &NextAppTab, window, cx| {
+                        this.step_app_tab(1, window, cx);
                     }))
                     .on_action(cx.listener(Self::library_up))
                     .on_action(cx.listener(Self::library_down))

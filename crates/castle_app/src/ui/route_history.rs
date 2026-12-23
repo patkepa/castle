@@ -116,19 +116,22 @@ impl CastleApp {
         }
     }
 
+    pub(super) fn can_navigate_from_shell(&self) -> bool {
+        !self.library_chooser_visible
+            && !self.switching_library
+            && self.search_palette.is_none()
+            && !self.view_settings.open
+            && self.library_context.is_none()
+            && !self.chat_visible()
+    }
+
     pub(super) fn traverse_route_history(
         &mut self,
         direction: HistoryDirection,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.library_chooser_visible
-            || self.switching_library
-            || self.search_palette.is_some()
-            || self.view_settings.open
-            || self.library_context.is_some()
-            || self.chat_visible()
-        {
+        if !self.can_navigate_from_shell() {
             return;
         }
         if let Some(navigation) = self.history().step(direction)

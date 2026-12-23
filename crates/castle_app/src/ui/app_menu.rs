@@ -3,8 +3,8 @@ use gpui_kit::{App, Context, KeyBinding, Menu, MenuItem, OsAction, PromptLevel, 
 use super::{
     CastleApp,
     actions::{
-        FocusSearch, NavigateBack, NavigateForward, SaveNote, ToggleAiChat, ToggleSearchPalette,
-        ToggleSidebar,
+        FocusSearch, NavigateBack, NavigateForward, NextAppTab, PreviousAppTab, SaveNote,
+        ToggleAiChat, ToggleSearchPalette, ToggleSidebar,
     },
     note_editor::session::Leave,
     open_request::view_in_root,
@@ -72,6 +72,9 @@ pub(crate) fn install(cx: &mut App) {
             MenuItem::action("Search Castle", ToggleSearchPalette),
             MenuItem::action("Toggle Sidebar", ToggleSidebar),
             MenuItem::action("Toggle Castle Chat", ToggleAiChat),
+            MenuItem::separator(),
+            MenuItem::action("Show Previous Tab", PreviousAppTab),
+            MenuItem::action("Show Next Tab", NextAppTab),
         ]),
         Menu::new("History").items([
             MenuItem::action("Back", NavigateBack),

@@ -82,8 +82,10 @@ Click the project icon in the top bar or press **⌘,** to open Settings.
 Choose **Project icon** to change the icon saved with this project. The default is **Book**.
 Choose **Switch project** to open or create a project.
 The [CLI](../README.md) can import a Markdown folder.
-Use **⌘N** to create a note in the current folder or in Notes. Switching sections
-keeps your place. Select Library again to return to its home page.
+Use **⌘N** to create a note in the current folder or in Notes.
+Press **⌥⌘←** or **⌥⌘→** to move to the previous or next tab in the top bar.
+The shortcuts wrap between Library and Canvas. Switching tabs keeps your place.
+Select Library again to return to its home page.
 
 Keyword search works immediately. On macOS, enable **Semantic search for chat**
 in the project chooser or Settings to let chat find notes by meaning. The next project you
