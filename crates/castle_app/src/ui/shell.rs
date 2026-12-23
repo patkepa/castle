@@ -21,6 +21,14 @@ use crate::theme::{CANVAS, LINE, NAV, TEXT};
 
 impl Render for CastleApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if cfg!(target_os = "macos") {
+            let title = self
+                .project_name()
+                .map_or_else(|| "Castle".into(), |name| format!("{name} — Castle"));
+            if window.window_title() != title {
+                window.set_window_title(&title);
+            }
+        }
         // The chooser's focused row disappears while a project opens. Keep
         // keyboard commands routed through this window between projects.
         if self.switching_library && !self.shell_focus.is_focused(window) {

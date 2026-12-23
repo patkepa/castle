@@ -170,7 +170,7 @@ async fn open_desktop_window(
             gpui_kit::open_window(
                 WindowOptions {
                     titlebar: Some(TitlebarOptions {
-                        title: Some("The Castle".into()),
+                        title: Some("Castle".into()),
                         appears_transparent: true,
                         traffic_light_position: Some(point(px(14.), px(17.))),
                     }),

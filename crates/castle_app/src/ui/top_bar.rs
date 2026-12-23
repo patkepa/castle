@@ -16,10 +16,20 @@ use crate::{route::Route, theme::*};
 pub(crate) const TOP_BAR_HEIGHT: f32 = 48.;
 /// Below this width app names give way to icons, as in iPad Split View.
 const NAMES_MIN_WIDTH: f32 = 640.;
+/// Keep the section buttons visible even with a long project name.
+const PROJECT_NAME_MIN_WIDTH: f32 = 840.;
 /// Room for the macOS window buttons.
 const WINDOW_BUTTONS_WIDTH: f32 = 82.;
 
 impl CastleApp {
+    pub(super) fn project_name(&self) -> Option<&str> {
+        self.library_state
+            .snapshot()?
+            .project_path
+            .file_stem()?
+            .to_str()
+    }
+
     pub(super) fn render_top_bar(
         &self,
         window: &Window,
@@ -42,7 +52,7 @@ impl CastleApp {
             .border_color(rgb(LINE_SOFT))
             .child(window_drag_area().flex_none().w(px(top_bar_inset(window))))
             .when(active, |bar| {
-                let trigger = self.castle_button();
+                let trigger = self.castle_button(width >= PROJECT_NAME_MIN_WIDTH);
                 bar.child(self.settings_popover(trigger, window, cx))
                     .child(div().w_1().flex_none())
                     .children(SidebarApp::ALL.map(|app| self.app_button(app, names, cx)))
@@ -54,22 +64,22 @@ impl CastleApp {
             })
     }
 
-    /// Castle's mark, which opens settings.
-    fn castle_button(&self) -> Button {
+    /// The project icon opens settings, even when the name doesn't fit.
+    fn castle_button(&self, show_name: bool) -> Button {
         let open = self.view_settings.open;
+        let name = self.project_name().unwrap_or("Castle");
         Button::new("castle-settings")
             .debug_selector(|| "castle-settings".into())
             .track_focus(self.view_settings.trigger())
             .ghost()
             .flex_none()
-            .size(px(26.))
-            .p_0()
+            .when(!show_name, |button| button.size(px(26.)).p_0())
             .rounded(px(6.))
             .border_1()
             .border_color(rgb(if open { MUTED } else { LINE }))
             .accessibility_label("Castle settings")
             .aria_expanded(open)
-            .tooltip("Settings")
+            .tooltip(format!("{name} · Settings"))
             .child(
                 div()
                     .text_size(px(11.))
@@ -77,6 +87,18 @@ impl CastleApp {
                     .text_color(rgb(TEXT))
                     .child("TC"),
             )
+            .when(show_name, |button| {
+                button.h(px(28.)).px_2().child(
+                    div()
+                        .debug_selector(|| "top-bar-project-name".into())
+                        .max_w(px(144.))
+                        .truncate()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(TEXT))
+                        .child(name.to_owned()),
+                )
+            })
     }
 
     fn app_button(&self, app: SidebarApp, names: bool, cx: &mut Context<Self>) -> Button {
@@ -351,6 +373,10 @@ mod tests {
                 let sidebar = cx.debug_bounds("castle-sidebar").is_some();
                 assert_eq!(sidebar, width == 1240., "{selector}");
             }
+            assert_eq!(
+                cx.debug_bounds("top-bar-project-name").is_some(),
+                width == 1240.
+            );
             assert!(cx.debug_bounds("top-bar-search").unwrap().right() <= px(width));
         }
         fixture.session.shutdown();
