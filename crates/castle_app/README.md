@@ -129,3 +129,31 @@ on a booted iPad, and launch `app.castle.ipad`.
 
 The app copies `examples/Library.castle` into its sandbox on first launch. Reinstalling
 over an existing installation preserves edits to that copy. Mobile builds use lexical search.
+
+## Try the unified note editor
+
+The preview opens Markdown notes for editing in place. **Use a copy of a project.**
+Castle saves changes automatically. On Mac, pass the path to your copy so the
+development project stays untouched.
+
+```sh
+CASTLE_NOTE_EDITOR=1 cargo xtask dev -- --library /absolute/path/to/Copy.castle
+```
+
+For a connected device, pass the flag to the app through the device launcher.
+Use **Open a copy from Files** to try a separate project.
+
+```sh
+DEVICECTL_CHILD_CASTLE_NOTE_EDITOR=1 cargo xtask ios mobile flash
+DEVICECTL_CHILD_CASTLE_NOTE_EDITOR=1 cargo xtask ios tablet flash
+```
+
+For an installed simulator build, quit the app first and launch it with the flag.
+
+```sh
+SIMCTL_CHILD_CASTLE_NOTE_EDITOR=1 xcrun simctl launch "$IPHONE_SIMULATOR_UDID" app.castle.iphone
+SIMCTL_CHILD_CASTLE_NOTE_EDITOR=1 xcrun simctl launch "$IPAD_SIMULATOR_UDID" app.castle.ipad
+```
+
+The flag applies to one launch. See the [device checks](../../docs/superpowers/specs/2026-12-22-unified-note-editor-design.md#device-checks-before-switching)
+for keyboard, selection and VoiceOver scenarios.
