@@ -1113,11 +1113,11 @@ impl CastleApp {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(icon(
-                            if available { "database" } else { "offline" },
-                            16,
-                            if available { ACCENT_HOVER } else { MUTED },
-                        )),
+                        .child(if available {
+                            icons::app_icon(16).into_any_element()
+                        } else {
+                            icon("offline", 16, MUTED).into_any_element()
+                        }),
                 )
                 .child(
                     div()
@@ -1262,6 +1262,9 @@ impl CastleApp {
                     .border_color(rgb(LINE))
                     .bg(rgb(PANEL))
                     .p_8()
+                    .when(!has_open_library, |chooser| {
+                        chooser.child(icons::app_icon(56).mb_3())
+                    })
                     .child(
                         div()
                             .text_size(px(30.))
@@ -1324,7 +1327,7 @@ impl CastleApp {
                 .gap_3()
                 .bg(rgb(CANVAS))
                 .text_color(rgb(TEXT))
-                .child(icon("folder-open", 28, ACCENT_HOVER))
+                .child(icons::app_icon(48))
                 .child(
                     div()
                         .text_sm()

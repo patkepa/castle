@@ -7,6 +7,10 @@ version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Keep development assets tied to the checkout that launched xtask.
+dev-assets = []
+
 [dependencies]
 anyhow.workspace = true
 async-channel = "2.5.0"

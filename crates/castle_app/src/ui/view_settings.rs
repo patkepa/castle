@@ -278,7 +278,7 @@ impl CastleApp {
     }
 
     fn project_icon_setting(&self, cx: &mut Context<Self>) -> Div {
-        let current = ProjectIcon::from_key(&self.library_state.preferences().project_icon);
+        let current = self.project_icon();
         let expanded = self.view_settings.choosing_icon;
         let disabled = self.client.is_none() || self.switching_library;
         let trigger = setting_row("view-project-icon", "Project icon")

@@ -1,10 +1,45 @@
 pub(super) mod motion;
 
-use std::borrow::Cow;
+use std::{
+    borrow::Cow,
+    sync::{Arc, LazyLock},
+};
 
-use gpui::{AssetSource, SharedString, Styled, Svg, px, rgb, svg};
+use gpui::{
+    AnyElement, AssetSource, Image, ImageFormat, Img, InteractiveElement, IntoElement,
+    SharedString, Styled, Svg, img, px, rgb, svg,
+};
 
 const ICONS: &[(&str, &[u8])] = include!("../../assets/blueprint_icons.rs");
+
+// xtask runs in the workspace root. Two checkouts can share a Cargo target
+// directory, so read the launching checkout's artwork once in development.
+pub(crate) static APP_ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    let embedded = include_bytes!("../../../../resources/app-icons/castle.png");
+    #[cfg(feature = "dev-assets")]
+    let bytes =
+        std::fs::read("resources/app-icons/castle.png").unwrap_or_else(|_| embedded.to_vec());
+    #[cfg(not(feature = "dev-assets"))]
+    let bytes = embedded.to_vec();
+    Arc::new(Image::from_bytes(ImageFormat::Png, bytes))
+});
+
+pub(super) fn app_icon(size: u32) -> Img {
+    img(APP_ICON.clone())
+        .debug_selector(|| "castle-icon".into())
+        .size(px(size as f32))
+        .flex_none()
+}
+
+// GPUI's SVG element only uses the alpha channel. Keep the two-tone Castle
+// artwork intact in rows which otherwise use tinted Blueprint glyphs.
+pub(super) fn row_icon(name: &str, color: u32) -> AnyElement {
+    if name == ProjectIcon::DEFAULT.key {
+        app_icon(20).into_any_element()
+    } else {
+        icon(name, 16, color).into_any_element()
+    }
+}
 
 fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
     ICONS
@@ -68,9 +103,11 @@ impl ProjectIcon {
         Self { key, label }
     }
 
-    const DEFAULT: Self = Self::new("book", "Book (default)");
-    pub const ALL: [Self; 18] = [
+    pub const DEFAULT: Self = Self::new("castle", "Castle (default)");
+    pub const ALL: [Self; 19] = [
         Self::DEFAULT,
+        // "book" was also saved when resetting to the old default.
+        Self::new("open-book", "Book"),
         Self::new("clipboard", "Clipboard"),
         Self::new("edit", "Pencil"),
         Self::new("folder-close", "Folder"),
@@ -97,8 +134,21 @@ impl ProjectIcon {
             .unwrap_or(Self::DEFAULT)
     }
 
-    pub fn render(self, color: u32) -> Svg {
-        icon(self.key, 16, color)
+    pub fn glyph(self) -> &'static str {
+        match self.key {
+            "open-book" => "book",
+            key => key,
+        }
+    }
+
+    pub fn render(self, color: u32) -> AnyElement {
+        row_icon(self.glyph(), color)
+    }
+}
+
+impl super::CastleApp {
+    pub(super) fn project_icon(&self) -> ProjectIcon {
+        ProjectIcon::from_key(&self.library_state.preferences().project_icon)
     }
 }
 
@@ -107,12 +157,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn project_icons_have_artwork_and_legacy_marks_fall_back_to_book() {
-        for key in ["", "tc", "unknown"] {
-            assert_eq!(ProjectIcon::from_key(key).key, "book");
+    fn unset_and_legacy_project_icons_use_castle() {
+        for key in ["", "tc", "book", "castle", "unknown"] {
+            assert_eq!(ProjectIcon::from_key(key).key, "castle");
         }
-        for item in ProjectIcon::ALL {
-            assert!(asset(&format!("16/{}", item.key)).is_some(), "{}", item.key);
+        assert_eq!(ProjectIcon::from_key("open-book").glyph(), "book");
+        assert_eq!(ProjectIcon::from_key("heart").key, "heart");
+    }
+
+    #[test]
+    fn project_icons_have_artwork() {
+        let image = image::load_from_memory(&APP_ICON.bytes).unwrap();
+        assert_eq!((image.width(), image.height()), (1024, 1024));
+        for item in ProjectIcon::ALL.into_iter().skip(1) {
+            assert!(
+                asset(&format!("16/{}", item.glyph())).is_some(),
+                "{}",
+                item.key
+            );
         }
+    }
+
+    #[test]
+    fn mac_and_ios_icons_match_the_in_app_artwork() {
+        let png = &APP_ICON.bytes;
+        let icns = include_bytes!("../../../../resources/app-icons/castle.icns");
+        assert!(icns.windows(png.len()).any(|entry| entry == png));
+
+        // iOS applies its own corner mask and requires an opaque image.
+        let ios = image::load_from_memory(include_bytes!(
+            "../../../../resources/app-icons/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
+        ))
+        .unwrap();
+        assert!(!ios.color().has_alpha());
+        assert!(ios.into_rgb8() == image::load_from_memory(png).unwrap().into_rgb8());
     }
 }

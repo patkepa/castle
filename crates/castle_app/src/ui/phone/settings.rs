@@ -15,7 +15,11 @@ use super::{TopBar, navigation::MoreMenu, tab_bar_clearance};
 use crate::{
     route::Route,
     theme::*,
-    ui::{CastleApp, icons::icon, markdown_help},
+    ui::{
+        CastleApp,
+        icons::{icon, row_icon},
+        markdown_help,
+    },
 };
 
 const ROW_HEIGHT: f32 = 50.;
@@ -125,7 +129,7 @@ impl RenderOnce for Row {
                     .items_center()
                     .justify_center()
                     .bg(rgba((self.tint << 8) | 0x29))
-                    .child(icon(self.icon, 16, self.tint)),
+                    .child(row_icon(self.icon, self.tint)),
             )
             .child(
                 div()
@@ -196,8 +200,13 @@ impl CastleApp {
         vec![
             Section::new("Library")
                 .row(
-                    Row::new("settings-library", "folder-open", ACCENT_HOVER, "Library")
-                        .value(library_name),
+                    Row::new(
+                        "settings-library",
+                        self.project_icon().glyph(),
+                        TEXT,
+                        "Library",
+                    )
+                    .value(library_name),
                 )
                 .row(
                     Row::new(

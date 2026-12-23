@@ -204,7 +204,7 @@ fn set_app_icon() {
         fn castle_set_app_icon(bytes: *const u8, length: usize);
     }
 
-    let icon = include_bytes!("../../../resources/app-icons/castle.png");
+    let icon = &ui::icons::APP_ICON.bytes;
     // GPUI calls its launch callback on the main thread. The bridge copies the bytes.
     unsafe { castle_set_app_icon(icon.as_ptr(), icon.len()) };
 }

@@ -11,7 +11,7 @@ use super::{
     commands::PaletteAction,
     results::{PaletteTarget, ResultRow},
 };
-use crate::ui::CastleApp;
+use crate::ui::{CastleApp, icons::ProjectIcon};
 
 pub(super) const PROJECT_PROMPT: &str = "Find a project";
 
@@ -40,7 +40,7 @@ impl ProjectStep {
             .map(|project| ResultRow {
                 label: project.name.clone(),
                 detail: project.folder.clone(),
-                icon: "database".into(),
+                icon: ProjectIcon::DEFAULT.key.into(),
                 target: PaletteTarget::Project {
                     path: project.path.clone(),
                     current: project.current,

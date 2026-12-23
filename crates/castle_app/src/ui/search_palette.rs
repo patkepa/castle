@@ -16,7 +16,7 @@ use super::{
     CastleApp,
     actions::{OpenSearchResult, ToggleSearchPalette},
     controls::{button, icon_button},
-    icons::icon,
+    icons::{icon, row_icon},
     motion::POPOVER,
     preview::marks,
 };
@@ -661,9 +661,12 @@ impl CastleApp {
             .px_4()
             .py_2()
             .bg(rgb(if selected { ACTIVE } else { NAV }))
-            .child(icon(
-                &row.icon,
-                16,
+            .child(row_icon(
+                if current {
+                    self.project_icon().glyph()
+                } else {
+                    &row.icon
+                },
                 if row.is_action() { ACCENT_HOVER } else { MUTED },
             ))
             .child(

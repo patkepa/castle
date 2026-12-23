@@ -86,9 +86,12 @@ cargo xtask check-gpui
 
 `cargo xtask dev` opens `examples/Library.castle` by default. Editing a note
 saves changes to that project. Use `-- --library` with a copy to experiment.
+At launch, the Dock and the app read `resources/app-icons/castle.png` from
+the current checkout. Packaged builds embed the artwork.
 
 Click the project icon in the top bar or press **⌘,** to open Settings.
-Choose **Project icon** to change the icon saved with this project. The default is **Book**.
+Choose **Project icon** to change the icon saved with this project. The default is **Castle**.
+Projects saved with the former Book default now show Castle. Select **Book** to keep using it.
 Choose **Switch project** to open or create a project.
 The [CLI](../README.md) can import a Markdown folder.
 Use **⌘N** to create a note in the current folder or in Notes.

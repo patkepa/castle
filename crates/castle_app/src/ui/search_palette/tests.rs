@@ -350,6 +350,10 @@ fn every_row_has_its_own_artwork(cx: &mut TestAppContext) {
         fixture.palette(cx, |palette| {
             assert!(!palette.rows.is_empty());
             for row in &palette.rows {
+                if matches!(row.target, PaletteTarget::Project { .. }) {
+                    assert_eq!(row.icon.as_str(), "castle");
+                    continue;
+                }
                 let path = format!("16/{}", row.icon);
                 assert!(
                     matches!(crate::ui::icons::IconAssets.load(&path), Ok(Some(_))),
