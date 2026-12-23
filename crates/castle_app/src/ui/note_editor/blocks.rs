@@ -22,7 +22,7 @@ use gpui_kit::{
 };
 
 pub(super) use self::objects::Host;
-use super::NoteEditor;
+use super::{NoteEditor, accessibility::AccessibleRow};
 use crate::theme::*;
 
 pub(super) type Cell = Option<(usize, usize)>;
@@ -143,7 +143,7 @@ impl Numbering {
         self.footnotes == other.footnotes
     }
 
-    fn footnote(&self, label: &str) -> SharedString {
+    pub(super) fn footnote(&self, label: &str) -> SharedString {
         match self.footnotes.get(&label.to_lowercase()) {
             Some(number) => number.to_string().into(),
             None => label.to_owned().into(),
@@ -405,6 +405,7 @@ fn type_size(block: &Block) -> (Pixels, Pixels) {
 
 /// Space around the visible row and any horizontal scroll inside it.
 pub(super) struct RowLayout<'a> {
+    pub(super) accessible: AccessibleRow,
     pub(super) scroll: Option<gpui::ScrollHandle>,
     pub(super) previous: Option<&'a Block>,
     pub(super) next: Option<&'a Block>,
@@ -462,13 +463,21 @@ pub(super) fn row(
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(button)
         });
-    let mut texts = leaves.iter().map(|leaf| {
+    let accessible = layout.accessible;
+    let mut texts = leaves.iter().enumerate().map(|(index, leaf)| {
         let flow = FlowPosition::at(&[leaf], 0, true);
-        leaf.render(0, flow, context, window, cx)
+        let element = leaf.render(0, flow, context, window, cx);
+        accessible.describe(index, element)
     });
-    let content = content(block, &mut texts, control, layout.scroll)
-        .text_size(text_size)
-        .line_height(line_height);
+    let content = content(
+        block,
+        &mut texts,
+        control,
+        layout.scroll,
+        accessible.label.clone(),
+    )
+    .text_size(text_size)
+    .line_height(line_height);
     drop(texts);
 
     let gap = gap(block, layout.previous);
@@ -505,7 +514,14 @@ pub(super) fn row(
                             .line_height(line_height)
                             .text_color(rgb(if is_footnote { MUTED } else { ACCENT_HOVER }))
                             .when(container.is_first(), |marker| {
-                                marker.child(self::marker(block, level, line_height, numbering, cx))
+                                marker.child(self::marker(
+                                    block,
+                                    level,
+                                    line_height,
+                                    numbering,
+                                    &accessible.label,
+                                    cx,
+                                ))
                             }),
                     )
                     .child(div().min_w_0().flex_1().child(row))
@@ -540,6 +556,7 @@ fn marker(
     level: usize,
     line_height: Pixels,
     numbering: &Numbering,
+    label: &SharedString,
     cx: &mut Context<NoteEditor>,
 ) -> AnyElement {
     let Container::Item {
@@ -562,7 +579,6 @@ fn marker(
             .into_any_element();
     };
     let id = block.id();
-    let label = block.leaves().next().map_or("", |(_, text)| text);
     div()
         .h(line_height)
         .flex()
@@ -570,7 +586,7 @@ fn marker(
         .child(
             Checkbox::new(("note-checkbox", leaf_key(id, Some((level, 0)))))
                 .checked(checked)
-                .accessibility_label(label.replace(ATOM, ""))
+                .accessibility_label(label.clone())
                 .on_click(cx.listener(move |editor, _, window, cx| {
                     editor.toggle_checked(id, window, cx);
                 })),
@@ -584,24 +600,21 @@ fn content(
     texts: &mut dyn Iterator<Item = AnyElement>,
     control: Option<gpui::Div>,
     scroll: Option<gpui::ScrollHandle>,
+    label: SharedString,
 ) -> gpui::Stateful<gpui::Div> {
     let id = ("note-block", block.id().number());
-    let label = || {
-        let texts = block.leaves().map(|(_, text)| text.replace(ATOM, ""));
-        SharedString::from(texts.collect::<Vec<_>>().join("\n"))
-    };
     let row = div().id(id).w_full().min_w_0();
     match block.content() {
         Content::Heading { level, .. } => row
             .role(Role::Heading)
             .aria_level(usize::from(*level))
-            .aria_label(label())
+            .aria_label(label)
             .font_weight(FontWeight::BOLD)
             .text_color(rgb(TEXT))
             .children(texts),
         Content::Code { .. } => row
             .role(Role::Code)
-            .aria_label(label())
+            .aria_label(label)
             .border_1()
             .border_color(rgb(LINE))
             .bg(rgb(PANEL))
@@ -616,7 +629,7 @@ fn content(
         Content::Table(table) => {
             let drawn = row
                 .role(Role::Table)
-                .aria_label(label())
+                .aria_label(label)
                 .children(
                     control
                         .map(|toolbar| toolbar.border_r_1().border_b_1().border_color(rgb(LINE))),
@@ -659,7 +672,7 @@ fn content(
             .border_color(rgb(LINE)),
         Content::Paragraph(_) | Content::Raw { .. } => row
             .role(Role::Paragraph)
-            .aria_label(label())
+            .aria_label(label)
             .text_color(rgb(TEXT_SECONDARY))
             .children(texts),
     }

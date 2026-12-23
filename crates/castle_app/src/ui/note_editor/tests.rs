@@ -15,6 +15,7 @@ use super::{
 };
 use crate::{route::Route, ui::CastleApp};
 
+mod accessibility;
 mod header;
 mod input;
 mod menus;

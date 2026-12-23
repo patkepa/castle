@@ -268,6 +268,14 @@ The bar above the software keyboard scrolls sideways. Tap Aa for formatting and 
 
 GPUI tests drive the touch events, keyboard controls, viewport changes and UTF-16 input calls. They include composing Japanese text after an emoji and deleting a selection across paragraphs. Offscreen layouts cover phone widths of 320 and 390 points and the tablet layout at 820 points.
 
+## Accessibility result
+
+The accessibility tree keeps the note's headings, paragraphs, code and tables. Its labels include note link names, image descriptions and footnote numbers. While editing, the active paragraph or table cell exposes its text, caret and selection to AccessKit. A selection that spans several paragraphs reports the part in the active one.
+
+GPUI tests check the focused field, link and image labels, combined characters, reversed selections, long lines and changing table cells. VoiceOver itself still needs a hands-on check.
+
+## Device checks before switching
+
 Before switching the default, check the following on iPhone and iPad with a copy of a project.
 
 - Scroll a long note, tap near the bottom and type. Check that the cursor stays above the keyboard after rotation. Try a hardware keyboard too.

@@ -24,6 +24,7 @@ use super::{
 };
 use crate::theme::*;
 
+mod accessibility;
 mod bar;
 mod blocks;
 mod find;
@@ -465,6 +466,7 @@ impl NoteEditor {
             .clone();
         let is_shown = |block: &&Block| !blocks::is_hidden(block);
         let layout = RowLayout {
+            accessible: self.accessible_row(block, window),
             scroll: matches!(block.content(), castle_runtime::Content::Table(_))
                 .then(|| self.tables.entry(block.id()).or_default().clone()),
             previous: blocks[..index].iter().rfind(is_shown),

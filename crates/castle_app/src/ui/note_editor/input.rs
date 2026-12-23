@@ -74,6 +74,23 @@ impl NoteEditor {
         });
     }
 
+    /// Selection in the active paragraph or cell, in source bytes. The
+    /// input method and accessibility clients use different units for it.
+    pub(super) fn local_selection(&self) -> [usize; 2] {
+        let Selection { anchor, head } = self.state.selection();
+        if let Some(mark) = &self.composing {
+            return [mark.caret; 2];
+        }
+        let other = if (anchor.block, anchor.cell) == (head.block, head.cell) {
+            anchor.offset
+        } else if self.order(anchor) < self.order(head) {
+            0
+        } else {
+            self.state.text_of(head).len()
+        };
+        [other, head.offset]
+    }
+
     /// What was composed so far is ordinary text now.
     pub(super) fn stop_composing(&mut self) {
         if let Some(composing) = self.composing.take()
@@ -159,20 +176,7 @@ impl EntityInputHandler for NoteEditor {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        let Selection { anchor, head } = self.state.selection();
-        let caret = self
-            .composing
-            .as_ref()
-            .map_or(head.offset, |composing| composing.caret);
-        let other = if self.composing.is_some() {
-            caret
-        } else if (anchor.block, anchor.cell) == (head.block, head.cell) {
-            anchor.offset
-        } else if self.order(anchor) < self.order(head) {
-            0
-        } else {
-            self.state.text_of(head).len()
-        };
+        let [other, caret] = self.local_selection();
         Some(UTF16Selection {
             range: self.utf16(caret.min(other))..self.utf16(caret.max(other)),
             reversed: caret < other,
