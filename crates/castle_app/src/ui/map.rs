@@ -26,6 +26,30 @@ pub(super) struct Marker {
     pub count: usize,
 }
 
+pub(super) enum PinEdit {
+    Place(Coordinate),
+    Move(String, Coordinate),
+}
+impl EventEmitter<PinEdit> for MapView {}
+
+pub(super) fn preview_positions(markers: &[Marker]) -> Vec<(f32, f32)> {
+    let viewport = MapViewport {
+        width: 460.,
+        height: 200.,
+    };
+    let camera = Camera::fit(markers, viewport);
+    markers
+        .iter()
+        .map(|m| {
+            let p = camera.marker(m.coordinate, viewport);
+            (
+                (p.x / viewport.width).clamp(0.03, 0.97) as f32,
+                (p.y / viewport.height).clamp(0.06, 0.94) as f32,
+            )
+        })
+        .collect()
+}
+
 pub(super) struct MarkerSelected;
 impl EventEmitter<MarkerSelected> for MapView {}
 
@@ -46,6 +70,9 @@ pub(super) struct MapView {
     recent: HashMap<Tile, u64>,
     frame: u64,
     drag: Option<(UiPoint<Pixels>, Camera)>,
+    editable: bool,
+    placing: bool,
+    pin_drag: Option<(String, UiPoint<Pixels>, UiPoint<Pixels>)>,
 }
 
 enum TileStatus {
@@ -68,6 +95,75 @@ impl MapView {
             root: cache_root.join("map-tiles/openstreetmap"),
             ..Self::default()
         }
+    }
+
+    pub fn editable(cache_root: &Path, cx: &mut Context<Self>) -> Self {
+        let mut map = Self::new(cache_root, cx);
+        map.editable = true;
+        // Test surfaces never fetch tiles.
+        #[cfg(test)]
+        {
+            map.pending = MAX_REQUESTS;
+        }
+        map
+    }
+
+    pub fn contains(&self, point: UiPoint<Pixels>) -> bool {
+        self.viewport.is_some_and(|b| b.contains(&point))
+    }
+
+    pub fn placing(&self) -> bool {
+        self.placing
+    }
+
+    pub fn toggle_placement(&mut self, cx: &mut Context<Self>) {
+        self.placing = !self.placing;
+        self.end_drag();
+        cx.notify();
+    }
+
+    pub fn cancel_edit(&mut self, cx: &mut Context<Self>) -> bool {
+        let changed = self.drag.is_some() || self.pin_drag.is_some() || self.placing;
+        self.end_drag();
+        self.placing = false;
+        if changed {
+            cx.notify();
+        }
+        changed
+    }
+
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
+    pub fn magnify(&mut self, point: UiPoint<Pixels>, delta: f64, cx: &mut Context<Self>) {
+        if let (Some(camera), Some(viewport)) = (self.camera.or(self.fitted), self.viewport) {
+            let delta_position = point - viewport.center();
+            let offset = Point {
+                x: f64::from(f32::from(delta_position.x)),
+                y: f64::from(f32::from(delta_position.y)),
+            };
+            self.camera = Some(camera.zoom_at((1. + delta).max(0.1).log2(), offset));
+            cx.notify();
+        }
+    }
+
+    #[cfg(all(target_os = "ios", not(test)))]
+    pub fn pan_by(&mut self, delta: UiPoint<Pixels>, cx: &mut Context<Self>) {
+        if let Some(camera) = self.camera.or(self.fitted) {
+            self.camera =
+                Some(camera.pan(f64::from(f32::from(delta.x)), f64::from(f32::from(delta.y))));
+            cx.notify();
+        }
+    }
+
+    fn coordinate_at(&self, camera: Camera, position: UiPoint<Pixels>) -> Option<Coordinate> {
+        let bounds = self.viewport?;
+        let p = position - bounds.origin;
+        camera.coordinate_at(
+            Point {
+                x: f64::from(f32::from(p.x)),
+                y: f64::from(f32::from(p.y)),
+            },
+            viewport_for(bounds),
+        )
     }
 
     pub fn set_markers(&mut self, markers: Vec<Marker>, cx: &mut Context<Self>) {
@@ -106,6 +202,7 @@ impl MapView {
     }
 
     pub fn end_drag(&mut self) {
+        self.pin_drag = None;
         self.drag = None;
     }
 }
@@ -175,12 +272,14 @@ impl Render for MapView {
 
         div()
             .id("map-surface")
+            .debug_selector(|| "map-surface".into())
             .size_full()
             .relative()
             .flex_1()
             .min_w_0()
             .min_h_0()
             .bg(rgb(MAP_BACKGROUND))
+            .when(self.placing, |map| map.cursor_crosshair())
             .overflow_hidden()
             .on_mouse_down(
                 MouseButton::Left,
@@ -189,6 +288,15 @@ impl Render for MapView {
                 }),
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if let Some((_, _, position)) = &mut this.pin_drag {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        *position = event.position;
+                    } else {
+                        this.pin_drag = None;
+                    }
+                    cx.notify();
+                    return;
+                }
                 if event.pressed_button != Some(MouseButton::Left) {
                     if this.drag.take().is_some() {
                         cx.notify();
@@ -209,8 +317,26 @@ impl Render for MapView {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    if this.drag.take().is_some() {
+                cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
+                    let distance = |origin: UiPoint<Pixels>| {
+                        let d = event.position - origin;
+                        f32::from(d.x).hypot(f32::from(d.y))
+                    };
+                    if let Some((id, start, _)) = this.pin_drag.take() {
+                        if distance(start) > 3.
+                            && let Some(coordinate) = this.coordinate_at(camera, event.position)
+                        {
+                            cx.emit(PinEdit::Move(id, coordinate));
+                        }
+                        cx.notify();
+                    } else if let Some((start, _)) = this.drag.take() {
+                        if this.placing
+                            && distance(start) <= 3.
+                            && let Some(coordinate) = this.coordinate_at(camera, event.position)
+                        {
+                            this.placing = false;
+                            cx.emit(PinEdit::Place(coordinate));
+                        }
                         cx.notify();
                     }
                 }),
@@ -218,7 +344,8 @@ impl Render for MapView {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    if this.drag.take().is_some() {
+                    if this.drag.is_some() || this.pin_drag.is_some() {
+                        this.end_drag();
                         cx.notify();
                     }
                 }),
@@ -257,7 +384,18 @@ impl Render for MapView {
                             .filter(|location| location.precision == Precision::Address),
                     )
                     .filter_map(|location| {
-                        let marker = camera.marker(location.coordinate, viewport);
+                        let marker = if let Some((id, _, position)) = &self.pin_drag
+                            && *id == location.id
+                            && let Some(bounds) = self.viewport
+                        {
+                            let offset = *position - bounds.origin;
+                            Point {
+                                x: f64::from(f32::from(offset.x)),
+                                y: f64::from(f32::from(offset.y)),
+                            }
+                        } else {
+                            camera.marker(location.coordinate, viewport)
+                        };
                         if marker.x < -30.
                             || marker.x > viewport.width + 30.
                             || marker.y < -30.
@@ -275,6 +413,7 @@ impl Render for MapView {
                         .absolute()
                         .top_3()
                         .left(px(116.))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .px_3()
                         .py_2()
                         .rounded_sm()
@@ -296,14 +435,20 @@ impl Render for MapView {
                 )
             })
             .child(
-                div().absolute().right_0().bottom_0().bg(rgb(NAV)).child(
-                    Button::new("osm-attribution")
-                        .ghost()
-                        .label("© OpenStreetMap contributors")
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            cx.open_url("https://www.openstreetmap.org/copyright")
-                        })),
-                ),
+                div()
+                    .absolute()
+                    .right_0()
+                    .bottom_0()
+                    .bg(rgb(NAV))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        Button::new("osm-attribution")
+                            .ghost()
+                            .label("© OpenStreetMap contributors")
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.open_url("https://www.openstreetmap.org/copyright")
+                            })),
+                    ),
             )
     }
 }
@@ -314,6 +459,7 @@ impl MapView {
             .absolute()
             .left_3()
             .top_3()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .p_1()
             .rounded_sm()
             .bg(rgb(NAV))
@@ -365,6 +511,7 @@ impl MapView {
             12.
         };
         let id = location.id.clone();
+        let drag_id = id.clone();
         let badge = if city || count > 1 {
             count.to_string()
         } else {
@@ -409,6 +556,16 @@ impl MapView {
                     .rounded_full()
                     .border_2()
                     .border_color(rgb(if selected { TEXT } else { color }))
+                    .when(self.editable, |mark| {
+                        mark.on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.pin_drag =
+                                    Some((drag_id.clone(), event.position, event.position));
+                            }),
+                        )
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.select(Some(id.clone()), cx);
                         cx.emit(MarkerSelected);

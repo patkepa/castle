@@ -51,8 +51,8 @@ pub use castle_core::{
     CalendarEventEdit, CalendarEventFields, CastleCreation, CastleCreationResult,
 };
 pub use castle_core::{
-    CanvasDocument, CanvasEdge, CanvasMediaKind, CanvasNode, CanvasNodeKind, JsonCanvas,
-    ManagedCanvas, canvas_file_name, resolve_canvas_media,
+    CanvasDocument, CanvasEdge, CanvasElement, CanvasMediaKind, CanvasNode, CanvasNodeKind,
+    JsonCanvas, ManagedCanvas, canvas_file_name, resolve_canvas_media,
 };
 use castle_core::{CanvasLibrary, NoteLinkIndex, SheetLibrary};
 pub use castle_core::{

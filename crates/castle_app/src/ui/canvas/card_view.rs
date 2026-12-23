@@ -1,17 +1,17 @@
 use super::{
     CastleApp, OpenCanvas, canvas_button,
     cards::{canvas_note_heading, canvas_web_url},
-    edge_path::Side,
     edges::canvas_color,
+    elements::{self, Resolved},
     field_for,
-    geometry::{Handle, display},
+    geometry::display,
     web_preview::PreviewKey,
 };
 use crate::{route::Route, theme::*};
 use castle_runtime::{AppSnapshot, CanvasMediaKind, CanvasNode, CanvasNodeKind};
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, MouseButton, MouseDownEvent, ObjectFit,
-    SharedString, StyledImage, Window, div, img, prelude::*, px, rgb,
+    AnyElement, Context, FontWeight, MouseButton, ObjectFit, SharedString, StyledImage, Window,
+    div, img, prelude::*, px, rgb,
 };
 use std::path::Path;
 impl CastleApp {
@@ -26,22 +26,28 @@ impl CastleApp {
     ) -> AnyElement {
         let rect = active.rect_for(node);
         let viewport = active.viewport;
-        let position = viewport.position(rect.x, rect.y);
+        let resolved = active.resolve_card(node, library);
+        let frame = self.card_frame(active, node, connect_target, cx);
+        if matches!(resolved, Resolved::Widget(_) | Resolved::Unavailable(_)) {
+            let body = self.widget_body(active, node, resolved, cx);
+            return Self::finish_frame(frame.child(body), active, node, window, cx);
+        }
         let selected = active.selected.contains(&node.id);
         let accent = node
             .text("color")
             .map(|value| canvas_color(Some(value), MUTED));
         let scale = |size: f64| px(display(size * viewport.zoom));
-        let id = node.id.clone();
-        let drag_id = id.clone();
-        let resize_id = id.clone();
         let group = node.kind == CanvasNodeKind::Group;
         let web = node.kind == CanvasNodeKind::Link;
         let file = (node.kind == CanvasNodeKind::File)
             .then(|| node.text("file"))
             .flatten();
         let cover = if group { node.text("background") } else { file };
-        let media = cover.and_then(|path| CanvasMediaKind::from_path(Path::new(path)));
+        let media = if group {
+            cover.and_then(|path| CanvasMediaKind::from_path(Path::new(path)))
+        } else {
+            resolved.media()
+        };
         let image = cover
             .filter(|_| media == Some(CanvasMediaKind::Image))
             .map(|relative| {
@@ -50,10 +56,8 @@ impl CastleApp {
                     |window| super::media::canvas_image(library, relative, window, cx),
                 )
             });
-        let note = file
-            .filter(|_| media.is_none())
-            .and_then(|path| library.note_by_source(path.trim_start_matches('/')));
-        let task = super::task_cards::task_for_node(library, node);
+        let note = resolved.note();
+        let task = resolved.task();
         let link = web.then(|| node.text("url")).flatten();
         #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
         let current = active.browsers.get(&node.id).map(|page| page.location());
@@ -97,92 +101,7 @@ impl CastleApp {
                 )
             })
         };
-        let card = div()
-            .id(SharedString::from(format!("canvas-item-{id}")))
-            .tab_index(0)
-            .group("canvas-card")
-            .absolute()
-            .left(position.x)
-            .top(position.y)
-            .w(px(display(rect.width as f64 * viewport.zoom)))
-            .h(px(display(rect.height as f64 * viewport.zoom)))
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .border(scale(if !web && (selected || connect_target) {
-                2.
-            } else {
-                1.
-            }))
-            .border_color(if selected || connect_target {
-                rgb(ACCENT_HOVER)
-            } else if let Some(color) = accent {
-                gpui::rgba(color << 8 | if group { 122 } else { 158 })
-            } else {
-                gpui::rgba(0xffffff2e)
-            })
-            .rounded(scale(1.))
-            .bg(if group {
-                accent.map_or(gpui::rgba(0xffffff06), |c| gpui::rgba(c << 8 | 31))
-            } else {
-                let base = rgb(0x1e1e1e);
-                accent.map_or(base, |c| base.blend(gpui::rgba(c << 8 | 31)))
-            })
-            .when(active.tool.is_some(), |card| card.cursor_crosshair())
-            .when(active.tool.is_none(), |card| {
-                card.cursor_pointer()
-                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        if (event.click_count() == 2 || event.is_keyboard())
-                            && this
-                                .canvas
-                                .active
-                                .as_ref()
-                                .is_some_and(|active| !active.connection.picking())
-                        {
-                            this.activate_canvas_card(&id, window, cx);
-                        } else if this
-                            .canvas
-                            .active
-                            .as_ref()
-                            .is_some_and(|a| a.connection.picking())
-                        {
-                            this.click_canvas_node(&id, cx);
-                        }
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                            if this.canvas.active.as_ref().is_some_and(|a| a.space_pan) {
-                                return;
-                            }
-                            if let Some(active) = &this.canvas.active {
-                                if active.inline_text && active.selected.contains(&drag_id) {
-                                    cx.stop_propagation();
-                                    return;
-                                }
-                                active.focus.focus(window, cx);
-                                if matches!(
-                                    active.gesture,
-                                    Some(super::gestures::SurfaceGesture::Pan {
-                                        from_image: true,
-                                        ..
-                                    })
-                                ) {
-                                    this.select_canvas_node(&drag_id, cx);
-                                    cx.stop_propagation();
-                                    return;
-                                }
-                            }
-                            if event.modifiers.shift {
-                                this.toggle_canvas_selection(&drag_id, cx);
-                            } else {
-                                this.begin_canvas_drag(&drag_id, event.position, None, cx);
-                            }
-                            cx.stop_propagation();
-                        }),
-                    )
-            })
+        let card = frame
             .when_some(task, |card, task| {
                 card.child(self.render_canvas_task_body(library, active, node, task, cx))
             })
@@ -405,113 +324,8 @@ impl CastleApp {
                             .child(super::CanvasText::new(preview, viewport.zoom)),
                     )
                 },
-            )
-            .when(
-                !group && active.tool.is_none() && !active.inline_text,
-                |card| {
-                    card.children(
-                        [Side::Left, Side::Right, Side::Top, Side::Bottom].map(|side| {
-                            let source = super::connections::Source {
-                                id: node.id.clone(),
-                                side,
-                            };
-                            let hit_size = px((22. * viewport.zoom as f32).clamp(8., 22.));
-                            let dot = div()
-                                .id(SharedString::from(format!("port-{}", side.name())))
-                                .debug_selector(move || {
-                                    format!(
-                                        "canvas-{}-port-{}",
-                                        if selected { "selected" } else { "hover" },
-                                        side.name()
-                                    )
-                                })
-                                .absolute()
-                                .size(hit_size)
-                                .opacity(0.)
-                                .hover(|port| port.opacity(1.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    div()
-                                        .size(px((8. * viewport.zoom as f32).clamp(4., 12.)))
-                                        .rounded_full()
-                                        .border_1()
-                                        .border_color(rgb(TEXT))
-                                        .bg(rgb(ACCENT_HOVER)),
-                                )
-                                .cursor_crosshair();
-                            let dot = match side {
-                                Side::Left => {
-                                    dot.left_0().top(gpui::relative(0.50)).mt(-hit_size / 2.)
-                                }
-                                Side::Right => {
-                                    dot.right_0().top(gpui::relative(0.50)).mt(-hit_size / 2.)
-                                }
-                                Side::Top => {
-                                    dot.top_0().left(gpui::relative(0.50)).ml(-hit_size / 2.)
-                                }
-                                Side::Bottom => {
-                                    dot.bottom_0().left(gpui::relative(0.50)).ml(-hit_size / 2.)
-                                }
-                            };
-                            dot.on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    this.begin_wire(source.clone(), event.position, cx);
-                                }),
-                            )
-                            .on_click(|_, _, cx| cx.stop_propagation())
-                        }),
-                    )
-                },
-            )
-            .when(
-                selected && !active.inline_text && active.tool.is_none(),
-                |card| {
-                    card.children(Handle::ALL.map(|handle| {
-                        let id = resize_id.clone();
-                        let dot = div()
-                            .id(handle.name)
-                            .debug_selector(move || format!("canvas-selected-{}", handle.name))
-                            .cursor(match (handle.x, handle.y) {
-                                (0, _) => gpui::CursorStyle::ResizeUpDown,
-                                (_, 0) => gpui::CursorStyle::ResizeLeftRight,
-                                (x, y) if x == y => gpui::CursorStyle::ResizeUpLeftDownRight,
-                                _ => gpui::CursorStyle::ResizeUpRightDownLeft,
-                            })
-                            .absolute()
-                            .size(px((14. * viewport.zoom as f32).clamp(6., 14.)))
-                            .opacity(0.)
-                            .hover(|handle| handle.opacity(1.))
-                            .bg(rgb(ACCENT));
-                        let dot = match handle.x {
-                            -1 => dot.left_0(),
-                            1 => dot.right_0(),
-                            _ => dot.left(gpui::relative(0.35)),
-                        };
-                        let dot = match handle.y {
-                            -1 => dot.top_0(),
-                            1 => dot.bottom_0(),
-                            _ => dot.top(gpui::relative(0.35)),
-                        };
-                        dot.on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                this.begin_canvas_drag(&id, event.position, Some(handle), cx);
-                                cx.stop_propagation();
-                            }),
-                        )
-                    }))
-                },
-            )
-            .into_any_element();
-        super::card_scale::CardScale {
-            rem_size: window.rem_size() * viewport.zoom as f32,
-            child: card,
-        }
-        .into_any_element()
+            );
+        Self::finish_frame(card, active, node, window, cx)
     }
 
     pub(super) fn render_canvas_inspector(
@@ -521,25 +335,19 @@ impl CastleApp {
         node: &CanvasNode,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let note = (node.kind == CanvasNodeKind::File)
-            .then(|| node.text("file"))
-            .flatten()
-            .and_then(|source| library.note_by_source(source.trim_start_matches('/')));
+        let resolved = active.resolve_card(node, library);
+        let note = resolved.note();
         let link = (node.kind == CanvasNodeKind::Link)
             .then(|| node.text("url"))
             .flatten()
             .and_then(canvas_web_url);
-        let media = (node.kind == CanvasNodeKind::File)
-            .then(|| node.text("file"))
-            .flatten()
-            .and_then(|file| {
-                Some((
-                    file.to_owned(),
-                    CanvasMediaKind::from_path(Path::new(file))?,
-                ))
-            });
-        let task = super::task_cards::task_for_node(library, node);
-        let (_, label) = if task.is_some() {
+        let media = resolved
+            .media()
+            .and_then(|kind| Some((node.text("file")?.to_owned(), kind)));
+        let task = resolved.task();
+        let (_, label) = if node.has_element() {
+            ("text", "Caption")
+        } else if task.is_some() {
             ("file", "Task")
         } else {
             field_for(node.kind)
@@ -558,6 +366,14 @@ impl CastleApp {
             .border_l_1()
             .border_color(rgb(LINE))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+            .when(matches!(resolved, Resolved::Widget(_)), |pane| {
+                let id = node.id.clone();
+                pane.child(
+                    super::elements::action("widget-interact", "Interact").on_click(
+                        cx.listener(move |this, _, window, cx| this.start_widget(&id, window, cx)),
+                    ),
+                )
+            })
             .when_some(task, |pane, task| {
                 pane.child(self.render_canvas_task_inspector(library, node, task, cx))
             })
@@ -575,26 +391,26 @@ impl CastleApp {
                     )
                 },
             )
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        canvas_button("canvas-apply-card", "Apply", true).on_click(cx.listener(
-                            |this, _, _, cx| {
+            .when(active.value.is_some(), |pane| {
+                pane.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(canvas_button("canvas-apply-card", "Apply", true).on_click(
+                            cx.listener(|this, _, _, cx| {
                                 this.apply_canvas_value(cx);
-                            },
-                        )),
-                    )
-                    .when(active.has_draft(cx), |actions| {
-                        actions.child(
-                            canvas_button("canvas-discard-card-draft", "Revert field", false)
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.revert_canvas_field(cx)),
-                                ),
-                        )
-                    }),
-            )
+                            }),
+                        ))
+                        .when(active.has_draft(cx), |actions| {
+                            actions.child(
+                                canvas_button("canvas-discard-card-draft", "Revert field", false)
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.revert_canvas_field(cx)),
+                                    ),
+                            )
+                        }),
+                )
+            })
             .when_some(note.filter(|_| task.is_none()), |pane, note| {
                 let id = note.id.clone();
                 let heading = canvas_note_heading(node);
@@ -699,7 +515,12 @@ impl CastleApp {
             )
     }
 
-    fn activate_canvas_card(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn activate_canvas_card(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(node) = self
             .canvas
             .active
@@ -708,36 +529,32 @@ impl CastleApp {
         else {
             return;
         };
-        match node.kind {
-            CanvasNodeKind::File => {
-                let Some(file) = node.text("file") else {
-                    return;
-                };
-                if CanvasMediaKind::from_path(Path::new(file)) == Some(CanvasMediaKind::Model) {
-                    self.reset_model_view(id, cx);
-                } else if CanvasMediaKind::from_path(Path::new(file)).is_some() {
-                    let file = file.to_owned();
+        let resolved = elements::resolve(node, self.library_state.snapshot().map(AsRef::as_ref));
+        match resolved {
+            Resolved::Widget(_) => self.start_widget(id, window, cx),
+            Resolved::Unavailable(_) | Resolved::File => self.select_canvas_node(id, cx),
+            Resolved::Media(CanvasMediaKind::Model) => self.reset_model_view(id, cx),
+            Resolved::Media(_) => {
+                if let Some(file) = node.text("file").map(str::to_owned) {
                     self.open_canvas_asset(&file, cx);
-                } else if self.library_state.snapshot().is_some_and(|library| {
-                    super::task_cards::task_for_node(library, node).is_some()
-                }) {
-                    // A task opens its controls in place, beside the card.
-                    self.select_canvas_node(id, cx);
-                    if let Some(active) = &mut self.canvas.active {
-                        active.details_open = true;
-                    }
-                    cx.notify();
-                } else if let Some(note) = self
-                    .library_state
-                    .snapshot()
-                    .and_then(|library| library.note_by_source(file.trim_start_matches('/')))
-                {
-                    let route = Route::Note(note.id.clone());
-                    let heading = canvas_note_heading(node);
-                    self.follow_reader_route(route, heading, window, cx);
                 }
             }
-            CanvasNodeKind::Link => {
+            Resolved::Task(_) => {
+                self.select_canvas_node(id, cx);
+                if let Some(active) = &mut self.canvas.active {
+                    active.details_open = true;
+                }
+                cx.notify();
+            }
+            Resolved::Note(note) => {
+                self.follow_reader_route(
+                    Route::Note(note.id.clone()),
+                    canvas_note_heading(node),
+                    window,
+                    cx,
+                );
+            }
+            Resolved::Link => {
                 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
                 self.toggle_browser(id, window, cx);
                 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
@@ -745,11 +562,11 @@ impl CastleApp {
                     cx.open_url(url.as_str());
                 }
             }
-            CanvasNodeKind::Text => {
+            Resolved::Markdown => {
                 self.select_canvas_node(id, cx);
                 self.edit_canvas_text(window, cx);
             }
-            CanvasNodeKind::Group => {
+            Resolved::Group => {
                 self.select_canvas_node(id, cx);
                 if let Some(active) = &mut self.canvas.active {
                     active.details_open = true;

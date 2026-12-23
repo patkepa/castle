@@ -1,3 +1,6 @@
+mod element;
+pub use element::CanvasElement;
+
 use std::{
     collections::{BTreeMap, HashSet},
     fs::{self, File, Metadata},

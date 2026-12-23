@@ -45,7 +45,10 @@ impl CastleApp {
     ) -> Div {
         let map = self.people.map.surface.get_or_init(|| {
             let surface = cx.new(|cx| MapView::new(self.launcher.cache_root(), cx));
-            cx.subscribe(&surface, |_, _, _, cx| cx.notify()).detach();
+            cx.subscribe(&surface, |_, _, _: &crate::ui::map::MarkerSelected, cx| {
+                cx.notify()
+            })
+            .detach();
             surface
         });
         let key = (library.epoch(), library.sequence(), self.people.grouping);

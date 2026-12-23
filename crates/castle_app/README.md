@@ -46,6 +46,28 @@ placement or reverts an unapplied inspector edit.
   ten units. Dragging a group moves cards fully inside its frame when the
   drag begins. Resizing the frame leaves its contents in place.
 
+Try the standalone [Field visits board](../../examples/canvas/field_visits.canvas)
+with **Open .canvas**. It contains three sample locations and a tally.
+
+Use **+** or press **A** to search for an element and add it at the center
+of the view. To connect it to another card, drag a connector into empty
+space and choose **Add element**. Right-clicking empty space also lets
+you place an element there.
+
+- **Map** starts with no locations. Use **Drop pin** and click the map,
+  or choose **Coordinates** to enter a label, latitude and longitude.
+  Drag a marker to move it. **Pins** lets you focus, edit or remove a
+  location. **⌘F** searches pin labels. The active map requests background
+  tiles as needed. Pins and coordinates remain available offline.
+  **Exporting the board includes exact coordinates.**
+- **Field tally** uses the bundled declarative widget example. **Add**
+  and **Subtract** change its count. A duplicate keeps an independent count.
+
+Choose **Interact** or double-click to use a widget. Drag its header to move
+the card. **Done** returns to the board. **Esc** first cancels any in-progress
+action. Change the caption through **Card properties**. Panning and zooming
+a map leave the document and its undo history unchanged.
+
 On desktop, press **L** to place a web link. Double-click a link card or
 choose **Browse in Canvas** in its inspector to interact with the page.
 Up to four cards can browse independently. Use the header to move a card

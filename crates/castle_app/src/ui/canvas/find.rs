@@ -1,4 +1,4 @@
-use super::{CastleApp, TextInput, TextInputKind, task_cards::task_for_node};
+use super::{CastleApp, TextInput, TextInputKind, elements::resolve};
 use crate::{
     theme::*,
     ui::{actions::*, icons::icon},
@@ -24,17 +24,7 @@ impl CanvasFind {
 }
 
 fn matches_card(node: &CanvasNode, query: &str, library: Option<&AppSnapshot>) -> bool {
-    let matches = |s: &str| s.to_lowercase().contains(query);
-    ["text", "label", "url", "file"]
-        .iter()
-        .filter_map(|field| node.text(field))
-        .any(matches)
-        || library.is_some_and(|library| {
-            node.text("file")
-                .and_then(|path| library.note_by_source(path.trim_start_matches('/')))
-                .is_some_and(|note| matches(&note.title))
-                || task_for_node(library, node).is_some_and(|task| matches(&task.title))
-        })
+    resolve(node, library).matches(node, query)
 }
 
 impl CastleApp {

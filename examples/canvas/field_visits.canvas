@@ -1,0 +1,95 @@
+{
+  "nodes": [
+    {
+      "id": "walk",
+      "type": "group",
+      "x": 0,
+      "y": 0,
+      "width": 980,
+      "height": 486,
+      "color": "5",
+      "label": "Neighborhood Atlas  ·  Field visits"
+    },
+    {
+      "id": "plan",
+      "type": "text",
+      "x": 32,
+      "y": 60,
+      "width": 310,
+      "height": 174,
+      "color": "5",
+      "text": "# Saturday walk\n\nVisit each stop. Count how many people stay to talk, then write down what drew them in."
+    },
+    {
+      "id": "visits",
+      "type": "text",
+      "x": 425,
+      "y": 60,
+      "width": 522,
+      "height": 394,
+      "text": "Visit locations",
+      "castleElement": {
+        "kind": "castle.map",
+        "version": 1,
+        "data": {
+          "pins": [
+            {
+              "id": "p1",
+              "label": "Market",
+              "latitude": 52.239,
+              "longitude": 20.999
+            },
+            {
+              "id": "p2",
+              "label": "Park",
+              "latitude": 52.241,
+              "longitude": 21.009
+            },
+            {
+              "id": "p3",
+              "label": "Meeting point",
+              "latitude": 52.236,
+              "longitude": 21.014
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "counter",
+      "type": "text",
+      "x": 32,
+      "y": 272,
+      "width": 310,
+      "height": 182,
+      "text": "Conversations",
+      "castleElement": {
+        "kind": "atlas.field-tally",
+        "version": 1,
+        "data": {
+          "count": 0
+        }
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "visit",
+      "fromNode": "plan",
+      "fromSide": "right",
+      "toNode": "visits",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "color": "5"
+    },
+    {
+      "id": "count",
+      "fromNode": "plan",
+      "fromSide": "bottom",
+      "toNode": "counter",
+      "toSide": "top",
+      "toEnd": "arrow",
+      "color": "5"
+    }
+  ]
+}

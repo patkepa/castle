@@ -16,6 +16,7 @@ type WorldPoint = (f64, f64);
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum PlacementTool {
     Card(CanvasNodeKind),
+    Widget(&'static str),
     Media,
     Task,
 }
@@ -25,16 +26,7 @@ impl PlacementTool {
         let w = (end.0 - start.0).abs();
         let h = (end.1 - start.1).abs();
         if w < 4. && h < 4. {
-            let (width, height) = match self {
-                Self::Media => (360, 260),
-                Self::Task => super::task_cards::TASK_CARD_SIZE,
-                Self::Card(CanvasNodeKind::Group) => (520, 340),
-                #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-                Self::Card(CanvasNodeKind::Link) => (840, 560),
-                #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-                Self::Card(CanvasNodeKind::Link) => (280, 150),
-                Self::Card(_) => (280, 180),
-            };
+            let (width, height) = self.spec().size;
             Rect {
                 x: snap(start.0 - width as f64 / 2.),
                 y: snap(start.1 - height as f64 / 2.),
@@ -112,9 +104,13 @@ impl CastleApp {
         let start = active.touch.drag_start()?;
         let bounds = active.scroll.bounds();
         if active.card_dialog.is_some()
+            || active.menu_open()
             || !bounds.contains(&if multiple_fingers { position } else { start })
         {
             return None;
+        }
+        if active.widget_at(start, cx) {
+            return Some(PanKind::Widget);
         }
         if multiple_fingers {
             return Some(PanKind::Surface);
@@ -210,7 +206,14 @@ impl CastleApp {
         kind: Option<PlacementTool>,
         cx: &mut Context<Self>,
     ) {
-        if !self.apply_canvas_value(cx) {
+        if kind.is_some_and(|tool| {
+            !self
+                .canvas
+                .active
+                .as_ref()
+                .is_some_and(|a| tool.available(a.local_path.is_none()))
+        }) || !self.apply_canvas_value(cx)
+        {
             return;
         }
         if let Some(active) = &mut self.canvas.active {
@@ -364,16 +367,37 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.place_element(tool, bounds, None, window, cx);
+    }
+    pub(super) fn place_element(
+        &mut self,
+        tool: PlacementTool,
+        bounds: Rect,
+        source: Option<super::connections::Source>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.canvas.opening
+            || self.canvas.confirm_reload
+            || self.canvas.importing
+            || !self.canvas.active.as_ref().is_some_and(|a| {
+                tool.available(a.local_path.is_none())
+                    && (source.is_none() || tool.spec().wire.is_some())
+            })
+        {
+            return;
+        }
         match tool {
-            PlacementTool::Card(kind) => self.request_card(kind, bounds, None, window, cx),
+            PlacementTool::Card(kind) => self.request_card(kind, bounds, source, window, cx),
             PlacementTool::Media => self.pick_canvas_media(Some(bounds), cx),
-            PlacementTool::Task => self.request_task_card(bounds, None, None, window, cx),
+            PlacementTool::Task => self.request_task_card(bounds, source, None, window, cx),
+            PlacementTool::Widget(id) => self.insert_widget(id, bounds, source, window, cx),
         }
     }
 }
 
 pub(super) struct Drag {
-    orbit: Option<(castle_3d::Orbit, castle_3d::Orbit)>,
+    content: Option<Box<dyn super::elements::BodyDrag>>,
     id: String,
     start: Point<Pixels>,
     original: Rect,
@@ -383,10 +407,12 @@ pub(super) struct Drag {
 }
 
 impl Drag {
-    pub(super) fn orbit_for(&self, id: &str) -> Option<castle_3d::Orbit> {
-        self.orbit
-            .filter(|_| self.id == id)
-            .map(|(_, current)| current)
+    pub(super) fn content_for<T: 'static>(&self, id: &str) -> Option<&T> {
+        if self.id != id {
+            return None;
+        }
+        let content = self.content.as_deref()?;
+        (content as &dyn std::any::Any).downcast_ref()
     }
 
     pub(super) fn moving_ids(&self) -> Option<&std::collections::HashSet<String>> {
@@ -441,13 +467,12 @@ impl CastleApp {
             return;
         };
         let rect = Rect::from(node);
-        let orbit = resize
+        let content = resize
             .is_none()
-            .then(|| super::model::orbit_start(active, node, start))
-            .flatten()
-            .map(|view| (view, view));
+            .then(|| super::elements::start_drag(active, node, start))
+            .flatten();
         active.drag = Some(Drag {
-            orbit,
+            content,
             id: id.to_owned(),
             start,
             original: rect,
@@ -489,13 +514,8 @@ impl CastleApp {
         };
         let Some(drag) = &mut active.drag else { return };
         let offset = position - drag.start;
-        if let Some((initial, current)) = &mut drag.orbit {
-            let (dx, dy) = (f32::from(offset.x), f32::from(offset.y));
-            *current = if dx.hypot(dy) < 3. {
-                *initial
-            } else {
-                initial.adjusted(dx * 0.012, dy * 0.012, 1.)
-            };
+        if let Some(content) = &mut drag.content {
+            content.update(f32::from(offset.x), f32::from(offset.y));
             cx.notify();
             return;
         }
@@ -523,10 +543,8 @@ impl CastleApp {
         let Some(drag) = active.drag.take() else {
             return;
         };
-        if let Some((initial, current)) = drag.orbit {
-            if current != initial {
-                self.save_model_view(&drag.id, current, cx);
-            }
+        if let Some(content) = drag.content {
+            content.finish(self, &drag.id, cx);
             return;
         }
         if drag.rect == drag.original {

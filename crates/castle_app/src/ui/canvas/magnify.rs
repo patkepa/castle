@@ -100,6 +100,7 @@ pub(in crate::ui) fn listen(view: WeakEntity<CastleApp>, window: &mut Window, cx
         // A pinch that began on a surface follows the fingers until it ends,
         // even if they stray off it.
         let mut pinching = false;
+        let mut widget_pinching = false;
         let on_magnify: Magnify = Box::new(move |x, y, delta, began, ended| {
             pinch_view
                 .update(&mut app, |this, cx| {
@@ -113,9 +114,16 @@ pub(in crate::ui) fn listen(view: WeakEntity<CastleApp>, window: &mut Window, cx
                                 pinching = false;
                                 return false;
                             }
-                            // The fingers' midpoint stays put on the board, so
-                            // moving them while pinching pans it smoothly.
-                            if active.zoom_canvas(Some(point), active.viewport.zoom * (1. + delta))
+                            if began || !pinching {
+                                if active.menu_open() || active.card_dialog.is_some() {
+                                    return false;
+                                }
+                                widget_pinching = active.widget_at(point, cx);
+                            }
+                            if widget_pinching {
+                                active.widget_zoom(point, delta, cx);
+                            } else if active
+                                .zoom_canvas(Some(point), active.viewport.zoom * (1. + delta))
                             {
                                 cx.notify();
                             }
@@ -172,6 +180,13 @@ pub(in crate::ui) fn listen(view: WeakEntity<CastleApp>, window: &mut Window, cx
                     };
                     let same_route = route == this.route;
                     let moving = phase == PAN_MOVE && same_route;
+                    if kind == PanKind::Widget {
+                        if moving && let Some(active) = &this.canvas.active {
+                            active.widget_pan(delta, cx);
+                            gesture = Some((route, kind));
+                        }
+                        return true;
+                    }
                     if kind == PanKind::Object {
                         match route {
                             Route::Canvas if moving && !multiple_fingers => {
