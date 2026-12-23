@@ -173,13 +173,14 @@ pub(super) fn marker(
 }
 
 pub(super) fn label(node: &RelationshipNode, radius: f32, faded: bool, emphasized: bool) -> Div {
-    let font = match node.kind {
+    let font: f32 = match node.kind {
         Kind::Root => 14.,
         Kind::Category => 11.5,
         Kind::Company => 10.5,
         Kind::Department => 10.,
-        Kind::Person => 9.5,
+        Kind::Person => 10.5,
     };
+    let font = if emphasized { font.max(12.) } else { font };
     div()
         .absolute()
         .top(px(radius.max(8.) + radius + 6.))

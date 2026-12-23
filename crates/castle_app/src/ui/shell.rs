@@ -21,7 +21,7 @@ impl Render for CastleApp {
         self.open_pending_request(window, cx);
         let heading = self.pending_heading.take();
         self.open_linked_calendar_event(window, cx);
-        self.animate_people_graph(window);
+        self.animate_people_graph(window, cx);
         self.animate_canvas(window);
         self.ensure_canvas_catalog(cx);
         self.ensure_sheets(cx);

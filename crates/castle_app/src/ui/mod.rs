@@ -707,7 +707,7 @@ impl CastleApp {
             self.calendar.stop_clock();
         }
         if self.route == Route::RelationshipGraph {
-            self.people.reset(cx);
+            self.people.leave(cx);
         }
         if self.route == Route::Tasks {
             self.close_task_overlays(cx);

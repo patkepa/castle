@@ -61,6 +61,12 @@ fn graph_camera_and_inspector_follow_pointer_controls(cx: &mut TestAppContext) {
         )
     });
     assert!(viewport.contains(&root));
+    cx.update(|window, cx| {
+        let handle = app.read(cx).people.node_focus["root:owner"].clone();
+        handle.focus(window, cx);
+        window.render_frame(cx);
+    });
+    assert!(cx.debug_bounds("focused-graph-label").is_some());
     cx.simulate_click(root, Modifiers::default());
     assert_eq!(
         cx.read(|cx| app.read(cx).people.selected.clone())

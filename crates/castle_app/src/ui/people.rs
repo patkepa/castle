@@ -74,6 +74,8 @@ pub(super) struct PeopleState {
     show_links: bool,
     graph_scroll: ScrollHandle,
     graph_focus: FocusHandle,
+    node_focus: HashMap<String, FocusHandle>,
+    focused_node: Option<FocusHandle>,
     simulation: simulation::Simulation,
     simulation_running: bool,
     simulation_key: Option<(u64, u64)>,
@@ -149,6 +151,8 @@ impl PeopleState {
             show_links: false,
             graph_scroll: ScrollHandle::new(),
             graph_focus: cx.focus_handle().tab_stop(true),
+            node_focus: HashMap::new(),
+            focused_node: None,
             simulation: simulation::Simulation::default(),
             simulation_running: true,
             simulation_key: None,
@@ -171,7 +175,18 @@ impl PeopleState {
         }
     }
 
+    pub(super) fn leave(&mut self, cx: &mut Context<CastleApp>) {
+        self.hovered = None;
+        self.focused_node = None;
+        self.drag = None;
+        self.touch.stop_fling();
+        self.controls_open = false;
+        self.map.end_drag(cx);
+    }
+
     pub(super) fn reset(&mut self, cx: &mut Context<CastleApp>) {
+        self.leave(cx);
+        self.node_focus.clear();
         self.search.update(cx, |input, cx| input.clear(cx));
         self.mode = Mode::Graph;
         self.browser = Browser::Tree;
@@ -301,7 +316,7 @@ impl PeopleState {
 }
 
 impl CastleApp {
-    pub(super) fn animate_people_graph(&mut self, window: &mut Window) {
+    pub(super) fn animate_people_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.route != Route::RelationshipGraph
             || !self.people.graph_visible()
             || self.library_chooser_visible
@@ -330,6 +345,15 @@ impl CastleApp {
                 .filter(|node| self.people.node_visible(node))
                 .map(|node| node.id.as_str())
                 .collect::<HashSet<_>>();
+            self.people
+                .node_focus
+                .retain(|id, _| visible.contains(id.as_str()));
+            for id in &visible {
+                self.people
+                    .node_focus
+                    .entry((*id).to_owned())
+                    .or_insert_with(|| cx.focus_handle().tab_stop(true));
+            }
             let edges = self.people.graph_edges(view, &visible);
             self.people.avatars = view
                 .nodes
@@ -351,6 +375,9 @@ impl CastleApp {
             );
             self.people.simulation_key = Some(key);
         }
+        self.people.focused_node = window
+            .focused(cx)
+            .filter(|_| self.people.graph_focus.contains_focused(window, cx));
         if self.people.simulation_running && self.people.simulation.active() {
             let grabbed = match self.people.drag.as_ref().map(|drag| &drag.target) {
                 Some(DragTarget::Node { id, x, y }) => Some((id.as_str(), *x, *y)),
@@ -884,15 +911,19 @@ impl CastleApp {
                         let drag_id = id.clone();
                         let (x, y) = self.people.graph_position(node);
                         let radius = simulation::node_radius(node.kind) * scale;
-                        let active = Some(node.id.as_str()) == focus;
+                        let handle = self.people.node_focus.get(&id);
+                        let focused =
+                            handle.is_some() && self.people.focused_node.as_ref() == handle;
+                        let active = focused || Some(node.id.as_str()) == focus;
                         let searched = matches.contains(node.id.as_str());
                         let neighbor = neighbors.contains(node.id.as_str());
                         let faded = focus.is_some() && !active && !neighbor;
                         let hover_id = id.clone();
                         let target = div()
                             .id(SharedString::from(format!("people-graph-node-{id}")))
+                            .role(gpui::Role::Button)
                             .aria_label(node.label.clone())
-                            .tab_index(0)
+                            .when_some(handle, |mark, handle| mark.track_focus(handle))
                             .size(px((radius * 2.).max(16.)))
                             .flex()
                             .items_center()
@@ -921,12 +952,21 @@ impl CastleApp {
                                     || neighbor
                                     || scale >= presentation::label_threshold(node.kind),
                                 |mark| {
-                                    mark.child(presentation::label(
-                                        node,
-                                        radius,
-                                        faded,
-                                        active || searched || neighbor,
-                                    ))
+                                    mark.child(
+                                        presentation::label(
+                                            node,
+                                            radius,
+                                            faded,
+                                            active || searched || neighbor,
+                                        )
+                                        .when(
+                                            focused,
+                                            |label| {
+                                                label
+                                                    .debug_selector(|| "focused-graph-label".into())
+                                            },
+                                        ),
+                                    )
                                 },
                             )
                             .on_mouse_down(
