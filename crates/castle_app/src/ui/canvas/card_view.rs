@@ -3,7 +3,7 @@ use super::{
     cards::{canvas_note_heading, canvas_web_url},
     edges::canvas_color,
     field_for,
-    geometry::{Handle, display},
+    geometry::display,
     web_preview::PreviewKey,
 };
 use crate::{route::Route, theme::*};
@@ -33,7 +33,6 @@ impl CastleApp {
         let scale = |size: f64| px(display(size * viewport.zoom));
         let id = node.id.clone();
         let drag_id = id.clone();
-        let resize_id = id.clone();
         let group = node.kind == CanvasNodeKind::Group;
         let web = node.kind == CanvasNodeKind::Link;
         let file = (node.kind == CanvasNodeKind::File)
@@ -411,45 +410,6 @@ impl CastleApp {
                             .when(selected, |s| s.opacity(1.))
                             .child(super::CanvasText::new(preview, viewport.zoom)),
                     )
-                },
-            )
-            .when(
-                selected && !active.inline_text && active.tool.is_none(),
-                |card| {
-                    card.children(Handle::ALL.map(|handle| {
-                        let id = resize_id.clone();
-                        let dot = div()
-                            .id(handle.name)
-                            .debug_selector(move || format!("canvas-selected-{}", handle.name))
-                            .cursor(match (handle.x, handle.y) {
-                                (0, _) => gpui::CursorStyle::ResizeUpDown,
-                                (_, 0) => gpui::CursorStyle::ResizeLeftRight,
-                                (x, y) if x == y => gpui::CursorStyle::ResizeUpLeftDownRight,
-                                _ => gpui::CursorStyle::ResizeUpRightDownLeft,
-                            })
-                            .absolute()
-                            .size(px((14. * viewport.zoom as f32).clamp(6., 14.)))
-                            .opacity(0.)
-                            .hover(|handle| handle.opacity(1.))
-                            .bg(rgb(ACCENT));
-                        let dot = match handle.x {
-                            -1 => dot.left_0(),
-                            1 => dot.right_0(),
-                            _ => dot.left(gpui::relative(0.35)),
-                        };
-                        let dot = match handle.y {
-                            -1 => dot.top_0(),
-                            1 => dot.bottom_0(),
-                            _ => dot.top(gpui::relative(0.35)),
-                        };
-                        dot.on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                this.begin_canvas_drag(&id, event.position, Some(handle), cx);
-                                cx.stop_propagation();
-                            }),
-                        )
-                    }))
                 },
             )
             .into_any_element();

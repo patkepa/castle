@@ -121,6 +121,13 @@ impl CastleApp {
             return Some(PanKind::Surface);
         }
 
+        if let Some((id, corner)) = active.touched_corner(start) {
+            let id = id.to_owned();
+            self.begin_canvas_drag(&id, start, Some(corner), cx);
+            self.canvas.active.as_ref()?.drag.as_ref()?;
+            return Some(PanKind::Object);
+        }
+
         let (x, y) = active.canvas_world_point(Some(start));
         let card = active
             .document
@@ -388,6 +395,10 @@ impl Drag {
         self.orbit
             .filter(|_| self.id == id)
             .map(|(_, current)| current)
+    }
+
+    pub(super) fn resizing(&self) -> Option<Handle> {
+        self.resize
     }
 
     pub(super) fn moving_ids(&self) -> Option<&std::collections::HashSet<String>> {

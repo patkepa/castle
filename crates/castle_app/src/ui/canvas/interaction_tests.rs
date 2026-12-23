@@ -6,6 +6,7 @@ use std::{fs, path::Path};
 
 mod ports;
 mod quality;
+mod resize;
 mod tasks;
 
 fn canvas_window(

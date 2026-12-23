@@ -297,6 +297,7 @@ impl CastleApp {
                     }),
             )
             .children(active.drag_guides(&nodes))
+            .children(self.render_resize_handles(active, cx))
             .children(self.render_port(active, cx))
             .children(active.relation_menu.as_ref().map(|menu| menu.render(active)))
             .when_some(active.connection.drop_menu(), |stage, (source, x, y)| {

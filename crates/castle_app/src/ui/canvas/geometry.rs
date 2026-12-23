@@ -1,4 +1,6 @@
 use castle_runtime::CanvasNode;
+use gpui::CursorStyle;
+
 pub(super) fn display(value: f64) -> f32 {
     value.clamp(-2_000_000., 2_000_000.) as f32
 }
@@ -41,7 +43,7 @@ fn snap_toward(origin: i64, delta: i64) -> i64 {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Handle {
     pub name: &'static str,
     pub x: i64,
@@ -62,6 +64,19 @@ impl Handle {
         Self::new("bottom-left", -1, 1),
         Self::new("left", -1, 0),
     ];
+
+    pub fn is_corner(self) -> bool {
+        self.x != 0 && self.y != 0
+    }
+
+    pub fn cursor(self) -> CursorStyle {
+        match (self.x, self.y) {
+            (0, _) => CursorStyle::ResizeUpDown,
+            (_, 0) => CursorStyle::ResizeLeftRight,
+            (x, y) if x == y => CursorStyle::ResizeUpLeftDownRight,
+            _ => CursorStyle::ResizeUpRightDownLeft,
+        }
+    }
 }
 
 impl Rect {
@@ -107,14 +122,22 @@ impl Rect {
                 _ => length,
             }
         }
-        let mut width = size(self.x, self.width, dx, handle.x, 140);
-        let mut height = size(self.y, self.height, dy, handle.y, 80);
-        if preserve_ratio && handle.x != 0 && handle.y != 0 {
-            let ratio = self.width as f64 / self.height as f64;
-            if width as f64 / height as f64 > ratio {
-                height = canvas_coordinate(width as f64 / ratio).max(80);
-            } else {
-                width = canvas_coordinate(height as f64 * ratio).max(140);
+        // A card from another app can be smaller than Castle makes them. It
+        // keeps its size until it is made larger.
+        let (min_width, min_height) = (self.width.min(140), self.height.min(80));
+        let mut width = size(self.x, self.width, dx, handle.x, min_width);
+        let mut height = size(self.y, self.height, dy, handle.y, min_height);
+        if preserve_ratio && handle.is_corner() {
+            // Follow the pointer along the card's diagonal, so that a pull
+            // along either axis counts, inwards as well as outwards.
+            let (w, h) = (self.width as f64, self.height as f64);
+            let pull = (dx * handle.x) as f64 * w + (dy * handle.y) as f64 * h;
+            let dx = canvas_coordinate(w * pull / (w * w + h * h)) * handle.x;
+            width = size(self.x, self.width, dx, handle.x, min_width);
+            height = canvas_coordinate(width as f64 * h / w);
+            if height < min_height {
+                height = min_height;
+                width = canvas_coordinate(height as f64 * w / h);
             }
         }
         width = canvas_coordinate(width as f64);

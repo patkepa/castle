@@ -32,6 +32,7 @@ mod model;
 mod ports;
 #[cfg(test)]
 mod render_tests;
+mod resize;
 mod selection;
 mod sidebar;
 mod spatial;

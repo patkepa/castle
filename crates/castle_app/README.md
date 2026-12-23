@@ -22,6 +22,10 @@ placement or reverts an unapplied inspector edit.
   ten units. Dragging a group moves cards fully inside its frame when the
   drag begins. Resizing the frame leaves its contents in place.
 
+Select a card to resize it. Drag one of its corners, or any point along a
+side. Hold **Shift** on a corner to keep the card's proportions. **Esc**
+abandons the resize. On iPhone and iPad, drag a corner.
+
 Bring the pointer near the middle of a card's side and a point appears just
 outside it. Drag from the point to another card to draw an arrow, or to
 empty space to add a connected card. Groups have points too.
