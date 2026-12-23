@@ -8,6 +8,30 @@ use crate::note_document::tests::{is_odd, markdown_soup};
 /// Stands for `|` while a note is read or written.
 const CARET: char = '\u{e000}';
 
+#[test]
+fn markdown_fields_keep_their_first_heading_and_dividers_without_file_metadata() {
+    let mut field = EditorState::for_field("");
+    let now = Instant::now();
+    field.typed("# ", now);
+    field.typed("Plan", now);
+    assert_eq!(field.document().try_write().unwrap(), "# Plan");
+    let source = "---\r\nKeep this\r\n---\r\n\r\n# Plan\r\n";
+    let mut field = EditorState::for_field(source);
+    assert!(matches!(
+        field.document().blocks()[0].content(),
+        Content::Divider
+    ));
+    let end = field.next(field.selection().head, Unit::Document, true);
+    field.select(Selection::caret(end));
+    field.typed(" A", now);
+    assert_eq!(
+        field.document().try_write().unwrap(),
+        source.replace("Plan", "Plan A")
+    );
+    assert!(field.undo());
+    assert_eq!(field.document().try_write().unwrap(), source);
+}
+
 /// Reads a note with the caret at `|`, or the selection between two of them.
 fn state(source: &str) -> EditorState {
     let mut state = EditorState::new(NoteDocument::read(&source.replace('|', "")));

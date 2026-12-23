@@ -27,6 +27,7 @@ use crate::{
         controls::primary_action,
         haptics,
         icons::icon,
+        note_editor::FieldInput,
         text_input::{TextInput, TextInputKind},
     },
 };
@@ -82,7 +83,7 @@ enum FormMode {
 
 pub(super) struct TaskForm {
     original: [String; FIELDS.len()],
-    inputs: [Entity<TextInput>; FIELDS.len()],
+    inputs: [FieldInput; FIELDS.len()],
     original_fields: TaskFields,
     status: TaskStatus,
     recurrence: Option<TaskRecurrence>,
@@ -107,13 +108,14 @@ impl TaskForm {
         fields: TaskFields,
         editing: Option<(String, String)>,
         mode: FormMode,
+        library: Option<&AppSnapshot>,
         window: &mut Window,
         cx: &mut Context<CastleApp>,
     ) -> Self {
         let quick = mode == FormMode::PhoneQuick;
         let original = [
             fields.title.clone(),
-            fields.description.clone(),
+            editable_description(&fields.description).to_owned(),
             fields.target_date.clone(),
             fields.target_time.clone(),
             reserved_value(&fields.tags, DEADLINE),
@@ -133,23 +135,26 @@ impl TaskForm {
         ];
         let inputs = std::array::from_fn(|index| {
             let (id, label, placeholder) = FIELDS[index];
+            if id == "task-description" {
+                let task = editing
+                    .as_ref()
+                    .and_then(|(id, _)| library?.tasks.iter().find(|task| task.id == *id));
+                let note_id = task.map_or("", |task| task.note_id.as_str());
+                return FieldInput::markdown(&original[index], label, note_id, cx);
+            }
             let input = cx.new(|cx| {
-                let kind = if id == "task-description" {
-                    TextInputKind::Editor
-                } else {
-                    TextInputKind::FormField(id)
-                };
                 let placeholder = quick
                     .then(|| quick::placeholder(index))
                     .flatten()
                     .unwrap_or(placeholder);
-                let mut input = TextInput::new(cx, kind, placeholder).label(label);
+                let mut input =
+                    TextInput::new(cx, TextInputKind::FormField(id), placeholder).label(label);
                 input.set_plain(quick && quick::PLAIN.contains(&index));
                 input.set_text(&original[index], cx);
                 input
             });
             cx.observe(&input, |_, _, cx| cx.notify()).detach();
-            input
+            FieldInput::Plain(input)
         });
         let selected = TASK_STATUSES
             .iter()
@@ -200,14 +205,11 @@ impl TaskForm {
                 .inputs
                 .iter()
                 .zip(&self.original)
-                .any(|(input, original)| input.read(cx).text() != original)
+                .any(|(input, original)| input.text(cx) != original)
     }
 
     fn fields(&self, cx: &App) -> Result<TaskFields> {
-        let inputs = self
-            .inputs
-            .each_ref()
-            .map(|input| input.read(cx).text().trim());
+        let inputs = self.inputs.each_ref().map(|input| input.text(cx).trim());
         // An inline edit must not reserialize people, tags or text in other fields.
         if let FormMode::Inline(field) = self.mode {
             let mut fields = self.original_fields.clone();
@@ -226,6 +228,11 @@ impl TaskForm {
             return Ok(fields);
         }
         let mut fields = parse_fields(inputs, self.status, self.people.clone())?;
+        if self.original[1] == self.inputs[1].text(cx) {
+            fields
+                .description
+                .clone_from(&self.original_fields.description);
+        }
         ensure!(
             !fields.target_date.is_empty()
                 || (self.recurrence.is_none() && self.reminder_minutes.is_none()),
@@ -236,17 +243,30 @@ impl TaskForm {
         Ok(fields)
     }
 
-    fn input(&self, index: usize, cx: &App) -> gpui::AnyElement {
-        if self.busy {
-            div()
-                .truncate()
-                .text_sm()
-                .text_color(rgb(MUTED))
-                .child(self.inputs[index].read(cx).text().to_owned())
-                .into_any_element()
-        } else {
-            self.inputs[index].clone().into_any_element()
+    fn input(
+        &self,
+        index: usize,
+        app: &CastleApp,
+        cx: &mut Context<CastleApp>,
+    ) -> gpui::AnyElement {
+        let input = &self.inputs[index];
+        if !self.busy {
+            return input.clone().into_any_element();
         }
+        let text = input.text(cx).to_owned();
+        if let FieldInput::Markdown(_) = input {
+            let id = self.editing.as_ref().map_or("", |(id, _)| id.as_str());
+            return app
+                .render_description(&text, id, cx)
+                .overflow_hidden()
+                .into_any_element();
+        }
+        div()
+            .truncate()
+            .text_sm()
+            .text_color(rgb(MUTED))
+            .child(text)
+            .into_any_element()
     }
 }
 
@@ -429,7 +449,14 @@ impl CastleApp {
                 None,
             )
         };
-        let form = TaskForm::new(fields, editing, mode, window, cx);
+        let form = TaskForm::new(
+            fields,
+            editing,
+            mode,
+            self.library_state.snapshot().map(AsRef::as_ref),
+            window,
+            cx,
+        );
         let focus = match mode {
             FormMode::Inline(InspectorField::Schedule) => 2,
             FormMode::Inline(InspectorField::Estimate) => 5,
@@ -469,7 +496,7 @@ impl CastleApp {
             return;
         }
         // Return on an emptied quick entry, as after adding a task, does nothing.
-        if form.is_quick() && form.inputs[0].read(cx).text().trim().is_empty() {
+        if form.is_quick() && form.inputs[0].text(cx).trim().is_empty() {
             return;
         }
         if matches!(form.mode, FormMode::PhoneQuick | FormMode::QuickAdd) {
@@ -579,11 +606,11 @@ impl CastleApp {
         let compact = form.mode == FormMode::QuickAdd;
         let desktop = layout == super::PanelLayout::Sidebar;
         let today = Local::now().date_naive();
-        let parsed = compact.then(|| parse::parse_quick(form.inputs[0].read(cx).text(), today));
+        let parsed = compact.then(|| parse::parse_quick(form.inputs[0].text(cx), today));
         let schedule = parsed
             .as_ref()
             .and_then(|typed| quick::suggested_schedule(form, typed, today, cx));
-        let show_time = schedule.is_none() && !form.inputs[3].read(cx).text().is_empty();
+        let show_time = schedule.is_none() && !form.inputs[3].text(cx).is_empty();
         let fields = form
             .inputs
             .iter()
@@ -624,7 +651,7 @@ impl CastleApp {
                         } else {
                             div()
                                 .h(px(if index == 1 { 95. } else { 28. }))
-                                .child(form.input(index, cx))
+                                .child(form.input(index, self, cx))
                                 .into_any_element()
                         },
                     );
@@ -640,7 +667,7 @@ impl CastleApp {
                                 .debug_selector(|| "task-tag-preview".into())
                                 .child(tags),
                         );
-                    } else if input.read(cx).text().is_empty() {
+                    } else if input.text(cx).is_empty() {
                         field = field.child(
                             div()
                                 .text_xs()
@@ -675,9 +702,7 @@ impl CastleApp {
                                                     name.clone()
                                                 })
                                                 .on_click(move |_, _, cx| {
-                                                    group.update(cx, |field, cx| {
-                                                        field.set_text(&name, cx)
-                                                    })
+                                                    group.set_text(&name, cx)
                                                 }),
                                             )
                                         })
@@ -751,11 +776,10 @@ impl CastleApp {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(form) = this.editable_task_form() {
                             quick::apply_typed_details(form, cx);
-                            form.inputs[2].update(cx, |field, cx| {
-                                field.set_text(date.map(|d| d.to_string()).unwrap_or_default(), cx)
-                            });
+                            form.inputs[2]
+                                .set_text(date.map(|d| d.to_string()).unwrap_or_default(), cx);
                             if date.is_none() {
-                                form.inputs[3].update(cx, |field, cx| field.clear(cx));
+                                form.inputs[3].set_text("", cx);
                             }
                         }
                     }))
@@ -985,6 +1009,16 @@ fn inspector_metadata(task: &Task) -> [(&'static str, String); 7] {
         ("Target person", target),
         ("Cooperators", cooperators),
     ]
+}
+
+/// The library supplies a reading prompt when a task has no preview. Leave
+/// the field empty so typing a description never saves that prompt as text.
+pub(super) fn editable_description(description: &str) -> &str {
+    if description == castle_runtime::NO_EXCERPT {
+        ""
+    } else {
+        description
+    }
 }
 
 pub(super) fn fields_from_task(task: &Task) -> TaskFields {

@@ -68,6 +68,19 @@ fn block_build(
 }
 
 #[gpui::test]
+fn task_cards_show_a_markdown_preview_when_there_is_no_checklist(cx: &mut TestAppContext) {
+    let (app, cx, _fixture, _events) = task_canvas_window(cx);
+    let preview = cx.debug_bounds("canvas-markdown-block-0").unwrap();
+    assert!(preview.left() >= position(&app, cx, 500, 0).x);
+    assert!(preview.right() <= position(&app, cx, 800, 0).x);
+    assert!(preview.bottom() < position(&app, cx, 500, 170).y);
+    assert_eq!(
+        library_task(&app, cx, "task_build").description,
+        "**Review** the plan"
+    );
+}
+
+#[gpui::test]
 fn a_status_is_chosen_on_the_card_without_moving_or_opening_it(cx: &mut TestAppContext) {
     let (app, cx, _fixture, events) = task_canvas_window(cx);
     press(cx, "canvas-task-status-a");

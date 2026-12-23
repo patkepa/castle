@@ -19,7 +19,7 @@ use gpui_kit::component::{
 };
 
 use super::{
-    CastleApp, is_reserved,
+    CastleApp, FieldInput, is_reserved,
     parse::{Parsed, parse_quick},
 };
 use crate::{
@@ -114,10 +114,12 @@ impl CastleApp {
         form.mode = super::FormMode::Full;
         form.picker = None;
         for index in PLAIN {
-            form.inputs[index].update(cx, |input, cx| {
-                input.set_plain(false);
-                cx.notify();
-            });
+            if let FieldInput::Plain(input) = &form.inputs[index] {
+                input.update(cx, |input, cx| {
+                    input.set_plain(false);
+                    cx.notify();
+                });
+            }
         }
         let title = form.inputs[TITLE].focus_handle(cx);
         window.focus(&title, cx);
@@ -153,13 +155,13 @@ impl CastleApp {
         // Consume any suggestion before applying the user's explicit choice.
         // Otherwise parsing the title again on Save would undo the choice.
         apply_typed_details(form, cx);
-        let date_empty = form.inputs[DATE].read(cx).text().trim().is_empty();
+        let date_empty = form.inputs[DATE].text(cx).trim().is_empty();
         if let Some((other, text)) =
             paired_value(index, &value, date_empty, Local::now().date_naive())
         {
-            form.inputs[other].update(cx, |input, cx| input.set_text_at_end(text, cx));
+            form.inputs[other].set_text(text, cx);
         }
-        form.inputs[index].update(cx, |input, cx| input.set_text_at_end(value, cx));
+        form.inputs[index].set_text(value, cx);
         form.picker = None;
         let title = form.inputs[TITLE].focus_handle(cx);
         window.focus(&title, cx);
@@ -171,8 +173,8 @@ impl CastleApp {
             return;
         };
         apply_typed_details(form, cx);
-        let text = toggle_tag(form.inputs[TAGS].read(cx).text(), tag);
-        form.inputs[TAGS].update(cx, |input, cx| input.set_text_at_end(text, cx));
+        let text = toggle_tag(form.inputs[TAGS].text(cx), tag);
+        form.inputs[TAGS].set_text(text, cx);
         cx.notify();
     }
 
@@ -225,7 +227,7 @@ impl CastleApp {
     ) -> Option<AnyElement> {
         let form = self.tasks.form.as_ref().filter(|form| form.is_quick())?;
         let today = Local::now().date_naive();
-        let value = |index: usize| form.inputs[index].read(cx).text().trim().to_owned();
+        let value = |index: usize| form.inputs[index].text(cx).trim().to_owned();
         let (title, date, time, group, tags) = (
             value(TITLE),
             value(DATE),
@@ -377,7 +379,7 @@ impl CastleApp {
             .children(choices)
             .child(toolbar);
         // Keyed by the form, so each new entry rises again.
-        let serial = form.inputs[TITLE].entity_id();
+        let serial = form.status_picker.entity_id();
         // The shell stops above the keyboard at once, while the keyboard
         // slides in; the sheet instead follows the keyboard from where it is.
         let target = if keyboard {
@@ -535,7 +537,7 @@ impl CastleApp {
         form.busy = false;
         form.error = None;
         form.picker = None;
-        form.inputs[TITLE].update(cx, |input, cx| input.set_text("", cx));
+        form.inputs[TITLE].set_text("", cx);
         let title = form.inputs[TITLE].focus_handle(cx);
         window.focus(&title, cx);
     }
@@ -679,7 +681,7 @@ pub(super) fn suggested_schedule(
     if typed.date.is_none() && typed.time.is_none() {
         return None;
     }
-    let value = |i: usize| form.inputs[i].read(cx).text().trim().to_owned();
+    let value = |i: usize| form.inputs[i].text(cx).trim().to_owned();
     let (date, time) = typed_when(typed, value(DATE), value(TIME), today);
     let date = date_label(&date, today);
     Some(if time.is_empty() {
@@ -702,7 +704,7 @@ fn typed_when(typed: &Parsed, date: String, time: String, today: NaiveDate) -> (
 }
 
 pub(super) fn tag_preview(typed: &Parsed, form: &super::TaskForm, cx: &gpui::App) -> String {
-    let tags = typed_tags(typed, form.inputs[TAGS].read(cx).text());
+    let tags = typed_tags(typed, form.inputs[TAGS].text(cx));
     split_tags(&tags)
         .map(|name| format!("#{name}"))
         .collect::<Vec<_>>()
@@ -726,9 +728,8 @@ fn typed_tags(typed: &Parsed, tags: &str) -> String {
 /// the title without it.
 pub(super) fn apply_typed_details(form: &super::TaskForm, cx: &mut Context<CastleApp>) {
     let today = Local::now().date_naive();
-    let read = |index: usize, cx: &Context<CastleApp>| {
-        form.inputs[index].read(cx).text().trim().to_owned()
-    };
+    let read =
+        |index: usize, cx: &Context<CastleApp>| form.inputs[index].text(cx).trim().to_owned();
     let typed = parse_quick(&read(TITLE, cx), today);
     if !typed.found() {
         return;
@@ -741,7 +742,7 @@ pub(super) fn apply_typed_details(form: &super::TaskForm, cx: &mut Context<Castl
         (TIME, time),
         (TAGS, tags),
     ] {
-        form.inputs[index].update(cx, |input, cx| input.set_text(text, cx));
+        form.inputs[index].set_text(text, cx);
     }
 }
 

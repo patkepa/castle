@@ -10,6 +10,8 @@ Castle stores your notes as Markdown. Click or tap a note to start typing. Castl
 
 Select text to format it. Type `/` at the start of a line or after a space to insert a block, image or link. Type `[[` to look up another note. On the onscreen keyboard, use **Aa** for formatting and **+** to insert.
 
+You can use the same formatting in Canvas text cards, profile notes, task descriptions and event descriptions. Double-click a text card to edit it in place. When editing in **Card properties**, choose **Apply** to keep your changes.
+
 ## Text and headings
 
 Use `##` through `####` for sections below a document title. Add **bold**, *italic*, or `inline code` wherever it helps.

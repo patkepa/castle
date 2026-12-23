@@ -1,7 +1,7 @@
 use castle_runtime::CanvasEdge;
 use gpui::{Context, Div, SharedString, div, prelude::*, px, rgb};
 
-use super::{CastleApp, OpenCanvas, canvas_button};
+use super::{CastleApp, FieldInput, OpenCanvas, canvas_button};
 use crate::{
     theme::*,
     ui::text_input::{TextInput, TextInputKind},
@@ -47,7 +47,7 @@ impl CastleApp {
         active.inline_text = false;
         active.selected.clear();
         active.selected_edge = Some(id.to_owned());
-        active.value = Some(input);
+        active.value = Some(FieldInput::Plain(input));
         active.connection = Default::default();
         cx.notify();
     }
@@ -67,7 +67,7 @@ impl CastleApp {
                 .as_ref()
                 .and_then(|active| active.value.as_ref())
         {
-            input.update(cx, |input, cx| input.clear(cx));
+            input.set_text("", cx);
         }
         true
     }

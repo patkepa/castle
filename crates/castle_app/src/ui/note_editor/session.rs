@@ -449,7 +449,7 @@ impl CastleApp {
             editor
         });
         let events = cx.subscribe(&editor, |this, _, event, cx| match event {
-            NoteEvent::Edited => {
+            NoteEvent::Edited | NoteEvent::Undo | NoteEvent::Redo => {
                 let now = cx.background_executor().now();
                 if let Some(ready) = this.open_note.as_mut().and_then(OpenNote::ready) {
                     ready.saving.edited(now);

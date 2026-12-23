@@ -59,6 +59,7 @@ use gpui::{
 
 use super::{
     CastleApp,
+    note_editor::{FieldInput, NoteEditor, NoteEvent},
     route_history::Navigation,
     text_input::{TextInput, TextInputKind},
 };
@@ -94,7 +95,7 @@ struct OpenCanvas {
     after_save: Option<AfterSave>,
     selected: HashSet<String>,
     selected_edge: Option<String>,
-    value: Option<Entity<TextInput>>,
+    value: Option<FieldInput>,
     viewport: CanvasViewport,
     motion: motion::CanvasMotion,
     spatial: std::cell::RefCell<spatial::SpatialIndex>,
@@ -124,7 +125,7 @@ struct OpenCanvas {
     document_menu: bool,
     details_open: bool,
     inline_text: bool,
-    typing_batch: Option<u64>,
+    typing_batch: Option<usize>,
     find: Option<find::CanvasFind>,
     initial_fit: bool,
     space_pan: bool,
@@ -297,6 +298,30 @@ impl OpenCanvas {
         matches && self.step_history(redo)
     }
 
+    fn remember_card_edit(&mut self, index: usize, cx: &App) {
+        let Some(FieldInput::Markdown(editor)) = self.value.as_ref().filter(|_| self.inline_text)
+        else {
+            self.remember();
+            return;
+        };
+        let (depth, literal) = editor.read(cx).field_history();
+        if self.typing_batch == Some(depth) {
+            return;
+        }
+        // Finish the typing run with the last delimiter before remembering
+        // the separate auto-formatting step.
+        if let Some(literal) = literal
+            && self.document.data.nodes[index].text("text") != Some(&literal)
+        {
+            if self.typing_batch != depth.checked_sub(1) {
+                self.remember();
+            }
+            self.document.data.nodes[index].set_text("text", literal);
+        }
+        self.remember();
+        self.typing_batch = Some(depth);
+    }
+
     fn selected_node(&self) -> Option<&CanvasNode> {
         if self.selected.len() != 1 {
             return None;
@@ -326,7 +351,7 @@ impl OpenCanvas {
         self.value
             .as_ref()
             .zip(self.selected_text())
-            .is_some_and(|(buffer, original)| buffer.read(cx).text() != original)
+            .is_some_and(|(buffer, original)| buffer.text(cx) != original)
     }
 
     fn dirty(&self, cx: &App) -> bool {
@@ -734,28 +759,36 @@ impl CastleApp {
         };
         let (key, label) = field_for(node.kind);
         let value = node.text(key).unwrap_or_default().to_owned();
-        let kind = if node.kind == CanvasNodeKind::Text {
-            TextInputKind::Editor
+        let input = if node.kind == CanvasNodeKind::Text {
+            let editor = NoteEditor::field(&value, label, "", cx);
+            cx.subscribe(&editor, |this, editor, event, cx| {
+                let Some(active) = &this.canvas.active else { return };
+                if !matches!(&active.value, Some(FieldInput::Markdown(current)) if *current == editor) {
+                    return;
+                }
+                if active.inline_text {
+                    let history = match event {
+                        NoteEvent::Undo => Some(false),
+                        NoteEvent::Redo => Some(true),
+                        NoteEvent::Edited => None,
+                        NoteEvent::Left | NoteEvent::Returned => return,
+                    };
+                    this.apply_canvas_edit(history, cx);
+                }
+                cx.notify();
+            }).detach();
+            FieldInput::Markdown(editor)
         } else {
-            TextInputKind::FormField("canvas-card-value")
+            let input = cx.new(|cx| {
+                let mut input =
+                    TextInput::new(cx, TextInputKind::FormField("canvas-card-value"), label);
+                input.set_text(value, cx);
+                input
+            });
+            cx.observe(&input, |_, _, cx| cx.notify()).detach();
+            FieldInput::Plain(input)
         };
-        let input = cx.new(|cx| {
-            let mut input = TextInput::new(cx, kind, label);
-            if kind == TextInputKind::Editor {
-                input.group_typing();
-            }
-            input.set_text(value, cx);
-            input
-        });
-        cx.observe(&input, |this, input, cx| {
-            if this.canvas.active.as_ref().is_some_and(|active| {
-                active.inline_text && active.value.as_ref() == Some(&input) && active.has_draft(cx)
-            }) {
-                this.apply_canvas_value(cx);
-            }
-            cx.notify();
-        })
-        .detach();
+        active.blur = None;
         active.details_open = false;
         active.inline_text = false;
         active.selected = HashSet::from([id.to_owned()]);
@@ -765,6 +798,10 @@ impl CastleApp {
     }
 
     fn apply_canvas_value(&mut self, cx: &mut Context<Self>) -> bool {
+        self.apply_canvas_edit(None, cx)
+    }
+
+    fn apply_canvas_edit(&mut self, history: Option<bool>, cx: &mut Context<Self>) -> bool {
         let Some(active) = self.canvas.active.as_mut() else {
             return false;
         };
@@ -772,10 +809,7 @@ impl CastleApp {
             return true;
         }
         if active.selected_edge.is_some() {
-            let text = active
-                .value
-                .as_ref()
-                .map(|input| input.read(cx).text().to_owned());
+            let text = active.value.as_ref().map(|input| input.text(cx).to_owned());
             return self.apply_edge_label(text, cx);
         }
         let Some(id) = active.selected.iter().next() else {
@@ -793,7 +827,7 @@ impl CastleApp {
         let Some(value) = &active.value else {
             return false;
         };
-        let text = value.read(cx).text().to_owned();
+        let text = value.text(cx).to_owned();
         let kind = active.document.data.nodes[index].kind;
         let (key, _) = field_for(kind);
         if matches!(kind, CanvasNodeKind::File | CanvasNodeKind::Link) && text.trim().is_empty() {
@@ -801,15 +835,11 @@ impl CastleApp {
             cx.notify();
             return false;
         }
-        let batch = active.inline_text.then(|| value.read(cx).typing_batch());
-        let history = active
-            .inline_text
-            .then(|| value.read(cx).typing_history_step())
-            .flatten();
         if !history.is_some_and(|redo| active.sync_typing_history(index, &text, redo)) {
-            if history.is_some() || batch.is_none() || active.typing_batch != batch {
+            if history.is_some() {
                 active.remember();
-                active.typing_batch = batch;
+            } else {
+                active.remember_card_edit(index, cx);
             }
             active.document.data.nodes[index].set_text(key, text);
         }
@@ -930,7 +960,7 @@ impl CastleApp {
             && let Some((value, input)) = active.selected_text().zip(active.value.as_ref())
         {
             let value = value.to_owned();
-            input.update(cx, |input, cx| input.set_text(value, cx));
+            input.set_text(value, cx);
             self.canvas.error = None;
             cx.notify();
         }

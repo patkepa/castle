@@ -48,6 +48,7 @@ pub(super) fn read_body(source: &str, body: &str) -> NoteDocument {
     let mut document = NoteDocument {
         blocks: Vec::with_capacity(pieces.len()),
         frame: Frame {
+            field: false,
             title: None,
             head: source[..source.len() - body.len() + end].to_owned(),
             tail: String::new(),

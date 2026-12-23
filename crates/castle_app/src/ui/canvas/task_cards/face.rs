@@ -16,7 +16,7 @@ use gpui::{
 use super::{
     super::{
         CanvasText, CastleApp, OpenCanvas, connections::Source, edge_path::Side, geometry::Rect,
-        geometry::display, viewport::zoomed_font_size,
+        geometry::display, structured::MarkdownLayout, viewport::zoomed_font_size,
     },
     TASK_CARD_SIZE, TaskLink,
     menu::TaskField,
@@ -311,6 +311,15 @@ impl CastleApp {
         let scale = |size: f64| px(display(size * zoom));
         let (done, total) = progress(library, task);
         let ink = status_ink(task.status);
+        let rect = active.rect_for(node);
+        let lines = body_lines((rect.width, rect.height), &task.title, total > 0);
+        let layout = MarkdownLayout {
+            zoom,
+            width: px((rect.width as f64 - 2. * PADDING - INDENT).max(1.) as f32),
+            measuring: false,
+            text: window.text_system(),
+        };
+        let body = self.task_card_body(library, active, node, task, (layout, lines), cx);
         div()
             .size_full()
             .min_h_0()
@@ -320,7 +329,7 @@ impl CastleApp {
             .gap(scale(GAP))
             .child(self.task_card_header(library, active, node, task, window, cx))
             .child(self.task_card_title(active, node, task, window, cx))
-            .child(self.task_card_body(library, active, node, task, total > 0, cx))
+            .child(body)
             .when(total > 0, |face| {
                 let share = done as f32 / total as f32;
                 let ink = if done == total {
@@ -591,14 +600,12 @@ impl CastleApp {
         active: &OpenCanvas,
         node: &CanvasNode,
         task: &Task,
-        progress: bool,
+        (layout, mut lines): (MarkdownLayout, usize),
         cx: &mut Context<Self>,
     ) -> Div {
-        let zoom = active.viewport.zoom;
+        let zoom = layout.zoom;
         let scale = |size: f64| px(display(size * zoom));
         let live = self.task_controls_live(active, task);
-        let rect = active.rect_for(node);
-        let mut lines = body_lines((rect.width, rect.height), &task.title, progress);
         let mut body = div()
             .flex_1()
             .min_h_0()
@@ -638,11 +645,22 @@ impl CastleApp {
         if task.subtasks.is_empty() {
             let written = !task.description.is_empty() && task.description != NO_EXCERPT;
             return body.when(lines > 0 && written, |body| {
+                let blocks = active.markdown.borrow_mut().blocks_for(&task.description);
                 body.child(
                     div()
-                        .text_color(rgb(MUTED))
+                        .flex()
+                        .flex_col()
+                        .max_h(scale(LINE * lines as f64))
+                        .overflow_hidden()
                         .line_clamp(lines)
-                        .child(CanvasText::new(task.description.clone(), zoom)),
+                        .children(self.canvas_markdown_children(
+                            &blocks[..blocks.len().min(lines)],
+                            &task.note_id,
+                            library,
+                            layout,
+                            None,
+                            cx,
+                        )),
                 )
             });
         }

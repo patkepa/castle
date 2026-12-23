@@ -449,3 +449,115 @@ fn board_switch_waits_for_the_latest_save_and_restores_the_view(cx: &mut TestApp
         assert!(state.error.is_some());
     });
 }
+
+#[gpui::test]
+fn canvas_markdown_formats_while_typing_and_keeps_its_toolbar_and_links(cx: &mut TestAppContext) {
+    let (app, cx, _fixture) = canvas_window(cx);
+    cx.update(|window, cx| {
+        window.activate_window();
+        app.update(cx, |view, cx| view.activate_canvas_card("a", window, cx));
+    });
+    cx.simulate_accessibility_activation();
+    cx.simulate_keystrokes("cmd-a");
+    for ch in "**Plan**".chars() {
+        cx.simulate_input(&ch.to_string());
+    }
+    let text = |cx: &gpui::VisualTestContext| {
+        cx.read(|cx| {
+            let active = app.read(cx).canvas.active.as_ref().unwrap();
+            assert!(active.inline_text);
+            assert!(!active.has_draft(cx));
+            active.selected_text().unwrap().to_owned()
+        })
+    };
+    assert_eq!(text(cx), "**Plan**");
+    assert!(cx.debug_bounds("note-title").is_none());
+    let displayed = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let tree: serde_json::Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            let focused = tree["active_descendant_focus"].as_str().unwrap();
+            tree["nodes"][focused]["aria"]["value"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+    };
+    assert_eq!(displayed(cx), "Plan");
+    let width = cx.debug_bounds("note-editor").unwrap().size.width;
+    app.update(cx, |view, cx| {
+        view.canvas.active.as_mut().unwrap().viewport.zoom *= 0.75;
+        cx.notify();
+    });
+    assert_eq!(displayed(cx), "Plan");
+    assert!(cx.debug_bounds("note-editor").unwrap().size.width < width);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(displayed(cx), "**Plan**");
+    let literal = text(cx);
+    cx.simulate_keystrokes("cmd-shift-z cmd-a");
+    assert!(cx.debug_bounds("note-toolbar").is_some());
+    cx.simulate_keystrokes("cmd-b");
+    assert_eq!(text(cx), "Plan");
+    cx.simulate_keystrokes("cmd-k");
+    assert!(cx.debug_bounds("note-link-form").is_some());
+    cx.simulate_input("https://example.com");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(text(cx), "[Plan](https://example.com)");
+    cx.simulate_keystrokes("escape cmd-z cmd-z cmd-z");
+    let card = |cx: &gpui::VisualTestContext| {
+        cx.read(|cx| {
+            let active = app.read(cx).canvas.active.as_ref().unwrap();
+            assert!(!active.inline_text);
+            active.document.data.nodes[0]
+                .text("text")
+                .unwrap()
+                .to_owned()
+        })
+    };
+    assert_eq!(card(cx), literal);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(card(cx), "First");
+    cx.simulate_keystrokes("cmd-shift-z cmd-shift-z");
+    assert_eq!(card(cx), "**Plan**");
+}
+
+#[gpui::test]
+fn canvas_markdown_inspector_keeps_the_first_heading_and_applies_one_board_edit(
+    cx: &mut TestAppContext,
+) {
+    let (app, cx, _fixture) = canvas_window(cx);
+    let source = "# First\r\n\r\n- [ ] **Walk**\r\n";
+    app.update(cx, |view, cx| {
+        view.canvas.active.as_mut().unwrap().document.data.nodes[0].set_text("text", source);
+        cx.notify();
+    });
+    cx.simulate_click(position(&app, cx, 100, 50), Modifiers::default());
+    let properties = cx.debug_bounds("canvas-properties").unwrap().center();
+    cx.simulate_click(properties, Modifiers::default());
+    cx.read(|cx| {
+        let active = app.read(cx).canvas.active.as_ref().unwrap();
+        assert_eq!(active.value.as_ref().unwrap().text(cx), source);
+        assert!(!active.dirty(cx));
+    });
+    cx.simulate_keystrokes("cmd-right");
+    cx.simulate_input(" steps");
+    cx.read(|cx| {
+        let active = app.read(cx).canvas.active.as_ref().unwrap();
+        assert_eq!(active.selected_text(), Some(source));
+        assert_eq!(
+            active.value.as_ref().unwrap().text(cx),
+            source.replace("First", "First steps")
+        );
+        assert!(active.has_draft(cx));
+    });
+    app.update(cx, |view, cx| assert!(view.apply_canvas_value(cx)));
+    cx.read(|cx| {
+        let active = app.read(cx).canvas.active.as_ref().unwrap();
+        assert_eq!(
+            active.selected_text().unwrap(),
+            source.replace("First", "First steps")
+        );
+        assert_eq!(active.undo.len(), 1);
+    });
+}

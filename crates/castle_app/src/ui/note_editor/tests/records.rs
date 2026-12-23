@@ -52,6 +52,29 @@ fn the_person_form_owns_the_name_and_tags_but_not_the_profession(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn profile_markdown_keeps_the_heading_and_saves_only_with_the_form(cx: &mut TestAppContext) {
+    let path = "people/alex.md";
+    let (library, cx) = open_file(path, "person_alex", PERSON, cx);
+    press("note-record-form", cx);
+    cx.simulate_resize(gpui::size(gpui::px(1240.), gpui::px(1800.)));
+    library.settle(cx);
+    assert!(cx.debug_bounds("note-title").is_none());
+    press("note-editor", cx);
+    cx.simulate_keystrokes("cmd-down enter");
+    cx.simulate_input("**Guide**");
+    assert!(
+        library
+            .app
+            .read_with(cx, |app, cx| app.has_dirty_person_editor(cx))
+    );
+    assert_eq!(library.read(path, cx), PERSON);
+    cx.simulate_keystrokes("cmd-s");
+    library.settle(cx);
+    let text = library.read(path, cx);
+    assert!(text.ends_with("# Alex\n\nBody\n\n**Guide**\n"), "{text}");
+}
+
+#[gpui::test]
 fn the_task_form_can_save_after_opening_from_an_edited_note(cx: &mut TestAppContext) {
     let (library, cx) = open_file("tasks/walk.md", "task_walk", TASK, cx);
     press("note-properties", cx);
@@ -64,6 +87,8 @@ fn the_task_form_can_save_after_opening_from_an_edited_note(cx: &mut TestAppCont
         .read_with(cx, |app, _| assert_eq!(app.route, Route::Tasks));
     cx.simulate_keystrokes("cmd-a");
     cx.simulate_input("Walk further");
+    press("note-editor", cx);
+    cx.simulate_input("**Pack lunch**");
     cx.update(|window, cx| {
         library
             .app
@@ -72,6 +97,8 @@ fn the_task_form_can_save_after_opening_from_an_edited_note(cx: &mut TestAppCont
     library.settle(cx);
     let text = library.read("tasks/walk.md", cx);
     assert!(text.contains("Walk further"), "{text}");
+    assert!(text.contains("**Pack lunch**"), "{text}");
+    assert!(!text.contains(castle_runtime::NO_EXCERPT), "{text}");
     assert!(text.ends_with("New Body\n"), "{text}");
 }
 
@@ -90,6 +117,9 @@ fn the_calendar_form_keeps_the_edited_note_and_its_other_properties(cx: &mut Tes
     assert!(cx.debug_bounds("calendar-title").is_some());
     cx.simulate_keystrokes("cmd-a");
     cx.simulate_input("Evening walk");
+    press("note-editor", cx);
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("**Meet outside**");
     cx.update(|window, cx| {
         library.app.update(cx, |app, cx| {
             assert!(!app.may_close(cx));
@@ -110,6 +140,7 @@ fn the_calendar_form_keeps_the_edited_note_and_its_other_properties(cx: &mut Tes
     assert!(library.app.read_with(cx, |app, cx| app.may_close(cx)));
     let text = library.read(EVENT_FILE, cx);
     assert!(text.contains("Evening walk"), "{text}");
+    assert!(text.contains("**Meet outside**"), "{text}");
     assert!(text.contains("Europe/Warsaw"), "{text}");
     assert!(text.ends_with("New Body\n"), "{text}");
 }

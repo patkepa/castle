@@ -27,6 +27,8 @@ use crate::theme::*;
 mod accessibility;
 mod bar;
 mod blocks;
+mod field;
+pub(super) use field::FieldInput;
 mod find;
 mod header;
 mod images;
@@ -142,6 +144,8 @@ const HEADER_ROWS: usize = 1;
 
 pub(super) enum NoteEvent {
     Edited,
+    Undo,
+    Redo,
     /// Another window or app has the keyboard now.
     Left,
     Returned,
@@ -151,6 +155,7 @@ pub(super) struct NoteEditor {
     focus: FocusHandle,
     state: EditorState,
     host: Host,
+    field: Option<field::Field>,
     header: Option<header::Header>,
     focus_new_body: bool,
     jump: Option<castle_runtime::Position>,
@@ -192,10 +197,15 @@ pub(super) struct NoteEditor {
 impl NoteEditor {
     fn new(source: &str, host: Host, cx: &mut Context<Self>) -> Self {
         let state = EditorState::for_note(source, &host.source_file);
+        Self::from_state(state, host, cx)
+    }
+
+    fn from_state(state: EditorState, host: Host, cx: &mut Context<Self>) -> Self {
         let blocks = state.document().blocks();
         let count = blocks.len();
         Self {
             focus: cx.focus_handle().tab_stop(true),
+            field: None,
             header: None,
             focus_new_body: false,
             jump: None,
@@ -236,6 +246,16 @@ impl NoteEditor {
         self.state.document()
     }
 
+    fn horizontal_inset(&self, window: &Window) -> Pixels {
+        match &self.field {
+            Some(field) => field.card_zoom.map_or(px(8.), |zoom| px(16. * zoom)),
+            None => FormFactor::current()
+                .metrics()
+                .reader_inset_x
+                .to_pixels(window.rem_size()),
+        }
+    }
+
     /// Shows another version of the note's file.
     fn take_in(&mut self, markdown: &str, cx: &mut Context<Self>) {
         self.stop_composing();
@@ -270,6 +290,11 @@ impl NoteEditor {
         if current.is_some_and(|current| Arc::ptr_eq(current, snapshot)) {
             return;
         }
+        if self.field.is_some()
+            && let Some(note) = snapshot.note_by_id(&self.host.note_id)
+        {
+            self.host.source_file.clone_from(&note.source_file);
+        }
         self.host.snapshot = Some(snapshot.clone());
         self.find.refresh(&self.state, &self.host);
         self.rows.fill(None);
@@ -290,6 +315,9 @@ impl NoteEditor {
         let changes = self.state.take_changes();
         if changes.is_empty() {
             return false;
+        }
+        if let Some(field) = &mut self.field {
+            field.markdown.take();
         }
         self.touch.content_changed = true;
         self.touch.cancel();
@@ -366,13 +394,17 @@ impl NoteEditor {
                 self.pending_lines = None;
                 self.moved(cx);
             }
-            cx.emit(NoteEvent::Edited);
+            cx.emit(if is_undo {
+                NoteEvent::Undo
+            } else {
+                NoteEvent::Redo
+            });
             cx.notify();
         }
     }
 
     fn erase(&mut self, step: Step, cx: &mut Context<Self>) {
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         let line_start = self.line_edge(false).position;
         match step {
             Step::Word { forward: false } => self.state.backspace(Unit::Word, now),
@@ -454,17 +486,20 @@ impl NoteEditor {
         let head = self.state.selection().head;
         let composing = self.composing.as_ref().filter(|_| head.block == block.id());
         let composing = composing.map(|composing| (head.cell, &composing.range));
+        let is_shown = |block: &&Block| !blocks::is_hidden(block);
+        let previous = blocks[..index].iter().rfind(is_shown);
+        let metrics = blocks::RowMetrics::new(block, previous, self.field.as_ref());
         let leaves = self.rows[index]
             .get_or_insert_with(|| {
-                blocks::leaves(block, &self.host, &self.numbering, composing).into()
+                blocks::leaves(block, &self.host, &self.numbering, metrics, composing).into()
             })
             .clone();
-        let is_shown = |block: &&Block| !blocks::is_hidden(block);
         let layout = RowLayout {
+            metrics,
             accessible: self.accessible_row(block, window),
             scroll: matches!(block.content(), castle_runtime::Content::Table(_))
                 .then(|| self.tables.entry(block.id()).or_default().clone()),
-            previous: blocks[..index].iter().rfind(is_shown),
+            previous,
             next: blocks[index + 1..].iter().find(is_shown),
         };
         let row = blocks::row(
@@ -503,43 +538,65 @@ impl Focusable for NoteEditor {
 impl Render for NoteEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.window = Some(window.window_handle());
-        self.prepare_header(window, cx);
+        if self.field.is_some() {
+            self.refresh_field_links(cx);
+        } else {
+            self.prepare_header(window, cx);
+            self.activation.get_or_insert_with(|| {
+                cx.observe_window_activation(window, |_, window, cx| {
+                    cx.emit(if window.is_window_active() {
+                        NoteEvent::Returned
+                    } else {
+                        NoteEvent::Left
+                    });
+                })
+            });
+        }
         if std::mem::take(&mut self.focus_new_body) {
             self.enter_body(window, cx);
         }
         self.update_input(window);
-        self.activation.get_or_insert_with(|| {
-            cx.observe_window_activation(window, |_, window, cx| {
-                cx.emit(if window.is_window_active() {
-                    NoteEvent::Returned
-                } else {
-                    NoteEvent::Left
-                });
-            })
-        });
         let view = cx.entity();
-        let inset = FormFactor::current().metrics().reader_inset_x;
+        let inset = self.horizontal_inset(window);
+        let embedded = self.field.is_some();
+        let auto_grow = self.field.as_ref().is_some_and(|field| field.auto_grow);
+        let vertical = self.field.as_ref().map_or(px(0.), |field| {
+            field.card_zoom.map_or(px(6.), |zoom| px(14. * zoom))
+        });
         let rows = list(self.list.clone(), {
             let view = view.clone();
             move |index, window, cx| {
                 let content = view.update(cx, |editor, cx| {
                     let blocks = editor.rows.len();
                     match index.checked_sub(HEADER_ROWS) {
+                        None if embedded => div().h(vertical).into_any_element(),
                         None => editor.render_header(window, cx),
                         Some(block) if block < blocks => editor.row(block, window, cx),
+                        Some(_) if embedded => div().h(vertical).into_any_element(),
                         Some(_) => editor.footer(cx),
                     }
                 });
-                let page = div().w_full().max_w(PAGE_WIDTH).px(inset).child(content);
+                let page = div()
+                    .w_full()
+                    .when(!embedded, |el| el.max_w(PAGE_WIDTH))
+                    .px(inset)
+                    .child(content);
                 let row = div().w_full().flex().justify_center().child(page);
                 row.into_any_element()
             }
         })
-        .size_full();
+        .w_full()
+        .when(!auto_grow, |rows| rows.h_full())
+        .when(auto_grow, |rows| {
+            rows.with_sizing_behavior(gpui::ListSizingBehavior::Infer)
+                .min_h(px(36.))
+                .max_h(px(240.))
+        });
         let editor = div()
             .id("note-editor")
             .debug_selector(|| "note-editor".into())
             .role(Role::Document)
+            .when_some(self.field.as_ref(), |el, field| el.aria_label(field.label))
             .key_context("CastleTextInput CastleNoteEditor")
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
@@ -603,20 +660,39 @@ impl Render for NoteEditor {
                     view.drop_images(paths, window, cx)
                 }),
             )
-            .size_full()
-            .min_h_0()
-            .flex_1()
-            .bg(rgb(CANVAS))
+            .w_full()
+            .when(!auto_grow, |el| el.h_full().min_h_0().flex_1())
+            .when(auto_grow, |el| el.relative().flex_none())
+            .when_some(
+                self.field.as_ref().filter(|_| {
+                    auto_grow && !self.focus.is_focused(window) && self.markdown().is_empty()
+                }),
+                |el, field| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .left(inset)
+                            .top(vertical)
+                            .text_sm()
+                            .text_color(rgb(MUTED))
+                            .child(field.label),
+                    )
+                },
+            )
+            .when(!embedded, |el| el.bg(rgb(CANVAS)))
             .child(Surface {
                 view,
                 child: rows.into_any_element(),
             });
         div()
+            .when_some(self.field.as_ref(), |el, field| {
+                el.track_focus(&field.scope)
+            })
             .flex()
             .flex_col()
-            .size_full()
-            .min_h_0()
-            .flex_1()
+            .w_full()
+            .when(!auto_grow, |el| el.h_full().min_h_0().flex_1())
+            .when(auto_grow, |el| el.flex_none())
             .on_action(cx.listener(|view, _: &FocusSearch, window, cx| view.open_find(window, cx)))
             .on_action(cx.listener(|view, _: &FindNext, window, cx| view.step_find(1, window, cx)))
             .on_action(

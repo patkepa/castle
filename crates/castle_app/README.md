@@ -15,6 +15,10 @@ Press **F** to place a note or file, then search by title or path. Use the
 arrow keys to highlight a result and **Return** to add it. **Esc** cancels
 placement or reverts an unapplied inspector edit.
 
+Double-click a text card to edit it in place. Markdown turns into formatting as
+you type, just as it does in Notes. In **Card properties**, choose **Apply** to
+commit a draft or **Revert field** to restore the card.
+
 - **⌘F** finds cards on the current board. **Return** or **↓** moves to the
   next match, **↑** to the previous one.
 - **Shift+1** fits the board. **Shift+2** fits the selection.
@@ -185,6 +189,10 @@ over an existing installation preserves edits to that copy. Mobile builds use le
 Markdown notes open in place on Mac, iPhone and iPad. Click or tap the text to
 edit it. A new note opens with the cursor in the body. Castle saves automatically.
 Use ⌘S to save immediately. Built-in help and MDX files open in the reader.
+
+Task and event descriptions and profile notes use the same formatting tools.
+Select text to format it, type `/` to insert a block or `[[` to link a note.
+Save the form to keep your changes. Task notes on iPhone save automatically.
 
 See the [device checks](../../docs/superpowers/specs/2026-12-22-unified-note-editor-design.md#device-checks)
 for keyboard, selection and VoiceOver scenarios.

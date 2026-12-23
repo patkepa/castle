@@ -22,7 +22,7 @@ use gpui_kit::{
 };
 
 pub(super) use self::objects::Host;
-use super::{NoteEditor, accessibility::AccessibleRow};
+use super::{NoteEditor, accessibility::AccessibleRow, field::Field};
 use crate::theme::*;
 
 pub(super) type Cell = Option<(usize, usize)>;
@@ -183,6 +183,7 @@ pub(super) fn leaves(
     block: &Block,
     host: &Host,
     numbering: &Numbering,
+    metrics: RowMetrics,
     composing: Option<(Cell, &Range<usize>)>,
 ) -> Vec<BlockNode> {
     let is_alone = matches!(block.content(), Content::Paragraph(text) if is_lone_asset(text));
@@ -193,7 +194,7 @@ pub(super) fn leaves(
             let key = leaf_key(block.id(), cell);
             let paragraph = match block.text_at(cell) {
                 Some(text) => paragraph(text, composing, |atom| {
-                    host.object(atom, is_alone, room(block), numbering)
+                    host.object(atom, is_alone, room(block, metrics), numbering)
                 }),
                 None => {
                     let marks = composing.map(|range| (range.clone(), underlined()));
@@ -291,10 +292,6 @@ fn runs(
         .collect()
 }
 
-const MARKER_WIDTH: Pixels = px(22.);
-const MARKER_GAP: Pixels = px(12.);
-const QUOTE_INSET: Pixels = px(20.);
-
 /// How much of the page's width a text has.
 #[derive(Clone, Copy)]
 pub(super) struct Room {
@@ -314,13 +311,13 @@ impl Room {
     }
 }
 
-fn room(block: &Block) -> Room {
+fn room(block: &Block, metrics: RowMetrics) -> Room {
     let inset = block
         .containers()
         .iter()
         .fold(px(0.), |inset, container| match container {
-            Container::Quote { .. } => inset + QUOTE_INSET + px(2.),
-            _ => inset + MARKER_WIDTH + MARKER_GAP,
+            Container::Quote { .. } => inset + metrics.quote_inset + metrics.quote_border,
+            _ => inset + metrics.marker_width + metrics.marker_gap,
         });
     let columns = match block.content() {
         Content::Table(table) => table.alignments.len().max(1),
@@ -403,8 +400,59 @@ fn type_size(block: &Block) -> (Pixels, Pixels) {
     (px(line), px(text))
 }
 
+/// Text and embedded objects must agree on how much width remains in a list
+/// or quote. Cards use the same type sizes and insets as their board preview.
+#[derive(Clone, Copy)]
+pub(super) struct RowMetrics {
+    line_height: Pixels,
+    text_size: Pixels,
+    gap: Pixels,
+    marker_width: Pixels,
+    marker_gap: Pixels,
+    quote_inset: Pixels,
+    quote_border: Pixels,
+    compact: bool,
+}
+
+impl RowMetrics {
+    pub(super) fn new(block: &Block, previous: Option<&Block>, field: Option<&Field>) -> Self {
+        let Some(field) = field else {
+            let (line_height, text_size) = type_size(block);
+            return Self {
+                line_height,
+                text_size,
+                gap: gap(block, previous),
+                marker_width: px(22.),
+                marker_gap: px(12.),
+                quote_inset: px(20.),
+                quote_border: px(2.),
+                compact: false,
+            };
+        };
+        let zoom = field.card_zoom.unwrap_or(1.);
+        let (height, size) = match block.content() {
+            Content::Heading { level: 1, .. } => (23., 17.),
+            Content::Heading { level: 2, .. } => (21., 15.),
+            Content::Heading { .. } => (20., 13.),
+            _ if field.card_zoom.is_some() => (18., 12.),
+            _ => (19., 13.),
+        };
+        Self {
+            line_height: px(height * zoom),
+            text_size: px(size * zoom),
+            gap: px(if previous.is_some() { 6. * zoom } else { 0. }),
+            marker_width: px(22. * zoom),
+            marker_gap: px(4. * zoom),
+            quote_inset: px(7. * zoom),
+            quote_border: px(2. * zoom),
+            compact: true,
+        }
+    }
+}
+
 /// Space around the visible row and any horizontal scroll inside it.
 pub(super) struct RowLayout<'a> {
+    pub(super) metrics: RowMetrics,
     pub(super) accessible: AccessibleRow,
     pub(super) scroll: Option<gpui::ScrollHandle>,
     pub(super) previous: Option<&'a Block>,
@@ -423,8 +471,19 @@ pub(super) fn row(
     if is_hidden(block) {
         return div().into_any_element();
     }
-    let (line_height, text_size) = type_size(block);
-    let context = &link_colors(block, context.clone());
+    let metrics = layout.metrics;
+    let RowMetrics {
+        text_size,
+        line_height,
+        gap,
+        ..
+    } = metrics;
+    let context = if metrics.compact {
+        context.clone().with_body_font_size(text_size)
+    } else {
+        context.clone()
+    };
+    let context = &link_colors(block, context);
     let block_id = block.id();
     let control =
         match block.content() {
@@ -480,7 +539,6 @@ pub(super) fn row(
     .line_height(line_height);
     drop(texts);
 
-    let gap = gap(block, layout.previous);
     let first = shared(block);
     let mut row = content.into_any_element();
     if first == block.containers().len() {
@@ -492,10 +550,12 @@ pub(super) fn row(
                 let goes_on = layout.next.is_some_and(|next| shared(next) > level);
                 div()
                     .w_full()
-                    .pl(QUOTE_INSET)
-                    .when(container.is_first(), |quote| quote.pt_2())
-                    .when(!goes_on, |quote| quote.pb_2())
-                    .border_l_2()
+                    .pl(metrics.quote_inset)
+                    .when(!metrics.compact && container.is_first(), |quote| {
+                        quote.pt_2()
+                    })
+                    .when(!metrics.compact && !goes_on, |quote| quote.pb_2())
+                    .border_l(metrics.quote_border)
                     .border_color(rgb(ACCENT))
                     .child(row)
             }
@@ -505,12 +565,16 @@ pub(super) fn row(
                     .w_full()
                     .flex()
                     .items_start()
-                    .gap(MARKER_GAP)
+                    .gap(metrics.marker_gap)
                     .child(
                         div()
-                            .w(MARKER_WIDTH)
+                            .w(metrics.marker_width)
                             .flex_none()
-                            .text_size(px(if is_footnote { 14. } else { 16. }))
+                            .text_size(if metrics.compact {
+                                text_size
+                            } else {
+                                px(if is_footnote { 14. } else { 16. })
+                            })
                             .line_height(line_height)
                             .text_color(rgb(if is_footnote { MUTED } else { ACCENT_HOVER }))
                             .when(container.is_first(), |marker| {

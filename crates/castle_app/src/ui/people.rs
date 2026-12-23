@@ -1429,7 +1429,6 @@ impl CastleApp {
                     )
                     .when_some(note, |header, note| {
                         let id = note.id.clone();
-                        let edit_id = id.clone();
                         let profile_id = id.clone();
                         let profile_name = node.label.clone();
                         header.child(
@@ -1466,16 +1465,6 @@ impl CastleApp {
                                             this.focus_shell(window, cx);
                                         }),
                                     ),
-                                )
-                                .child(
-                                    people_button("person-edit-note", "Edit Markdown", false)
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            let route = Route::Note(edit_id.clone());
-                                            this.navigate(route.clone(), cx);
-                                            if this.route == route {
-                                                this.start_editing(window, cx);
-                                            }
-                                        })),
                                 ),
                         )
                     }),

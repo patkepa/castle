@@ -176,7 +176,7 @@ impl CastleApp {
         }
     }
 
-    fn canvas_markdown_children(
+    pub(super) fn canvas_markdown_children(
         &self,
         blocks: &[Block],
         source_id: &str,

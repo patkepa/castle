@@ -287,7 +287,6 @@ impl CastleApp {
 
     fn render_event_details(&self, event: &CalendarEvent, cx: &mut Context<Self>) -> Stateful<Div> {
         let note_id = event.note_id.clone();
-        let edit_id = note_id.clone();
         let form_id = note_id.clone();
         let date = NaiveDate::parse_from_str(&event.date, "%Y-%m-%d")
             .ok()
@@ -366,7 +365,7 @@ impl CastleApp {
                 )
             })
             .when(!event.description.is_empty(), |panel| {
-                panel.child(div().text_sm().child(event.description.clone()))
+                panel.child(self.render_description(&event.description, &event.note_id, cx))
             })
             .child(
                 div()
@@ -385,14 +384,6 @@ impl CastleApp {
                             cx.listener(move |this, _, window, cx| {
                                 this.navigate(Route::Note(note_id.clone()), cx);
                                 this.focus_shell(window, cx);
-                            }),
-                        ),
-                    )
-                    .child(
-                        calendar_button("calendar-event-source", "Edit Markdown", false).on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                this.navigate(Route::Note(edit_id.clone()), cx);
-                                this.start_editing(window, cx);
                             }),
                         ),
                     ),

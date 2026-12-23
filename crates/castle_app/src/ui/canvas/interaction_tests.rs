@@ -679,11 +679,11 @@ fn task_canvas_window(
     let dir = tempfile::tempdir().unwrap();
     let library = dir.path().join("library");
     fs::create_dir_all(library.join("tasks")).unwrap();
-    for (slug, title) in [("design", "Design"), ("build", "Build")] {
+    for (slug, title, body) in [("design", "Design", "- [ ] Sketch"), ("build", "Build", "")] {
         fs::write(
             library.join(format!("tasks/{slug}.md")),
             format!(
-                "---\ntype: task\nschema_version: 1\nid: task_{slug}\nstatus: todo\n---\n\n# {title}\n\n- [ ] Sketch\n"
+                "---\ntype: task\nschema_version: 1\nid: task_{slug}\nstatus: todo\ndescription: '**Review** the plan'\n---\n\n# {title}\n\n{body}\n"
             ),
         )
         .unwrap();

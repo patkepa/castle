@@ -199,18 +199,22 @@ impl NoteDocument {
         }
         // A first divider would open frontmatter if there are dashes later on.
         let head = self.frame.head.trim_start_matches('\u{feff}').len();
-        if head == 0 && split_frontmatter(&written[self.frame.head.len()..]).is_some() {
+        if !self.frame.field
+            && head == 0
+            && split_frontmatter(&written[self.frame.head.len()..]).is_some()
+        {
             written.replace_range(self.frame.head.len()..self.frame.head.len() + 3, "***");
         }
         Composed {
             text: written,
             spans,
-            body_start: self
-                .frame
-                .title
-                .as_ref()
-                .filter(|title| title.has_heading)
-                .map(|_| self.frame.head.len()),
+            body_start: (self.frame.field
+                || self
+                    .frame
+                    .title
+                    .as_ref()
+                    .is_some_and(|title| title.has_heading))
+            .then_some(self.frame.head.len()),
         }
     }
 

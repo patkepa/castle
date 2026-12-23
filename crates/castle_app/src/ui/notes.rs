@@ -685,6 +685,31 @@ impl CastleApp {
         list.into_any_element()
     }
 
+    /// Descriptions in record details use the same reader as other embedded notes.
+    pub(super) fn render_description(
+        &self,
+        description: &str,
+        note_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let body = div()
+            .text_sm()
+            .line_height(px(20.))
+            .flex()
+            .flex_col()
+            .gap_1();
+        let Some(library) = self.library_state.snapshot() else {
+            return body.child(description.to_owned());
+        };
+        body.children(self.render_markdown_children(
+            markdown::parse(description),
+            note_id,
+            library,
+            InlineNavigation::default(),
+            cx,
+        ))
+    }
+
     fn render_markdown_children(
         &self,
         blocks: Vec<Block>,

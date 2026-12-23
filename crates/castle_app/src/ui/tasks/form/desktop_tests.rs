@@ -536,8 +536,9 @@ fn task_form_recovers_partial_input_and_repeat_settings_before_save(cx: &mut gpu
             app.update(cx, |app, cx| {
                 app.start_task_form(None, FormMode::Full, window, cx);
                 let form = app.editable_task_form().unwrap();
-                form.inputs[0].update(cx, |field, cx| field.set_text("Water plants", cx));
-                form.inputs[2].update(cx, |field, cx| field.set_text("2027-01-", cx));
+                form.inputs[0].set_text("Water plants", cx);
+                form.inputs[1].set_text("**Weekly**\n\n- Herbs", cx);
+                form.inputs[2].set_text("2027-01-", cx);
                 form.recurrence = Some(TaskRecurrence::Weekly);
                 form.reminder_minutes = Some(15);
                 app.journal_task_form(cx);
@@ -548,8 +549,9 @@ fn task_form_recovers_partial_input_and_repeat_settings_before_save(cx: &mut gpu
                 assert!(app.has_task_form_to_resume());
                 app.resume_task_form(window, cx);
                 let form = app.editable_task_form().unwrap();
-                assert_eq!(form.inputs[2].read(cx).text(), "2027-01-");
-                form.inputs[2].update(cx, |field, cx| field.set_text("2027-01-20", cx));
+                assert_eq!(form.inputs[2].text(cx), "2027-01-");
+                assert_eq!(form.inputs[1].text(cx), "**Weekly**\n\n- Herbs");
+                form.inputs[2].set_text("2027-01-20", cx);
                 app.submit_task_form(window, cx);
             });
         });
@@ -562,6 +564,7 @@ fn task_form_recovers_partial_input_and_repeat_settings_before_save(cx: &mut gpu
         .filter(|task| task.title == "Water plants")
         .collect::<Vec<_>>();
     assert_eq!(matching.len(), 1);
+    assert_eq!(matching[0].description, "**Weekly**\n\n- Herbs");
     assert_eq!(matching[0].recurrence, Some(TaskRecurrence::Weekly));
     assert_eq!(matching[0].reminder_minutes, Some(15));
 }

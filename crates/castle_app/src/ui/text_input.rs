@@ -91,15 +91,6 @@ struct EditRecord {
     selection_after_reversed: bool,
 }
 
-/// Canvas shares a typing operation between the field and the board's history.
-/// Other editors retain their own undo behavior.
-#[derive(Default)]
-struct Typing {
-    batch: u64,
-    last_insert: Option<std::time::Instant>,
-    history_step: Option<bool>,
-}
-
 struct CachedLine {
     layout: ShapedLine,
     bounds: Bounds<Pixels>,
@@ -121,7 +112,6 @@ pub(crate) struct TextInput {
     is_selecting: bool,
     undo_stack: Vec<EditRecord>,
     redo_stack: Vec<EditRecord>,
-    typing: Option<Typing>,
     find_query: String,
     find_matches: Vec<Range<usize>>,
     active_match: Option<usize>,
@@ -156,7 +146,6 @@ impl TextInput {
             is_selecting: false,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
-            typing: None,
             find_query: String::new(),
             find_matches: Vec::new(),
             active_match: None,
@@ -174,24 +163,6 @@ impl TextInput {
 
     pub(crate) fn text(&self) -> &str {
         &self.content
-    }
-
-    pub(super) fn group_typing(&mut self) {
-        self.typing = Some(Typing::default());
-    }
-
-    pub(super) fn typing_batch(&self) -> u64 {
-        self.typing.as_ref().map_or(0, |t| t.batch)
-    }
-
-    pub(super) fn typing_history_step(&self) -> Option<bool> {
-        self.typing.as_ref()?.history_step
-    }
-
-    pub(super) fn end_typing(&mut self) {
-        if let Some(typing) = &mut self.typing {
-            typing.last_insert = None;
-        }
     }
 
     pub(crate) fn fill_width(mut self) -> Self {
@@ -212,7 +183,6 @@ impl TextInput {
     }
 
     pub(crate) fn set_text(&mut self, content: impl Into<String>, cx: &mut Context<Self>) {
-        self.end_typing();
         self.content = content.into();
         let cursor = if self.kind == TextInputKind::Editor {
             0
@@ -415,7 +385,7 @@ impl TextInput {
         self.selected_range = edit.selection_before.clone();
         self.selection_reversed = edit.selection_before_reversed;
         self.redo_stack.push(edit);
-        self.after_history_step(false, cx);
+        self.after_history_step(cx);
     }
 
     fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
@@ -428,7 +398,7 @@ impl TextInput {
         self.selected_range = edit.selection_after.clone();
         self.selection_reversed = edit.selection_after_reversed;
         self.undo_stack.push(edit);
-        self.after_history_step(true, cx);
+        self.after_history_step(cx);
     }
 
     fn mouse_down_line(
@@ -468,7 +438,6 @@ impl TextInput {
     }
 
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
-        self.end_typing();
         let offset = offset.min(self.content.len());
         self.selected_range = offset..offset;
         self.selection_reversed = false;
@@ -478,7 +447,6 @@ impl TextInput {
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
-        self.end_typing();
         let offset = offset.min(self.content.len());
         if self.selection_reversed {
             self.selected_range.start = offset;
@@ -615,41 +583,15 @@ impl TextInput {
         }
     }
 
-    fn record_edit(&mut self, edit: EditRecord, cx: &App) {
+    fn record_edit(&mut self, edit: EditRecord) {
         self.redo_stack.clear();
-        if let Some(typing) = &mut self.typing {
-            typing.history_step = None;
-            let now = cx.background_executor().now();
-            let previous = typing.last_insert.take();
-            if edit.removed.is_empty()
-                && edit.inserted.chars().count() == 1
-                && edit.inserted != "\n"
-                && self.marked_range.is_none()
-            {
-                typing.last_insert = Some(now);
-                if previous.is_some_and(|time| {
-                    now.duration_since(time) < std::time::Duration::from_millis(750)
-                }) && let Some(last) = self.undo_stack.last_mut()
-                    && last.start + last.inserted.len() == edit.start
-                {
-                    last.inserted.push_str(&edit.inserted);
-                    last.selection_after = edit.selection_after;
-                    return;
-                }
-            }
-            typing.batch = typing.batch.wrapping_add(1);
-        }
         if self.undo_stack.len() == HISTORY_LIMIT {
             self.undo_stack.remove(0);
         }
         self.undo_stack.push(edit);
     }
 
-    fn after_history_step(&mut self, redo: bool, cx: &mut Context<Self>) {
-        self.end_typing();
-        if let Some(typing) = &mut self.typing {
-            typing.history_step = Some(redo);
-        }
+    fn after_history_step(&mut self, cx: &mut Context<Self>) {
         self.marked_range = None;
         self.rebuild_lines();
         self.refresh_find_matches();
@@ -772,18 +714,15 @@ impl EntityInputHandler for TextInput {
         let cursor = range.start + new_text.len();
         self.selected_range = cursor..cursor;
         self.selection_reversed = false;
-        self.record_edit(
-            EditRecord {
-                start: range.start,
-                removed,
-                inserted: new_text,
-                selection_before,
-                selection_before_reversed,
-                selection_after: self.selected_range.clone(),
-                selection_after_reversed: self.selection_reversed,
-            },
-            cx,
-        );
+        self.record_edit(EditRecord {
+            start: range.start,
+            removed,
+            inserted: new_text,
+            selection_before,
+            selection_before_reversed,
+            selection_after: self.selected_range.clone(),
+            selection_after_reversed: self.selection_reversed,
+        });
         self.marked_range = None;
         self.rebuild_lines();
         self.refresh_find_matches();
@@ -822,18 +761,15 @@ impl EntityInputHandler for TextInput {
                 cursor..cursor
             });
         self.selection_reversed = false;
-        self.record_edit(
-            EditRecord {
-                start: range.start,
-                removed,
-                inserted: new_text.to_owned(),
-                selection_before,
-                selection_before_reversed,
-                selection_after: self.selected_range.clone(),
-                selection_after_reversed: self.selection_reversed,
-            },
-            cx,
-        );
+        self.record_edit(EditRecord {
+            start: range.start,
+            removed,
+            inserted: new_text.to_owned(),
+            selection_before,
+            selection_before_reversed,
+            selection_after: self.selected_range.clone(),
+            selection_after_reversed: self.selection_reversed,
+        });
         self.rebuild_lines();
         self.refresh_find_matches();
         self.scroll_to_cursor();

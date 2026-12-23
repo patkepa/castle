@@ -25,6 +25,8 @@ pub struct NoteDocument {
 /// What a note's file has around its blocks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Frame {
+    /// Embedded fields are always read as a body, even if they start with `---`.
+    field: bool,
     /// The byte order mark and frontmatter, as they stand in the file.
     head: String,
     /// Only present when editing a whole note. A repeated heading lives in

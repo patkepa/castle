@@ -17,7 +17,7 @@ use super::{
     blocks::leaf_key,
     movement::{Hit, Link},
 };
-use crate::{route::Route, theme::ACCENT, ui::form_factor::FormFactor};
+use crate::{route::Route, theme::ACCENT};
 use castle_runtime::ResolvedNoteLink;
 
 const SELECTION: u32 = 0x3d7d_ba55;
@@ -52,7 +52,7 @@ impl NoteEditor {
         self.dismissed = None;
         let at = event.position;
         let header = self.list.bounds_for_item(0);
-        if header.is_some_and(|header| at.y < header.bottom()) {
+        if self.field.is_none() && header.is_some_and(|header| at.y < header.bottom()) {
             return;
         }
         self.touch.cancel();
@@ -394,9 +394,12 @@ impl Element for Surface {
             .collect();
         self.view.update(cx, |view, cx| {
             view.geometry = geometry;
-            let inset = FormFactor::current().metrics().reader_inset_x;
-            let inset = inset.to_pixels(window.rem_size());
-            let page = bounds.size.width.min(PAGE_WIDTH) - inset * 2.;
+            let width = if view.field.is_some() {
+                bounds.size.width
+            } else {
+                bounds.size.width.min(PAGE_WIDTH)
+            };
+            let page = (width - view.horizontal_inset(window) * 2.).max(px(0.));
             if view.host.set_page_width(page) {
                 cx.notify();
             }

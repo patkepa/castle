@@ -5,8 +5,7 @@ use castle_runtime::{
 };
 use chrono::NaiveDate;
 use gpui::{
-    App, Context, Div, Entity, Focusable, FontWeight, ScrollHandle, Window, div, prelude::*, px,
-    rgb,
+    App, Context, Div, Focusable, FontWeight, ScrollHandle, Window, div, prelude::*, px, rgb,
 };
 
 use super::{Browser, CastleApp, Mode, muted, people_button, profile_section};
@@ -14,6 +13,7 @@ use crate::{
     theme::*,
     ui::{
         Navigation,
+        note_editor::FieldInput,
         text_input::{TextInput, TextInputKind},
     },
 };
@@ -105,7 +105,7 @@ pub(super) struct PersonEditor {
 }
 
 struct Draft {
-    inputs: [Entity<TextInput>; Field::ALL.len()],
+    inputs: [FieldInput; Field::ALL.len()],
     initial_text: [String; Field::ALL.len()],
     initial: PersonFields,
     status: PersonStatus,
@@ -115,7 +115,12 @@ struct Draft {
 }
 
 impl Draft {
-    fn new(fields: PersonFields, revision: String, cx: &mut Context<CastleApp>) -> Self {
+    fn new(
+        fields: PersonFields,
+        revision: String,
+        note_id: &str,
+        cx: &mut Context<CastleApp>,
+    ) -> Self {
         let initial_text = [
             fields.name.clone(),
             fields.nickname.clone(),
@@ -135,18 +140,16 @@ impl Draft {
         let inputs = Field::ALL.map(|field| {
             let index = field as usize;
             let (id, _, placeholder) = Field::META[index];
+            if matches!(field, Field::Body) {
+                return FieldInput::markdown(&fields.body, "Profile notes", note_id, cx);
+            }
             let input = cx.new(|cx| {
-                let kind = if matches!(field, Field::Body) {
-                    TextInputKind::Editor
-                } else {
-                    TextInputKind::FormField(id)
-                };
-                let mut input = TextInput::new(cx, kind, placeholder);
+                let mut input = TextInput::new(cx, TextInputKind::FormField(id), placeholder);
                 input.set_text(initial_text[index].clone(), cx);
                 input
             });
             cx.observe(&input, |_, _, cx| cx.notify()).detach();
-            input
+            FieldInput::Plain(input)
         });
         Self {
             inputs,
@@ -167,11 +170,11 @@ impl Draft {
                 .inputs
                 .iter()
                 .zip(&self.initial_text)
-                .any(|(input, original)| input.read(cx).text() != original)
+                .any(|(input, original)| input.text(cx) != original)
     }
 
     fn values(&self, cx: &App) -> PersonFields {
-        let value = |field: Field| self.inputs[field as usize].read(cx).text().to_owned();
+        let value = |field: Field| self.inputs[field as usize].text(cx).to_owned();
         let list = |field, original: &[String]| {
             let text = value(field);
             if text == self.initial_text[field as usize] {
@@ -337,7 +340,7 @@ impl CastleApp {
                 editor.loading = false;
                 match result {
                     Ok((fields, revision)) => {
-                        let draft = Draft::new(fields, revision, cx);
+                        let draft = Draft::new(fields, revision, &editor.note_id, cx);
                         draft.inputs[Field::Name as usize]
                             .focus_handle(cx)
                             .focus(window, cx);

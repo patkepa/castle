@@ -95,13 +95,7 @@ impl CastleApp {
                         )
                     })
                     .when(!task.description.is_empty(), |content| {
-                        content.child(
-                            div()
-                                .text_sm()
-                                .line_height(px(20.))
-                                .text_color(rgb(TEXT_SECONDARY))
-                                .child(task.description.clone()),
-                        )
+                        content.child(self.render_description(&task.description, &task.note_id, cx))
                     })
                     .child(
                         div()
@@ -212,11 +206,11 @@ impl CastleApp {
                 .flex_col()
                 .gap_2()
                 .child(property_label(FIELDS[index].1))
-                .child(form.input(index, cx))
+                .child(form.input(index, self, cx))
                 .when(field == InspectorField::Schedule, |row| {
                     row.child(self.task_date_choices(cx))
                         .child(property_label("Due time"))
-                        .child(form.input(3, cx))
+                        .child(form.input(3, self, cx))
                 })
                 .when_some(form.error.as_ref(), |row, error| {
                     row.child(form_error(error))

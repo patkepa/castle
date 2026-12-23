@@ -59,9 +59,10 @@ impl CastleApp {
                         .find
                         .as_ref()
                         .is_some_and(|find| find.focused(window, cx))
-                    || active.value.as_ref().is_some_and(|input| {
-                        gpui::Focusable::focus_handle(input, cx).is_focused(window)
-                    })
+                    || active
+                        .value
+                        .as_ref()
+                        .is_some_and(|input| input.contains_focus(window, cx))
                     || event.keystroke.modifiers.modified()
                 {
                     return;

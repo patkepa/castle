@@ -269,7 +269,11 @@ impl NoteEditor {
                 .items_center()
                 .gap_1()
                 .py_1()
-                .px(FormFactor::current().metrics().editor_bar_inset_x)
+                .px(if self.field.is_some() {
+                    gpui::rems(0.25)
+                } else {
+                    FormFactor::current().metrics().editor_bar_inset_x
+                })
                 .bg(rgb(PANEL))
                 .border_b_1()
                 .border_color(rgb(LINE))

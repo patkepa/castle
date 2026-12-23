@@ -455,6 +455,9 @@ impl NoteEditor {
         {
             self.dismissed = Some(self.state.selection());
             cx.notify();
+        } else if self.field.is_some() {
+            // Let the owning form or board apply its normal Escape behavior.
+            cx.propagate();
         } else {
             self.leave(window, cx);
         }

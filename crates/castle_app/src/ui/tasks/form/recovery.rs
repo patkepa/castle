@@ -29,8 +29,7 @@ struct Draft {
 
 impl Draft {
     fn capture(form: &TaskForm, cx: &App) -> Option<Self> {
-        if !form.dirty(cx) || (form.is_quick() && form.inputs[0].read(cx).text().trim().is_empty())
-        {
+        if !form.dirty(cx) || (form.is_quick() && form.inputs[0].text(cx).trim().is_empty()) {
             return None;
         }
         Some(Self {
@@ -39,7 +38,7 @@ impl Draft {
             inputs: form
                 .inputs
                 .each_ref()
-                .map(|input| input.read(cx).text().to_owned()),
+                .map(|input| input.text(cx).to_owned()),
             status: form.status,
             recurrence: form.recurrence,
             reminder: form.reminder_minutes,
@@ -49,7 +48,12 @@ impl Draft {
         })
     }
 
-    fn resume(self, window: &mut Window, cx: &mut Context<CastleApp>) -> TaskForm {
+    fn resume(
+        self,
+        library: Option<&AppSnapshot>,
+        window: &mut Window,
+        cx: &mut Context<CastleApp>,
+    ) -> TaskForm {
         // Restore inline edits in a full form even when that task is no
         // longer selected. Retain the original revision for conflict checks.
         let mode = if matches!(self.mode, FormMode::Inline(_)) {
@@ -59,13 +63,13 @@ impl Draft {
         };
         let mut initial = self.original.clone();
         initial.status = self.status;
-        let mut form = TaskForm::new(initial, self.editing, mode, window, cx);
+        let mut form = TaskForm::new(initial, self.editing, mode, library, window, cx);
         form.original_fields = self.original;
         form.recurrence = self.recurrence;
         form.reminder_minutes = self.reminder;
         form.people = self.people;
         for (input, text) in form.inputs.iter().zip(self.inputs) {
-            input.update(cx, |input, cx| input.set_text_at_end(text, cx));
+            input.set_text(text, cx);
         }
         if self.submitting {
             form.error = Some(
@@ -181,7 +185,7 @@ impl CastleApp {
         let Some(draft) = self.tasks.forms.offered.pop() else {
             return;
         };
-        let form = draft.resume(window, cx);
+        let form = draft.resume(self.library_state.snapshot().map(AsRef::as_ref), window, cx);
         window.focus(&form.inputs[0].focus_handle(cx), cx);
         self.tasks.form = Some(form);
         self.journal_task_form(cx);

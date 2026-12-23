@@ -54,7 +54,7 @@ impl CastleApp {
                 cx,
             ))
             .when(
-                form.reminder_minutes.is_some() && form.inputs[3].read(cx).text().trim().is_empty(),
+                form.reminder_minutes.is_some() && form.inputs[3].text(cx).trim().is_empty(),
                 |row| {
                     row.child(
                         div()

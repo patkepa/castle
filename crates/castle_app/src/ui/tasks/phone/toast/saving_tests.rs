@@ -410,3 +410,37 @@ fn task_edit_queued_behind_a_child_relation_uses_the_parents_revision(
     assert_eq!(parent.child_task_ids, ["task_next"]);
     assert_eq!(parent.estimate_minutes, 90);
 }
+
+#[gpui::test]
+fn phone_task_markdown_saves_formatting_on_blur(cx: &mut gpui::TestAppContext) {
+    let expected = "**Bring water**\n\n- Pack lunch";
+    let saved = exercise_tasks(cx, |app, cx, _, _| {
+        cx.update(|window, _| window.activate_window());
+        let bounds = cx.debug_bounds("note-editor").unwrap();
+        assert!(bounds.size.height >= px(30.) && bounds.size.height <= px(240.));
+        cx.simulate_click(bounds.center(), Default::default());
+        cx.simulate_input("**Bring water**");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("- ");
+        cx.simulate_input("Pack lunch");
+        cx.update(|window, cx| window.render_frame(cx));
+        assert!(cx.debug_bounds("note-editor").unwrap().size.height > bounds.size.height);
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                assert_eq!(
+                    app.phone_task_fields(&app.find_task(ID).unwrap())
+                        .description,
+                    expected
+                );
+                app.focus_shell(window, cx);
+            });
+            window.render_frame(cx);
+        });
+        cx.run_until_parked();
+        app.read_with(cx, |app, _| {
+            assert!(app.tasks.drafts.is_empty(), "{:?}", app.tasks.notice)
+        });
+    });
+    let task = saved.tasks.iter().find(|t| t.id == ID).unwrap();
+    assert_eq!(task.description, expected);
+}

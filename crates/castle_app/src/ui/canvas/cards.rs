@@ -1,5 +1,5 @@
 use super::{
-    CastleApp, TextInput, TextInputKind, canvas_button, connections::Source, field_for,
+    CastleApp, FieldInput, TextInput, TextInputKind, canvas_button, connections::Source, field_for,
     geometry::Rect,
 };
 use crate::{
@@ -260,15 +260,19 @@ impl CastleApp {
     }
 
     pub(super) fn edit_canvas_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.apply_canvas_value(cx) {
+            return;
+        }
         if let Some(active) = &mut self.canvas.active
-            && let Some(input) = &active.value
+            && let Some(FieldInput::Markdown(input)) = &active.value
+            && !active.inline_text
         {
             active.inline_text = true;
             active.typing_batch = None;
             input.update(cx, |input, _| input.end_typing());
-            let handle = input.focus_handle(cx);
-            handle.focus(window, cx);
-            active.blur = Some(cx.on_blur(&handle, window, |this, _, cx| {
+            input.focus_handle(cx).focus(window, cx);
+            let scope = input.read(cx).scope().clone();
+            active.blur = Some(cx.on_focus_out(&scope, window, |this, _, _, cx| {
                 if let Some(active) = &mut this.canvas.active {
                     active.inline_text = false;
                 }

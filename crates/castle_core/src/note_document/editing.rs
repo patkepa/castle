@@ -86,6 +86,17 @@ pub struct EditorState {
 }
 
 impl EditorState {
+    /// A Markdown field owns only the body. A first heading belongs to the text,
+    /// and typing into an empty field shouldn't add a file's final newline.
+    pub fn for_field(source: &str) -> Self {
+        let mut document = NoteDocument::read_fragment(source);
+        document.frame.field = true;
+        if source.is_empty() {
+            document.frame.ends_open = true;
+        }
+        Self::new(document)
+    }
+
     pub fn new(mut document: NoteDocument) -> Self {
         let is_text = |block: &Block| !leaves(block).is_empty();
         if !document.blocks.iter().any(is_text) {

@@ -141,13 +141,15 @@ impl CastleApp {
                         ),
                 ),
             )
-            .child(
-                div().pl(px(45.)).text_color(rgb(TEXT_SECONDARY)).child(
-                    Textarea::new(&detail.notes)
-                        .appearance(false)
-                        .disabled(self.client.is_none()),
-                ),
-            )
+            .child(div().pl(px(37.)).text_color(rgb(TEXT_SECONDARY)).child(
+                if self.client.is_some() {
+                    detail.notes.clone().into_any_element()
+                } else {
+                    self.render_description(&fields.description, &task.note_id, cx)
+                        .pl(px(8.))
+                        .into_any_element()
+                },
+            ))
     }
 
     /// The status as four segments, the one it has raised.

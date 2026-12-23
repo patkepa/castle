@@ -1,5 +1,5 @@
 use super::{
-    CastleApp, OpenCanvas, canvas_button,
+    CastleApp, FieldInput, OpenCanvas, canvas_button,
     cards::{canvas_note_heading, canvas_web_url},
     edges::canvas_color,
     field_for,
@@ -286,9 +286,14 @@ impl CastleApp {
                 )
             })
             .when(active.inline_text && selected, |card| {
-                card.when_some(active.value.as_ref(), |card, input| {
-                    card.child(div().flex_1().min_h_0().child(input.clone()))
-                })
+                if let Some(FieldInput::Markdown(editor)) = &active.value {
+                    editor.update(cx, |view, cx| {
+                        view.set_card_zoom(Some(viewport.zoom as f32), cx)
+                    });
+                    card.child(editor.clone())
+                } else {
+                    card
+                }
             })
             .when_some(
                 markdown.filter(|_| task.is_none() && !(active.inline_text && selected)),
@@ -659,7 +664,14 @@ impl CastleApp {
             }
             CanvasNodeKind::Text => {
                 self.select_canvas_node(id, cx);
-                self.edit_canvas_text(window, cx);
+                if self
+                    .canvas
+                    .active
+                    .as_ref()
+                    .is_some_and(|active| active.selected.contains(id))
+                {
+                    self.edit_canvas_text(window, cx);
+                }
             }
             CanvasNodeKind::Group => {
                 self.select_canvas_node(id, cx);

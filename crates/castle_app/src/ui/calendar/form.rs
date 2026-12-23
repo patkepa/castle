@@ -8,15 +8,12 @@ use gpui::{
     Context, Div, Entity, Focusable, SharedString, Stateful, Window, div, prelude::*, px, rgb,
 };
 
-use gpui_kit::component::{
-    Sizable,
-    input::{InputState, Textarea, TextareaState},
-};
+use gpui_kit::component::input::InputState;
 
 use super::{CastleApp, calendar_button, selection::Selection};
 use crate::{
     theme::*,
-    ui::{actions::SaveNote, controls::form_input},
+    ui::{actions::SaveNote, controls::form_input, note_editor::FieldInput},
 };
 
 const FIELDS: [(&str, &str, &str); 6] = [
@@ -38,7 +35,7 @@ pub(super) struct EventForm {
     initial: CalendarEventFields,
     fields: CalendarEventFields,
     inputs: [Entity<InputState>; FIELDS.len()],
-    description: Entity<TextareaState>,
+    description: FieldInput,
     source: Option<SourceDocument>,
     confirmation: Option<Confirmation>,
     people_open: bool,
@@ -83,8 +80,8 @@ impl EventForm {
                     .default_value(values[index].clone())
             })
         });
-        let description =
-            cx.new(|cx| TextareaState::new(window, cx).default_value(fields.description.clone()));
+        let note_id = source.as_ref().map_or("", |source| source.note_id.as_str());
+        let description = FieldInput::markdown(&fields.description, "Description", note_id, cx);
         Self {
             initial: fields.clone(),
             fields,
@@ -108,7 +105,7 @@ impl EventForm {
             start_time,
             end_time,
             repeat_until,
-            description: self.description.read(cx).value().to_string(),
+            description: self.description.text(cx).to_owned(),
             ..self.fields.clone()
         }
     }
@@ -437,15 +434,8 @@ impl CastleApp {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .key_context("CastleTextInput")
                     .child(label("Description"))
-                    .child(
-                        Textarea::new(&form.description)
-                            .aria_label("Description")
-                            .small()
-                            .h(px(132.))
-                            .bg(rgb(PANEL)),
-                    ),
+                    .child(div().h(px(132.)).child(form.description.clone())),
             )
             .when_some(form.source.as_ref().filter(|_| !busy), |attrs, source| {
                 let note_id = source.note_id.clone();
