@@ -15,6 +15,7 @@ use super::{
     presentation::{
         DateGroup, PERSONAL, TaskGroup, default_task, due_label, task_date, task_matches,
     },
+    readable_status,
     relations::{parent_title, waiting_label},
     status_color,
 };
@@ -331,7 +332,7 @@ impl CastleApp {
                                     .aria_label(format!(
                                         "{}, {}, {}",
                                         task.title,
-                                        super::form::readable_status(task.status),
+                                        readable_status(task.status),
                                         due_label(task, today)
                                     ))
                                     .focus(|style| style.border_color(rgb(ACCENT)))
@@ -494,17 +495,13 @@ fn task_row_frame(selected: bool) -> Div {
 
 fn task_row_labels(all: &[Task], task: &Task) -> Div {
     let waiting = waiting_label(all, task);
-    let status = match task.status {
-        TaskStatus::Blocked | TaskStatus::InProgress => {
-            Some(super::form::readable_status(task.status))
-        }
-        _ => None,
-    };
+    let status = (!matches!(task.status, TaskStatus::Todo | TaskStatus::Done))
+        .then(|| readable_status(task.status));
     let next = task
         .subtasks
         .iter()
         .find(|item| !item.completed)
-        .filter(|_| task.status != TaskStatus::Done)
+        .filter(|_| !task.status.is_closed())
         .map(|item| item.title.as_str());
     let preview = waiting
         .as_deref()

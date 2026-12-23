@@ -412,6 +412,45 @@ fn task_edit_queued_behind_a_child_relation_uses_the_parents_revision(
 }
 
 #[gpui::test]
+fn narrow_phone_status_buttons_fit_and_save_the_selected_status(cx: &mut gpui::TestAppContext) {
+    let saved = exercise_tasks(cx, |app, cx, _, events| {
+        cx.simulate_resize(gpui::size(px(320.), px(640.)));
+        for (id, label, status) in [
+            (
+                "phone-detail-status-in_review",
+                "In review",
+                TaskStatus::InReview,
+            ),
+            ("phone-detail-status-failed", "Failed", TaskStatus::Failed),
+            (
+                "phone-detail-status-cancelled",
+                "Cancelled",
+                TaskStatus::Cancelled,
+            ),
+        ] {
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                let button = window.find(id);
+                assert_eq!(button.label(), Some(label));
+                let bounds = button.bounds();
+                assert!(bounds.left() >= px(0.) && bounds.right() <= window.viewport_size().width);
+                assert!(bounds.size.width >= px(44.) && bounds.size.height >= px(44.));
+                window.click(id, cx);
+            });
+            cx.run_until_parked();
+            apply_change(&app, cx, events);
+            cx.run_until_parked();
+            app.read_with(cx, |app, _| {
+                assert_eq!(app.find_task(ID).unwrap().status, status)
+            });
+        }
+    });
+    let task = saved.tasks.iter().find(|t| t.id == ID).unwrap();
+    assert_eq!(task.status, TaskStatus::Cancelled);
+    assert!(task.completed_at.is_empty());
+}
+
+#[gpui::test]
 fn phone_detail_preserves_rows_and_fits_wrapped_notes(cx: &mut gpui::TestAppContext) {
     exercise_tasks(cx, |_, cx, _, _| {
         cx.update(|window, _| window.activate_window());

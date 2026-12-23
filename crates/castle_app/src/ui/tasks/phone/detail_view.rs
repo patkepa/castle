@@ -1,5 +1,5 @@
-//! The iPhone task screen: the title and notes edited in place, the status
-//! as four segments, a card of rows that each open an editor beneath them,
+//! The iPhone task screen: the title and notes edited in place, status
+//! buttons, a card of rows that each open an editor beneath them,
 //! the checklist, and the note and delete actions at the end.
 
 use castle_runtime::{AppSnapshot, Task, TaskCommand, TaskFields, TaskStatus};
@@ -17,8 +17,9 @@ use super::{
     super::{
         TASK_STATUSES,
         fields::estimate_label,
-        form::{SelectedTask, is_reserved, quick::date_label, readable_status},
+        form::{SelectedTask, is_reserved, quick::date_label},
         presentation::{DateGroup, due_label},
+        readable_status,
     },
     detail::{DetailRow, TaskDetail, deadline, group},
     row::status_mark,
@@ -154,12 +155,13 @@ impl CastleApp {
             ))
     }
 
-    /// The status as four segments, the one it has raised.
+    /// Keep each status one tap away, wrapping whole buttons on narrow screens.
     fn phone_detail_status(&self, status: TaskStatus, cx: &mut Context<Self>) -> Div {
         let clear: Hsla = rgba(0x00000000).into();
         div()
             .flex()
             .flex_none()
+            .flex_wrap()
             .p(px(3.))
             .gap(px(3.))
             .rounded(px(12.))
@@ -179,8 +181,9 @@ impl CastleApp {
                 )
                 .selected(selected)
                 .disabled(self.client.is_none())
-                .flex_1()
-                .h(px(36.))
+                .flex_auto()
+                .px_2()
+                .h(px(44.))
                 .rounded(px(9.))
                 .label(readable_status(next))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -202,7 +205,7 @@ impl CastleApp {
         let due = if fields.target_date.is_empty() {
             none()
         } else {
-            let late = fields.status != TaskStatus::Done
+            let late = !fields.status.is_closed()
                 && chrono::NaiveDate::parse_from_str(&fields.target_date, "%Y-%m-%d")
                     .is_ok_and(|date| date < today);
             (
@@ -218,7 +221,7 @@ impl CastleApp {
         let deadline = match deadline(fields) {
             "" => none(),
             date => {
-                let late = fields.status != TaskStatus::Done
+                let late = !fields.status.is_closed()
                     && date.parse::<chrono::NaiveDate>().is_ok_and(|d| d < today);
                 (
                     date_label(date, today),

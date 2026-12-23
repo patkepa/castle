@@ -29,7 +29,7 @@ use crate::{
             fields::{
                 ESTIMATES, estimate_label, read_due_time, read_estimate, set_due, set_due_time,
             },
-            relations::status_text,
+            readable_status,
         },
     },
 };
@@ -250,9 +250,9 @@ impl CastleApp {
                                 .items_center()
                                 .gap_2()
                                 .child(status_mark(status, |size| px(size as f32)))
-                                .child(status_text(status))
+                                .child(readable_status(status))
                         })
-                        .accessibility_label(status_text(status))
+                        .accessibility_label(readable_status(status))
                         .checked(status == current)
                         .on_click(move |_, _, cx| {
                             if status != current {

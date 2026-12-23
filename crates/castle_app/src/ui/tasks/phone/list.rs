@@ -12,7 +12,10 @@ use gpui_kit::component::{
     button::{Button, ButtonCustomVariant, ButtonVariants},
 };
 
-use super::super::presentation::{DateGroup, TaskGroup, task_matches};
+use super::super::{
+    presentation::{DateGroup, TaskGroup, task_matches},
+    readable_status,
+};
 use crate::{
     theme::*,
     ui::{CastleApp, icons::icon, phone::tab_bar_clearance},
@@ -265,9 +268,7 @@ impl CastleApp {
             let visible = self.phone_visible_tasks(library, today, cx);
             let open = visible
                 .iter()
-                .filter(|task| {
-                    task.status != TaskStatus::Done && !key.lingering.contains_key(&task.id)
-                })
+                .filter(|task| !task.status.is_closed() && !key.lingering.contains_key(&task.id))
                 .count();
             let only_done = key.filter == Some(TaskStatus::Done);
             let tasks = phone_rows(
@@ -308,7 +309,7 @@ impl CastleApp {
                 let count = library
                     .tasks
                     .iter()
-                    .filter(|task| task.status != TaskStatus::Done && group.matches(task, today))
+                    .filter(|task| !task.status.is_closed() && group.matches(task, today))
                     .count();
                 (group, count)
             })
@@ -457,17 +458,14 @@ impl CastleApp {
             list_chip("phone-task-status-filter", true, cx)
                 .accessibility_label(format!(
                     "Showing only {}. Show every status",
-                    super::super::form::readable_status(status)
+                    readable_status(status)
                 ))
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap_1()
-                        .child(format!(
-                            "Status: {}",
-                            super::super::form::readable_status(status)
-                        ))
+                        .child(format!("Status: {}", readable_status(status)))
                         .child(icon("small-cross", 16, TEXT)),
                 )
                 .on_click(cx.listener(|this, _, _, cx| {

@@ -2296,6 +2296,44 @@ mod tests {
     }
 
     #[test]
+    fn task_status_changes_preserve_the_schedule_and_require_done_to_unblock_work() {
+        use castle_contracts::TaskStatus;
+
+        let (_root, mut service) = relation_fixture(&[
+            (
+                "design",
+                "done",
+                "completed_at: \"2026-01-01\"\ndue_date: \"2026-01-01\"\nrecurrence: weekly\nreminder_minutes: 15\n",
+            ),
+            ("build", "todo", "blocked_by: [\"[[tasks/design]]\"]\n"),
+        ]);
+        assert!(!task(&service, "build").waiting);
+        for (status, value) in [
+            (TaskStatus::InReview, "in_review"),
+            (TaskStatus::Failed, "failed"),
+            (TaskStatus::Cancelled, "cancelled"),
+        ] {
+            let result = service
+                .mutate_task(MutateTaskInput {
+                    task_id: "task_design".into(),
+                    command: TaskCommand::ChangeStatus { status },
+                })
+                .unwrap();
+            let markdown = service
+                .read_source(&result.source.note_id)
+                .unwrap()
+                .markdown;
+            assert!(markdown.contains(&format!("status: {value}\n")));
+            assert!(!markdown.contains("completed_at"));
+            let saved = task(&service, "design");
+            assert_eq!(saved.status, status);
+            assert_eq!(saved.target_date, "2026-01-01");
+            assert_eq!(saved.reminder_minutes, Some(15));
+            assert!(task(&service, "build").waiting);
+        }
+    }
+
+    #[test]
     fn a_task_is_not_waiting_once_its_blockers_are_done_or_it_is_done_itself() {
         let (_root, service) = relation_fixture(&[
             ("design", "done", ""),

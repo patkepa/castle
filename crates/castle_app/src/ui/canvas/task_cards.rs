@@ -3,7 +3,7 @@
 //! it as the live task, edits the task from it, and creates tasks in place.
 
 use castle_runtime::{
-    AppSnapshot, CanvasNode, CanvasNodeKind, Task, TaskCommand, TaskRelationKind, TaskStatus,
+    AppSnapshot, CanvasNode, CanvasNodeKind, Task, TaskCommand, TaskRelationKind,
 };
 use gpui::{Context, Div, Focusable, SharedString, Window, div, prelude::*, px, rgb};
 
@@ -19,10 +19,7 @@ pub(super) mod menu;
 use crate::{
     theme::*,
     ui::{
-        tasks::{
-            TASK_STATUSES,
-            relations::{NewRelatedTask, status_text},
-        },
+        tasks::{TASK_STATUSES, readable_status, relations::NewRelatedTask},
         text_input::{TextInput, TextInputKind},
     },
 };
@@ -214,7 +211,7 @@ impl CastleApp {
             .iter()
             .filter(|task| query.is_empty() || task.title.to_lowercase().contains(&query))
             .collect::<Vec<_>>();
-        matches.sort_by_key(|task| task.status == TaskStatus::Done);
+        matches.sort_by_key(|task| task.status.is_closed());
         let exact = matches
             .iter()
             .any(|task| task.title.to_lowercase() == query);
@@ -268,7 +265,7 @@ impl CastleApp {
                             format!(
                                 "{} · {}{}",
                                 task.title,
-                                status_text(task.status),
+                                readable_status(task.status),
                                 if on_canvas { " · on this canvas" } else { "" }
                             ),
                             false,
@@ -414,7 +411,7 @@ impl CastleApp {
                         let id = task.id.clone();
                         canvas_button(
                             SharedString::from(format!("canvas-task-status-{}", status.as_str())),
-                            status_text(status),
+                            readable_status(status),
                             task.status == status,
                         )
                         .when(

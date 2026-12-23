@@ -14,6 +14,7 @@ use crate::{
     ui::{
         library::{recent_notes, title_case},
         preview::{marks, plain_preview},
+        tasks::readable_status,
     },
 };
 
@@ -221,7 +222,7 @@ fn tasks(library: &AppSnapshot, query: &Query, today: NaiveDate) -> Vec<Hit> {
         .tasks
         .iter()
         .filter_map(|task| {
-            let mut rest = vec![task.description.as_str()];
+            let mut rest = vec![task.description.as_str(), readable_status(task.status)];
             rest.extend(task.tags.iter().map(String::as_str));
             rest.extend(task.people.iter().map(|person| person.name.as_str()));
             rest.extend(task.subtasks.iter().map(|subtask| subtask.title.as_str()));
@@ -231,8 +232,9 @@ fn tasks(library: &AppSnapshot, query: &Query, today: NaiveDate) -> Vec<Hit> {
         .collect::<Vec<_>>();
     // Open tasks first, the best matches among them, the soonest due first.
     found.sort_by(|(left_score, left), (right_score, right)| {
-        (left.status == TaskStatus::Done)
-            .cmp(&(right.status == TaskStatus::Done))
+        left.status
+            .is_closed()
+            .cmp(&right.status.is_closed())
             .then_with(|| right_score.cmp(left_score))
             .then_with(|| due_key(left).cmp(&due_key(right)))
     });
@@ -257,12 +259,7 @@ fn due_key(task: &Task) -> (bool, &str) {
 }
 
 fn task_detail(task: &Task, today: NaiveDate) -> String {
-    let status = match task.status {
-        TaskStatus::Todo => None,
-        TaskStatus::InProgress => Some("In progress"),
-        TaskStatus::Blocked => Some("Blocked"),
-        TaskStatus::Done => Some("Done"),
-    };
+    let status = (task.status != TaskStatus::Todo).then(|| readable_status(task.status));
     let due = parse_date(&task.target_date).map(|date| {
         let day = day_label(date, today);
         if task.target_time.is_empty() {

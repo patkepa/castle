@@ -19,6 +19,7 @@ use gpui_kit::component::{
 use super::{
     CastleApp, TASK_STATUSES,
     presentation::{DEADLINE_TAG as DEADLINE, GROUP_TAG as GROUP, TaskGroup, tag_value},
+    readable_status,
 };
 use crate::{
     route::Route,
@@ -985,15 +986,6 @@ fn task_panel(id: &'static str, layout: super::PanelLayout) -> Stateful<Div> {
         .border_color(rgb(LINE))
         .bg(rgb(PANEL))
         .p_4()
-}
-
-pub(super) fn readable_status(status: TaskStatus) -> &'static str {
-    match status {
-        TaskStatus::Todo => "To do",
-        TaskStatus::InProgress => "In progress",
-        TaskStatus::Blocked => "Blocked",
-        TaskStatus::Done => "Done",
-    }
 }
 
 fn inspector_metadata(task: &Task) -> [(&'static str, String); 7] {

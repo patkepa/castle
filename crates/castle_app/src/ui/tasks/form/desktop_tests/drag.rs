@@ -187,6 +187,45 @@ fn cancelled_and_same_slot_drops_glide_home_without_writing(cx: &mut gpui::TestA
 }
 
 #[gpui::test]
+fn a_card_dropped_into_cancelled_is_filterable_and_stays_cancelled_on_reopen(
+    cx: &mut gpui::TestAppContext,
+) {
+    let saved = exercise_with_events(cx, |app, cx, session, events| {
+        cx.simulate_resize(gpui::size(px(2300.), px(900.)));
+        show_board(&app, cx, session);
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        let column = TASK_STATUSES
+            .iter()
+            .position(|status| *status == TaskStatus::Cancelled)
+            .unwrap();
+        let target = app.read_with(cx, |app, _| app.tasks.board_scroll[column].bounds());
+        let source = cx.debug_bounds(CARD).unwrap();
+        drag(cx, source, target.center());
+        release(cx, target.center());
+        publish_move(&app, cx, events);
+        assert_eq!(cx.debug_bounds(CARD).unwrap().origin, target.origin);
+        for (filter, visible) in [
+            ("filter-In review", false),
+            ("filter-Failed", false),
+            ("filter-Cancelled", true),
+        ] {
+            cx.update(|window, cx| {
+                window.click(filter, cx);
+                window.render_frame(cx);
+            });
+            assert_eq!(cx.debug_bounds(CARD).is_some(), visible, "{filter}");
+        }
+    });
+    let task = saved
+        .tasks
+        .iter()
+        .find(|t| t.id == "task_explore_castle")
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Cancelled);
+    assert!(task.completed_at.is_empty());
+}
+
+#[gpui::test]
 fn empty_column_previews_the_first_slot_even_with_reduced_motion(cx: &mut gpui::TestAppContext) {
     let saved = exercise_tasks(cx, |app, cx, session| {
         show_board(&app, cx, session);

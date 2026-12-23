@@ -9,11 +9,11 @@ use super::{
     CastleApp, TASK_STATUSES,
     browser::{due_color, progress},
     card_drag::CARD_GAP,
-    form::readable_status,
     ordering::TaskFace,
     presentation::{due_label, task_date},
+    readable_status,
     relations::{parent_title, waiting_label},
-    status_color,
+    status_color, status_icon,
 };
 use crate::{theme::*, ui::icons::icon};
 
@@ -105,15 +105,7 @@ impl CastleApp {
                     .px_1()
                     .text_size(px(13.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(icon(
-                        if status == TaskStatus::Done {
-                            "tick-circle"
-                        } else {
-                            "circle"
-                        },
-                        12,
-                        status_color(status),
-                    ))
+                    .child(icon(status_icon(status), 12, status_color(status)))
                     .child(readable_status(status))
                     .child(
                         div()

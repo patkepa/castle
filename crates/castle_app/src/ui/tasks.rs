@@ -609,19 +609,34 @@ impl CastleApp {
     }
 }
 
-pub(super) const TASK_STATUSES: [TaskStatus; 4] = [
+pub(super) const TASK_STATUSES: [TaskStatus; 7] = [
     TaskStatus::Todo,
     TaskStatus::InProgress,
+    TaskStatus::InReview,
     TaskStatus::Blocked,
     TaskStatus::Done,
+    TaskStatus::Failed,
+    TaskStatus::Cancelled,
 ];
 
-fn status_label(status: TaskStatus) -> &'static str {
+pub(super) fn readable_status(status: TaskStatus) -> &'static str {
     match status {
-        TaskStatus::Todo => "TO DO",
-        TaskStatus::InProgress => "IN PROGRESS",
-        TaskStatus::Blocked => "BLOCKED",
-        TaskStatus::Done => "DONE",
+        TaskStatus::Todo => "To do",
+        TaskStatus::InProgress => "In progress",
+        TaskStatus::InReview => "In review",
+        TaskStatus::Blocked => "Blocked",
+        TaskStatus::Done => "Done",
+        TaskStatus::Failed => "Failed",
+        TaskStatus::Cancelled => "Cancelled",
+    }
+}
+
+pub(super) fn status_icon(status: TaskStatus) -> &'static str {
+    match status {
+        TaskStatus::Done => "tick-circle",
+        TaskStatus::Failed => "error",
+        TaskStatus::Cancelled => "delete",
+        _ => "circle",
     }
 }
 
@@ -629,8 +644,11 @@ pub(super) fn status_color(status: TaskStatus) -> u32 {
     match status {
         TaskStatus::Todo => TEXT_SECONDARY,
         TaskStatus::InProgress => ACCENT_HOVER,
+        TaskStatus::InReview => 0xb69aee,
         TaskStatus::Blocked => 0xd28c55,
         TaskStatus::Done => 0x6faa87,
+        TaskStatus::Failed => DANGER,
+        TaskStatus::Cancelled => MUTED,
     }
 }
 

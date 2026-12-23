@@ -2,7 +2,7 @@
 //! including changes received from another replica, never from a form draft.
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
-use castle_runtime::{Task, TaskStatus, source_revision};
+use castle_runtime::{Task, source_revision};
 use chrono::{Local, NaiveDate, NaiveTime, TimeDelta, TimeZone};
 use gpui::{Context, Div, Subscription, Window, div, prelude::*, rgb};
 use gpui_kit::component::{
@@ -35,7 +35,7 @@ struct Reminder {
 }
 
 fn fire_time(task: &Task, zone: &impl TimeZone) -> Option<i64> {
-    if task.status == TaskStatus::Done {
+    if task.status.is_closed() {
         return None;
     }
     let offset = task.reminder_minutes?;
@@ -226,6 +226,7 @@ mod native {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use castle_runtime::TaskStatus;
     use chrono::Utc;
 
     #[test]
@@ -250,7 +251,11 @@ mod tests {
             |path: &str, task: &Task| reminder_plan(Path::new(path), std::slice::from_ref(task));
         assert_eq!(plan("one", &task).items.len(), 1);
         assert_ne!(plan("one", &task).prefix, plan("two", &task).prefix);
-        task.status = TaskStatus::Done;
-        assert!(plan("one", &task).items.is_empty());
+        task.status = TaskStatus::InReview;
+        assert_eq!(plan("one", &task).items.len(), 1);
+        for status in [TaskStatus::Done, TaskStatus::Failed, TaskStatus::Cancelled] {
+            task.status = status;
+            assert!(plan("one", &task).items.is_empty());
+        }
     }
 }

@@ -8,7 +8,7 @@ use crate::ui::tasks::{
     browser::{due_color, progress},
     presentation::planned_label,
     relations::waiting_label,
-    status_color,
+    status_color, status_icon,
 };
 
 impl CastleApp {
@@ -256,7 +256,7 @@ impl CastleApp {
         Button::new("inspector-status")
             .ghost()
             .small()
-            .child(icon("circle", 11, status_color(status)))
+            .child(icon(status_icon(status), 11, status_color(status)))
             .label(readable_status(status))
             .dropdown_caret(true)
             .accessibility_label(format!("Status, {}", readable_status(status)))

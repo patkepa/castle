@@ -83,13 +83,17 @@ fn task_cards_show_a_markdown_preview_when_there_is_no_checklist(cx: &mut TestAp
 #[gpui::test]
 fn a_status_is_chosen_on_the_card_without_moving_or_opening_it(cx: &mut TestAppContext) {
     let (app, cx, _fixture, events) = task_canvas_window(cx);
-    press(cx, "canvas-task-status-a");
-    press(cx, "canvas-task-set-in_progress");
-    apply_content_change(&app, cx, &events);
-    assert_eq!(
-        library_task(&app, cx, "task_design").status,
-        TaskStatus::InProgress
-    );
+    for (selector, status) in [
+        ("canvas-task-set-in_progress", TaskStatus::InProgress),
+        ("canvas-task-set-in_review", TaskStatus::InReview),
+        ("canvas-task-set-failed", TaskStatus::Failed),
+        ("canvas-task-set-cancelled", TaskStatus::Cancelled),
+    ] {
+        press(cx, "canvas-task-status-a");
+        press(cx, selector);
+        apply_content_change(&app, cx, &events);
+        assert_eq!(library_task(&app, cx, "task_design").status, status);
+    }
     cx.read(|cx| {
         let active = app.read(cx).canvas.active.as_ref().unwrap();
         assert!(active.task_menu.is_none() && !active.details_open);

@@ -7,7 +7,7 @@ use gpui_kit::component::{
     menu::{DropdownMenu, PopupMenuItem},
 };
 
-use super::{CastleApp, TASK_STATUSES, TaskGroup, form::readable_status};
+use super::{CastleApp, TASK_STATUSES, TaskGroup, readable_status};
 use crate::{
     theme::*,
     ui::{
@@ -227,7 +227,7 @@ impl CastleApp {
         let mode = self.library_state.preferences().task_view_mode;
         let groups = !self.sidebar_visible();
         let width = self.task_content_width(window);
-        let compact = groups || width < 880.;
+        let compact = groups || width < 1120.;
         let tools = div()
             .flex()
             .items_center()

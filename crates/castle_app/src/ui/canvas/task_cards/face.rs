@@ -28,8 +28,9 @@ use crate::{
         tasks::{
             due_color, due_label,
             fields::estimate_label,
-            relations::{parent_title, status_text, waiting_label},
-            status_color, task_date,
+            readable_status,
+            relations::{parent_title, waiting_label},
+            status_color, status_icon, task_date,
         },
     },
 };
@@ -128,8 +129,7 @@ fn next_items(items: &[TaskSubtask], shown: usize) -> Vec<(usize, &TaskSubtask)>
     listed
 }
 
-/// The round mark for a status: a ring to do, with a dot in progress, with a
-/// bar when blocked, and filled with a tick once done.
+/// The round status mark on a task card and in its menu.
 pub(super) fn status_mark(status: TaskStatus, scale: impl Fn(f64) -> Pixels) -> Div {
     let ink = status_ink(status);
     let mark = div()
@@ -145,10 +145,20 @@ pub(super) fn status_mark(status: TaskStatus, scale: impl Fn(f64) -> Pixels) -> 
     match status {
         TaskStatus::Todo => mark,
         TaskStatus::InProgress => mark.child(div().size(scale(7.)).rounded_full().bg(rgb(ink))),
+        TaskStatus::InReview => mark.child(
+            div()
+                .size(scale(7.))
+                .rounded_full()
+                .border(scale(1.6))
+                .border_color(rgb(ink)),
+        ),
         TaskStatus::Blocked => {
             mark.child(div().w(scale(7.)).h(scale(2.)).rounded_full().bg(rgb(ink)))
         }
         TaskStatus::Done => mark.bg(rgb(ink)),
+        TaskStatus::Failed | TaskStatus::Cancelled => mark
+            .border_0()
+            .child(icon(status_icon(status), 16, ink).size(scale(16.))),
     }
     .child(motion::check(
         status == TaskStatus::Done,
@@ -386,7 +396,7 @@ impl CastleApp {
         let pill = control(
             "status",
             &node.id,
-            format!("Status, {}", status_text(task.status)),
+            format!("Status, {}", readable_status(task.status)),
             live,
             selected,
         )
@@ -402,7 +412,7 @@ impl CastleApp {
         .text_size(zoomed_font_size(10.5, zoom))
         .line_height(scale(HEADER))
         .font_weight(FontWeight::MEDIUM)
-        .child(CanvasText::new(status_text(task.status), zoom))
+        .child(CanvasText::new(readable_status(task.status), zoom))
         .child(icon("chevron-down", 12, ink).size(scale(11.)))
         .when(live, |pill| {
             pill.hover(|pill| pill.bg(rgba(ink << 8 | 0x47)))

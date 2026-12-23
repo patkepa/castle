@@ -2,11 +2,17 @@
 
 Use **More** in quick capture to open the full task form. On iPhone, tap an existing task to edit its fields directly.
 
-**For a shared project, update each Castle client and the sync server first.** Older clients validate task records against a strict schema and can reject a project containing the new repeat or reminder fields. Existing tasks keep their current format until one of these options is enabled.
+**For a shared project, update each Castle client and the sync server first.** Older versions can reject task records that use the new statuses, repeats or reminders.
+
+## Status
+
+Use **In review** when work is ready for feedback. The task stays active, keeps its reminders and appears in **Today** or **Upcoming** based on its dates.
+
+Choose **Failed** or **Cancelled** to close a task without completing it. Each has its own section in **All tasks** and its own board column. Both stop reminders and leave the due count. Only **Done** counts as completed, satisfies a dependency or advances a repeating task.
 
 ## Dates and Calendar
 
-**Today** and the Todo badge include unfinished tasks due today and anything overdue. The earlier of the due date and final deadline determines when a task appears. A final deadline works on its own. Completing a task removes it from the count.
+**Today** and the Todo badge include open tasks due today and anything overdue. The earlier of the due date and final deadline determines when a task appears. A final deadline works on its own.
 
 Calendar shows the planned date and any separate final deadline. If both fall on the same day, the task appears once. Tasks without a time appear above the hour grid. A task with a time and no estimate gets a 30-minute space on the grid and displays only its start time. The estimate stays empty. Select a task in Calendar to open its details.
 
@@ -27,6 +33,8 @@ Reopen the same project on the same device to recover pending edits. **Retry** s
 When two devices make incompatible schedule changes, sync keeps the versions available for conflict review. Review the date and time together before choosing a version.
 
 ## Markdown fields
+
+The `status` field accepts `todo`, `in_progress`, `in_review`, `blocked`, `done`, `failed` and `cancelled`. Only `done` allows a `completed_at` date.
 
 Task frontmatter uses `recurrence` with `daily`, `weekly` or `monthly` and `reminder_minutes` from 0 through 10080. Both are optional and require a quoted `due_date`. A final deadline uses the existing `deadline:YYYY-MM-DD` tag.
 
