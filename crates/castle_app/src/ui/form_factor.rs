@@ -69,6 +69,8 @@ pub(in crate::ui) struct Metrics {
     pub reader_inset_y: Rems,
     pub note_title_size: Pixels,
     pub note_title_line_height: Pixels,
+    /// Hit area for note commands above the software keyboard.
+    pub note_touch_target: Pixels,
     /// Padding around the source editor's toolbar and text.
     pub editor_bar_inset_x: Rems,
     pub editor_bar_top: Rems,
@@ -91,6 +93,7 @@ const DESKTOP_METRICS: Metrics = Metrics {
     reader_inset_y: rems(3.),
     note_title_size: px(48.),
     note_title_line_height: px(52.),
+    note_touch_target: px(44.),
     editor_bar_inset_x: rems(2.),
     editor_bar_top: rems(1.5),
     editor_inset_x: rems(2.),
@@ -110,6 +113,7 @@ const PHONE_METRICS: Metrics = Metrics {
     reader_inset_y: rems(1.25),
     note_title_size: px(30.),
     note_title_line_height: px(35.),
+    note_touch_target: px(44.),
     editor_bar_inset_x: rems(0.75),
     editor_bar_top: rems(0.5),
     editor_inset_x: rems(0.5),
@@ -154,7 +158,8 @@ const DESKTOP_POLICY: Policy = Policy {
     external_chat_providers: true,
     fixed_list_view: false,
     library_creation_buttons: true,
-    requests_virtual_keyboard: false,
+    // iPad shares the Mac layout and uses UIKit's keyboard API.
+    requests_virtual_keyboard: cfg!(target_os = "ios"),
 };
 
 const PHONE_POLICY: Policy = Policy {

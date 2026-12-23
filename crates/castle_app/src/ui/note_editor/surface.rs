@@ -1,14 +1,14 @@
 //! Lays out the visible texts, paints the caret and the selection, and takes
 //! what the pointer and the keyboard give.
 
-use std::{collections::HashMap, ops::Range, time::Instant};
+use std::{collections::HashMap, ops::Range};
 
-use castle_runtime::{BlockId, Position, Selection, Unit};
+use castle_runtime::{Position, Selection, Unit};
 use gpui::{
     AnyElement, App, Bounds, Context, DispatchPhase, Element, ElementId, ElementInputHandler,
-    Entity, EntityInputHandler, GlobalElementId, Hsla, InspectorElementId, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, UTF16Selection, Window, fill,
-    point, px, rgb, rgba, size,
+    Entity, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window, fill, point,
+    px, rgb, rgba, size,
 };
 use gpui_kit::base::text::editor_host::{Caret, collect_leaf_geometry};
 
@@ -26,14 +26,6 @@ const DRAG_START: f64 = 4.;
 /// Rows around the visible ones that can be laid out too.
 const ROWS_AROUND: usize = 40;
 const ROWS_VISIBLE: usize = 300;
-
-/// Text from an input method that is not final yet.
-pub(super) struct Composing {
-    block: BlockId,
-    /// In the text that the caret is in.
-    pub(super) range: Range<usize>,
-    caret: usize,
-}
 
 /// A selection that the pointer is making.
 pub(super) struct Drag {
@@ -63,6 +55,8 @@ impl NoteEditor {
         if header.is_some_and(|header| at.y < header.bottom()) {
             return;
         }
+        self.touch.cancel();
+        self.touch.virtual_input |= window.last_input_was_touch();
         let extends = event.modifiers.shift;
         if !extends && event.click_count == 1 && self.select_image(at, window, cx) {
             return;
@@ -72,6 +66,8 @@ impl NoteEditor {
             && let Some(link) = self.link_at(at)
         {
             self.pressed_link = Some(PressedLink { at, link });
+            window.prevent_default();
+            cx.notify();
             return;
         }
         self.begin_drag(at, event.click_count, extends, window, cx);
@@ -86,7 +82,7 @@ impl NoteEditor {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus, cx);
-        if FormFactor::current().policy().requests_virtual_keyboard {
+        if self.touch.virtual_input {
             window.request_virtual_keyboard();
         }
         let unit = match clicks {
@@ -223,8 +219,12 @@ impl NoteEditor {
             self.pending_lines = None;
             self.move_lines(lines, cx);
         }
-        if let Some(drag) = &self.drag {
-            let pointer = drag.pointer;
+        if let Some(pointer) = self
+            .drag
+            .as_ref()
+            .map(|drag| drag.pointer)
+            .or_else(|| self.touch.pointer())
+        {
             let beyond = if pointer.y < bounds.top() {
                 pointer.y - bounds.top()
             } else {
@@ -232,10 +232,16 @@ impl NoteEditor {
             };
             if beyond != px(0.) {
                 let speed = (beyond.abs() / 4.).max(px(4.)).min(px(40.));
+                let before = self.list.logical_scroll_top();
                 self.list
                     .scroll_by(if beyond > px(0.) { speed } else { -speed });
                 let inside = pointer.y.max(bounds.top()).min(bounds.bottom());
-                self.drag_to(point(pointer.x, inside), cx);
+                let at = point(pointer.x, inside);
+                if self.drag.is_some() {
+                    self.drag_to(at, cx);
+                } else if before != self.list.logical_scroll_top() {
+                    self.move_touch(at, cx);
+                }
             }
         }
         if let Some(at) = self.jump.take()
@@ -331,190 +337,6 @@ impl NoteEditor {
         }
         ranges
     }
-
-    fn utf8(&self, offset: usize) -> usize {
-        let text = self.state.text_of(self.state.selection().head);
-        let mut units = 0;
-        text.char_indices()
-            .find(|(_, character)| {
-                let here = units;
-                units += character.len_utf16();
-                here >= offset
-            })
-            .map_or(text.len(), |(index, _)| index)
-    }
-
-    fn utf16(&self, offset: usize) -> usize {
-        let text = self.state.text_of(self.state.selection().head);
-        // An input method can still ask about text that is gone.
-        text.get(..offset).unwrap_or(text).encode_utf16().count()
-    }
-
-    fn utf16_range(&self, range: &Range<usize>) -> Range<usize> {
-        self.utf16(range.start)..self.utf16(range.end)
-    }
-
-    /// What an input method wants to replace, as a range of the text that the
-    /// caret is in. `None` stands for the selection.
-    fn replaced(&mut self, range: Option<Range<usize>>) -> Option<Range<usize>> {
-        let range = range.map(|range| self.utf8(range.start)..self.utf8(range.end));
-        range.or_else(|| Some(self.composing.as_ref()?.range.clone()))
-    }
-
-    /// Selects a range of the text that the caret is in.
-    fn select_here(&mut self, range: Range<usize>) {
-        let head = self.state.selection().head;
-        let at = |offset| Position { offset, ..head };
-        self.state.select(Selection {
-            anchor: at(range.start),
-            head: at(range.end),
-        });
-    }
-
-    /// What was composed so far is ordinary text now.
-    pub(super) fn stop_composing(&mut self) {
-        if let Some(composing) = self.composing.take()
-            && let Some(index) = self.state.document().index_of(composing.block)
-        {
-            self.rows[index] = None;
-        }
-    }
-}
-
-impl EntityInputHandler for NoteEditor {
-    fn text_for_range(
-        &mut self,
-        range: Range<usize>,
-        adjusted: &mut Option<Range<usize>>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<String> {
-        let range = self.utf8(range.start)..self.utf8(range.end);
-        adjusted.replace(self.utf16_range(&range));
-        let text = self.state.text_of(self.state.selection().head);
-        Some(text[range].to_owned())
-    }
-
-    fn selected_text_range(
-        &mut self,
-        _: bool,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<UTF16Selection> {
-        let Selection { anchor, head } = self.state.selection();
-        let caret = self
-            .composing
-            .as_ref()
-            .map_or(head.offset, |composing| composing.caret);
-        let other = if self.composing.is_some() {
-            caret
-        } else if (anchor.block, anchor.cell) == (head.block, head.cell) {
-            anchor.offset
-        } else if self.order(anchor) < self.order(head) {
-            0
-        } else {
-            self.state.text_of(head).len()
-        };
-        Some(UTF16Selection {
-            range: self.utf16(caret.min(other))..self.utf16(caret.max(other)),
-            reversed: caret < other,
-        })
-    }
-
-    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        let composing = self.composing.as_ref()?;
-        Some(self.utf16_range(&composing.range))
-    }
-
-    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.stop_composing();
-        cx.notify();
-    }
-
-    fn replace_text_in_range(
-        &mut self,
-        range: Option<Range<usize>>,
-        text: &str,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let now = Instant::now();
-        let was_composing = self.composing.is_some();
-        match self.replaced(range) {
-            Some(range) if was_composing => {
-                // A symbol can complete some Markdown, as if it was typed.
-                let is_symbol = matches!(text, "*" | "_" | "~" | "`" | ")" | "]");
-                self.state
-                    .compose(range, if is_symbol { "" } else { text }, now);
-                if is_symbol {
-                    self.state.typed(text, now);
-                }
-            }
-            range => {
-                if let Some(range) = range {
-                    self.select_here(range);
-                }
-                self.state.typed(text, now);
-            }
-        }
-        self.after_typing(text, cx);
-    }
-
-    fn replace_and_mark_text_in_range(
-        &mut self,
-        range: Option<Range<usize>>,
-        text: &str,
-        selected: Option<Range<usize>>,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let range = self.replaced(range).unwrap_or(0..0);
-        self.state.compose(range, text, Instant::now());
-        self.after_edit(cx);
-        let end = self.state.selection().head.offset;
-        let start = end.saturating_sub(text.len());
-        if !text.is_empty() {
-            let units = selected.map_or(text.encode_utf16().count(), |selected| selected.end);
-            self.composing = Some(Composing {
-                block: self.state.selection().head.block,
-                range: start..end,
-                caret: self.utf8(self.utf16(start) + units),
-            });
-        }
-        // The row was made without the underline.
-        let head = self.state.selection().head;
-        if let Some(index) = self.state.document().index_of(head.block) {
-            self.rows[index] = None;
-        }
-    }
-
-    fn bounds_for_range(
-        &mut self,
-        range: Range<usize>,
-        _: Bounds<Pixels>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<Bounds<Pixels>> {
-        let geometry = self.geometry_of(self.state.selection().head)?;
-        let start = geometry.position_for_caret(Caret::new(self.utf8(range.start)));
-        let end = geometry.position_for_caret(Caret::upstream(self.utf8(range.end)));
-        let width = if end.y == start.y {
-            (end.x - start.x).max(px(1.))
-        } else {
-            px(1.)
-        };
-        Some(Bounds::new(start, size(width, geometry.line_height())))
-    }
-
-    fn character_index_for_point(
-        &mut self,
-        at: Point<Pixels>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<usize> {
-        let geometry = self.geometry_of(self.state.selection().head)?;
-        Some(self.utf16(geometry.index_for_position(at)))
-    }
 }
 
 pub(super) struct Surface {
@@ -525,7 +347,7 @@ pub(super) struct Surface {
 impl Element for Surface {
     type RequestLayoutState = ();
     /// Where selected texts are empty, which would not show otherwise.
-    type PrepaintState = Vec<Bounds<Pixels>>;
+    type PrepaintState = (Vec<Bounds<Pixels>>, Hitbox);
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -553,7 +375,8 @@ impl Element for Surface {
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
-    ) -> Vec<Bounds<Pixels>> {
+    ) -> Self::PrepaintState {
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let selected = self.view.read(cx).selected_ranges(rgba(SELECTION).into());
         let empty = selected
             .iter()
@@ -577,10 +400,11 @@ impl Element for Surface {
             if view.host.set_page_width(page) {
                 cx.notify();
             }
+            view.resize_body(bounds, window);
             view.laid_out(bounds, cx);
             view.update_anchor(bounds, cx);
         });
-        empty
+        (empty, hitbox)
     }
 
     fn paint(
@@ -589,7 +413,7 @@ impl Element for Surface {
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut (),
-        empty: &mut Vec<Bounds<Pixels>>,
+        (empty, hitbox): &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -598,6 +422,8 @@ impl Element for Surface {
             window.paint_quad(fill(bounds, rgba(SELECTION)));
         }
         let view = self.view.read(cx);
+        view.paint_touch_handles(bounds, window);
+        NoteEditor::listen_touch(self.view.clone(), hitbox.clone(), window);
         if view.reading_progress
             && let Some(progress) = crate::ui::notes::reading_progress(
                 (-view.list.scroll_px_offset_for_scrollbar().y).into(),

@@ -9,6 +9,7 @@ use crate::{
         CastleApp,
         icons::icon,
         library::title_case,
+        note_editor::session::opens_unified,
         route_history::{HistoryDirection, Navigation},
     },
 };
@@ -32,27 +33,30 @@ impl CastleApp {
             .map(|previous| phone_documents_title(library, &previous.route))
             .filter(|label| !label.is_empty())
             .unwrap_or_else(|| "Back".to_owned());
-        let bar =
-            TopBar::new()
-                .when(
-                    self.history().step(HistoryDirection::Back).is_some(),
-                    |bar| {
-                        bar.back(
-                            back,
-                            cx.listener(|this, _, window, cx| this.phone_pop(window, cx)),
-                        )
-                    },
-                )
-                .when(self.route.is_note() && self.editor.is_none(), |bar| {
+        let unified = matches!(&self.route, Route::Note(id)
+            if library.note_by_id(id).is_some_and(|note| opens_unified(note, cx)));
+        let bar = TopBar::new()
+            .when(
+                self.history().step(HistoryDirection::Back).is_some(),
+                |bar| {
+                    bar.back(
+                        back,
+                        cx.listener(|this, _, window, cx| this.phone_pop(window, cx)),
+                    )
+                },
+            )
+            .when(self.route.is_note() && self.editor.is_none(), |bar| {
+                bar.when(!unified, |bar| {
                     bar.action(text_action("phone-edit", "Edit").on_click(
                         cx.listener(|this, _, window, cx| this.start_editing(window, cx)),
                     ))
-                    .action(
-                        icon_action("phone-note-actions", "more", "Note actions").on_click(
-                            cx.listener(|this, _, window, cx| this.show_note_actions(window, cx)),
-                        ),
-                    )
-                });
+                })
+                .action(
+                    icon_action("phone-note-actions", "more", "Note actions").on_click(
+                        cx.listener(|this, _, window, cx| this.show_note_actions(window, cx)),
+                    ),
+                )
+            });
         div()
             .min_h_0()
             .flex_1()

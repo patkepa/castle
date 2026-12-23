@@ -97,6 +97,30 @@ fn styles(insert: bool) -> Vec<Choice> {
 }
 
 impl NoteEditor {
+    fn caret_trigger(&self) -> Option<Trigger> {
+        let selection = self.state.selection();
+        selection.is_caret().then_some(Trigger {
+            from: selection.head,
+            query: selection.head.offset,
+        })
+    }
+
+    pub(super) fn insert_menu(&mut self, cx: &mut Context<Self>) {
+        if self
+            .menu
+            .take()
+            .is_some_and(|menu| matches!(menu.kind, Kind::Insert))
+        {
+            cx.notify();
+        } else {
+            self.menu(Kind::Insert, self.caret_trigger(), cx);
+        }
+    }
+
+    pub(super) fn style_menu(&mut self, cx: &mut Context<Self>) {
+        self.menu(Kind::Style, None, cx);
+    }
+
     fn note_choices(&self, query: &str) -> Vec<Choice> {
         let Some(library) = &self.host.snapshot else {
             return vec![];
@@ -314,10 +338,13 @@ impl NoteEditor {
         let head = self.state.selection().head;
         window.focus(&self.focus, cx);
         if matches!(item.command, Command::Notes) {
-            let trigger = menu.trigger.map(|from| Trigger {
-                query: head.offset,
-                ..from
-            });
+            let trigger = menu
+                .trigger
+                .map(|from| Trigger {
+                    query: head.offset,
+                    ..from
+                })
+                .or_else(|| self.caret_trigger());
             self.menu(Kind::Notes, trigger, cx);
             return true;
         }
@@ -389,11 +416,18 @@ impl NoteEditor {
             Kind::Table => "Table",
             Kind::Insert => "Insert",
         };
-        let row_height = FormFactor::current().metrics().task_relation_row;
-        let room = target
-            .top()
-            .max(window.viewport_size().height - target.bottom());
-        let visible = ((room - px(52.)) / row_height).floor().clamp(2., 12.);
+        let metrics = FormFactor::current().metrics();
+        let (room, row_height) = if Self::software_keyboard(window) {
+            (keyboard_space(window, target).1, metrics.note_touch_target)
+        } else {
+            (
+                target
+                    .top()
+                    .max(window.viewport_size().height - target.bottom()),
+                metrics.task_relation_row,
+            )
+        };
+        let visible = ((room - px(42.)) / row_height).floor().clamp(1., 12.);
         let mut choices = div()
             .id("note-choices")
             .overflow_y_scroll()
@@ -565,19 +599,29 @@ impl NoteEditor {
 
     pub(super) fn tools(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if let Some(form) = &self.form {
-            return Some(floating(form.anchor, false, self.render_form(form, cx)));
+            return Some(floating(
+                window,
+                form.anchor,
+                Placement::Form,
+                self.render_form(form, cx),
+            ));
         }
-        if let Some(preview) = self.link_preview(cx) {
+        if let Some(preview) = self.link_preview(window, cx) {
             return Some(preview);
         }
-        if !self.focus.is_focused(window) || self.drag.is_some() || self.composing.is_some() {
+        if !self.focus.is_focused(window)
+            || self.drag.is_some()
+            || self.touch.dragging()
+            || self.composing.is_some()
+        {
             return None;
         }
         let target = self.anchor?;
         if let Some(menu) = &self.menu {
             return Some(floating(
+                window,
                 target,
-                false,
+                Placement::Menu,
                 self.choices(menu, target, window, cx),
             ));
         }
@@ -587,11 +631,11 @@ impl NoteEditor {
         }
         let start = self.state.range().0;
         let block = &self.document().blocks()[self.document().index_of(start.block)?];
-        let text = block.text_at(start.cell)?;
         let end = self.state.range().1;
         if start.block == end.block
             && start.cell == end.cell
             && end.offset - start.offset == ATOM.len_utf8()
+            && let Some(text) = block.text_at(start.cell)
             && text.text[start.offset..].starts_with(ATOM)
         {
             let index = text.text[..start.offset].matches(ATOM).count();
@@ -605,30 +649,107 @@ impl NoteEditor {
                 .on_click(cx.listener(|view, _, window, cx| {
                     view.edit_current_link(window, cx);
                 }));
-            return Some(floating(target, true, panel().p_1().child(button)));
+            return Some(floating(
+                window,
+                target,
+                Placement::Selection,
+                panel().p_1().child(button),
+            ));
         }
-        Some(floating(target, true, self.toolbar(cx)))
+        if self.touch.virtual_input {
+            return Some(floating(
+                window,
+                target,
+                Placement::Selection,
+                self.touch_clipboard(cx),
+            ));
+        }
+        block.text_at(start.cell)?;
+        Some(floating(
+            window,
+            target,
+            Placement::Selection,
+            self.toolbar(cx),
+        ))
     }
 }
 
-pub(super) fn floating(target: Bounds<Pixels>, above: bool, body: impl IntoElement) -> AnyElement {
-    let (here, there, offset) = if above {
-        (Anchor::BottomLeft, Anchor::TopLeft, -6.)
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Placement {
+    Selection,
+    Menu,
+    Form,
+    Preview,
+}
+
+/// Pick the larger side of the edited line, excluding the keyboard and
+/// its controls. The menu's row count and its anchor use the same space.
+fn keyboard_space(window: &Window, target: Bounds<Pixels>) -> (bool, Pixels) {
+    let visible = window.fully_visible_bounds();
+    let bar = FormFactor::current().metrics().note_touch_target;
+    let above = target.top() - visible.top();
+    let below = visible.bottom() - bar - target.bottom();
+    (above >= below, above.max(below))
+}
+
+pub(super) fn floating(
+    window: &Window,
+    target: Bounds<Pixels>,
+    placement: Placement,
+    body: impl IntoElement,
+) -> AnyElement {
+    let gap = if window.last_input_was_touch() {
+        px(12.)
     } else {
-        (Anchor::TopLeft, Anchor::BottomLeft, 6.)
+        px(6.)
+    };
+    let panel = if NoteEditor::software_keyboard(window) {
+        // GPUI's normal popup limits include the space under the keyboard.
+        let visible = window.fully_visible_bounds();
+        let (above, room) = keyboard_space(window, target);
+        let bar = FormFactor::current().metrics().note_touch_target;
+        let bottom = visible.bottom() - bar - px(6.);
+        let (corner, y, height) =
+            if matches!(placement, Placement::Form | Placement::Preview) || room < bar * 2. {
+                (Anchor::BottomLeft, bottom, bottom - visible.top() - px(6.))
+            } else if above {
+                (Anchor::BottomLeft, target.top() - gap, room - gap - px(6.))
+            } else {
+                (Anchor::TopLeft, target.bottom() + gap, room - gap - px(6.))
+            };
+        let x = if placement == Placement::Menu {
+            target
+                .left()
+                .min(visible.right() - px(264.) - px(8.))
+                .max(visible.left() + px(8.))
+        } else {
+            target.left()
+        };
+        anchored().anchor(corner).position(point(x, y)).child(
+            div()
+                .id("note-panel-scroll")
+                .overflow_y_scroll()
+                .max_h(height.max(px(1.)))
+                .child(body),
+        )
+    } else {
+        let (here, there, offset) =
+            if matches!(placement, Placement::Selection | Placement::Preview) {
+                (Anchor::BottomLeft, Anchor::TopLeft, -gap)
+            } else {
+                (Anchor::TopLeft, Anchor::BottomLeft, gap)
+            };
+        anchored()
+            .anchor(here)
+            .attach(target, there)
+            .offset(point(px(0.), offset))
+            .child(body)
     };
     div()
         .absolute()
         .top_0()
         .left_0()
-        .child(deferred(
-            anchored()
-                .anchor(here)
-                .attach(target, there)
-                .offset(point(px(0.), px(offset)))
-                .snap_to_window_with_margin(px(6.))
-                .child(body),
-        ))
+        .child(deferred(panel.snap_to_window_with_margin(px(6.))))
         .into_any_element()
 }
 

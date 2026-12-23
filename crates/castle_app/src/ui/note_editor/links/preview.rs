@@ -5,7 +5,7 @@ use gpui::{
 
 use super::super::{
     NoteEditor,
-    menus::{floating, panel, tool},
+    menus::{Placement, floating, panel, tool},
     movement::Link,
 };
 use crate::{
@@ -29,6 +29,25 @@ impl Hover {
 }
 
 impl NoteEditor {
+    /// A hold already waited for the long-press gesture. Keep the same
+    /// preview and Edit action available after the finger is lifted.
+    pub(in crate::ui::note_editor) fn hold_link(
+        &mut self,
+        at: Point<Pixels>,
+        bounds: Bounds<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.hover = Hover::default();
+        self.hover_link(at, bounds, cx);
+        if self.hover.target.is_none() {
+            return false;
+        }
+        self.hover.timer = None;
+        self.hover.open = true;
+        cx.notify();
+        true
+    }
+
     pub(in crate::ui::note_editor) fn hover_link(
         &mut self,
         point: Point<Pixels>,
@@ -119,6 +138,7 @@ impl NoteEditor {
 
     pub(in crate::ui::note_editor) fn link_preview(
         &self,
+        window: &gpui::Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !self.hover.open {
@@ -180,6 +200,6 @@ impl NoteEditor {
                     )),
                 ),
             ));
-        Some(floating(*area, true, card))
+        Some(floating(window, *area, Placement::Preview, card))
     }
 }

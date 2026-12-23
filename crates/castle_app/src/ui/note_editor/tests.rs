@@ -20,6 +20,7 @@ mod input;
 mod menus;
 mod records;
 mod saving;
+mod touch;
 
 fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")

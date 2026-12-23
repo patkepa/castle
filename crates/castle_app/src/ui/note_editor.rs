@@ -13,8 +13,9 @@ use gpui_kit::base::text::editor_host::{BlockNode, LeafGeometry, RenderContext};
 
 use self::{
     blocks::{Host, Numbering, RowLayout},
+    input::Composing,
     movement::{PendingLines, Step},
-    surface::{Composing, Drag, PressedLink, Surface},
+    surface::{Drag, PressedLink, Surface},
 };
 use super::{
     actions::{Cancel, FindNext, FindPrevious, FocusSearch, ToggleSearchPalette},
@@ -28,6 +29,7 @@ mod blocks;
 mod find;
 mod header;
 mod images;
+mod input;
 mod links;
 mod menus;
 mod movement;
@@ -37,6 +39,7 @@ pub(super) mod session;
 mod surface;
 #[cfg(test)]
 mod tests;
+mod touch;
 
 /// Present when notes open in this view instead of the reader.
 pub(super) struct UnifiedNotes;
@@ -181,6 +184,7 @@ pub(super) struct NoteEditor {
     goal_x: Option<Pixels>,
     pending_lines: Option<PendingLines>,
     composing: Option<Composing>,
+    touch: touch::Touch,
     drag: Option<Drag>,
     pressed_link: Option<PressedLink>,
     /// How many more layouts may scroll to the caret.
@@ -221,6 +225,7 @@ impl NoteEditor {
             goal_x: None,
             pending_lines: None,
             composing: None,
+            touch: touch::Touch::default(),
             drag: None,
             pressed_link: None,
             reveal: 0,
@@ -240,6 +245,7 @@ impl NoteEditor {
     fn take_in(&mut self, markdown: &str, cx: &mut Context<Self>) {
         self.stop_composing();
         self.drag = None;
+        self.touch.cancel();
         // The page holds on to the first visible block that is in both.
         let top = self.list.logical_scroll_top();
         let blocks = self.state.document().blocks();
@@ -290,6 +296,8 @@ impl NoteEditor {
         if changes.is_empty() {
             return false;
         }
+        self.touch.content_changed = true;
+        self.touch.cancel();
         self.menu = None;
         self.form = None;
         self.hover = Default::default();
@@ -489,6 +497,7 @@ impl Render for NoteEditor {
         if std::mem::take(&mut self.focus_new_body) {
             self.enter_body(window, cx);
         }
+        self.update_input(window);
         self.activation.get_or_insert_with(|| {
             cx.observe_window_activation(window, |_, window, cx| {
                 cx.emit(if window.is_window_active() {
@@ -606,6 +615,7 @@ impl Render for NoteEditor {
             .children(self.find_bar(cx))
             .children(self.image_notice(cx))
             .child(editor)
+            .children(self.keyboard_bar(window, cx))
             .children(self.tools(window, cx))
     }
 }

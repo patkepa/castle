@@ -1,6 +1,6 @@
 # Unified note editor
 
-Approved on 2026-12-22. The desktop editor through stage 5 is available with `CASTLE_NOTE_EDITOR=1`. The iPhone input check, touch controls and the switch from the old editor remain open.
+Approved on 2026-12-22. The desktop editor and stage 6 touch controls are available with `CASTLE_NOTE_EDITOR=1`. The iPhone input check is still open. Keep the existing editor as the default until it passes.
 
 Items marked **(call)** are choices made while writing this document, not something Patryk asked for.
 
@@ -259,6 +259,21 @@ The desktop changes landed on 2026-12-23. The editor still saves to the open pro
 - Insert, paste or drop an image to store it in the project. If you type while an image is being imported, Castle offers to insert it at the cursor and keeps the new text.
 
 The 18 new GPUI scenarios cover keyboard and pointer commands, link previews, heading and backlink jumps, search, tables, code languages and image imports. The structure and undo test passed 60,000 randomized cases with the new commands. The menus, selection toolbar, link form, table and find bar were checked offscreen at desktop widths of 820 and 390 pixels. The narrow check used desktop input.
+
+## Touch result
+
+The shared note view now handles taps, double taps, selection handles and long presses. Hold text to move the cursor, or hold a link to preview or edit it. A pan scrolls the page. The phone keeps its note actions and drops Edit for notes that open in the new view.
+
+The bar above the software keyboard scrolls sideways. Tap Aa for formatting and links, or + to insert something. Type to filter the insert menu. The down arrow stays in reach when the bar scrolls. A short strip of keyboard shortcuts alone leaves the bar hidden. The editor uses the visible height reported by the window to make that decision.
+
+GPUI tests drive the touch events, keyboard controls, viewport changes and UTF-16 input calls. They include composing Japanese text after an emoji and deleting a selection across paragraphs. Offscreen layouts cover phone widths of 320 and 390 points and the tablet layout at 820 points.
+
+Before switching the default, check the following on iPhone and iPad with a copy of a project.
+
+- Scroll a long note, tap near the bottom and type. Check that the cursor stays above the keyboard after rotation. Try a hardware keyboard too.
+- Enter accents and Japanese text with the system keyboard. Move the cursor while composing, accept a candidate and press Backspace at a paragraph boundary. Undo and reopen the saved note.
+- Double-tap a word, drag a handle across paragraphs and use Cut, Copy and Paste. Tap a link and hold a link while the keyboard is down.
+- Check the reading order, body text and button names with VoiceOver.
 
 ## Checks
 
