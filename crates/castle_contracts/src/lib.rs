@@ -351,6 +351,40 @@ pub enum CalendarEventRecurrence {
     Weekly,
 }
 
+/// Check dependencies between individually validated ISO dates and HH:MM
+/// times. The compiler and field-wise sync merge must agree on overnight events.
+pub fn validate_calendar_schedule(
+    date: &str,
+    start: &str,
+    end: &str,
+    end_date: &str,
+    recurrence: &str,
+    repeat_until: &str,
+) -> Result<(), &'static str> {
+    if !end_date.is_empty() {
+        if end.is_empty() {
+            return Err("end_date requires end");
+        }
+        if end_date < date {
+            return Err("end_date must not be before date");
+        }
+        if end_date == date && end <= start {
+            return Err("end must be later than start when end_date is the same day");
+        }
+    } else if !end.is_empty() && end == start {
+        return Err("end must differ from start");
+    }
+    if !repeat_until.is_empty() {
+        if recurrence.is_empty() {
+            return Err("repeat_until requires recurrence");
+        }
+        if repeat_until < date {
+            return Err("repeat_until must not be before date");
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CalendarEventPerson {

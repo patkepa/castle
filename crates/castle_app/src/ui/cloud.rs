@@ -452,22 +452,32 @@ impl CastleApp {
         cx.notify();
     }
 
+    fn cloud_review_origin(&self) -> Option<(castle_runtime::SessionEpoch, String, String)> {
+        Some((
+            self.library_state.active_epoch()?,
+            self.cloud_endpoint.clone()?,
+            self.cloud_project.clone()?,
+        ))
+    }
+
     fn review_conflicts(&mut self, cx: &mut Context<Self>) {
         self.review_conflict_page(0, cx);
     }
 
     fn review_conflict_page(&mut self, after: i64, cx: &mut Context<Self>) {
-        let (Some(endpoint), Some(project)) =
-            (self.cloud_endpoint.clone(), self.cloud_project.clone())
-        else {
+        let Some(origin) = self.cloud_review_origin() else {
             return;
         };
+        let (_, endpoint, project) = origin.clone();
         let bg = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             let result = bg
                 .spawn(async move { CloudClient::saved(&endpoint)?.conflict_page(&project, after) })
                 .await;
             let _ = this.update(cx, |app, cx| {
+                if app.cloud_review_origin().as_ref() != Some(&origin) {
+                    return;
+                }
                 match result {
                     Ok(reviews) => {
                         app.cloud_reviews_more = reviews.more;
@@ -498,11 +508,10 @@ impl CastleApp {
         incoming: bool,
         cx: &mut Context<Self>,
     ) {
-        let (Some(endpoint), Some(project)) =
-            (self.cloud_endpoint.clone(), self.cloud_project.clone())
-        else {
+        let Some(origin) = self.cloud_review_origin() else {
             return;
         };
+        let (_, endpoint, project) = origin.clone();
         let bg = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             let result = bg
@@ -510,12 +519,17 @@ impl CastleApp {
                     CloudClient::saved(&endpoint)?.resolve(&project, &review, incoming)
                 })
                 .await;
-            let _ = this.update(cx, |app, cx| match result {
-                Ok(_) => app.review_conflicts(cx),
-                Err(e) => {
-                    if let Some(p) = &mut app.cloud {
-                        p.message = format!("{e:#}");
-                        cx.notify();
+            let _ = this.update(cx, |app, cx| {
+                if app.cloud_review_origin().as_ref() != Some(&origin) {
+                    return;
+                }
+                match result {
+                    Ok(_) => app.review_conflicts(cx),
+                    Err(e) => {
+                        if let Some(p) = &mut app.cloud {
+                            p.message = format!("{e:#}");
+                            cx.notify();
+                        }
                     }
                 }
             });

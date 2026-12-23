@@ -175,7 +175,8 @@ pub fn resolve_overlap(
         && source.len() <= MAX_DOCUMENT_BYTES
     {
         return Some(Entry {
-            path: field(&b.path, &p.path, &o.path).unwrap_or_else(|| p.path.clone()),
+            // The other path may be the very reason for the conflict.
+            path: p.path.clone(),
             content: Content::Text { source },
         });
     }
@@ -185,6 +186,22 @@ pub fn resolve_overlap(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rejecting_a_rename_keeps_the_shared_path() {
+        let note = |path: &str| {
+            Some(Entry {
+                path: path.into(),
+                content: Content::Text {
+                    source: "text".into(),
+                },
+            })
+        };
+        let base = note("notes/a.md");
+        assert_eq!(
+            resolve_overlap(&base, base.clone(), note("notes/b.md")),
+            base
+        );
+    }
     #[test]
     fn oversized_merge_requires_review_and_resolution_keeps_the_chosen_version() {
         let doc = |source: String| {
@@ -353,6 +370,13 @@ pub struct Client {
     endpoint: String,
     credential: String,
     agent: ureq::Agent,
+}
+/// An editor can lose write access while retaining permission to pull.
+pub fn is_forbidden(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<ureq::Error>(),
+        Some(ureq::Error::StatusCode(403))
+    )
 }
 impl Client {
     pub fn new(endpoint: &str, credential: String) -> anyhow::Result<Self> {

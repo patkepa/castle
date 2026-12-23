@@ -127,6 +127,9 @@ impl CastleApp {
                     && tab != phone.active
                 {
                     self.select_phone_tab(tab, cx);
+                    if tab == PhoneTab::Search {
+                        self.refresh_phone_search(true, cx);
+                    }
                 }
             }
             TouchPhase::Ended => {

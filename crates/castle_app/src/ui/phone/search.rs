@@ -96,6 +96,39 @@ impl PhoneSearch {
     }
 }
 
+#[cfg(test)]
+#[gpui::test]
+fn switching_projects_clears_the_phone_search_session(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    cx.update(crate::theme::init_kit);
+    let app = cx.new(|cx| {
+        CastleApp::with_layout(
+            castle_app::SessionLauncher::new(temp.path(), temp.path().join("cache")),
+            Ok(vec![]),
+            Ok(None),
+            crate::ui::form_factor::FormFactor::Phone,
+            cx,
+        )
+    });
+    app.update(cx, |app, cx| {
+        app.library_state
+            .activate(castle_runtime::SessionEpoch::next());
+        let search = app.phone_search.as_mut().unwrap();
+        let input = search.input.clone();
+        input.update(cx, |input, cx| input.set_text("Trip", cx));
+        search.query = "Trip".into();
+        search.remember();
+        search.pending = true;
+        search.scope = Some(Kind::Notes);
+        app.begin_library_switch(temp.path().join("next.castle"), cx);
+        let search = app.phone_search.as_ref().unwrap();
+        assert_ne!(input, search.input);
+        assert!(search.input.read(cx).text().is_empty());
+        assert!(search.query.is_empty() && search.recent.is_empty());
+        assert!(!search.pending && search.scope.is_none());
+    });
+}
+
 impl CastleApp {
     /// Puts the cursor in the search field, raising the keyboard.
     pub(super) fn focus_phone_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -107,7 +140,7 @@ impl CastleApp {
 
     /// Searches again for the field's text: at once when `force` is set, as
     /// when the library may have changed, or else only once it differs.
-    fn refresh_phone_search(&mut self, force: bool, cx: &mut Context<Self>) {
+    pub(super) fn refresh_phone_search(&mut self, force: bool, cx: &mut Context<Self>) {
         let Some(search) = self.phone_search.as_mut() else {
             return;
         };
@@ -132,15 +165,18 @@ impl CastleApp {
             return;
         };
         search.pending = true;
+        let epoch = library.epoch();
         let client = self.client.clone();
         let background = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             background.timer(DEBOUNCE).await;
             let current = this
                 .update(&mut *cx, |this, _| {
-                    this.phone_search
-                        .as_ref()
-                        .is_some_and(|search| search.revision == revision)
+                    this.library_state.active_epoch() == Some(epoch)
+                        && this
+                            .phone_search
+                            .as_ref()
+                            .is_some_and(|search| search.revision == revision)
                 })
                 .unwrap_or(false);
             if !current {
@@ -150,6 +186,9 @@ impl CastleApp {
                 .spawn(async move { find::find(client.as_ref(), &library, &query) })
                 .await;
             let _ = this.update(&mut *cx, |this, cx| {
+                if this.library_state.active_epoch() != Some(epoch) {
+                    return;
+                }
                 let Some(search) = this
                     .phone_search
                     .as_mut()

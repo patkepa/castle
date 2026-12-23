@@ -5,17 +5,40 @@ use serde_yaml::Mapping;
 fn split(source: &str) -> Option<(&str, &str, &str)> {
     let mut lines = source.split_inclusive('\n');
     let open = lines.next()?;
-    if open.trim_end_matches(['\r', '\n']) != "---" {
+    if open
+        .trim_start_matches('\u{feff}')
+        .trim_end_matches(['\r', '\n'])
+        != "---"
+    {
         return None;
     }
     let mut end = open.len();
     for line in lines {
-        if line.trim_end_matches(['\r', '\n']) == "---" {
+        if matches!(line.trim_end_matches(['\r', '\n']), "---" | "...") {
             return Some((&source[open.len()..end], &source[end + line.len()..], open));
         }
         end += line.len();
     }
     None
+}
+
+fn valid_schedule(fields: &Mapping) -> bool {
+    let value = |key: &str| {
+        fields
+            .get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+    };
+    castle_contracts::validate_calendar_schedule(
+        value("date"),
+        value("start"),
+        value("end"),
+        value("end_date"),
+        value("recurrence"),
+        value("repeat_until"),
+    )
+    .is_ok()
 }
 
 pub(super) fn merge(base: &str, local: &str, remote: &str, prefer_local: bool) -> Option<String> {
@@ -39,7 +62,27 @@ pub(super) fn merge(base: &str, local: &str, remote: &str, prefer_local: bool) -
     // Both sides may be valid individually while their combination isn't.
     // On review take the whole affected pair from the chosen side, keeping
     // independent edits such as the title from the other side.
-    if merged.get("type").and_then(|v| v.as_str()) == Some("task") {
+    let kind = merged.get("type").and_then(|v| v.as_str());
+    if kind == Some("calendar_event") && !valid_schedule(&merged) {
+        if !prefer_local || !valid_schedule(&l) {
+            return None;
+        }
+        for key in [
+            "date",
+            "start",
+            "end",
+            "end_date",
+            "recurrence",
+            "repeat_until",
+            "timezone",
+        ] {
+            if let Some(value) = l.get(key) {
+                merged.insert(key.into(), value.clone());
+            } else {
+                merged.remove(key);
+            }
+        }
+    } else if kind == Some("task") {
         for (dependent, required, valid) in [
             ("due_time", "due_date", merged.contains_key("due_date")),
             ("recurrence", "due_date", merged.contains_key("due_date")),
@@ -102,7 +145,8 @@ pub(super) fn merge(base: &str, local: &str, remote: &str, prefer_local: bool) -
             }
         }
     };
-    Some(format!("{opening}{header}{opening}{body}"))
+    let closing = opening.trim_start_matches('\u{feff}');
+    Some(format!("{opening}{header}{closing}{body}"))
 }
 pub(super) fn task_id(source: &str) -> Option<String> {
     let (header, _, _) = split(source)?;
@@ -114,6 +158,45 @@ pub(super) fn task_id(source: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn incompatible_calendar_edits_require_a_schedule_choice() {
+        let base = "---\ntype: calendar_event\ndate: '2026-03-01'\nstart: '09:00'\nend: '11:00'\nrecurrence: weekly\n---\n# Event\n";
+        for (one, two) in [
+            (
+                base.replace("09:00", "10:00"),
+                base.replace("11:00", "10:00"),
+            ),
+            (
+                base.replace("03-01", "03-03"),
+                base.replace("end:", "end_date: '2026-03-02'\nend:"),
+            ),
+            (
+                base.replace("end: '11:00'\n", ""),
+                base.replace("end:", "end_date: '2026-03-02'\nend:"),
+            ),
+            (
+                base.replace("recurrence: weekly\n", ""),
+                base.replace("end:", "repeat_until: '2026-03-02'\nend:"),
+            ),
+            (
+                base.replace("03-01", "03-03"),
+                base.replace("end:", "repeat_until: '2026-03-02'\nend:"),
+            ),
+        ] {
+            let two = two.replace("# Event", "# Revised");
+            assert!(merge(base, &one, &two, false).is_none());
+            for (chosen, other) in [(&one, &two), (&two, &one)] {
+                let result = merge(base, chosen, other, true).unwrap();
+                let header =
+                    |s: &str| serde_yaml::from_str::<Mapping>(split(s).unwrap().0).unwrap();
+                assert_eq!(header(&result), header(chosen));
+                assert!(result.ends_with("# Revised\n"));
+            }
+        }
+        let overnight = base.replace("11:00", "01:00");
+        let later = base.replace("09:00", "10:00");
+        assert!(merge(base, &later, &overnight, false).is_some());
+    }
     #[test]
     fn resolving_a_time_without_a_date_uses_the_chosen_schedule() {
         let base = "---\ntype: task\nid: a\nstatus: todo\ndue_date: '2026-12-23'\n---\n";

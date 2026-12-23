@@ -149,7 +149,8 @@ impl CastleService {
             rename_source(&destination, &source)?;
             return Err(error);
         }
-        parents.keep();
+        self.record_rename(&source, &destination);
+        self.keep_parents(parents);
         prune_empty_trash_directories(source.parent().unwrap_or(&trash), &trash);
         Ok(())
     }

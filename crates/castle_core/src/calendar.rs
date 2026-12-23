@@ -58,21 +58,20 @@ pub(crate) fn build_calendar_events(
         let mut end_date = first_string(frontmatter.get("end_date"));
         if !end_date.is_empty() {
             assert_date(&end_date, &format!("{context}: end_date"))?;
-            if end_time.is_empty() {
-                bail!("{context}: end_date requires end");
-            }
-            if end_date < date {
-                bail!("{context}: end_date must not be before date");
-            }
         }
+        let repeat = first_string(frontmatter.get("recurrence"));
+        let repeat_until = first_string(frontmatter.get("repeat_until"));
+        castle_contracts::validate_calendar_schedule(
+            &date,
+            &start_time,
+            &end_time,
+            &end_date,
+            &repeat,
+            &repeat_until,
+        )
+        .map_err(|message| anyhow::anyhow!("{context}: {message}"))?;
         if !end_time.is_empty() {
             assert_time(&end_time, "end", context)?;
-            if end_date == date && time_minutes(&end_time) <= time_minutes(&start_time) {
-                bail!("{context}: end must be later than start when end_date is the same day");
-            }
-            if end_date.is_empty() && time_minutes(&end_time) == time_minutes(&start_time) {
-                bail!("{context}: end must differ from start");
-            }
             if end_date.is_empty() && time_minutes(&end_time) < time_minutes(&start_time) {
                 end_date = (NaiveDate::parse_from_str(&date, "%Y-%m-%d")? + Duration::days(1))
                     .format("%Y-%m-%d")
@@ -82,20 +81,13 @@ pub(crate) fn build_calendar_events(
         if end_date == date {
             end_date.clear();
         }
-        let recurrence = match first_string(frontmatter.get("recurrence")).as_str() {
+        let recurrence = match repeat.as_str() {
             "" => None,
             "weekly" => Some(CalendarEventRecurrence::Weekly),
             _ => bail!("{context}: recurrence must be weekly"),
         };
-        let repeat_until = first_string(frontmatter.get("repeat_until"));
         if !repeat_until.is_empty() {
-            if recurrence.is_none() {
-                bail!("{context}: repeat_until requires recurrence");
-            }
             assert_date(&repeat_until, &format!("{context}: repeat_until"))?;
-            if repeat_until < date {
-                bail!("{context}: repeat_until must not be before date");
-            }
         }
         let kind = match required(frontmatter.get("kind"), "kind", context)?.as_str() {
             "work" => CalendarEventKind::Work,

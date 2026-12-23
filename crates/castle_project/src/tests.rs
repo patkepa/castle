@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn each_sample_installation_gets_an_independent_project() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let source = temp.path().join("sample.castle");
+    Project::create(&source)?;
+    let original = Project::open(&source)?.project_id()?;
+    let mut ids = HashSet::from([original.clone()]);
+    for name in ["first.castle", "second.castle"] {
+        let dest = temp.path().join(name);
+        Project::install_sample(&source, &dest)?;
+        assert!(ids.insert(Project::open(&dest)?.project_id()?));
+        assert!(Library::open(&dest)?.root().join("notes").is_dir());
+        assert!(Project::install_sample(&source, &dest).is_err());
+    }
+    assert_eq!(Project::open(&source)?.project_id()?, original);
+    Ok(())
+}
+
+#[test]
 fn added_images_are_readable_in_the_live_library_and_after_reopening() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("test.castle");
@@ -205,6 +223,32 @@ fn offline_changes_survive_reopen_and_copies_start_independent() -> Result<()> {
     assert!(independent.sync_endpoint()?.is_none());
     assert_ne!(id, independent.header()?.0);
     Ok(())
+}
+
+#[test]
+fn rewriting_a_source_before_renaming_it_preserves_sync_identity() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("test.castle");
+    Project::create(&path)?;
+    Project::open(&path)?.enable_sync("https://castle.example")?;
+    let mut lib = Library::open(&path)?;
+    fs::write(lib.root().join("notes/first.md"), "before")?;
+    lib.commit()?;
+    fs::write(lib.root().join("notes/second.md"), "after")?;
+    fs::remove_file(lib.root().join("notes/first.md"))?;
+    lib.record_move("notes/first.md", "notes/second.md");
+    lib.commit()?;
+    let p = &lib.project;
+    p.rt.block_on(async {
+        let mut rows = p.db.query("SELECT identity,parent,operation,source FROM sync_change WHERE kind!='directory' ORDER BY sequence", ()).await?;
+        let create = rows.next().await?.unwrap();
+        let moved = rows.next().await?.unwrap();
+        assert_eq!(create.get::<String>(0)?, moved.get::<String>(0)?);
+        assert_eq!(create.get::<String>(2)?, moved.get::<String>(1)?);
+        assert_eq!(moved.get::<String>(3)?, "after");
+        assert!(rows.next().await?.is_none());
+        Ok(())
+    })
 }
 
 #[test]
@@ -459,5 +503,76 @@ fn independent_copy_skips_removed_uncached_media() -> Result<()> {
     let saved = Library::open(&copy)?;
     assert!(!saved.root().join("obsolete.mp4").exists());
     assert_eq!(fs::read(saved.root().join("keep.mp4"))?, b"keep");
+    Ok(())
+}
+
+#[test]
+fn unchanged_acknowledgements_advance_the_cursor_without_replacing_files() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("echo.castle");
+    Project::create(&file)?;
+    let mut lib = Library::open(&file)?;
+    fs::write(lib.root().join("notes/plan.md"), "draft")?;
+    lib.commit()?;
+    lib.project.enable_sync("https://castle.example")?;
+    let before = scan(lib.root())?;
+    let p = &lib.project;
+    let mut page = Vec::new();
+    let mut cursor = 0;
+    while let Some((next, change)) = p.rt.block_on(sync::pending(&p.db, cursor))? {
+        cursor = next;
+        page.push(CloudRevision {
+            cursor,
+            change: change.clone(),
+            result: change.entry,
+            accepted_ns: 1,
+            author: "me".into(),
+            conflict: false,
+        });
+    }
+    assert!(!lib.accept_page(&page)?);
+    assert_eq!(scan(lib.root())?, before);
+    let status = lib.sync_status()?;
+    assert_eq!(status["pending"], 0);
+    assert_eq!(status["cursor"], cursor);
+    Ok(())
+}
+
+#[test]
+fn offline_media_move_does_not_prevent_recovery_of_pending_markdown() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("shared.castle");
+    let archive = dir.path().join("pending.castle");
+    let recovered = dir.path().join("recovered.castle");
+    Project::create(&file)?;
+    let mut lib = Library::open(&file)?;
+    fs::create_dir(lib.root().join("notes/clips"))?;
+    fs::write(lib.root().join("notes/clips/movie.mp4"), vec![7; 4 * CHUNK])?;
+    lib.commit()?;
+    lib.project.enable_sync("https://castle.example")?;
+    let p = &lib.project;
+    p.rt.block_on(p.db.execute_batch("DELETE FROM sync_change; DELETE FROM chunk;"))?;
+    p.checkpoint()?;
+    drop(lib);
+    let mut lib = Library::open_for_compilation(&file)?;
+    let root = lib.root();
+    fs::create_dir_all(root.join(".castle/trash"))?;
+    fs::rename(root.join("notes/clips"), root.join(".castle/trash/clips"))?;
+    fs::write(root.join("notes/draft.md"), "offline")?;
+    lib.commit()?;
+    assert_eq!(lib.export_pending(&archive)?, 1);
+    let summary = import_recovery(&archive, &recovered)?;
+    assert_eq!(summary.unavailable, 1);
+    let recovered = Library::open(&recovered)?;
+    assert_eq!(
+        fs::read(recovered.root().join("notes/draft.md"))?,
+        b"offline"
+    );
+    assert!(
+        !recovered
+            .root()
+            .join(".castle/trash/clips/movie.mp4")
+            .exists()
+    );
     Ok(())
 }

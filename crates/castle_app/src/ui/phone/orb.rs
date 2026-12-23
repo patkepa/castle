@@ -112,7 +112,7 @@ impl CastleApp {
                 "New task",
                 cx.listener(|this, _, window, cx| this.open_quick_task(window, cx)),
             )),
-            PhoneTab::Calendar if root && !self.calendar.busy => Some(ActionOrb::add(
+            PhoneTab::Calendar if root && !self.calendar.busy() => Some(ActionOrb::add(
                 "phone-new-event",
                 "New event",
                 cx.listener(|this, _, window, cx| this.new_calendar_event_at_anchor(window, cx)),

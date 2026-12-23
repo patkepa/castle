@@ -203,6 +203,12 @@ fn main() -> Result<()> {
                 destination,
             } => {
                 let summary = castle_project::import_recovery(&archive, &destination)?;
+                if summary.unavailable > 0 {
+                    eprintln!(
+                        "Skipped {} unavailable online attachments.",
+                        summary.unavailable
+                    );
+                }
                 println!(
                     "Restored {} items. Skipped {} deletions.",
                     summary.restored, summary.deleted
@@ -212,8 +218,16 @@ fn main() -> Result<()> {
             ProjectCommand::Recover {
                 project,
                 destination,
-            } => castle_project::Library::open_for_compilation(&project)?
-                .export_pending(&destination),
+            } => {
+                let unavailable = castle_project::Library::open_for_compilation(&project)?
+                    .export_pending(&destination)?;
+                if unavailable > 0 {
+                    eprintln!(
+                        "Saved a partial archive. Unavailable online attachments: {unavailable}"
+                    );
+                }
+                Ok(())
+            }
             ProjectCommand::Pin { project, path } => {
                 castle_project::Project::open(&project)?.keep_offline(&path)
             }
@@ -261,8 +275,7 @@ fn configured_paths(
         castle_project::is_project(&library_path),
         "--library must point to a .castle project file"
     );
-    let repository_path =
-        repository.unwrap_or_else(|| library_path.parent().unwrap_or(Path::new(".")).to_owned());
+    let repository_path = repository.unwrap_or(configuration.repository_path);
     Ok((library_path, repository_path))
 }
 
@@ -851,20 +864,24 @@ fn run_daemon(paths: DaemonPaths) -> Result<()> {
             .and_then(Value::as_str)
             .map(str::to_owned);
         let (mut result, generation) = service.lock().map_err(lock_error).map(|mut service| {
-            let result = handle_request(
-                &mut service,
-                &publisher,
-                &index_status,
-                &embedding_runtime,
-                method,
-                params,
-            );
-            let result = result.and_then(|value| {
-                if is_source_mutation(method) {
-                    service.project_library.commit()?;
-                }
-                Ok(value)
-            });
+            let handle = |service: &mut CastleService| {
+                handle_request(
+                    service,
+                    &publisher,
+                    &index_status,
+                    &embedding_runtime,
+                    method,
+                    params,
+                )
+            };
+            let result = if is_source_mutation(method) {
+                service.commit_write(handle).and_then(|value| {
+                    service.project_library.checkpoint()?;
+                    Ok(value)
+                })
+            } else {
+                handle(&mut service)
+            };
             let generation = result
                 .as_ref()
                 .ok()
@@ -993,12 +1010,12 @@ fn handle_request(
 ) -> Result<Value> {
     match method {
         "cloudRecover" => {
-            service.project_library.export_pending(Path::new(
+            let unavailable = service.project_library.export_pending(Path::new(
                 params["destination"]
                     .as_str()
                     .context("Missing recovery destination")?,
             ))?;
-            Ok(json!({"ok":true}))
+            Ok(json!({"ok":true, "unavailable": unavailable}))
         }
         "cloudAttachments" => Ok(json!(service.project_library.attachment_paths()?)),
         "cloudPin" => {
@@ -1187,10 +1204,7 @@ fn source_mutation_changed(method: &str, requested_revision: Option<&str>, resul
             .get("revision")
             .and_then(Value::as_str)
             .is_some_and(|revision| Some(revision) != requested_revision),
-        "createSource" | "createFolder" | "moveSource" | "deleteSource" | "deleteFolder"
-        | "restoreSource" | "mutateTask" | "createTask" | "deleteTask" | "restoreTask"
-        | "updatePerson" => true,
-        _ => false,
+        _ => is_source_mutation(method),
     }
 }
 
@@ -1199,8 +1213,10 @@ fn is_source_mutation(method: &str) -> bool {
         method,
         "saveSource"
             | "createSource"
+            | "createFolder"
             | "moveSource"
             | "deleteSource"
+            | "deleteFolder"
             | "restoreSource"
             | "mutateTask"
             | "createTask"
@@ -1326,12 +1342,38 @@ fn run(paths: Paths, write: bool) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{event_requires_full_snapshot, is_library_content_event, mcp_model_cache};
+    use super::{
+        configured_paths, event_requires_full_snapshot, is_library_content_event,
+        is_source_mutation, load_castle_configuration, mcp_model_cache, source_mutation_changed,
+    };
     use notify::{
         Event, EventKind,
         event::{AccessKind, ModifyKind},
     };
     use std::path::Path;
+
+    #[test]
+    fn folder_commands_commit_and_publish_before_shutdown() {
+        for method in ["createFolder", "deleteFolder"] {
+            assert!(is_source_mutation(method));
+            assert!(source_mutation_changed(
+                method,
+                None,
+                &serde_json::json!({})
+            ));
+        }
+    }
+
+    #[test]
+    fn repository_defaults_to_configuration_even_with_an_explicit_library() {
+        let configured = load_castle_configuration(&std::env::current_dir().unwrap()).unwrap();
+        let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/Library.castle");
+        let (_, repository) = configured_paths(Some(project.clone()), None).unwrap();
+        assert_eq!(repository, configured.repository_path);
+        let explicit = project.parent().unwrap().to_owned();
+        let (_, repository) = configured_paths(Some(project), Some(explicit.clone())).unwrap();
+        assert_eq!(repository, explicit);
+    }
 
     #[test]
     fn watcher_ignores_access_hidden_and_external_paths() {

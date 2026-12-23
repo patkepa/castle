@@ -248,6 +248,7 @@ fn retry_rename_conflict_and_delete_recovery() -> Result<()> {
     Project::open(&b)?.exchange(&client)?;
     let reviews = client.conflicts(&id)?;
     let recovery = reviews[0].recovery_path.as_ref().unwrap();
+    assert!(recovery.starts_with("notes/") && recovery.ends_with(".md"));
     client.resolve(&id, &reviews[0], true)?;
     Project::open(&a)?.exchange(&client)?;
     assert_eq!(text(&a, "notes/new.md")?, "First creation");
@@ -618,5 +619,133 @@ fn conflict_pages_bound_bytes_and_count_and_restore_older_conflicts() -> Result<
     let copy = temp.path().join("download.castle");
     Project::download(&client, &id, &copy)?;
     assert_eq!(Library::open(&copy)?.sync_status()?["conflicts"], 34);
+    Ok(())
+}
+
+#[test]
+fn a_downgraded_editor_can_pull_and_recover_pending_edits() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let db = temp.path().join("store");
+    let owner = ticket(&db, "owner")?;
+    let editor = ticket(&db, "editor")?;
+    let (_service, url) = launch(&db)?;
+    let (owner, _) = signin(&url, owner)?;
+    let (editor, _) = signin(&url, editor)?;
+    let a = temp.path().join("a.castle");
+    let b = temp.path().join("b.castle");
+    Project::create(&a)?;
+    let mut project = Project::open(&a)?;
+    project.publish(&owner, "Shared")?;
+    let id = project.project_id()?;
+    drop(project);
+    let ticket = owner.call(&Request::Invite {
+        project: id.clone(),
+        role: "editor".into(),
+    })?;
+    editor.call::<bool>(&Request::Accept { ticket })?;
+    Project::download(&editor, &id, &b)?;
+    edit(&b, "notes/local.md", "local draft")?;
+    owner.call::<bool>(&Request::SetRole {
+        project: id.clone(),
+        account: "editor".into(),
+        role: "viewer".into(),
+    })?;
+    for body in ["update", "second update"] {
+        edit(&a, "notes/shared.md", body)?;
+        Project::open(&a)?.exchange(&owner)?;
+        Project::open(&b)?.exchange(&editor)?;
+        assert_eq!(text(&b, "notes/shared.md")?, body);
+        assert_eq!(text(&b, "notes/local.md")?, "local draft");
+    }
+    let archive = temp.path().join("archive.castle");
+    let recovered = temp.path().join("recovered.castle");
+    let viewer = Library::open(&b)?;
+    assert!(viewer.sync_status()?["pending"].as_u64().unwrap() > 0);
+    viewer.export_pending(&archive)?;
+    castle_project::import_recovery(&archive, &recovered)?;
+    assert_eq!(text(&recovered, "notes/local.md")?, "local draft");
+    assert!(!Library::open(&a)?.root().join("notes/local.md").exists());
+    Ok(())
+}
+
+#[test]
+fn offline_calendar_edits_and_date_moves_leave_one_valid_event() -> Result<()> {
+    use castle_core::{CalendarEventEdit, CalendarEventFields, CastleService, ServiceOptions};
+    let temp = tempfile::tempdir()?;
+    let db = temp.path().join("store");
+    let ticket = ticket(&db, "owner")?;
+    let (_service, url) = launch(&db)?;
+    let (client, _) = signin(&url, ticket)?;
+    let source = temp.path().join("source");
+    fs::create_dir_all(source.join("events/2026"))?;
+    fs::write(
+        source.join("events/2026/2026_12_10_walk.md"),
+        "---\ntype: calendar_event\nschema_version: 1\nid: event_walk\ntitle: Walk\ndate: '2026-12-10'\nstart: '09:00'\nend: '11:00'\nkind: work\n---\n\n# Walk\n",
+    )?;
+    let a = temp.path().join("a.castle");
+    let b = temp.path().join("b.castle");
+    Project::import(&source, &a)?;
+    let mut project = Project::open(&a)?;
+    project.publish(&client, "Calendar")?;
+    let id = project.project_id()?;
+    drop(project);
+    Project::download(&client, &id, &b)?;
+    let open = |file: &Path| {
+        CastleService::open(ServiceOptions {
+            library_root: file.to_owned(),
+            repository_root: temp.path().to_owned(),
+            daemon_cache: None,
+        })
+    };
+    let update = |file: &Path, change: fn(&mut CalendarEventFields)| -> Result<()> {
+        let mut service = open(file)?;
+        let (event, source) = service.read_calendar_event("event_walk")?;
+        let mut fields = CalendarEventFields::from(&event);
+        change(&mut fields);
+        let edit = CalendarEventEdit {
+            note_id: source.note_id,
+            expected_revision: source.revision,
+        };
+        service.commit_write(|service| service.save_calendar_event(fields, Some(edit)))?;
+        service.project_library.checkpoint()
+    };
+    let sync = || -> Result<()> {
+        for file in [&a, &b, &a] {
+            Project::open(file)?.exchange(&client)?;
+        }
+        for file in [&a, &b] {
+            assert_eq!(
+                open(file)?
+                    .publication_compilation()
+                    .knowledge_base
+                    .calendar_events
+                    .len(),
+                1
+            );
+        }
+        Ok(())
+    };
+    update(&a, |fields| fields.start_time = "10:00".into())?;
+    update(&b, |fields| fields.end_time = "10:00".into())?;
+    sync()?;
+    let conflicts = client.conflicts(&id)?;
+    assert_eq!(conflicts.len(), 1);
+    client.resolve(&id, &conflicts[0], false)?;
+    sync()?;
+    update(&a, |fields| fields.date = "2026-12-11".into())?;
+    update(&b, |fields| fields.date = "2026-12-12".into())?;
+    sync()?;
+    let moves = client.conflicts(&id)?;
+    assert_eq!(moves.len(), 1);
+    assert_eq!(moves[0].change.identity, conflicts[0].change.identity);
+    client.resolve(&id, &moves[0], true)?;
+    sync()?;
+    for file in [&a, &b] {
+        let (event, source) = open(file)?.read_calendar_event("event_walk")?;
+        assert_eq!(event.date, "2026-12-12");
+        assert_eq!(source.source_file, "events/2026/2026_12_12_walk.md");
+        assert_eq!(event.start_time, "10:00");
+        assert_eq!(event.end_time.as_deref(), Some("11:00"));
+    }
     Ok(())
 }

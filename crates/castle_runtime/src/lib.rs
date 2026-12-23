@@ -525,7 +525,7 @@ type Reply<T> = mpsc::Sender<RuntimeResult<T>>;
 enum LibraryCommand {
     RecoverCloud {
         destination: PathBuf,
-        reply: Reply<()>,
+        reply: Reply<usize>,
     },
     CloudAttachments {
         reply: Reply<Vec<String>>,
@@ -702,23 +702,30 @@ pub use castle_project::{RecoverySummary, import_recovery, is_project};
 pub fn import_project(source: &Path, destination: &Path) -> Result<()> {
     castle_project::Project::import(source, destination)
 }
+pub fn install_sample_project(source: &Path, destination: &Path) -> Result<()> {
+    open_project_on_thread(|| castle_project::Project::install_sample(source, destination))
+}
 pub fn open_cloud_replica(endpoint: &str, id: &str, destination: &Path) -> Result<()> {
+    open_project_on_thread(|| {
+        castle_project::Project::download(&CloudClient::saved(endpoint)?, id, destination)
+    })
+}
+
+fn open_project_on_thread(open: impl FnOnce() -> Result<()> + Send) -> Result<()> {
     // Apple's dispatch workers have a smaller stack than a Rust thread. Initial
     // Turso schema compilation needs additional stack space in debug builds.
     std::thread::scope(|scope| {
         std::thread::Builder::new()
-            .name("castle-cloud-open".into())
+            .name("castle-project-open".into())
             .stack_size(8 * 1024 * 1024)
-            .spawn_scoped(scope, || {
-                castle_project::Project::download(&CloudClient::saved(endpoint)?, id, destination)
-            })?
+            .spawn_scoped(scope, open)?
             .join()
-            .map_err(|_| anyhow!("Cloud project opener stopped"))?
+            .map_err(|_| anyhow!("Project opener stopped"))?
     })
 }
 
 impl LibraryClient {
-    pub fn export_pending(&self, destination: PathBuf) -> Result<()> {
+    pub fn export_pending(&self, destination: PathBuf) -> Result<usize> {
         self.request(|reply| LibraryCommand::RecoverCloud { destination, reply })
     }
     pub fn cloud_attachments(&self) -> Result<Vec<String>> {
@@ -1036,52 +1043,6 @@ impl Drop for LibrarySession {
     }
 }
 
-/// Saves that reached the working tree but not the project file.
-///
-/// The client still holds the last acknowledged revision, so its retry would
-/// otherwise look like a conflict with its own text.
-#[derive(Default)]
-struct FailedSaves(HashMap<String, FailedSave>);
-
-struct FailedSave {
-    acknowledged: String,
-    written: String,
-}
-
-impl FailedSaves {
-    /// The working-tree revision a save based on `acknowledged` should replace.
-    fn expected(&self, source: &str, acknowledged: &str) -> String {
-        self.0
-            .get(source)
-            .filter(|failed| failed.acknowledged == acknowledged)
-            .map_or(acknowledged, |failed| &failed.written)
-            .to_owned()
-    }
-
-    /// Commit a written source and remember its revision if the commit fails.
-    fn commit(
-        &mut self,
-        library: &mut castle_project::Library,
-        source: String,
-        acknowledged: String,
-        written: &str,
-    ) -> Result<()> {
-        let result = library.commit();
-        if result.is_ok() {
-            self.0.remove(&source);
-        } else {
-            self.0.insert(
-                source,
-                FailedSave {
-                    acknowledged,
-                    written: written.to_owned(),
-                },
-            );
-        }
-        result
-    }
-}
-
 fn run_library_session(
     epoch: SessionEpoch,
     options: LibrarySessionOptions,
@@ -1120,8 +1081,11 @@ fn run_library_session(
         return;
     }
 
-    let mut failed_saves = FailedSaves::default();
-    let mut task_checkpoint_pending = false;
+    let mut writes = SessionWrites {
+        epoch,
+        events: &events,
+        checkpoint_pending: false,
+    };
     loop {
         if let Err(error) = cloud
             .tick(&mut service.project_library)
@@ -1138,8 +1102,8 @@ fn run_library_session(
         let command = match commands.recv_timeout(Duration::from_millis(500)) {
             Ok(command) => command,
             Err(RecvTimeoutError::Timeout) => {
-                if task_checkpoint_pending && service.project_library.checkpoint().is_ok() {
-                    task_checkpoint_pending = false;
+                if writes.checkpoint_pending && service.project_library.checkpoint().is_ok() {
+                    writes.checkpoint_pending = false;
                     let _ = send_status(&events, epoch, RuntimeServiceStatus::ready());
                 }
                 continue;
@@ -1168,10 +1132,15 @@ fn run_library_session(
                 send_reply(reply, service.project_library.enable_cloud(&endpoint))
             }
             LibraryCommand::AddMedia { source, reply } => {
-                let result = service.project_library.add_media(&source).and_then(|path| {
-                    service.refresh()?;
-                    publish_current(&service, epoch, &events)?;
-                    Ok(path)
+                let result = service.project_library.commit_media(&source).inspect(|_| {
+                    writes.checkpoint(&service);
+                    if let Err(error) = service
+                        .refresh()
+                        .and_then(|()| publish_current(&service, epoch, &events))
+                    {
+                        let _ =
+                            send_status(&events, epoch, RuntimeServiceStatus::unavailable(&error));
+                    }
                 });
                 send_reply(reply, result);
             }
@@ -1179,11 +1148,12 @@ fn run_library_session(
                 send_reply(reply, service.save_project_copy(&destination))
             }
             LibraryCommand::UpdateViewPreference(update) => {
-                let preferences = view_preferences::update(&library_root, update)
-                    .and_then(|value| {
-                        service.project_library.commit()?;
-                        Ok(value)
+                let preferences = service
+                    .project_library
+                    .commit_replacement(".castle/settings.toml", || {
+                        view_preferences::update(&library_root, update)
                     })
+                    .inspect(|_| writes.checkpoint(&service))
                     .map_err(|error| format!("{error:#}"));
                 if events
                     .send(RuntimeEvent::ViewPreferencesChanged { epoch, preferences })
@@ -1196,22 +1166,9 @@ fn run_library_session(
                 send_reply(reply, service.read_source(&note_id));
             }
             LibraryCommand::RunCreationAction { action, reply } => {
-                if matches!(action, CastleCreation::CreateTask(_)) {
-                    let result =
-                        service.commit_task_write(|service| service.run_creation_action(action));
-                    finish_task(
-                        &service,
-                        epoch,
-                        &events,
-                        reply,
-                        result,
-                        &mut task_checkpoint_pending,
-                    );
-                    continue;
-                }
-                let result = service.run_creation_action(action);
+                let result = service.commit_write(|service| service.run_creation_action(action));
                 if result.as_ref().is_ok_and(|result| result.created) {
-                    finish_mutation(&mut service, epoch, &events, reply, result);
+                    writes.finish_mutation(&service, reply, result);
                 } else {
                     send_reply(reply, result);
                 }
@@ -1221,16 +1178,18 @@ fn run_library_session(
                 title,
                 reply,
             } => {
-                let result = service.create_titled_note(&directory, &title);
-                finish_mutation(&mut service, epoch, &events, reply, result);
+                let result =
+                    service.commit_write(|service| service.create_titled_note(&directory, &title));
+                writes.finish_mutation(&service, reply, result);
             }
             LibraryCommand::CreateNamedFolder {
                 directory,
                 name,
                 reply,
             } => {
-                let result = service.create_named_folder(&directory, &name);
-                finish_mutation(&mut service, epoch, &events, reply, result);
+                let result =
+                    service.commit_write(|service| service.create_named_folder(&directory, &name));
+                writes.finish_mutation(&service, reply, result);
             }
             LibraryCommand::SaveSheet {
                 path,
@@ -1238,20 +1197,12 @@ fn run_library_session(
                 workbook,
                 reply,
             } => {
-                let source = format!("sheets/{path}");
-                let expected = failed_saves.expected(&source, &revision);
-                let result = SheetLibrary::new(&service.publication_compilation().library_root)
-                    .save(&path, &expected, &workbook)
-                    .and_then(|value| {
-                        failed_saves.commit(
-                            &mut service.project_library,
-                            source,
-                            revision,
-                            &value.revision,
-                        )?;
-                        Ok(value)
+                let result = service
+                    .project_library
+                    .commit_replacement(&format!("sheets/{path}"), || {
+                        SheetLibrary::new(&library_root).save(&path, &revision, &workbook)
                     });
-                send_reply(reply, result);
+                writes.finish_file(&service, reply, result);
             }
             LibraryCommand::ListSheets { reply } => {
                 let root = &service.publication_compilation().library_root;
@@ -1262,14 +1213,12 @@ fn run_library_session(
                 send_reply(reply, SheetLibrary::new(root).read(&path));
             }
             LibraryCommand::ImportCanvasMedia { path, reply } => {
-                let root = &service.publication_compilation().library_root;
-                send_reply(
-                    reply,
-                    castle_core::import_canvas_media(root, &path).and_then(|value| {
-                        service.project_library.commit()?;
-                        Ok(value)
-                    }),
-                );
+                let result =
+                    castle_core::import_canvas_media(&library_root, &path).and_then(|relative| {
+                        service.project_library.commit_created_file(&relative)?;
+                        Ok(relative)
+                    });
+                writes.finish_file(&service, reply, result);
             }
             LibraryCommand::ListCanvases { reply } => {
                 send_reply(
@@ -1284,15 +1233,15 @@ fn run_library_session(
                 );
             }
             LibraryCommand::CreateCanvas { name, reply } => {
-                send_reply(
-                    reply,
-                    CanvasLibrary::new(&service.publication_compilation().library_root)
-                        .create(&name)
-                        .and_then(|value| {
-                            service.project_library.commit()?;
-                            Ok(value)
-                        }),
-                );
+                let result = CanvasLibrary::new(&library_root)
+                    .create(&name)
+                    .and_then(|value| {
+                        service
+                            .project_library
+                            .commit_created_file(&format!("canvas/{}", value.file.relative_path))?;
+                        Ok(value)
+                    });
+                writes.finish_file(&service, reply, result);
             }
             LibraryCommand::SaveCanvas {
                 path,
@@ -1300,20 +1249,12 @@ fn run_library_session(
                 data,
                 reply,
             } => {
-                let source = format!("canvas/{path}");
-                let expected = failed_saves.expected(&source, &revision);
-                let result = CanvasLibrary::new(&service.publication_compilation().library_root)
-                    .save(&path, &expected, data)
-                    .and_then(|value| {
-                        failed_saves.commit(
-                            &mut service.project_library,
-                            source,
-                            revision,
-                            &value.revision,
-                        )?;
-                        Ok(value)
+                let result = service
+                    .project_library
+                    .commit_replacement(&format!("canvas/{path}"), || {
+                        CanvasLibrary::new(&library_root).save(&path, &revision, data)
                     });
-                send_reply(reply, result);
+                writes.finish_file(&service, reply, result);
             }
             LibraryCommand::ReadCalendarEvent { note_id, reply } => {
                 send_reply(reply, service.read_calendar_event(&note_id));
@@ -1323,76 +1264,59 @@ fn run_library_session(
                 edit,
                 reply,
             } => {
-                let result = service.save_calendar_event(fields, edit);
-                finish_mutation(&mut service, epoch, &events, reply, result);
+                let result =
+                    service.commit_write(|service| service.save_calendar_event(fields, edit));
+                writes.finish_mutation(&service, reply, result);
             }
-            LibraryCommand::SaveSource { mut input, reply } => {
-                let source = input.source_file.clone();
-                let acknowledged = input.expected_revision.clone();
-                input.expected_revision = failed_saves.expected(&source, &acknowledged);
-                let result = service.save_source(input).and_then(|value| {
-                    failed_saves.commit(
-                        &mut service.project_library,
-                        source,
-                        acknowledged,
-                        &value.revision,
-                    )?;
-                    let _ = publish_current(&service, epoch, &events);
-                    Ok(value)
-                });
-                send_reply(reply, result);
+            LibraryCommand::SaveSource { input, reply } => {
+                let result = service.commit_write(|service| service.save_source(input));
+                writes.finish_mutation(&service, reply, result);
             }
             LibraryCommand::CreateSource { input, reply } => {
-                let result = service.create_source(input);
-                finish_mutation(&mut service, epoch, &events, reply, result);
+                let result = service.commit_write(|service| service.create_source(input));
+                writes.finish_mutation(&service, reply, result);
             }
             LibraryCommand::SaveCopy {
                 source_file,
                 markdown,
                 reply,
             } => {
-                let result = service.save_copy(&source_file, &markdown);
-                finish_mutation(&mut service, epoch, &events, reply, result);
+                let result =
+                    service.commit_write(|service| service.save_copy(&source_file, &markdown));
+                writes.finish_mutation(&service, reply, result);
             }
             LibraryCommand::MoveSource { input, reply } => {
-                let result = service.move_source(input);
-                finish_mutation(&mut service, epoch, &events, reply, result);
+                let result = service.commit_write(|service| service.move_source(input));
+                writes.finish_mutation(&service, reply, result);
             }
             LibraryCommand::DeleteSource { input, reply } => {
-                let result = service.delete_source(input);
-                finish_mutation(&mut service, epoch, &events, reply, result);
+                let result = service.commit_write(|service| service.delete_source(input));
+                writes.finish_mutation(&service, reply, result);
             }
             LibraryCommand::DeleteFolder { input, reply } => {
-                let result = service.delete_folder(input);
-                finish_mutation(&mut service, epoch, &events, reply, result);
+                let result = service.commit_write(|service| service.delete_folder(input));
+                writes.finish_mutation(&service, reply, result);
             }
             LibraryCommand::ListTrash { reply } => {
                 send_reply(reply, service.trash_items());
             }
             LibraryCommand::RestoreTrash { id, reply } => {
-                let result = service.restore_trash_item(&id);
-                finish_mutation(&mut service, epoch, &events, reply, result);
+                let result = service.commit_write(|service| service.restore_trash_item(&id));
+                writes.finish_mutation(&service, reply, result);
             }
             LibraryCommand::RestoreSource { input, reply } => {
-                let result = service.restore_source(input);
-                finish_mutation(&mut service, epoch, &events, reply, result);
+                let result = service.commit_write(|service| service.restore_source(input));
+                writes.finish_mutation(&service, reply, result);
             }
             LibraryCommand::MutateTask {
                 input,
                 expected_revision,
                 reply,
             } => {
-                let result = service.commit_task_write(|service| {
+                let result = service.commit_write(|service| {
                     service.mutate_task_at_revision(input, expected_revision.as_deref())
                 });
-                finish_task(
-                    &service,
-                    epoch,
-                    &events,
-                    reply,
-                    result,
-                    &mut task_checkpoint_pending,
-                );
+                writes.finish_mutation(&service, reply, result);
             }
             LibraryCommand::MoveTask {
                 task_id,
@@ -1414,7 +1338,7 @@ fn run_library_session(
                         return Ok(None);
                     };
                     service
-                        .commit_task_write(|service| {
+                        .commit_write(|service| {
                             service.mutate_task_at_revision(
                                 MutateTaskInput {
                                     task_id,
@@ -1428,42 +1352,30 @@ fn run_library_session(
                 if matches!(result, Ok(None)) {
                     send_reply(reply, result);
                 } else {
-                    finish_task(
-                        &service,
-                        epoch,
-                        &events,
-                        reply,
-                        result,
-                        &mut task_checkpoint_pending,
-                    );
+                    writes.finish_mutation(&service, reply, result);
                 }
             }
             LibraryCommand::CreateTask { input, reply } => {
-                let result = service.commit_task_write(|service| service.create_task(input));
-                finish_task(
-                    &service,
-                    epoch,
-                    &events,
-                    reply,
-                    result,
-                    &mut task_checkpoint_pending,
-                );
+                let result = service.commit_write(|service| service.create_task(input));
+                writes.finish_mutation(&service, reply, result);
             }
             LibraryCommand::DeleteTask { input, reply } => {
-                let result = service.delete_task(input);
-                finish_mutation(&mut service, epoch, &events, reply, result);
+                let result = service.commit_write(|service| service.delete_task(input));
+                writes.finish_mutation(&service, reply, result);
             }
             LibraryCommand::RestoreTask { input, reply } => {
-                let result = service.restore_task(input);
-                finish_mutation(&mut service, epoch, &events, reply, result);
+                let result = service.commit_write(|service| service.restore_task(input));
+                writes.finish_mutation(&service, reply, result);
             }
             LibraryCommand::UpdatePerson {
                 input,
                 expected_revision,
                 reply,
             } => {
-                let result = service.update_person_at_revision(input, Some(&expected_revision));
-                finish_mutation(&mut service, epoch, &events, reply, result);
+                let result = service.commit_write(|service| {
+                    service.update_person_at_revision(input, Some(&expected_revision))
+                });
+                writes.finish_mutation(&service, reply, result);
             }
             LibraryCommand::CloudWake => {}
             LibraryCommand::Shutdown => break,
@@ -1480,48 +1392,47 @@ fn run_library_session(
     );
 }
 
-fn finish_task<T>(
-    service: &CastleService,
+struct SessionWrites<'a> {
     epoch: SessionEpoch,
-    events: &SyncSender<RuntimeEvent>,
-    reply: Reply<T>,
-    result: Result<T>,
-    checkpoint_pending: &mut bool,
-) {
-    if result.is_ok() {
-        // The WAL transaction has committed. Retrying the *command* now
-        // could create another task or toggle a checkbox twice.
-        let checkpoint = service.project_library.checkpoint();
-        let _ = publish_current(service, epoch, events);
-        match checkpoint {
+    events: &'a SyncSender<RuntimeEvent>,
+    checkpoint_pending: bool,
+}
+
+impl SessionWrites<'_> {
+    fn finish_mutation<T>(&mut self, service: &CastleService, reply: Reply<T>, result: Result<T>) {
+        if result.is_ok() {
+            self.checkpoint(service);
+            let _ = publish_current(service, self.epoch, self.events);
+        }
+        send_reply(reply, result);
+    }
+
+    fn finish_file<T>(&mut self, service: &CastleService, reply: Reply<T>, result: Result<T>) {
+        if result.is_ok() {
+            self.checkpoint(service);
+        }
+        send_reply(reply, result);
+    }
+
+    fn checkpoint(&mut self, service: &CastleService) {
+        // The WAL transaction has committed. Retrying the command could
+        // create a second record or toggle a checkbox twice.
+        match service.project_library.checkpoint() {
             Err(error) => {
-                *checkpoint_pending = true;
-                let warning = error.context("Task saved. Keep the project and its journal together while Castle retries the checkpoint.");
-                let _ = send_status(events, epoch, RuntimeServiceStatus::unavailable(&warning));
+                self.checkpoint_pending = true;
+                let warning = error.context("Changes saved. Keep the project and its journal together while Castle retries the checkpoint.");
+                let _ = send_status(
+                    self.events,
+                    self.epoch,
+                    RuntimeServiceStatus::unavailable(&warning),
+                );
             }
-            Ok(()) if std::mem::take(checkpoint_pending) => {
-                let _ = send_status(events, epoch, RuntimeServiceStatus::ready());
+            Ok(()) if std::mem::take(&mut self.checkpoint_pending) => {
+                let _ = send_status(self.events, self.epoch, RuntimeServiceStatus::ready());
             }
             Ok(()) => {}
         }
     }
-    send_reply(reply, result);
-}
-
-fn finish_mutation<T>(
-    service: &mut CastleService,
-    epoch: SessionEpoch,
-    events: &SyncSender<RuntimeEvent>,
-    reply: Reply<T>,
-    result: Result<T>,
-) {
-    let result = result.and_then(|value| {
-        service.project_library.commit()?;
-        // Closing the event receiver cannot undo a committed edit.
-        let _ = publish_current(service, epoch, events);
-        Ok(value)
-    });
-    send_reply(reply, result);
 }
 
 fn publish_current(
@@ -2642,6 +2553,55 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn failed_creations_and_moves_leave_the_acknowledged_catalog_and_files() {
+        let temporary = tempfile::tempdir().unwrap();
+        let project = temporary.path().join("Library.castle");
+        castle_project::Project::create(&project).unwrap();
+        let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
+            &project,
+            repository_root(),
+            temporary.path().join("cache"),
+        ));
+        let root = receive_ready(&events).library_root().to_owned();
+        let client = session.client();
+        let create = || client.create_titled_note("notes".into(), "Plan".into());
+        let blocker = block_commits(&root);
+        assert!(create().is_err());
+        assert!(!root.join("notes/plan.md").exists());
+        assert!(
+            client
+                .create_named_folder("notes".into(), "Folder".into())
+                .is_err()
+        );
+        assert_eq!(fs::read_dir(root.join("notes")).unwrap().count(), 0);
+        fs::remove_file(blocker).unwrap();
+        let plan = create().unwrap();
+        assert_eq!(plan.source_file, "notes/plan.md");
+        let original = client.read_source(&plan.note_id).unwrap();
+        let blocker = block_commits(&root);
+        assert!(
+            client
+                .move_source(MoveSourceInput {
+                    note_id: plan.note_id.clone(),
+                    source_file: plan.source_file,
+                    destination_source_file: "notes/moved.md".into(),
+                    expected_revision: plan.revision,
+                })
+                .is_err()
+        );
+        assert_eq!(client.read_source(&plan.note_id).unwrap(), original);
+        assert!(!root.join("notes/moved.md").exists());
+        fs::remove_file(blocker).unwrap();
+        session.shutdown();
+        let reopened = castle_project::Library::open(&project).unwrap();
+        assert_eq!(
+            fs::read_dir(reopened.root().join("notes")).unwrap().count(),
+            1
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_note_can_be_saved_again_after_the_project_could_not_commit_it() {
         let temporary = tempfile::tempdir().unwrap();
         let source = temporary.path().join("Library");
@@ -2669,6 +2629,8 @@ mod tests {
         for draft in ["# Hello\n\nFirst try\n", "# Hello\n\nSecond try\n"] {
             let error = save(draft).unwrap_err().to_string();
             assert!(error.contains("Unsupported file type"), "{error}");
+            // An editor checking for conflicts must see the acknowledged revision.
+            assert_eq!(client.read_source("notes/hello").unwrap(), original);
         }
         fs::remove_file(blocker).unwrap();
         save("# Hello\n\nThird try\n").unwrap();
@@ -2758,6 +2720,10 @@ mod tests {
 
         let blocker = block_commits(&root);
         save("First").unwrap_err();
+        assert_eq!(
+            client.open_canvas(path.clone()).unwrap().revision,
+            canvas.revision
+        );
         fs::remove_file(blocker).unwrap();
         save("Second").unwrap();
 
@@ -2805,6 +2771,10 @@ mod tests {
 
         let blocker = block_commits(&root);
         save("First").unwrap_err();
+        assert_eq!(
+            client.open_sheet("budget.ods".into()).unwrap().revision,
+            original.revision
+        );
         fs::remove_file(blocker).unwrap();
         save("Second").unwrap();
 

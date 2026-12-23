@@ -420,12 +420,15 @@ fn finalize_compilation(
                 .iter()
                 .filter(|note| note.section == section.id)
                 .count();
-            (count > 0).then(|| SectionSummary {
-                id: section.id.to_owned(),
-                label: section.label.to_owned(),
-                icon: icon.to_owned(),
-                count,
-            })
+            library_root
+                .join(section.id)
+                .is_dir()
+                .then(|| SectionSummary {
+                    id: section.id.to_owned(),
+                    label: section.label.to_owned(),
+                    icon: icon.to_owned(),
+                    count,
+                })
         })
         .collect::<Vec<_>>();
     let folders = collect_library_folders(&library_root, &notes)?;
@@ -1372,6 +1375,11 @@ mod tests {
         let options = CompileOptions::new(&library, root.path());
         let empty = compile_library(&options).unwrap();
         assert!(empty.knowledge_base.sections.is_empty());
+        fs::create_dir(library.join("notes")).unwrap();
+        let empty = compile_library(&options).unwrap();
+        assert_eq!(empty.knowledge_base.sections.len(), 1);
+        assert_eq!(empty.knowledge_base.sections[0].id, "notes");
+        assert_eq!(empty.knowledge_base.sections[0].count, 0);
 
         for (file, markdown) in [
             ("notes/tasks/plan.md", "# Plan\n\n[[tasks/check]]"),

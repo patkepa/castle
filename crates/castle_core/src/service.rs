@@ -1,5 +1,5 @@
-mod task_writes;
 mod trash;
+mod writes;
 pub use trash::TrashItem;
 
 use std::{
@@ -67,7 +67,7 @@ pub struct CastleService {
     publication_base: Option<Arc<CastleCompilation>>,
     source_files_by_note_id: BTreeMap<String, String>,
     fingerprint: Vec<u8>,
-    task_writes: Option<Vec<task_writes::TaskWrite>>,
+    writes: Option<writes::Writes>,
 }
 
 impl CastleService {
@@ -110,7 +110,7 @@ impl CastleService {
             publication_base: None,
             source_files_by_note_id,
             fingerprint,
-            task_writes: None,
+            writes: None,
         })
     }
 
@@ -265,13 +265,8 @@ impl CastleService {
         assert_revision(&fs::read_to_string(&source_path)?, &input.expected_revision)?;
         let replace_started = Instant::now();
         atomic_replace(&source_path, input.markdown.as_bytes())?;
-        if let Some(writes) = &mut self.task_writes {
-            writes.push(task_writes::TaskWrite {
-                path: source_path,
-                original: Some(current),
-                written: source_revision(&input.markdown),
-            });
-        }
+        let revision = source_revision(&input.markdown);
+        self.record_source(source_path, Some(current), revision.clone());
         log_mutation_phase("atomic_replace", replace_started);
         let install_started = Instant::now();
         self.install(compilation)?;
@@ -280,7 +275,7 @@ impl CastleService {
         Ok(SaveSourceResult {
             note_id: input.note_id,
             source_file,
-            revision: source_revision(&input.markdown),
+            revision,
             generated_at: self.compilation.knowledge_base.generated_at.clone(),
             source_generation: None,
             publication_pending: None,
@@ -316,10 +311,12 @@ impl CastleService {
         )?;
         assert_revision(&fs::read_to_string(&source_path)?, &input.expected_revision)?;
         atomic_replace(&source_path, input.markdown.as_bytes())?;
+        let revision = source_revision(&input.markdown);
+        self.record_source(source_path, Some(current), revision.clone());
         Ok(SaveSourceResult {
             note_id: input.note_id,
             source_file,
-            revision: source_revision(&input.markdown),
+            revision,
             generated_at: self.compilation.knowledge_base.generated_at.clone(),
             source_generation: None,
             publication_pending: None,
@@ -415,6 +412,14 @@ impl CastleService {
             self.source_files_by_note_id
                 .insert(input.note_id.clone(), destination_source_file.clone());
         }
+        if markdown_changed {
+            self.record_source(
+                source_path.clone(),
+                Some(original_markdown),
+                revision.clone(),
+            );
+        }
+        self.record_rename(&source_path, &destination_path);
         Ok(MoveSourceResult {
             note_id: input.note_id,
             previous_source_file: source_file,
@@ -499,7 +504,7 @@ impl CastleService {
                     Some(markdown),
                     true,
                 )?;
-                parents.keep();
+                self.keep_parents(parents);
             }
             return Ok(());
         }
@@ -535,7 +540,7 @@ impl CastleService {
             source_file,
             markdown,
         })?;
-        parents.keep();
+        self.keep_parents(parents);
         Ok(())
     }
 
@@ -601,13 +606,7 @@ impl CastleService {
             sync_directory(source_path.parent().unwrap_or(&self.library_root));
             return Err(reason);
         }
-        if let Some(writes) = &mut self.task_writes {
-            writes.push(task_writes::TaskWrite {
-                path: source_path,
-                original: None,
-                written: revision.clone(),
-            });
-        }
+        self.record_source(source_path, None, revision.clone());
         Ok(SaveSourceResult {
             note_id: input.note_id,
             source_file,
@@ -635,6 +634,7 @@ impl CastleService {
                 return Err(reason);
             }
         };
+        self.record_folder(folder_path);
         self.install(compilation)?;
         Ok(CreateFolderResult {
             source_directory,
@@ -647,6 +647,7 @@ impl CastleService {
         let (folder_path, source_directory) = self.resolve_new_folder(&input.source_directory)?;
         fs::create_dir(&folder_path)?;
         sync_directory(folder_path.parent().unwrap_or(&self.library_root));
+        self.record_folder(folder_path);
         Ok(CreateFolderResult {
             source_directory,
             generated_at: self.compilation.knowledge_base.generated_at.clone(),
@@ -717,12 +718,14 @@ impl CastleService {
             let _ = fs::remove_file(&source_path);
             return Err(reason);
         }
+        let revision = source_revision(&input.markdown);
+        self.record_source(source_path, None, revision.clone());
         self.source_files_by_note_id
             .insert(input.note_id.clone(), source_file.clone());
         Ok(SaveSourceResult {
             note_id: input.note_id,
             source_file,
-            revision: source_revision(&input.markdown),
+            revision,
             generated_at: self.compilation.knowledge_base.generated_at.clone(),
             source_generation: None,
             publication_pending: None,
@@ -770,6 +773,7 @@ impl CastleService {
             let _ = self.refresh();
             return Err(reason);
         }
+        self.record_rename(&source_path, &trash_path);
         Ok(DeleteSourceResult {
             note_id: input.note_id,
             source_file,
@@ -794,6 +798,7 @@ impl CastleService {
         sync_directory(source_path.parent().unwrap_or(&self.library_root));
         sync_directory(trash_path.parent().unwrap_or(&self.library_root));
         self.source_files_by_note_id.remove(&input.note_id);
+        self.record_rename(&source_path, &trash_path);
         Ok(DeleteSourceResult {
             note_id: input.note_id,
             source_file,
@@ -830,6 +835,7 @@ impl CastleService {
             rename_source(&trash_path, &folder_path)?;
             return Err(reason);
         }
+        self.record_rename(&folder_path, &trash_path);
         Ok(DeleteFolderResult {
             source_directory,
             entry_count,
@@ -877,6 +883,7 @@ impl CastleService {
             let _ = self.refresh();
             return Err(reason);
         }
+        self.record_rename(&trash_path, &source_path);
         prune_empty_trash_directories(trash_path.parent().unwrap_or(&trash_root), &trash_root);
         Ok(SaveSourceResult {
             note_id: input.note_id,
@@ -906,6 +913,7 @@ impl CastleService {
         sync_directory(trash_path.parent().unwrap_or(&trash_root));
         self.source_files_by_note_id
             .insert(input.note_id.clone(), source_file.clone());
+        self.record_rename(&trash_path, &source_path);
         prune_empty_trash_directories(trash_path.parent().unwrap_or(&trash_root), &trash_root);
         Ok(SaveSourceResult {
             note_id: input.note_id,
@@ -1053,7 +1061,7 @@ impl CastleService {
             source_file,
             markdown,
         })?;
-        parents.keep();
+        self.keep_parents(parents);
         let task = self.current_task(&id)?;
         Ok(TaskMutationResult {
             source: result,

@@ -33,7 +33,7 @@ pub(crate) const EVENT_FORM_FIELDS: &[&str] = &[
     "description",
 ];
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CalendarEventFields {
     pub title: String,
     pub description: String,

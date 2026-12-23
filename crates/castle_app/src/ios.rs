@@ -46,10 +46,6 @@ fn prepare_library(source: &Path, app_data: &Path, library: &Path) -> Result<()>
             .context("Could not upgrade Castle's existing library");
     }
 
-    let mut staging = tempfile::NamedTempFile::new_in(app_data)?;
-    let mut bundled_library =
-        fs::File::open(source).context("Could not open the sample project")?;
-    std::io::copy(&mut bundled_library, staging.as_file_mut())?;
-    staging.persist_noclobber(library)?;
-    Ok(())
+    castle_runtime::install_sample_project(source, library)
+        .context("Could not install the sample project")
 }

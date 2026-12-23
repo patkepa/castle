@@ -621,6 +621,22 @@ fn a_note_deleted_elsewhere_offers_to_save_it_as_new(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_rejected_project_transaction_offers_to_retry_the_local_draft(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(WALK, cx);
+    // Let the editor replace its source, then fail the project scan.
+    let blocker = library.path("unsupported-link", cx);
+    std::os::unix::fs::symlink("missing", &blocker).unwrap();
+    type_at(&library, "harbor|", "!", cx);
+    wait(&library, 1_100, cx);
+    assert_eq!(library.read("notes/walk.md", cx), WALK);
+    assert_eq!(offered(cx), ["Try again"]);
+    std::fs::remove_file(blocker).unwrap();
+    choose(&library, "Try again", cx);
+    assert_eq!(offered(cx), [""; 0]);
+    assert_eq!(library.read("notes/walk.md", cx), mine());
+}
+
+#[gpui::test]
 fn a_failed_save_offers_to_try_again(cx: &mut TestAppContext) {
     let (library, cx) = open_in_app(WALK, cx);
     let locked = Locked::new(&library, cx);

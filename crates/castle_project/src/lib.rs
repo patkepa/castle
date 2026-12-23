@@ -239,7 +239,7 @@ impl Project {
         let path = output.path().to_owned();
         let project = Self::connect(&path, true)?;
         let before = scan(&root)?;
-        project.apply(&root, &BTreeMap::new(), &before)?;
+        project.apply(&root, &BTreeMap::new(), &before, &HashMap::new())?;
         ensure!(
             before == scan(&root)?,
             "Source library changed during import"
@@ -327,10 +327,24 @@ impl Project {
         }
         self.reclaim()?;
         self.checkpoint()?;
+        Self::copy_project(&self.path, dest, Some(self.header()?))
+    }
+
+    /// The bundled database is checkpointed and read-only. Only open the
+    /// staged copy so Turso can create its journal beside it.
+    pub fn install_sample(source: &Path, dest: &Path) -> Result<()> {
+        Self::copy_project(source, dest, None)
+    }
+
+    fn copy_project(
+        source: &Path,
+        dest: &Path,
+        expected: Option<(String, i64, i64)>,
+    ) -> Result<()> {
         let parent = destination_parent(dest)?;
         let staging = tempfile::tempdir_in(&parent)?;
         let mut output = tempfile::NamedTempFile::new_in(staging.path())?;
-        let mut original = File::open(&self.path)?;
+        let mut original = File::open(source)?;
         let bytes = std::io::copy(&mut original, &mut output)?;
         ensure!(
             bytes == original.metadata()?.len(),
@@ -338,10 +352,14 @@ impl Project {
         );
         output.as_file().sync_all()?;
         let copy = Self::connect(output.path(), false)?;
-        ensure!(
-            self.header()? == copy.header()?,
-            "Project copy has a stale revision"
-        );
+        if let Some(header) = expected {
+            ensure!(
+                header == copy.header()?,
+                "Project copy has a stale revision"
+            );
+        } else {
+            ensure!(!copy.sync_enabled, "Expected an independent sample project");
+        }
         if copy.sync_enabled {
             copy.rt.block_on(copy.db.execute_batch(
                 "BEGIN IMMEDIATE;
@@ -367,6 +385,7 @@ impl Project {
             copy.checkpoint()?;
             drop(copy);
         }
+        output.as_file().sync_all()?;
         output.persist_noclobber(dest)?;
         #[cfg(unix)]
         File::open(parent)?.sync_all()?;
@@ -378,6 +397,7 @@ impl Project {
         root: &Path,
         old: &BTreeMap<String, Stamp>,
         new: &BTreeMap<String, Stamp>,
+        moves: &HashMap<String, String>,
     ) -> Result<bool> {
         if old == new {
             return Ok(false);
@@ -444,8 +464,21 @@ impl Project {
             let result = async {
                 let mut renames = HashMap::<&String, &String>::new();
                 if self.sync_enabled {
+                    for (to, from) in moves {
+                        if old.contains_key(from)
+                            && !new.contains_key(from)
+                            && new.contains_key(to)
+                            && !old.contains_key(to)
+                        {
+                            renames.insert(to, from);
+                        }
+                    }
+                    let explicit: HashSet<_> = renames.values().copied().collect();
                     let mut removed = HashMap::new();
-                    for (name, stamp) in old.iter().filter(|(name, _)| !new.contains_key(*name)) {
+                    for (name, stamp) in old
+                        .iter()
+                        .filter(|(name, _)| !new.contains_key(*name) && !explicit.contains(*name))
+                    {
                         if let Some(identity) = stamp.identity {
                             removed
                                 .entry(identity)
@@ -454,7 +487,9 @@ impl Project {
                         }
                     }
                     let mut added = HashMap::new();
-                    for (name, stamp) in new.iter().filter(|(name, _)| !old.contains_key(*name)) {
+                    for (name, stamp) in new.iter().filter(|(name, _)| {
+                        !old.contains_key(*name) && !renames.contains_key(*name)
+                    }) {
                         if let Some(identity) = stamp.identity {
                             added
                                 .entry(identity)
@@ -727,6 +762,7 @@ pub struct Library {
     project: Project,
     _directory: tempfile::TempDir,
     known: BTreeMap<String, Stamp>,
+    moves: HashMap<String, String>,
 }
 impl Library {
     pub fn open(path: &Path) -> Result<Self> {
@@ -764,10 +800,17 @@ impl Library {
             project,
             _directory: dir,
             known,
+            moves: HashMap::new(),
         })
     }
     /// Stage an original media file and publish a project-relative link in one edit.
     pub fn add_media(&mut self, source: &Path) -> Result<String> {
+        let relative = self.commit_media(source)?;
+        self.checkpoint()?;
+        Ok(relative)
+    }
+
+    pub fn commit_media(&mut self, source: &Path) -> Result<String> {
         let name = source
             .file_name()
             .and_then(|s| s.to_str())
@@ -804,11 +847,7 @@ impl Library {
             let mut file = tempfile::NamedTempFile::new_in(&directory)?;
             std::io::copy(&mut fs::File::open(source)?, &mut file)?;
             file.persist_noclobber(&dest)?;
-            if let Err(error) = self.commit_changes() {
-                fs::remove_file(dest)?;
-                return Err(error);
-            }
-            self.checkpoint()?;
+            self.commit_created_file(&relative)?;
             return Ok(relative);
         }
         project
@@ -818,8 +857,67 @@ impl Library {
         let mut file = tempfile::NamedTempFile::new_in(&directory)?;
         write!(file, "{marker} {digest} {size}")?;
         file.persist_noclobber(&dest)?;
-        self.commit()?;
+        self.commit_created_file(&relative)?;
         Ok(relative)
+    }
+
+    /// The canvas, sheet and settings editors publish by atomic replacement.
+    /// An open handle retains the prior contents without copying them on
+    /// successful saves. Only roll back the file owned by this command.
+    pub fn commit_replacement<T>(
+        &mut self,
+        relative: &str,
+        replace: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        validate_path(relative)?;
+        let path = self.root.join(relative);
+        let original = if path.try_exists()? {
+            ensure!(
+                path.canonicalize()? == path && path.is_file(),
+                "Invalid file to replace"
+            );
+            Some(File::open(&path)?)
+        } else {
+            None
+        };
+        let result = replace()?;
+        self.commit_file(&path, original)?;
+        Ok(result)
+    }
+
+    pub fn commit_created_file(&mut self, relative: &str) -> Result<()> {
+        validate_path(relative)?;
+        self.commit_file(&self.root.join(relative), None)
+    }
+
+    fn commit_file(&mut self, path: &Path, original: Option<File>) -> Result<()> {
+        let written = path.symlink_metadata()?;
+        ensure!(
+            written.is_file() && path.canonicalize()? == path,
+            "Invalid project file"
+        );
+        let identity = file_identity::read(path, &written)?;
+        if let Err(error) = self.commit_changes() {
+            let current = path.symlink_metadata()?;
+            ensure!(
+                current.is_file()
+                    && identity == file_identity::read(path, &current)?
+                    && written.modified()? == current.modified()?
+                    && written.len() == current.len(),
+                "File changed during a failed save: {error:#}"
+            );
+            if let Some(mut original) = original {
+                let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+                std::io::copy(&mut original, &mut temp)?;
+                temp.as_file()
+                    .set_permissions(original.metadata()?.permissions())?;
+                temp.persist(path)?;
+            } else {
+                fs::remove_file(path)?;
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub fn save_copy(&mut self, dest: &Path) -> Result<()> {
@@ -840,13 +938,29 @@ impl Library {
         self.checkpoint()
     }
 
+    /// Atomic replacement can change the file ID before a rename. Keep the
+    /// original committed path through chained moves, including a move back.
+    pub fn record_move(&mut self, from: &str, to: &str) {
+        if self.project.sync_enabled {
+            let original = self.moves.remove(from).unwrap_or_else(|| from.to_owned());
+            if original != to && self.known.contains_key(&original) {
+                self.moves.insert(to.to_owned(), original);
+            }
+        }
+    }
+
     /// Commit the database transaction before checkpointing. Callers that
     /// roll back working files must distinguish these two failure points.
     pub fn commit_changes(&mut self) -> Result<()> {
         let current = scan(&self.root)?;
-        if self.project.apply(&self.root, &self.known, &current)? && self.project.sync_enabled {
+        if self
+            .project
+            .apply(&self.root, &self.known, &current, &self.moves)?
+            && self.project.sync_enabled
+        {
             self.upload_requested = true;
         }
+        self.moves.clear();
         self.known = current;
         Ok(())
     }

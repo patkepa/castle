@@ -60,7 +60,7 @@ async fn sync_request(
     if let Rpc::Watch { project, after } = &request {
         // Subscribe before checking the durable cursor so a concurrent commit cannot be missed.
         let mut events = changes.subscribe();
-        let cursor = store::handle(&*db.lock().await, credential, request.clone()).await?;
+        let cursor = store::handle(&mut *db.lock().await, credential, request.clone()).await?;
         if cursor.as_i64().context("Invalid cursor")? > *after {
             return Ok(cursor);
         }
@@ -73,13 +73,13 @@ async fn sync_request(
         })
         .await;
         // Recheck both membership and the durable cursor after waking or timing out.
-        return store::handle(&*db.lock().await, credential, request).await;
+        return store::handle(&mut *db.lock().await, credential, request).await;
     }
     let project = match &request {
         Rpc::Push { project, .. } | Rpc::Resolve { project, .. } => Some(project.clone()),
         _ => None,
     };
-    let value = store::handle(&*db.lock().await, credential, request).await?;
+    let value = store::handle(&mut *db.lock().await, credential, request).await?;
     if let Some(project) = project {
         let _ = changes.send(project);
     }
@@ -101,8 +101,8 @@ async fn route(
     if request.method() == Method::GET
         && let Some(id) = path.strip_prefix("/v1/export/")
     {
-        let db = db.lock().await;
-        return Ok(match export::project(&db, &credential, id).await {
+        let mut db = db.lock().await;
+        return Ok(match export::project(&mut db, &credential, id).await {
             Ok(file) => {
                 use futures_util::TryStreamExt;
                 let file = tokio::fs::File::from_std(file.into_file());

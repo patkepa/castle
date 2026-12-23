@@ -31,6 +31,7 @@ pub(super) enum ProjectSave {
 enum Saved {
     Open(PathBuf),
     Exported,
+    Partial(usize),
 }
 
 impl ProjectSave {
@@ -48,9 +49,14 @@ impl ProjectSave {
             Self::Copy => client
                 .context("Open a library first")?
                 .save_project_copy(path)?,
-            Self::ExportPending => client
-                .context("Open a library first")?
-                .export_pending(path)?,
+            Self::ExportPending => {
+                let missing = client
+                    .context("Open a library first")?
+                    .export_pending(path)?;
+                if missing > 0 {
+                    return Ok(Saved::Partial(missing));
+                }
+            }
             Self::Create | Self::Recover(_) => {
                 // Turso schema compilation needs more stack than a dispatch worker provides.
                 std::thread::scope(|scope| {
@@ -138,6 +144,10 @@ impl CastleApp {
                         this.begin_library_switch(path, cx);
                         return;
                     }
+                    Ok(Some(Saved::Partial(1))) =>
+                        "Recovery archive saved. One attachment was only available online and could not be included.".into(),
+                    Ok(Some(Saved::Partial(count))) =>
+                        format!("Recovery archive saved. {count} attachments were only available online and could not be included."),
                     Ok(Some(Saved::Exported)) if cloud_export => "Recovery archive saved.".into(),
                     Ok(Some(Saved::Exported)) => "Project copy saved.".into(),
                     Ok(None) => {

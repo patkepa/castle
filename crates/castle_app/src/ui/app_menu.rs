@@ -85,7 +85,7 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.close_prompt_open {
+        if self.close_prompt_open || self.calendar.saving {
             return false;
         }
         if self.may_close(cx) {

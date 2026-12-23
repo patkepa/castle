@@ -8,6 +8,7 @@ use std::io::{BufRead, BufReader};
 pub struct RecoverySummary {
     pub restored: usize,
     pub deleted: usize,
+    pub unavailable: usize,
 }
 
 /// Earlier browser replicas exported a JSON object. Only the outbox holds
@@ -98,6 +99,13 @@ pub fn import_recovery(archive: &Path, destination: &Path) -> Result<RecoverySum
     fs::create_dir(&output)?;
     let latest = read_changes(archive, &source)?;
     let recovery = source.join("recovery");
+    let missing = recovery.join("remote-only.json");
+    let remote_only: HashSet<String> = if missing.try_exists()? {
+        serde_json::from_reader(BufReader::new(File::open(missing)?))?
+    } else {
+        HashSet::new()
+    };
+    let mut unavailable = 0;
     let mut entries = BTreeMap::new();
     let mut deleted = 0;
     for change in latest.into_values() {
@@ -105,6 +113,13 @@ pub fn import_recovery(archive: &Path, destination: &Path) -> Result<RecoverySum
             deleted += 1;
             continue;
         };
+        // Unmarked missing or corrupt chunks still fail recovery.
+        if let Content::Binary { digest, .. } = &entry.content
+            && remote_only.contains(digest)
+        {
+            unavailable += 1;
+            continue;
+        }
         ensure!(
             entries.insert(entry.path, entry.content).is_none(),
             "Two recovered items use the same path"
@@ -153,5 +168,9 @@ pub fn import_recovery(archive: &Path, destination: &Path) -> Result<RecoverySum
         }
     }
     Project::import(&output, destination)?;
-    Ok(RecoverySummary { restored, deleted })
+    Ok(RecoverySummary {
+        restored,
+        deleted,
+        unavailable,
+    })
 }

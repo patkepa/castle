@@ -43,6 +43,29 @@ pub(super) struct LibraryCreation {
 }
 
 impl CastleApp {
+    /// The same actions are available from a list row and an open note.
+    pub(super) fn library_entry_form(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if let Some(form) = &self.library_creation {
+            return Some(self.render_library_creation(form, cx));
+        }
+        self.note_placement
+            .as_ref()
+            .map(|form| self.render_note_placement(form, cx))
+    }
+
+    pub(super) fn library_entry_input(
+        &self,
+        input: &Entity<InputState>,
+        label: &'static str,
+    ) -> Div {
+        form_input(input, "library-entry-name-input", label, SubmitLibraryEntry)
+            .debug_selector(|| "library-entry-name-input".into())
+            .when(self.metrics().controls_fill_width, |field| field.flex_1())
+            .when(!self.metrics().controls_fill_width, |field| {
+                field.w(px(260.))
+            })
+    }
+
     pub(super) fn library_creation_directory(&self, route: &Route) -> Option<String> {
         let Route::Library {
             section: Some(section),
@@ -169,15 +192,7 @@ impl CastleApp {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(
-                            form_input(
-                                &form.input,
-                                "library-entry-name-input",
-                                form.kind.new_label(),
-                                SubmitLibraryEntry,
-                            )
-                            .w(px(260.)),
-                        )
+                        .child(self.library_entry_input(&form.input, form.kind.new_label()))
                         .child(
                             button("cancel-library-creation", "Cancel").on_click(cx.listener(
                                 |this, _, window, cx| {

@@ -54,7 +54,7 @@ enum Command {
     History {
         endpoint: String,
         project: String,
-        after: i64,
+        before: Option<i64>,
     },
 }
 pub(super) fn run() -> Result<()> {
@@ -130,8 +130,8 @@ pub(super) fn run() -> Result<()> {
                 Command::History {
                     endpoint,
                     project,
-                    after,
-                } => (endpoint, CloudRequest::Pull { project, after }),
+                    before,
+                } => (endpoint, CloudRequest::History { project, before }),
                 _ => bail!("Invalid cloud action"),
             };
             CloudClient::saved(&endpoint)?.call::<Value>(&request)?

@@ -1,15 +1,10 @@
 use anyhow::{Result, ensure};
 use castle_runtime::MoveSourceInput;
-use gpui::{Context, Div, Entity, Focusable, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, Entity, Focusable, Window, div, prelude::*, rgb};
 
 use gpui_kit::component::{button::Button, input::InputState};
 
-use super::{
-    CastleApp,
-    actions::SubmitLibraryEntry,
-    controls::{button, form_input},
-    note_editor::session::Leave,
-};
+use super::{CastleApp, controls::button, note_editor::session::Leave};
 use crate::{route::Route, theme::*};
 
 #[derive(Clone, Copy)]
@@ -207,13 +202,7 @@ impl CastleApp {
                         .gap_2()
                         .when(ready, |row| {
                             row.child(
-                                form_input(
-                                    &form.input,
-                                    "library-entry-name-input",
-                                    form.kind.field_label(),
-                                    SubmitLibraryEntry,
-                                )
-                                .w(px(260.)),
+                                self.library_entry_input(&form.input, form.kind.field_label()),
                             )
                         })
                         .when(!ready && form.error.is_none(), |row| {

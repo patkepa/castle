@@ -67,6 +67,7 @@ impl CastleApp {
                 && !self.has_dirty_person_editor(cx)
                 && !self.canvas_has_unsaved(cx)
                 && !self.sheet_has_unsaved(cx)
+                && !self.calendar_has_unsaved(cx)
                 && !self.task_has_unsaved(cx))
     }
 

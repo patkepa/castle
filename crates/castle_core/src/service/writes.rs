@@ -1,0 +1,137 @@
+//! Keep the inverse of each filesystem edit until the project accepts the
+//! whole command. A command may touch both ends of a relation or move a
+//! rewritten record into a newly created directory.
+use super::*;
+use crate::source_storage::CreatedParents;
+
+#[derive(Default)]
+pub(super) struct Writes {
+    undo: Vec<Undo>,
+    parents: Vec<CreatedParents>,
+}
+
+enum Undo {
+    Source {
+        path: PathBuf,
+        original: Option<String>,
+        written: String,
+    },
+    Rename {
+        from: PathBuf,
+        to: PathBuf,
+    },
+    Folder(PathBuf),
+}
+
+impl CastleService {
+    /// Commit only the transaction. The session checkpoints separately so a
+    /// busy journal never turns a successful edit into a retry.
+    pub fn commit_write<T>(&mut self, edit: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        assert!(self.writes.is_none());
+        self.writes = Some(Writes::default());
+        let result = edit(self);
+        let writes = self.writes.take().unwrap();
+        let result = result.and_then(|value| {
+            self.project_library.commit_changes()?;
+            Ok(value)
+        });
+        match result {
+            Ok(value) => {
+                for parents in writes.parents {
+                    parents.keep();
+                }
+                Ok(value)
+            }
+            Err(error) if !writes.undo.is_empty() => {
+                self.rollback_writes(writes)
+                    .with_context(|| format!("Could not restore the library after {error:#}"))?;
+                Err(error)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn keep_parents(&mut self, parents: CreatedParents) {
+        if let Some(writes) = &mut self.writes {
+            writes.parents.push(parents);
+        } else {
+            parents.keep();
+        }
+    }
+
+    pub(super) fn record_source(
+        &mut self,
+        path: PathBuf,
+        original: Option<String>,
+        written: String,
+    ) {
+        if let Some(writes) = &mut self.writes {
+            writes.undo.push(Undo::Source {
+                path,
+                original,
+                written,
+            });
+        }
+    }
+
+    pub(super) fn record_folder(&mut self, path: PathBuf) {
+        if let Some(writes) = &mut self.writes {
+            writes.undo.push(Undo::Folder(path));
+        }
+    }
+
+    pub(super) fn record_rename(&mut self, from: &Path, to: &Path) {
+        self.track_move(from, to);
+        if let Some(writes) = &mut self.writes {
+            writes.undo.push(Undo::Rename {
+                from: from.to_owned(),
+                to: to.to_owned(),
+            });
+        }
+    }
+
+    fn track_move(&mut self, from: &Path, to: &Path) {
+        let relative = |path: &Path| {
+            path.strip_prefix(&self.library_root)
+                .unwrap()
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/")
+        };
+        self.project_library
+            .record_move(&relative(from), &relative(to));
+    }
+
+    fn rollback_writes(&mut self, writes: Writes) -> Result<()> {
+        let trash = self.library_root.join(".castle/trash");
+        for undo in writes.undo.into_iter().rev() {
+            match undo {
+                Undo::Source {
+                    path,
+                    original,
+                    written,
+                } => {
+                    assert_revision(&fs::read_to_string(&path)?, &written)?;
+                    if let Some(text) = original {
+                        atomic_replace(&path, text.as_bytes())?;
+                    } else {
+                        fs::remove_file(&path)?;
+                        sync_directory(path.parent().unwrap_or(&self.library_root));
+                    }
+                }
+                Undo::Folder(path) => fs::remove_dir(path)?,
+                Undo::Rename { from, to } => {
+                    if from.starts_with(&trash) {
+                        fs::create_dir_all(from.parent().unwrap())?;
+                    }
+                    rename_source(&to, &from)?;
+                    self.track_move(&to, &from);
+                    if to.starts_with(&trash) {
+                        prune_empty_trash_directories(to.parent().unwrap(), &trash);
+                    }
+                }
+            }
+        }
+        drop(writes.parents);
+        self.refresh()
+    }
+}

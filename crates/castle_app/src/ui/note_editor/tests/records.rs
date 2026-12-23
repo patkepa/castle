@@ -1,5 +1,6 @@
 use castle_runtime::{CalendarEventEdit, CalendarEventFields};
 use gpui::{Focusable, TestAppContext, VisualTestContext};
+use gpui_kit::test::TestWindowExt;
 
 use super::{
     Library, Route,
@@ -85,14 +86,28 @@ fn the_calendar_form_keeps_the_edited_note_and_its_other_properties(cx: &mut Tes
     library.app.read_with(cx, |app, _| {
         assert!(matches!(app.route, Route::Calendar { .. }))
     });
+    assert!(library.app.read_with(cx, |app, cx| app.may_close(cx)));
+    assert!(cx.debug_bounds("calendar-title").is_some());
     cx.simulate_keystrokes("cmd-a");
     cx.simulate_input("Evening walk");
     cx.update(|window, cx| {
-        library
-            .app
-            .update(cx, |app, cx| app.save_calendar_form(window, cx))
+        library.app.update(cx, |app, cx| {
+            assert!(!app.may_close(cx));
+            let epoch = app.library_state.active_epoch();
+            app.begin_library_switch("different.castle".into(), cx);
+            assert_eq!(app.library_state.active_epoch(), epoch);
+            assert!(!app.switching_library);
+            app.navigate(Route::Tasks, cx);
+            assert!(matches!(app.route, Route::Calendar { .. }));
+            app.save_calendar_form(window, cx);
+            assert!(app.calendar.saving);
+            assert!(!app.may_close(cx));
+        });
+        window.render_frame(cx);
     });
+    assert!(cx.debug_bounds("calendar-title").is_none());
     library.settle(cx);
+    assert!(library.app.read_with(cx, |app, cx| app.may_close(cx)));
     let text = library.read(EVENT_FILE, cx);
     assert!(text.contains("Evening walk"), "{text}");
     assert!(text.contains("Europe/Warsaw"), "{text}");

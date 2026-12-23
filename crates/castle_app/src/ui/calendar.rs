@@ -53,13 +53,18 @@ pub(super) struct CalendarState {
     clock: Option<gpui::Task<()>>,
     form: Option<form::EventForm>,
     trashed: Option<form::TrashedEvent>,
-    pub(super) busy: bool,
+    loading: bool,
+    pub(super) saving: bool,
     error: Option<String>,
     selection: Option<TimeSelection>,
     browsed: Option<sidebar::BrowsedMonth>,
 }
 
 impl CalendarState {
+    pub(super) fn busy(&self) -> bool {
+        self.loading || self.saving
+    }
+
     fn new(date: Option<NaiveDate>, view: View) -> Self {
         let now = Local::now();
         let anchor = date.unwrap_or_else(|| now.date_naive());
@@ -79,7 +84,8 @@ impl CalendarState {
             clock: None,
             form: None,
             trashed: None,
-            busy: false,
+            loading: false,
+            saving: false,
             error: None,
             selection: None,
             browsed: None,
@@ -372,14 +378,27 @@ impl CastleApp {
         if !matches!(self.route, Route::Calendar { .. }) {
             return false;
         }
-        if self.calendar.busy {
+        if self.calendar.busy() {
             return true;
         }
+        if self.confirm_calendar_discard(cx) {
+            return true;
+        }
+        self.dismiss_calendar_details(window, cx)
+    }
+
+    fn dismiss_calendar_details(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let closed_form = self.calendar.form.take().is_some();
         let cleared_selection = self.calendar.selected_event.take().is_some();
         if closed_form || cleared_selection {
             self.calendar.error = None;
-            self.focus_shell(window, cx);
+            if matches!(self.route, Route::Calendar { .. }) {
+                self.focus_shell(window, cx);
+            }
             cx.notify();
             return true;
         }
@@ -638,7 +657,7 @@ impl CastleApp {
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _, _, cx| {
-                                    if !this.calendar.busy {
+                                    if !this.calendar.busy() {
                                         this.calendar.selection = Some(TimeSelection {
                                             date,
                                             anchor: time,

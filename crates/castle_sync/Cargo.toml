@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+castle-contracts = { path = "../castle_contracts" }
 unicode-normalization.workspace = true
 anyhow.workspace = true
 serde.workspace = true

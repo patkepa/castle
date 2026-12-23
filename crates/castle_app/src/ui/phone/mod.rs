@@ -100,12 +100,15 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> bool {
         let tab = PhoneTab::for_route(&destination.route);
-        if tab == PhoneTab::Calendar && self.calendar.busy {
+        if tab == PhoneTab::Calendar && self.calendar.busy() {
             return false;
         }
         self.select_phone_tab(tab, cx);
         if let Route::Calendar { date, event } = &destination.route {
             if date.is_some() || event.is_some() {
+                if !self.can_leave_calendar_form(cx) {
+                    return false;
+                }
                 self.calendar = CalendarState::phone_day(*date, event.clone(), cx);
             }
             self.route = destination.route.clone();

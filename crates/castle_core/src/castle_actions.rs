@@ -96,7 +96,7 @@ impl CastleService {
         })?;
         let parents = prepare_parent(root, &input.source_file)?;
         let result = self.create_source(input)?;
-        parents.keep();
+        self.keep_parents(parents);
         Ok(CastleCreationResult {
             note_id: result.note_id,
             created: true,

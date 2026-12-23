@@ -211,7 +211,7 @@ impl Project {
         upload(&self.rt, &self.db, client, &id, &self.uploaded)
     }
     pub fn exchange(&self, client: &Client) -> Result<()> {
-        self.upload_pending(client)?;
+        allow_read_only(self.upload_pending(client))?;
         let id = self.project_id()?;
         loop {
             let after = self.rt.block_on(async {
@@ -251,7 +251,11 @@ impl Project {
         self.checkpoint()
     }
 
-    async fn apply_page(&self, page: &[Revision], worktree: Option<(&Path, &Path)>) -> Result<()> {
+    async fn apply_page(
+        &self,
+        page: &[Revision],
+        worktree: Option<(&Path, &Path)>,
+    ) -> Result<bool> {
         let mut swapped = false;
         self.db.execute("BEGIN IMMEDIATE", ()).await?;
         let result = async {
@@ -291,24 +295,27 @@ impl Project {
                     )
                     .await?;
             }
-            self.materialize_confirmed().await?;
+            let changed = self.materialize_confirmed().await?;
             self.db
                 .execute(
                     "UPDATE sync_state SET cursor=?",
                     [page.last().unwrap().cursor],
                 )
                 .await?;
-            self.db
-                .execute("UPDATE project SET revision=revision+1", ())
-                .await?;
+            // Acknowledgements can release chunks retained by the outbox.
             self.db.execute("UPDATE cleanup SET pending=1", ()).await?;
-            if let Some((current, staging)) = worktree {
+            if changed {
+                self.db
+                    .execute("UPDATE project SET revision=revision+1", ())
+                    .await?;
+            }
+            if changed && let Some((current, staging)) = worktree {
                 self.extract_entries(staging, self.marker.is_some()).await?;
                 reconcile_worktree::exchange(current, staging)?;
                 swapped = true;
             }
             self.db.execute("COMMIT", ()).await?;
-            Ok::<_, anyhow::Error>(())
+            Ok::<_, anyhow::Error>(changed)
         }
         .await;
         if result.is_err() {
@@ -319,7 +326,7 @@ impl Project {
         }
         result
     }
-    async fn materialize_confirmed(&self) -> Result<()> {
+    async fn materialize_confirmed(&self) -> Result<bool> {
         // A remote rename can arrive while a different local entry still owns
         // its destination. Keep the remote head until that local write settles.
         let mut rows=self.db.query("SELECT revision FROM sync_deferred d WHERE NOT EXISTS(SELECT 1 FROM sync_change c WHERE c.identity=d.identity) ORDER BY cursor",()).await?;
@@ -365,16 +372,62 @@ impl Project {
                 !collision
             });
         }
-        for revision in &ready {
+        // Acknowledgements usually match the local entry exactly. Advance
+        // their heads without touching file timestamps or replacing the tree.
+        let mut changed = Vec::new();
+        for revision in ready {
             let id = revision.change.identity.as_str();
+            self.db
+                .execute("DELETE FROM sync_deferred WHERE identity=?", [id])
+                .await?;
+            let same = match (&revision.result, occupied.get(id)) {
+                (None, None) => true,
+                (Some(entry), Some((path, _))) if &entry.path == path => {
+                    let row = self
+                        .db
+                        .query(
+                            "SELECT kind,size,digest FROM entry WHERE path=?",
+                            [path.as_str()],
+                        )
+                        .await?
+                        .next()
+                        .await?
+                        .context("Missing confirmed entry")?;
+                    let kind = row.get::<String>(0)?;
+                    match &entry.content {
+                        Content::Directory => kind == "directory",
+                        Content::Text { source } => {
+                            kind == "text"
+                                && row.get::<String>(2)? == castle_sync::digest(source.as_bytes())
+                        }
+                        Content::Binary { size, digest, .. } => {
+                            kind == "binary"
+                                && row.get::<i64>(1)? == i64::try_from(*size)?
+                                && row.get::<String>(2)? == *digest
+                        }
+                    }
+                }
+                _ => false,
+            };
+            if same {
+                self.db
+                    .execute(
+                        "UPDATE sync_entry SET head=? WHERE identity=?",
+                        params![revision.change.operation.as_str(), id],
+                    )
+                    .await?;
+                continue;
+            }
             for statement in [
                 "DELETE FROM entry WHERE path IN (SELECT path FROM sync_entry WHERE identity=?)",
                 "DELETE FROM sync_entry WHERE identity=?",
             ] {
                 self.db.execute(statement, [id]).await?;
             }
+            changed.push(revision);
         }
-        for revision in ready {
+        let visible_change = !changed.is_empty();
+        for revision in changed {
             if let Some(entry) = &revision.result {
                 let (kind, size, hash, source) = match &entry.content {
                     Content::Directory => ("directory", 0, None, None),
@@ -424,18 +477,12 @@ impl Project {
                     )
                     .await?;
             }
-            self.db
-                .execute(
-                    "DELETE FROM sync_deferred WHERE identity=?",
-                    [revision.change.identity.as_str()],
-                )
-                .await?;
         }
-        Ok(())
+        Ok(visible_change)
     }
 }
 
-async fn pending(db: &Connection, after: i64) -> Result<Option<(i64, Change)>> {
+pub(super) async fn pending(db: &Connection, after: i64) -> Result<Option<(i64, Change)>> {
     let Some(row)=db.query("SELECT sequence,operation,identity,parent,path,kind,size,digest,source,parent_pending FROM sync_change WHERE sequence>? ORDER BY sequence LIMIT 1",[after]).await?.next().await? else{return Ok(None)};
     let kind = row.get::<String>(5)?;
     let content = match kind.as_str() {
@@ -481,6 +528,15 @@ async fn pending(db: &Connection, after: i64) -> Result<Option<(i64, Change)>> {
 // Only skip an accepted prefix while its final operation is still queued.
 // SQLite can reuse sequence numbers after a page clears the outbox.
 pub(super) type Uploaded = std::sync::Arc<std::sync::Mutex<Option<String>>>;
+
+// Only an acknowledgement removes a queued change. A viewer can still
+// receive unrelated changes and export their pending work for recovery.
+fn allow_read_only(upload: Result<()>) -> Result<()> {
+    match upload {
+        Err(error) if castle_sync::is_forbidden(&error) => Ok(()),
+        result => result,
+    }
+}
 
 fn upload(
     rt: &Runtime,
@@ -546,6 +602,10 @@ fn upload(
     Ok(())
 }
 
+fn streamable(path: &str, size: u64) -> bool {
+    size >= 4 * 1024 * 1024 && media::mime(path).is_some()
+}
+
 async fn stage(db: &Connection, client: &Client, id: &str, page: &[Revision]) -> Result<()> {
     for rev in page {
         validate_change(&rev.change)?;
@@ -567,7 +627,7 @@ async fn stage(db: &Connection, client: &Client, id: &str, page: &[Revision]) ->
                 .next()
                 .await?
                 .is_some();
-            if *size >= 4 * 1024 * 1024 && media::mime(path).is_some() && !pinned {
+            if streamable(path, *size) && !pinned {
                 continue;
             }
             for hash in chunks {
@@ -616,7 +676,7 @@ impl Transfer {
             .build()?;
         let db = self.database.connect()?;
         let client = Client::saved(&self.endpoint)?;
-        upload(&rt, &db, &client, &self.project, &self.uploaded)?;
+        allow_read_only(upload(&rt, &db, &client, &self.project, &self.uploaded))?;
         let page: Vec<Revision> = client.call(&Request::Pull {
             project: self.project.clone(),
             after: self.cursor,
@@ -703,10 +763,13 @@ impl Library {
                 .parent()
                 .context("Missing private worktree parent")?,
         )?;
-        p.rt.block_on(p.apply_page(page, Some((&self.root, staging.path()))))?;
-        self.known = scan(&self.root)?;
+        let changed =
+            p.rt.block_on(p.apply_page(page, Some((&self.root, staging.path()))))?;
+        if changed {
+            self.known = scan(&self.root)?;
+        }
         p.checkpoint()?;
-        Ok(true)
+        Ok(changed)
     }
 }
 
@@ -929,7 +992,9 @@ impl Library {
     pub fn keep_attachment_offline(&self, path: &str) -> Result<()> {
         self.project.keep_offline(path)
     }
-    pub fn export_pending(&self, destination: &Path) -> Result<()> {
+    /// Returns the number of remote-only attachments the archive could not
+    /// include. Preserve their manifests and all available edits even offline.
+    pub fn export_pending(&self, destination: &Path) -> Result<usize> {
         let p = &self.project;
         ensure!(p.sync_enabled, "Choose a cloud project");
         destination_parent(destination)?;
@@ -940,42 +1005,67 @@ impl Library {
         let mut writer =
             std::io::BufWriter::new(File::create_new(root.join("recovery/changes.ndjson"))?);
         let mut sequence = 0;
+        let mut unavailable = HashSet::new();
+        let mut offline = false;
         while let Some((next, change)) = p.rt.block_on(pending(&p.db, sequence))? {
+            validate_change(&change)?;
             serde_json::to_writer(&mut writer, &change)?;
             writeln!(writer)?;
             if let Some(Entry {
                 content:
                     Content::Binary {
-                        chunks: manifest, ..
+                        chunks: manifest,
+                        digest,
+                        size,
                     },
-                ..
+                path,
             }) = change.entry
             {
                 for hash in manifest {
                     let dest = chunks.join(&hash);
-                    if !dest.try_exists()? {
-                        let bytes = p.rt.block_on(async {
-                            Ok::<_, anyhow::Error>(
-                                p.db.query(
-                                    "SELECT bytes FROM chunk WHERE digest=?",
-                                    [hash.as_str()],
-                                )
-                                .await?
-                                .next()
-                                .await?
-                                .context("Missing pending attachment chunk")?
-                                .get::<Vec<u8>>(0)?,
-                            )
-                        })?;
-                        fs::write(dest, bytes)?;
+                    if dest.try_exists()? {
+                        continue;
                     }
+                    let row = p.rt.block_on(async {
+                        p.db.query("SELECT bytes FROM chunk WHERE digest=?", [hash.as_str()])
+                            .await?
+                            .next()
+                            .await
+                    })?;
+                    let bytes = if let Some(row) = row {
+                        row.get::<Vec<u8>>(0)?
+                    } else {
+                        ensure!(
+                            streamable(&path, size),
+                            "Missing pending attachment chunk for {path}"
+                        );
+                        if offline {
+                            unavailable.insert(digest);
+                            break;
+                        }
+                        match p.rt.block_on(fetch_chunk(&p.db, &hash)) {
+                            Ok(bytes) => bytes,
+                            Err(_) => {
+                                offline = true;
+                                unavailable.insert(digest);
+                                break;
+                            }
+                        }
+                    };
+                    fs::write(dest, bytes)?;
                 }
             }
             sequence = next;
         }
         writer.flush()?;
         drop(writer);
+        if !unavailable.is_empty() {
+            fs::write(
+                root.join("recovery/remote-only.json"),
+                serde_json::to_vec(&unavailable)?,
+            )?;
+        }
         Project::import(root, destination)?;
-        Ok(())
+        Ok(unavailable.len())
     }
 }

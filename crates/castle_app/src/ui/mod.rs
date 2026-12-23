@@ -477,6 +477,12 @@ impl CastleApp {
 
     fn begin_library_switch(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.hide_library_chooser(cx);
+        if !self.can_leave_calendar_form(cx) {
+            if self.on_phone() {
+                self.select_phone_tab(phone::PhoneTab::Calendar, cx);
+            }
+            return;
+        }
         if !self.can_leave_canvas(cx) || !self.can_leave_sheet(cx) || !self.can_leave_task_form(cx)
         {
             return;
@@ -516,6 +522,7 @@ impl CastleApp {
             .phone
             .as_ref()
             .map(|phone| phone::PhoneNavigation::with_order(phone.order));
+        self.phone_search = self.phone.as_ref().map(|_| phone::PhoneSearch::new(cx));
         self.route = self.history().current().route.clone();
         self.calendar = calendar::CalendarState::for_layout(self.policy());
         self.canvas.reset(cx);
@@ -605,7 +612,9 @@ impl CastleApp {
     }
 
     fn navigate_workspace(&mut self, navigation: Navigation, cx: &mut Context<Self>) -> bool {
-        if matches!(self.route, Route::Calendar { .. }) && self.calendar.busy {
+        if matches!(self.route, Route::Calendar { .. })
+            && (self.calendar.busy() || !self.can_leave_calendar_form(cx))
+        {
             return false;
         }
         let Some(destination) = self.history().destination(&navigation).cloned() else {
@@ -780,9 +789,6 @@ impl CastleApp {
             .bg(rgb(CANVAS))
             .when(show_project && self.route.is_library(), |main| {
                 main.child(self.render_library_toolbar(window, cx))
-                    .when_some(self.library_creation.as_ref(), |main, form| {
-                        main.child(self.render_library_creation(form, cx))
-                    })
                     .when_some(self.folder_removal_error.as_ref(), |main, error| {
                         main.child(
                             div()
@@ -807,15 +813,15 @@ impl CastleApp {
             )
             .when(show_project && self.route.is_note(), |main| {
                 main.child(self.render_note_toolbar(cx))
-                    .when_some(self.note_placement.as_ref(), |main, form| {
-                        main.child(self.render_note_placement(form, cx))
-                    })
                     .when(self.note_history_open && self.editor.is_none(), |main| {
                         main.child(self.render_note_history(cx))
                     })
             })
             .when(show_project && self.route.is_tasks(), |main| {
                 main.child(self.render_tasks_toolbar(window, cx))
+            })
+            .when(show_project, |main| {
+                main.children(self.library_entry_form(cx))
             })
             .when_some(self.library_state.preferences_error(), |main, error| {
                 main.child(

@@ -382,8 +382,18 @@ async fn run(db: &Connection, credential: &str, request: Request) -> Result<Valu
                     let extension = std::path::Path::new(&entry.path)
                         .extension()
                         .and_then(|e| e.to_str());
-                    loop {
-                        candidate.path = format!("recovered-{}", token(db).await?);
+                    // A file can also block an entire parent directory. Try
+                    // another collection instead of looping under that parent.
+                    let markdown = extension.is_some_and(|ext| {
+                        ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("mdx")
+                    });
+                    let prefixes: &[&str] = if markdown {
+                        &["notes/", "wiki/", "journal/", "personal/", "projects/"]
+                    } else {
+                        &[""]
+                    };
+                    for prefix in prefixes {
+                        candidate.path = format!("{prefix}recovered-{}", token(db).await?);
                         if let Some(extension) = extension {
                             candidate.path.push('.');
                             candidate.path.push_str(extension);
@@ -648,13 +658,41 @@ async fn run(db: &Connection, credential: &str, request: Request) -> Result<Valu
     }
     Ok(json!(true))
 }
-pub async fn handle(db: &Connection, credential: &str, request: Request) -> Result<Value> {
-    db.execute("BEGIN IMMEDIATE", ()).await?;
-    let result = run(db, credential, request).await;
-    if result.is_ok() {
-        db.execute("COMMIT", ()).await?;
-    } else {
-        db.execute("ROLLBACK", ()).await?;
+pub async fn handle(db: &mut Connection, credential: &str, request: Request) -> Result<Value> {
+    // A disconnected or timed-out HTTP request can drop this future at any
+    // await. Turso rolls back an unfinished transaction on the next access.
+    let tx = db
+        .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
+        .await?;
+    let value = run(&tx, credential, request).await?;
+    tx.commit().await?;
+    Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_interrupted_sign_in_rolls_back_before_the_next_request() -> Result<()> {
+        let storage = turso::Builder::new_local(":memory:").build().await?;
+        let mut db = storage.connect()?;
+        init(&db).await?;
+        let request = Request::SignIn {
+            ticket: login_ticket(&db, "owner").await?,
+            device: "phone".into(),
+        };
+        {
+            let tx = db
+                .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
+                .await?;
+            run(&tx, "", request.clone()).await?;
+            // Simulate cancellation after the one-time ticket was consumed.
+        }
+        let signed_in = handle(&mut db, "", request).await?;
+        let token = signed_in["token"].as_str().unwrap();
+        let devices = handle(&mut db, token, Request::Devices).await?;
+        assert_eq!(devices.as_array().unwrap().len(), 1);
+        Ok(())
     }
-    result
 }

@@ -205,7 +205,7 @@ impl CastleApp {
                             )
                             .child(div().text_xs().text_color(rgb(MUTED)).child(item.time()))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                if this.calendar.busy {
+                                if this.calendar.busy() {
                                     return;
                                 }
                                 this.calendar.anchor = date;

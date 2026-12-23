@@ -481,7 +481,84 @@ mod tests {
         exercise_note_trash(cx, FormFactor::Phone);
     }
 
-    fn exercise_note_trash(cx: &mut gpui::TestAppContext, layout: FormFactor) {
+    #[gpui::test]
+    fn library_rows_and_open_phone_notes_show_placement_controls(cx: &mut gpui::TestAppContext) {
+        for layout in [FormFactor::Desktop, FormFactor::Phone] {
+            let (_temp, session, app, cx) = open_trip(cx, layout);
+            for kind in [PlacementKind::Rename, PlacementKind::Move] {
+                cx.update(|window, cx| {
+                    app.update(cx, |app, cx| {
+                        if matches!(kind, PlacementKind::Move) {
+                            app.navigate(
+                                Route::Library {
+                                    section: Some("notes".into()),
+                                    directory: vec![],
+                                },
+                                cx,
+                            );
+                        }
+                        app.begin_note_placement(kind, "notes/trip".into(), window, cx);
+                    });
+                });
+                cx.run_until_parked();
+                cx.update(|window, cx| window.render_frame(cx));
+                assert!(cx.debug_bounds("library-entry-name-input").is_some());
+                cx.update(|window, cx| {
+                    assert!(
+                        window.find("submit-note-placement").bounds().right()
+                            <= window.viewport_size().width
+                    );
+                    window.click("cancel-note-placement", cx);
+                });
+                cx.run_until_parked();
+                assert!(cx.read(|cx| app.read(cx).note_placement.is_none()));
+            }
+            session.shutdown();
+        }
+    }
+
+    #[gpui::test]
+    fn phone_documents_can_create_a_note_from_the_orb(cx: &mut gpui::TestAppContext) {
+        let (_temp, session, app, cx) = open_trip(cx, FormFactor::Phone);
+        app.update(cx, |app, cx| {
+            app.navigate(
+                Route::Library {
+                    section: Some("notes".into()),
+                    directory: vec![],
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("phone-new-note", cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("cancel-library-creation").is_some());
+        });
+        cx.simulate_input("Packing");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("submit-library-creation", cx);
+        });
+        cx.run_until_parked();
+        assert!(session.client().read_source("notes/packing").is_ok());
+        session.shutdown();
+    }
+
+    fn open_trip(
+        cx: &mut gpui::TestAppContext,
+        layout: FormFactor,
+    ) -> (
+        tempfile::TempDir,
+        LibrarySession,
+        Entity<CastleApp>,
+        &mut gpui::VisualTestContext,
+    ) {
         let temp = tempfile::tempdir().unwrap();
         let library = temp.path().join("library");
         let cache = temp.path().join("cache");
@@ -529,6 +606,11 @@ mod tests {
             ));
             window.render_frame(cx);
         });
+        (temp, session, app, cx)
+    }
+
+    fn exercise_note_trash(cx: &mut gpui::TestAppContext, layout: FormFactor) {
+        let (_temp, session, app, cx) = open_trip(cx, layout);
         for answer in ["Cancel", "Move to Trash"] {
             if layout.is_phone() {
                 cx.update(|window, cx| {

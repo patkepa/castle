@@ -5,7 +5,7 @@ use turso::params;
 
 /// Materialize a consistent server snapshot under a private temporary directory.
 pub async fn project(
-    db: &Connection,
+    db: &mut Connection,
     credential: &str,
     id: &str,
 ) -> Result<tempfile::NamedTempFile> {

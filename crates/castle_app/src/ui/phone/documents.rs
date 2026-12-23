@@ -61,6 +61,7 @@ impl CastleApp {
             .flex()
             .flex_col()
             .child(bar)
+            .children(self.library_entry_form(cx))
             .child(self.render_content(heading, window, cx))
     }
 
