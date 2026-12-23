@@ -86,8 +86,6 @@ impl Render for CastleApp {
                     this.toggle_sidebar(cx);
                 }
             }))
-            .on_action(cx.listener(Self::select_previous_search_result))
-            .on_action(cx.listener(Self::select_next_search_result))
             .on_action(cx.listener(Self::open_search_result))
             .on_action(cx.listener(Self::find_next_action))
             .on_action(cx.listener(Self::find_previous_action))
@@ -202,7 +200,8 @@ impl Render for CastleApp {
             shell.child(deferred(self.render_search_palette(palette, cx)))
         })
         .when(self.view_settings.open, |shell| {
-            shell.child(deferred(self.render_view_settings(window, cx)))
+            // Keep the outside click that dismisses the popover off the page underneath.
+            shell.child(div().absolute().inset_0().occlude())
         })
         .when_some(self.library_context_feedback.clone(), |shell, message| {
             shell.child(deferred(

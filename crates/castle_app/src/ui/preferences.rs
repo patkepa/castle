@@ -1,7 +1,8 @@
 use castle_runtime::{UpdateViewPreference, is_library_section};
-use gpui::{Context, Div, SharedString, Stateful, div, prelude::*, px, rgb};
+use gpui::{Context, div, prelude::*, rgb};
+use gpui_kit::component::{Selectable, button::Button};
 
-use super::{CastleApp, icons::icon, library::ViewMode};
+use super::{CastleApp, controls::toolbar_button, icons::icon, library::ViewMode};
 use crate::{
     route::{Route, folder_path},
     theme::*,
@@ -30,7 +31,7 @@ impl CastleApp {
         }
     }
 
-    pub(super) fn pin_note_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    pub(super) fn pin_note_button(&self, cx: &mut Context<Self>) -> Option<Button> {
         let Route::Note(note_id) = &self.route else {
             return None;
         };
@@ -57,7 +58,7 @@ impl CastleApp {
         )
     }
 
-    pub(super) fn pin_folder_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    pub(super) fn pin_folder_button(&self, cx: &mut Context<Self>) -> Option<Button> {
         let Route::Library {
             section: Some(section),
             directory,
@@ -88,30 +89,21 @@ impl CastleApp {
 }
 
 pub(super) fn preference_button(
-    id: impl Into<gpui::ElementId>,
+    id: &'static str,
     icon_name: &str,
-    label: impl Into<SharedString>,
+    label: &'static str,
     selected: bool,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .tab_index(0)
-        .flex()
-        .items_center()
-        .gap_2()
-        .min_h(px(28.0))
-        .px_2()
-        .rounded_sm()
-        .cursor_pointer()
-        .text_xs()
-        .text_color(rgb(if selected { TEXT } else { TEXT_SECONDARY }))
+) -> Button {
+    toolbar_button(id)
+        .debug_selector(move || id.into())
+        .accessibility_label(label)
+        .selected(selected)
+        .toggled(selected)
         .when(selected, |button| button.bg(rgb(ACTIVE)))
-        .hover(|style| style.bg(rgb(HOVER)))
-        .focus(|style| style.bg(rgb(HOVER)))
         .child(icon(
             icon_name,
             14,
             if selected { ACCENT_HOVER } else { MUTED },
         ))
-        .child(div().truncate().child(label.into()))
+        .child(div().truncate().text_xs().child(label))
 }

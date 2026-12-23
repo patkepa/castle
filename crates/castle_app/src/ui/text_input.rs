@@ -76,7 +76,6 @@ pub(crate) enum TextInputKind {
     Find,
     TaskSearch,
     PeopleSearch,
-    LibraryEntry,
     FormField(&'static str),
     SheetCell,
     Editor,
@@ -358,8 +357,6 @@ impl TextInput {
     fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
         if self.kind == TextInputKind::Editor {
             self.replace_text_in_range(None, "\n", window, cx);
-        } else if self.kind == TextInputKind::LibraryEntry {
-            window.dispatch_action(Box::new(super::actions::SubmitLibraryEntry), cx);
         } else if self.kind == TextInputKind::Palette {
             window.dispatch_action(Box::new(super::actions::OpenSearchResult), cx);
         } else if self.kind == TextInputKind::PeopleSearch {
@@ -892,7 +889,6 @@ impl gpui::Render for TextInput {
                 TextInputKind::Find => "editor-find-input",
                 TextInputKind::TaskSearch => "task-search-input",
                 TextInputKind::PeopleSearch => "people-search-input",
-                TextInputKind::LibraryEntry => "library-entry-name-input",
                 TextInputKind::FormField(id) => id,
                 TextInputKind::SheetCell => "sheet-cell-value",
                 TextInputKind::Editor => "source-editor-input",
@@ -928,7 +924,6 @@ impl gpui::Render for TextInput {
             | TextInputKind::Find
             | TextInputKind::PeopleSearch
             | TextInputKind::TaskSearch
-            | TextInputKind::LibraryEntry
             | TextInputKind::SheetCell
             | TextInputKind::FormField(_) => {
                 base.flex()
@@ -958,7 +953,7 @@ impl gpui::Render for TextInput {
                             ),
                         |element| {
                             element.w(px(match self.kind {
-                                TextInputKind::Find | TextInputKind::LibraryEntry => 260.0,
+                                TextInputKind::Find => 260.0,
                                 _ => 220.0,
                             }))
                         },

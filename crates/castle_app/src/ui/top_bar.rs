@@ -39,7 +39,7 @@ impl CastleApp {
             .border_b_1()
             .border_color(rgb(LINE_SOFT))
             .child(window_drag_area().flex_none().w(px(top_bar_inset(window))))
-            .child(self.castle_button(cx))
+            .child(self.settings_popover(self.castle_button(), window, cx))
             .child(div().w_1().flex_none())
             .children(SidebarApp::ALL.map(|app| self.app_button(app, names, cx)))
             .child(window_drag_area().flex_1())
@@ -48,7 +48,7 @@ impl CastleApp {
     }
 
     /// Castle's mark, which opens settings.
-    fn castle_button(&self, cx: &mut Context<Self>) -> Button {
+    fn castle_button(&self) -> Button {
         let open = self.view_settings.open;
         Button::new("castle-settings")
             .debug_selector(|| "castle-settings".into())
@@ -70,7 +70,6 @@ impl CastleApp {
                     .text_color(rgb(TEXT))
                     .child("TC"),
             )
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_view_settings(window, cx)))
     }
 
     fn app_button(&self, app: SidebarApp, names: bool, cx: &mut Context<Self>) -> Button {
@@ -153,7 +152,7 @@ impl CastleApp {
 }
 
 /// Where the Castle button starts: past the window buttons, when shown.
-pub(super) fn top_bar_inset(window: &Window) -> f32 {
+fn top_bar_inset(window: &Window) -> f32 {
     if cfg!(target_os = "macos") && !window.is_fullscreen() {
         WINDOW_BUTTONS_WIDTH
     } else {
@@ -182,6 +181,7 @@ mod tests {
     use castle_app::SessionLauncher;
     use castle_runtime::{LibrarySession, LibrarySessionOptions, RuntimeEvent};
     use gpui::{Entity, Focusable, Modifiers, TestAppContext, VisualTestContext, size};
+    use gpui_kit::test::TestWindowExt;
 
     use super::*;
     use crate::{route::Route, ui::form_factor::FormFactor};
@@ -395,6 +395,109 @@ mod tests {
             cx.run_until_parked();
             assert!(!inside(cx), "{selector}");
         }
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn settings_switch_saves_and_escape_returns_focus_to_the_trigger(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open(cx);
+        let before = app.read_with(cx, |app, _| {
+            app.library_state.preferences().reading_progress
+        });
+        click(cx, "castle-settings");
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let toggle = window.find("view-reading-progress");
+            assert_eq!(toggle.role(), Some(gpui::Role::Switch));
+            assert_eq!(toggle.label(), Some("Reading progress"));
+            assert_eq!(toggle.checked(), Some(before));
+            window.click("view-reading-progress", cx);
+        });
+        fixture.receive_settings(&app, cx);
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("view-reading-progress").checked(),
+                Some(!before)
+            );
+        });
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| {
+            let settings = &app.read(cx).view_settings;
+            assert!(!settings.open);
+            assert!(settings.trigger().is_focused(window));
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(app.read_with(cx, |app, _| app.view_settings.open));
+        // The first click outside closes Settings without changing apps.
+        click(cx, "app-calendar");
+        app.read_with(cx, |app, _| {
+            assert!(!app.view_settings.open);
+            assert_eq!(app.route, Route::library_root());
+        });
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn toolbar_buttons_expose_view_and_history_state(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open(cx);
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let back = window.find("chrome-Back");
+            assert_eq!(back.role(), Some(gpui::Role::Button));
+            assert_eq!(back.label(), Some("Back"));
+            assert_eq!(back.disabled(), Some(true));
+            window.click("grid-view", cx);
+        });
+        fixture.receive_settings(&app, cx);
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("grid-view").checked(), Some(true));
+            assert_eq!(window.find("list-view").checked(), Some(false));
+        });
+        click(cx, "section-tile-notes");
+        click(cx, "chrome-Back");
+        assert_eq!(
+            app.read_with(cx, |app, _| app.route.clone()),
+            Route::library_root()
+        );
+        click(cx, "chrome-Forward");
+        assert_eq!(
+            app.read_with(cx, |app, _| app.route.clone()),
+            Route::browse("notes", vec![])
+        );
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn calendar_buttons_keep_grid_and_form_interactions(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open(cx);
+        click(cx, "app-calendar");
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("Year", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("Year").checked(), Some(true));
+            let year = chrono::Local::now().format("%Y").to_string();
+            let month = gpui::SharedString::from(format!("year-month-{year}-01-01"));
+            assert!(window.find(month.clone()).bounds().size.height > px(90.));
+            window.click(month, cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("Month").checked(), Some(true));
+            window.click("calendar-create-event", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("Work").checked(), Some(true));
+            window.click("Every week", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("Every week").checked(), Some(true));
+        });
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("calendar-save-event").is_none());
+            assert!(app.read(cx).shell_focus.is_focused(window));
+        });
         fixture.session.shutdown();
     }
 }

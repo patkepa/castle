@@ -3,16 +3,14 @@ use gpui::{App, Context, Div, Entity, Focusable, SharedString, Window, div, prel
 use gpui_kit::component::{
     Disableable, Icon, Selectable, Sizable,
     button::{Button, ButtonCustomVariant, ButtonVariants},
+    input::InputState,
     menu::{DropdownMenu, PopupMenuItem},
 };
 
 use super::{CastleApp, TASK_STATUSES, TaskGroup, form::readable_status};
 use crate::{
     theme::*,
-    ui::{
-        icons::icon,
-        text_input::{TextInput, TextInputKind},
-    },
+    ui::{actions::SaveNote, controls::form_input, icons::icon},
 };
 
 pub(super) fn primary_action(id: &'static str, label: &'static str, cx: &App) -> Button {
@@ -117,13 +115,7 @@ impl CastleApp {
         self.tasks.form = None;
         self.tasks.relation_picker = None;
         let input = self.tasks.group_draft.get_or_insert_with(|| {
-            cx.new(|cx| {
-                TextInput::new(
-                    cx,
-                    TextInputKind::FormField("task-group-name"),
-                    "Group name",
-                )
-            })
+            cx.new(|cx| InputState::new(window, cx).placeholder("Group name"))
         });
         input.focus_handle(cx).focus(window, cx);
         cx.notify();
@@ -131,7 +123,7 @@ impl CastleApp {
 
     pub(super) fn task_group_entry(
         &self,
-        input: &Entity<TextInput>,
+        input: &Entity<InputState>,
         cx: &mut Context<Self>,
     ) -> Div {
         div()
@@ -142,11 +134,9 @@ impl CastleApp {
             .p_3()
             .bg(rgb(NAV))
             .child(
-                div()
+                form_input(input, "task-group-name", "Group name", SaveNote)
                     .flex_1()
-                    .max_w(px(280.))
-                    .min_w_0()
-                    .child(input.clone()),
+                    .max_w(px(280.)),
             )
             .child(
                 primary_action("save-task-group", "Add group", cx)

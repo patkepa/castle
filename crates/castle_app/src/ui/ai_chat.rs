@@ -17,8 +17,8 @@ use gpui::{
 use super::{
     CastleApp,
     actions::{OpenSelected, SubmitAiChat},
+    controls::{button, switch},
     form_factor::Policy,
-    library_creation::button,
     text_input::{TextInput, TextInputKind},
     top_bar::TOP_BAR_HEIGHT,
 };
@@ -616,18 +616,19 @@ impl CastleApp {
 
     fn render_ai_controls(&self, available: bool, cx: &mut Context<Self>) -> Div {
         let busy = self.ai_chat.active.is_some();
-        let search = if self.ai_chat.search_library {
-            "Library search on"
-        } else {
-            "Library search off"
-        };
         div()
             .flex()
             .flex_wrap()
+            .items_center()
             .gap_2()
             .child(
-                button("ai-search-library", search).on_click(cx.listener(|this, _, _, cx| {
-                    this.ai_chat.search_library = !this.ai_chat.search_library;
+                switch(
+                    "ai-search-library",
+                    "Library search",
+                    self.ai_chat.search_library,
+                )
+                .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                    this.ai_chat.search_library = *checked;
                     cx.notify();
                 })),
             )

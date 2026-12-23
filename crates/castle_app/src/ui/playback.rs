@@ -7,12 +7,13 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, Context, Div, ObjectFit, RenderImage, SharedString, Stateful, StyledImage, Task,
-    div, img, prelude::*, px, rgb,
+    AnyElement, Context, Div, ObjectFit, RenderImage, StyledImage, Task, div, img, prelude::*, px,
+    rgb,
 };
+use gpui_kit::component::{Sizable, button::Button};
 use url::Url;
 
-use super::{CastleApp, playlists::PlaylistFolder};
+use super::{CastleApp, controls::outlined_button, playlists::PlaylistFolder};
 use crate::theme::*;
 use platform::{Player, Snapshot};
 
@@ -505,21 +506,13 @@ pub(super) fn playback_time(seconds: f64) -> String {
     }
 }
 
-fn player_button(id: &'static str, text: &'static str) -> Stateful<Div> {
-    div()
-        .id(SharedString::from(id))
-        .tab_index(0)
-        .cursor_pointer()
+fn player_button(id: &'static str, text: &'static str) -> Button {
+    outlined_button(id, false)
+        .xsmall()
+        .h(px(26.))
         .px_2()
-        .py_1()
-        .text_xs()
-        .rounded_sm()
-        .border_1()
-        .border_color(rgb(LINE))
         .bg(rgb(PANEL))
-        .hover(|style| style.bg(rgb(ACTIVE)))
-        .focus(|style| style.border_color(rgb(ACCENT)))
-        .child(text)
+        .label(text)
 }
 
 #[cfg(test)]

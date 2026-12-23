@@ -24,7 +24,9 @@ use gpui::{
     rgb,
 };
 
-use super::{CastleApp, form_factor::Policy, icons::icon, text_input::TextInput};
+use gpui_kit::component::input::InputState;
+
+use super::{CastleApp, form_factor::Policy, icons::icon};
 use crate::theme::*;
 use presentation::TaskGroup;
 pub(super) use presentation::deadline_date;
@@ -62,7 +64,7 @@ pub(super) struct TasksState {
     last_deleted: Option<DeleteTaskResult>,
     busy: HashSet<String>,
     group: TaskGroup,
-    group_draft: Option<Entity<TextInput>>,
+    group_draft: Option<Entity<InputState>>,
     hide_completed: bool,
     list_scroll: ScrollHandle,
     /// The preview of the task being dragged, gone once the drag ends.

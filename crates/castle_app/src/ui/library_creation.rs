@@ -1,9 +1,14 @@
-use gpui::{Context, Div, Entity, Focusable, FontWeight, Stateful, Window, div, prelude::*, rgb};
+use gpui::{Context, Div, Entity, Focusable, FontWeight, Window, div, prelude::*, px, rgb};
+
+use gpui_kit::component::{
+    button::Button,
+    input::{InputEvent, InputState},
+};
 
 use super::{
     CastleApp,
     actions::SubmitLibraryEntry,
-    text_input::{TextInput, TextInputKind},
+    controls::{button, form_input},
 };
 use crate::{route::Route, theme::*};
 
@@ -32,7 +37,7 @@ impl EntryKind {
 pub(super) struct LibraryCreation {
     kind: EntryKind,
     directory: String,
-    input: Entity<TextInput>,
+    input: Entity<InputState>,
     busy: bool,
     error: Option<String>,
 }
@@ -73,7 +78,7 @@ impl CastleApp {
             && self.library_creation_directory(&self.route).is_some()
     }
 
-    pub(super) fn library_creation_buttons(&self, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+    pub(super) fn library_creation_buttons(&self, cx: &mut Context<Self>) -> Vec<Button> {
         if !self.policy().library_creation_buttons || !self.can_create_library_entry() {
             return Vec::new();
         }
@@ -112,16 +117,17 @@ impl CastleApp {
             return;
         };
         let input = cx.new(|cx| {
-            TextInput::new(
-                cx,
-                TextInputKind::LibraryEntry,
-                match kind {
-                    EntryKind::Note => "Project notes",
-                    EntryKind::Folder => "project_notes",
-                },
-            )
+            InputState::new(window, cx).placeholder(match kind {
+                EntryKind::Note => "Project notes",
+                EntryKind::Folder => "project_notes",
+            })
         });
-        cx.observe(&input, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&input, |_, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
         window.focus(&input.focus_handle(cx), cx);
         self.library_creation = Some(LibraryCreation {
             kind,
@@ -138,7 +144,7 @@ impl CastleApp {
         form: &LibraryCreation,
         cx: &mut Context<Self>,
     ) -> Div {
-        let enabled = !form.input.read(cx).text().trim().is_empty();
+        let enabled = !form.input.read(cx).value().trim().is_empty();
         div()
             .flex()
             .flex_col()
@@ -163,7 +169,15 @@ impl CastleApp {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(form.input.clone())
+                        .child(
+                            form_input(
+                                &form.input,
+                                "library-entry-name-input",
+                                form.kind.new_label(),
+                                SubmitLibraryEntry,
+                            )
+                            .w(px(260.)),
+                        )
                         .child(
                             button("cancel-library-creation", "Cancel").on_click(cx.listener(
                                 |this, _, window, cx| {
@@ -217,7 +231,7 @@ impl CastleApp {
         let Some(client) = self.client.clone() else {
             return;
         };
-        let name = form.input.read(cx).text().trim().to_owned();
+        let name = form.input.read(cx).value().trim().to_owned();
         if name.is_empty() {
             return;
         }
@@ -276,19 +290,4 @@ impl CastleApp {
         .detach();
         cx.notify();
     }
-}
-
-pub(super) fn button(id: &'static str, label: &'static str) -> Stateful<Div> {
-    div()
-        .id(id)
-        .tab_index(0)
-        .cursor_pointer()
-        .rounded_sm()
-        .px_2()
-        .py_1()
-        .text_sm()
-        .text_color(rgb(TEXT_SECONDARY))
-        .hover(|style| style.bg(rgb(HOVER)).text_color(rgb(TEXT)))
-        .focus(|style| style.bg(rgb(HOVER)).text_color(rgb(TEXT)))
-        .child(label)
 }

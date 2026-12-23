@@ -5,6 +5,7 @@ mod calendar;
 mod canvas;
 pub(crate) use canvas::CanvasTextRaster;
 mod cloud;
+mod controls;
 mod editor;
 mod elastic;
 mod file_dialog;
@@ -58,8 +59,14 @@ use gpui::{
     Window, div, prelude::*, px, rgb,
 };
 
+use gpui_kit::component::{
+    Disableable, Selectable,
+    button::{Button, ButtonVariants},
+};
+
 use crate::{library_state::LibraryState, route::Route, theme::*};
 use actions::FocusSearch;
+use controls::{icon_button, toolbar_button};
 use file_dialog::ProjectSave;
 use icons::icon;
 use library::*;
@@ -842,26 +849,6 @@ impl CastleApp {
             .child(self.render_breadcrumb(cx))
     }
 
-    fn chrome_button(
-        &self,
-        icon_name: &'static str,
-        label: &'static str,
-    ) -> gpui::Stateful<gpui::Div> {
-        div()
-            .id(SharedString::from(format!("chrome-{label}")))
-            .group("icon-button")
-            .size_7()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .hover(|style| style.bg(rgb(RAISED)))
-            .child(
-                icon(icon_name, 16, MUTED)
-                    .group_hover("icon-button", |style| style.text_color(rgb(TEXT))),
-            )
-    }
-
     fn render_breadcrumb(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut breadcrumb = div()
             .min_w_0()
@@ -954,33 +941,14 @@ impl CastleApp {
         route: Route,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        div()
-            .id(SharedString::from(format!("breadcrumb-{route:?}")))
-            .tab_index(0)
-            .h(px(26.0))
-            .px(px(5.0))
-            .flex()
-            .items_center()
-            .border_1()
-            .border_color(rgb(NAV))
-            .cursor_pointer()
+        toolbar_button(SharedString::from(format!("breadcrumb-{route:?}")))
+            .h(px(26.))
+            .px(px(5.))
+            .label(label)
             .text_color(rgb(MUTED))
-            .hover(|style| {
-                style
-                    .border_color(rgb(LINE))
-                    .bg(rgb(HOVER))
-                    .text_color(rgb(TEXT))
-            })
-            .focus(|style| {
-                style
-                    .border_color(rgb(LINE))
-                    .bg(rgb(HOVER))
-                    .text_color(rgb(TEXT))
-            })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.navigate(route.clone(), cx);
             }))
-            .child(label.into())
     }
 
     fn breadcrumb_separator(&self) -> impl IntoElement {
@@ -1010,8 +978,8 @@ impl CastleApp {
                     .border_1()
                     .border_color(rgb(LINE))
                     .flex_none()
-                    .child(self.view_toggle("list-view", "list", ViewMode::List, cx))
-                    .child(self.view_toggle("grid-view", "grid-view", ViewMode::Grid, cx)),
+                    .child(self.view_toggle(ViewMode::List, cx))
+                    .child(self.view_toggle(ViewMode::Grid, cx)),
             );
         div().flex_none().child(top).when(two_rows, |toolbar| {
             toolbar.child(actions(
@@ -1031,39 +999,25 @@ impl CastleApp {
         })
     }
 
-    fn view_toggle(
-        &self,
-        id: &'static str,
-        icon_name: &'static str,
-        mode: ViewMode,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn view_toggle(&self, mode: ViewMode, cx: &mut Context<Self>) -> Button {
+        let (id, name, label) = match mode {
+            ViewMode::List => ("list-view", "list", "List view"),
+            ViewMode::Grid => ("grid-view", "grid-view", "Grid view"),
+        };
         let selected = self.view_mode() == mode;
-        div()
-            .id(id)
-            .group("icon-button")
-            .w(px(30.0))
-            .tab_index(0)
+        icon_button(id, name, label, selected)
+            .w(px(30.))
             .h_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .bg(rgb(if selected { ACTIVE } else { NAV }))
-            .hover(|style| style.bg(rgb(HOVER)))
+            .rounded(px(0.))
+            .toggled(selected)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.exit_library_playlist(cx);
                 this.update_preference(castle_runtime::UpdateViewPreference::LibraryMode(mode), cx);
                 cx.notify();
             }))
-            .child(
-                icon(icon_name, 16, if selected { ACCENT_HOVER } else { MUTED })
-                    .group_hover("icon-button", |style| style.text_color(rgb(TEXT))),
-            )
     }
 
     fn render_note_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        use gpui_kit::component::button::{Button, ButtonVariants};
         let editing = self.editor.is_some();
         let bundled_help = self.showing_bundled_help();
         let dirty = self.has_dirty_editor(cx);
@@ -1092,21 +1046,14 @@ impl CastleApp {
             .child(div().flex_1())
             .when(editing, |toolbar| {
                 toolbar.child(
-                    div()
-                        .id("save-note")
-                        .h(px(26.0))
-                        .flex()
-                        .items_center()
-                        .px_3()
-                        .border_1()
-                        .border_color(rgb(LINE))
-                        .cursor_pointer()
-                        .text_size(px(9.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(if dirty { TEXT } else { MUTED }))
-                        .hover(|style| style.bg(rgb(HOVER)))
-                        .on_click(cx.listener(|this, _, _, cx| this.save_editor(cx)))
-                        .child(if dirty { "SAVE" } else { "SAVED" }),
+                    controls::compact_button(
+                        "save-note",
+                        if dirty { "SAVE" } else { "SAVED" },
+                        false,
+                    )
+                    .h(px(26.))
+                    .disabled(!dirty)
+                    .on_click(cx.listener(|this, _, _, cx| this.save_editor(cx))),
                 )
             })
             .when(!editing, |toolbar| {
@@ -1116,13 +1063,9 @@ impl CastleApp {
             .children(self.note_placement_buttons(cx))
             .when(!editing && !bundled_help, |toolbar| {
                 toolbar.child(
-                    Button::new("note-actions")
-                        .ghost()
-                        .accessibility_label("Note actions")
-                        .child(icon("more", 16, MUTED))
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.show_note_actions(window, cx)),
-                        ),
+                    icon_button("note-actions", "more", "Note actions", false).on_click(
+                        cx.listener(|this, _, window, cx| this.show_note_actions(window, cx)),
+                    ),
                 )
             })
             .when(!editing && bundled_help, |toolbar| {
@@ -1135,21 +1078,29 @@ impl CastleApp {
                         ),
                 )
             })
-            .child(self.chrome_button("panel-stats", "Note details"))
+            .child(
+                icon_button("chrome-Note details", "panel-stats", "Note details", false)
+                    .disabled(true),
+            )
     }
 
-    fn toolbar_pill(&self, label: &'static str, selected: bool) -> gpui::Div {
-        div()
-            .h(px(26.0))
-            .flex()
-            .items_center()
+    fn toolbar_pill(&self, id: &'static str, label: &'static str, selected: bool) -> Button {
+        toolbar_button(id)
+            .h(px(26.))
             .px_3()
+            .rounded(px(0.))
             .border_b_2()
             .border_color(rgb(if selected { ACCENT } else { NAV }))
-            .text_size(px(9.0))
-            .font_weight(FontWeight::BOLD)
-            .text_color(rgb(if selected { TEXT } else { MUTED }))
-            .child(label)
+            .selected(selected)
+            .toggled(selected)
+            .accessibility_label(label)
+            .child(
+                div()
+                    .text_size(px(9.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(if selected { TEXT } else { MUTED }))
+                    .child(label),
+            )
     }
 
     fn render_library_chooser(&self, message: Option<&str>, cx: &mut Context<Self>) -> AnyElement {

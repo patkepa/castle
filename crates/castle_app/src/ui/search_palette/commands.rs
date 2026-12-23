@@ -3,6 +3,7 @@ use castle_runtime::{
     AppSnapshot, CastleCreation, LibraryClient, UpdateViewPreference, locale_compare,
 };
 use gpui::{Context, Div, Entity, Focusable, Window, div, prelude::*, rgb};
+use gpui_kit::component::input::InputState;
 
 use super::results::{PaletteTarget, ResultRow};
 use crate::{
@@ -10,11 +11,10 @@ use crate::{
     theme::*,
     ui::{
         CastleApp,
-        actions::ToggleSearchPalette,
+        actions::{OpenSearchResult, ToggleSearchPalette},
+        controls::{button, form_input},
         library::{note_directory, title_case},
-        library_creation::button,
         phone::PhoneTab,
-        text_input::{TextInput, TextInputKind},
     },
 };
 
@@ -130,7 +130,7 @@ enum Outcome {
 
 pub(super) struct ActiveAction {
     action: PaletteAction,
-    input: Option<Entity<TextInput>>,
+    input: Option<Entity<InputState>>,
     busy: bool,
     error: Option<String>,
 }
@@ -140,7 +140,7 @@ impl ActiveAction {
         self.busy
     }
 
-    pub(super) fn input_entity(&self) -> Option<&Entity<TextInput>> {
+    pub(super) fn input_entity(&self) -> Option<&Entity<InputState>> {
         self.input.as_ref()
     }
 }
@@ -252,8 +252,7 @@ impl CastleApp {
             return;
         };
         let input = action.input().map(|(label, _)| {
-            let input = cx.new(|cx| TextInput::new(cx, TextInputKind::Palette, label));
-            cx.observe(&input, |_, _, cx| cx.notify()).detach();
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(label));
             window.focus(&input.focus_handle(cx), cx);
             input
         });
@@ -287,7 +286,7 @@ impl CastleApp {
         let value = active
             .input
             .as_ref()
-            .map(|input| input.read(cx).text().trim().to_owned());
+            .map(|input| input.read(cx).value().trim().to_owned());
         if value.as_ref().is_some_and(String::is_empty) {
             return;
         }
@@ -372,7 +371,13 @@ impl CastleApp {
             })
             .when(!active.busy, |form| {
                 form.when_some(active.input.as_ref(), |form, input| {
-                    form.child(input.clone())
+                    let prompt = active.action.input().map_or(label, |(prompt, _)| prompt);
+                    form.child(form_input(
+                        input,
+                        "palette-action-input",
+                        prompt,
+                        OpenSearchResult,
+                    ))
                 })
                 .child(
                     div()

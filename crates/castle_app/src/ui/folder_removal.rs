@@ -1,8 +1,9 @@
 use castle_runtime::{DeleteFolderInput, LibraryFolder};
-use gpui::{Context, Div, PromptButton, PromptLevel, Stateful, Window, div, prelude::*, rgb};
+use gpui::{Context, PromptButton, PromptLevel, Window};
+use gpui_kit::component::button::Button;
 
-use super::{CastleApp, library::title_case};
-use crate::{route::Route, theme::*};
+use super::{CastleApp, controls::button, library::title_case};
+use crate::route::Route;
 
 impl CastleApp {
     pub(super) fn nested_folder(&self, route: &Route) -> Option<&LibraryFolder> {
@@ -22,27 +23,15 @@ impl CastleApp {
             .find(|folder| folder.directory == *directory)
     }
 
-    pub(super) fn remove_folder_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    pub(super) fn remove_folder_button(&self, cx: &mut Context<Self>) -> Option<Button> {
         self.nested_folder(&self.route)?;
         if self.removal_pending || self.library_creation.is_some() || self.library_chooser_visible {
             return None;
         }
         Some(
-            div()
-                .id("remove-library-folder")
-                .tab_index(0)
-                .cursor_pointer()
-                .rounded_sm()
-                .px_2()
-                .py_1()
-                .text_sm()
-                .text_color(rgb(TEXT_SECONDARY))
-                .hover(|style| style.bg(rgb(HOVER)).text_color(rgb(TEXT)))
-                .focus(|style| style.bg(rgb(HOVER)).text_color(rgb(TEXT)))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.confirm_folder_removal(&this.route.clone(), window, cx)
-                }))
-                .child("Remove folder"),
+            button("remove-library-folder", "Remove folder").on_click(cx.listener(
+                |this, _, window, cx| this.confirm_folder_removal(&this.route.clone(), window, cx),
+            )),
         )
     }
 

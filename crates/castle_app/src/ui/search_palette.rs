@@ -9,17 +9,20 @@ use gpui::{
     prelude::*, px, rgb, rgba,
 };
 
+use gpui_kit::component::input::{Enter, Input, InputEvent, InputState, MoveDown, MoveUp};
+
 use super::{
     CastleApp,
-    actions::{OpenSearchResult, SearchNext, SearchPrevious, ToggleSearchPalette},
-    text_input::{TextInput, TextInputKind},
+    actions::{OpenSearchResult, ToggleSearchPalette},
 };
 use crate::{route::Route, theme::*};
 use commands::ActiveAction;
 use results::{PaletteTarget, ResultRow};
 
+const SEARCH_PROMPT: &str = "Search actions, notes, folders, and pages";
+
 pub(super) struct SearchPalette {
-    input: Entity<TextInput>,
+    input: Entity<InputState>,
     return_focus: Option<FocusHandle>,
     query: String,
     revision: u64,
@@ -82,17 +85,13 @@ impl CastleApp {
             return;
         }
         self.close_ai_chat(window, cx);
-        let input = cx.new(|cx| {
-            TextInput::new(
-                cx,
-                TextInputKind::Palette,
-                "Search actions, notes, folders, and pages",
-            )
-        });
-        cx.observe(&input, |this, input, cx| {
-            if this.search_palette.as_ref().is_some_and(|palette| {
-                palette.input == input && palette.query != input.read(cx).text().trim()
-            }) {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(SEARCH_PROMPT));
+        cx.subscribe(&input, |this, input, event, cx| {
+            if matches!(event, InputEvent::Change)
+                && this.search_palette.as_ref().is_some_and(|palette| {
+                    palette.input == input && palette.query != input.read(cx).value().trim()
+                })
+            {
                 this.refresh_palette_search(cx);
             }
         })
@@ -149,7 +148,8 @@ impl CastleApp {
         let Some(client) = self.client.clone() else {
             return;
         };
-        let query = palette.input.read(cx).text().trim();
+        let text = palette.input.read(cx).value();
+        let query = text.trim();
         let same_snapshot =
             palette.snapshot.replace(library.sequence()) == Some(library.sequence());
         let refinement = same_snapshot && query.starts_with(&palette.query) && !query.is_empty();
@@ -254,24 +254,6 @@ impl CastleApp {
         cx.notify();
     }
 
-    pub(super) fn select_previous_search_result(
-        &mut self,
-        _: &SearchPrevious,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.step_search_selection(-1, cx);
-    }
-
-    pub(super) fn select_next_search_result(
-        &mut self,
-        _: &SearchNext,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.step_search_selection(1, cx);
-    }
-
     pub(super) fn open_search_result(
         &mut self,
         _: &OpenSearchResult,
@@ -359,90 +341,103 @@ impl CastleApp {
                         menu.child(self.render_active_palette_action(active, cx))
                     })
                     .when(palette.active_action.is_none(), |menu| {
-                        menu.child(palette.input.clone())
-                            .when(palette.pending && palette.rows.is_empty(), |menu| {
-                                menu.child(
-                                    div()
-                                        .p_4()
-                                        .text_sm()
-                                        .text_color(rgb(MUTED))
-                                        .child("Loading results…"),
-                                )
-                            })
-                            .when(!palette.pending && palette.rows.is_empty(), |menu| {
-                                menu.child(
-                                    div()
-                                        .p_4()
-                                        .text_sm()
-                                        .text_color(rgb(MUTED))
-                                        .child("No matching actions, pages, folders, or notes."),
-                                )
-                            })
-                            .child(
+                        menu.child(
+                            div()
+                                .key_context("CastleTextInput")
+                                .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                                    cx.stop_propagation();
+                                    this.step_search_selection(-1, cx);
+                                }))
+                                .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                                    cx.stop_propagation();
+                                    this.step_search_selection(1, cx);
+                                }))
+                                .on_action(cx.listener(|this, _: &Enter, window, cx| {
+                                    this.open_search_result(&OpenSearchResult, window, cx);
+                                }))
+                                .child(
+                                    Input::new(&palette.input)
+                                        .id("search-palette-input")
+                                        .aria_label(SEARCH_PROMPT)
+                                        .h(px(40.))
+                                        .bg(rgb(PANEL)),
+                                ),
+                        )
+                        .when(palette.pending && palette.rows.is_empty(), |menu| {
+                            menu.child(
                                 div()
-                                    .id("search-results")
-                                    .p_2()
-                                    .max_h(px(420.0))
-                                    .min_h_0()
-                                    .overflow_y_scroll()
-                                    .track_scroll(&palette.scroll)
-                                    .children(palette.rows.iter().enumerate().map(
-                                        |(index, row)| {
-                                            let target = row.target.clone();
-                                            div()
-                                                .id(("search-result", index))
-                                                .min_h(px(44.))
-                                                .border_1()
-                                                .border_color(rgb(if palette.selection == index {
-                                                    LINE
-                                                } else {
-                                                    NAV
-                                                }))
-                                                .cursor_pointer()
-                                                .px_4()
-                                                .py_2()
-                                                .bg(rgb(if palette.selection == index {
-                                                    ACTIVE
-                                                } else {
-                                                    NAV
-                                                }))
-                                                .hover(|style| style.bg(rgb(HOVER)))
-                                                .on_click(cx.listener(
-                                                    move |this, _, window, cx| {
-                                                        this.choose_search_result(
-                                                            target.clone(),
-                                                            window,
-                                                            cx,
-                                                        )
-                                                    },
-                                                ))
-                                                .child(
-                                                    div()
-                                                        .truncate()
-                                                        .text_size(px(13.))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .child(row.label.clone()),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .truncate()
-                                                        .text_xs()
-                                                        .text_color(rgb(MUTED))
-                                                        .child(row.detail.clone()),
-                                                )
-                                        },
-                                    )),
+                                    .p_4()
+                                    .text_sm()
+                                    .text_color(rgb(MUTED))
+                                    .child("Loading results…"),
                             )
-                            .when_some(palette.backend, |menu, label| {
-                                menu.child(
+                        })
+                        .when(!palette.pending && palette.rows.is_empty(), |menu| {
+                            menu.child(
+                                div()
+                                    .p_4()
+                                    .text_sm()
+                                    .text_color(rgb(MUTED))
+                                    .child("No matching actions, pages, folders, or notes."),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id("search-results")
+                                .p_2()
+                                .max_h(px(420.0))
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .track_scroll(&palette.scroll)
+                                .children(palette.rows.iter().enumerate().map(|(index, row)| {
+                                    let target = row.target.clone();
                                     div()
+                                        .id(("search-result", index))
+                                        .min_h(px(44.))
+                                        .border_1()
+                                        .border_color(rgb(if palette.selection == index {
+                                            LINE
+                                        } else {
+                                            NAV
+                                        }))
+                                        .cursor_pointer()
                                         .px_4()
-                                        .pt_2()
-                                        .text_xs()
-                                        .text_color(rgb(MUTED))
-                                        .child(label),
-                                )
-                            })
+                                        .py_2()
+                                        .bg(rgb(if palette.selection == index {
+                                            ACTIVE
+                                        } else {
+                                            NAV
+                                        }))
+                                        .hover(|style| style.bg(rgb(HOVER)))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.choose_search_result(target.clone(), window, cx)
+                                        }))
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(px(13.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(row.label.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_xs()
+                                                .text_color(rgb(MUTED))
+                                                .child(row.detail.clone()),
+                                        )
+                                })),
+                        )
+                        .when_some(palette.backend, |menu, label| {
+                            menu.child(
+                                div()
+                                    .px_4()
+                                    .pt_2()
+                                    .text_xs()
+                                    .text_color(rgb(MUTED))
+                                    .child(label),
+                            )
+                        })
                     }),
             )
     }
@@ -493,15 +488,15 @@ mod tests {
             app.toggle_search_palette(&ToggleSearchPalette, window, cx);
             app
         });
-        let set_query = |query: &str, cx: &mut gpui::VisualTestContext| {
-            let input = cx.read(|cx| app.read(cx).search_palette.as_ref().unwrap().input.clone());
-            input.update(cx, |input, cx| input.set_text_at_end(query, cx));
-            cx.run_until_parked();
-        };
-        set_query("cob", cx);
+        cx.simulate_input("cob");
+        cx.run_until_parked();
         clock.advance_clock(Duration::from_millis(150));
         cx.run_until_parked();
         cx.simulate_keystrokes("down");
+        assert_eq!(
+            cx.read(|cx| app.read(cx).search_palette.as_ref().unwrap().selection),
+            1
+        );
         let highlighted = |cx: &gpui::VisualTestContext| {
             cx.read(|cx| {
                 let palette = app.read(cx).search_palette.as_ref().unwrap();
@@ -511,8 +506,13 @@ mod tests {
         let PaletteTarget::Route(expected) = highlighted(cx) else {
             panic!("expected a note");
         };
-        set_query("coba", cx);
-        set_query("cobalt", cx);
+        cx.simulate_input("a");
+        cx.simulate_input("lt");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| app.read(cx).search_palette.as_ref().unwrap().query.clone()),
+            "cobalt"
+        );
         assert!(matches!(highlighted(cx), PaletteTarget::Route(route) if route == expected));
         clock.advance_clock(Duration::from_millis(150));
         cx.run_until_parked();

@@ -5,11 +5,12 @@ use castle_runtime::{
 };
 use gpui::{App, Context, Div, Entity, PromptLevel, Window, div, prelude::*, px, rgb};
 
-use super::{CastleApp, sheet_button};
+use super::CastleApp;
 use crate::{
     route::Route,
     theme::*,
     ui::{
+        controls::compact_button,
         file_dialog::{downloads_directory, same_file},
         text_input::{TextInput, TextInputKind},
     },
@@ -182,7 +183,7 @@ impl CastleApp {
                     .child(edit.input.clone()),
             )
             .child(
-                sheet_button("apply-sheet-cell", "Apply", false).on_click(cx.listener(
+                compact_button("apply-sheet-cell", "Apply", false).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.apply_sheet_cell(cx);
                     },
@@ -199,11 +200,11 @@ impl CastleApp {
             })
             .when(edit.dirty(cx), |bar| {
                 bar.child(
-                    sheet_button("revert-sheet-field", "Revert cell", false).on_click(cx.listener(
-                        |this, _, _, cx| {
+                    compact_button("revert-sheet-field", "Revert cell", false).on_click(
+                        cx.listener(|this, _, _, cx| {
                             this.revert_sheet_field(cx);
-                        },
-                    )),
+                        }),
+                    ),
                 )
             })
     }

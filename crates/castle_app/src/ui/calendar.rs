@@ -12,10 +12,11 @@ use gpui::{
     AnyElement, Context, Div, FontWeight, MouseButton, Pixels, ScrollHandle, SharedString,
     Stateful, div, point, prelude::*, px, relative, rgb,
 };
-use gpui_kit::component::menu::ContextMenuExt;
+use gpui_kit::component::{button::Button, menu::ContextMenuExt};
 
 use super::{
     CastleApp,
+    controls::{compact_button, outlined_button},
     form_factor::Policy,
     icons::icon,
     library_context::{castle_link, popup_copy, popup_item},
@@ -420,6 +421,7 @@ impl CastleApp {
                     .gap_1()
                     .children(View::ALL.into_iter().map(|candidate| {
                         calendar_button(candidate.label(), candidate.label(), view == candidate)
+                            .toggled(view == candidate)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.calendar.view = candidate;
                                 cx.notify();
@@ -435,15 +437,18 @@ impl CastleApp {
             .items_center()
             .gap_1()
             .child(
-                calendar_button(
-                    "calendar-previous",
-                    icon("chevron-left", 16, TEXT_SECONDARY),
-                    false,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.calendar.anchor = this.calendar.view.shift(this.calendar.anchor, false);
-                    cx.notify();
-                })),
+                outlined_button("calendar-previous", false)
+                    .h(px(34.))
+                    .tooltip(format!(
+                        "Previous {}",
+                        self.calendar.view.label().to_lowercase()
+                    ))
+                    .child(icon("chevron-left", 16, TEXT_SECONDARY))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.calendar.anchor =
+                            this.calendar.view.shift(this.calendar.anchor, false);
+                        cx.notify();
+                    })),
             )
             .child(
                 calendar_button("calendar-today", "Today", false).on_click(cx.listener(
@@ -454,19 +459,21 @@ impl CastleApp {
                 )),
             )
             .child(
-                calendar_button(
-                    "calendar-next",
-                    icon("chevron-right", 16, TEXT_SECONDARY),
-                    false,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.calendar.anchor = this.calendar.view.shift(this.calendar.anchor, true);
-                    cx.notify();
-                })),
+                outlined_button("calendar-next", false)
+                    .h(px(34.))
+                    .tooltip(format!(
+                        "Next {}",
+                        self.calendar.view.label().to_lowercase()
+                    ))
+                    .child(icon("chevron-right", 16, TEXT_SECONDARY))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.calendar.anchor = this.calendar.view.shift(this.calendar.anchor, true);
+                        cx.notify();
+                    })),
             )
     }
 
-    fn calendar_create_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn calendar_create_button(&self, cx: &mut Context<Self>) -> Button {
         calendar_button("calendar-create-event", "New event", true).on_click(
             cx.listener(|this, _, window, cx| this.new_calendar_event_at_anchor(window, cx)),
         )
@@ -789,6 +796,9 @@ impl CastleApp {
                                                     date.day().to_string(),
                                                     date == today,
                                                 )
+                                                .accessibility_label(
+                                                    date.format("%A, %B %-d, %Y").to_string(),
+                                                )
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.calendar.anchor = date;
                                                     this.calendar.view = View::Day;
@@ -796,13 +806,18 @@ impl CastleApp {
                                                 })),
                                             )
                                             .child(
-                                                calendar_button(
+                                                outlined_button(
                                                     SharedString::from(format!(
                                                         "month-create-{date}"
                                                     )),
-                                                    icon("plus", 12, TEXT_SECONDARY),
                                                     false,
                                                 )
+                                                .h(px(34.))
+                                                .tooltip(format!(
+                                                    "New event on {}",
+                                                    date.format("%B %-d, %Y")
+                                                ))
+                                                .child(icon("plus", 12, TEXT_SECONDARY))
                                                 .on_click(cx.listener(
                                                     move |this, _, window, cx| {
                                                         this.new_calendar_event(
@@ -841,15 +856,26 @@ impl CastleApp {
                     (1..=12)
                         .filter_map(|month| NaiveDate::from_ymd_opt(year, month, 1))
                         .map(|date| {
-                            calendar_button(
-                                SharedString::from(format!("year-month-{date}")),
-                                format!(
-                                    "{} / {}",
-                                    date.format("%B"),
-                                    POLISH_MONTHS[date.month0() as usize]
-                                ),
-                                date.month() == today.month() && date.year() == today.year(),
-                            )
+                            let title = format!(
+                                "{} / {}",
+                                date.format("%B"),
+                                POLISH_MONTHS[date.month0() as usize]
+                            );
+                            let current =
+                                date.month() == today.month() && date.year() == today.year();
+                            gpui_kit::base::Button::new(SharedString::from(format!(
+                                "year-month-{date}"
+                            )))
+                            .accessibility_label(title.clone())
+                            .rounded(px(2.))
+                            .bg(rgb(if current { 0x172433 } else { NAV }))
+                            .text_size(px(10.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(if current { TEXT } else { TEXT_SECONDARY }))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(rgb(HOVER)))
+                            .focus(|style| style.border_color(rgb(ACCENT_HOVER)))
+                            .child(title)
                             .flex_col()
                             .items_start()
                             .gap_2()
@@ -1024,34 +1050,10 @@ fn calendar_toolbar() -> Div {
 
 fn calendar_button(
     id: impl Into<gpui::ElementId>,
-    label: impl gpui::IntoElement,
-    selected: bool,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .tab_index(0)
-        .cursor_pointer()
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .min_h(px(34.))
-        .px(px(12.))
-        .rounded(px(2.))
-        .border_1()
-        .border_color(rgb(if selected { ACCENT } else { LINE }))
-        .bg(rgb(if selected { 0x172433 } else { NAV }))
-        .text_size(px(10.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(if selected { TEXT } else { TEXT_SECONDARY }))
-        .hover(|style| {
-            style
-                .border_color(rgb(0x304966))
-                .bg(rgb(0x101820))
-                .text_color(rgb(TEXT))
-        })
-        .focus(|style| style.border_color(rgb(ACCENT_HOVER)))
-        .child(label)
+    label: impl Into<SharedString>,
+    highlighted: bool,
+) -> Button {
+    compact_button(id, label, highlighted).h(px(34.)).px_3()
 }
 
 fn period_detail(

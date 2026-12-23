@@ -3,7 +3,9 @@ use std::sync::Arc;
 use castle_runtime::{EmbeddingRuntimeState, KnowledgeInsights};
 use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
 
-use super::{CastleApp, library::title_case, library_creation::button};
+use gpui_kit::component::Disableable;
+
+use super::{CastleApp, controls::button, library::title_case};
 use crate::{route::Route, theme::*};
 
 #[derive(Default)]
@@ -89,7 +91,7 @@ impl CastleApp {
                             .gap_3()
                             .child(heading("Castle index and AI diagnostics", true))
                             .child(if state.loading {
-                                button("refresh-insights", "Refreshing…").opacity(0.65)
+                                button("refresh-insights", "Refreshing…").disabled(true)
                             } else {
                                 button("refresh-insights", "Refresh").on_click(
                                     cx.listener(|this, _, _, cx| {

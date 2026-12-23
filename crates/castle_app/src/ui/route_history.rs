@@ -1,7 +1,8 @@
-use gpui::{Context, Div, Stateful, Window, div, prelude::*, rgb};
+use gpui::{Context, Div, Window, div, prelude::*};
+use gpui_kit::component::{Disableable, button::Button};
 
-use super::CastleApp;
-use crate::{route::Route, theme::HOVER};
+use super::{CastleApp, controls::icon_button};
+use crate::route::Route;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Destination {
@@ -134,33 +135,22 @@ impl CastleApp {
         div()
             .flex()
             .gap_1()
-            .child(self.route_history_button("Back", "arrow-left", HistoryDirection::Back, cx))
-            .child(self.route_history_button(
-                "Forward",
-                "arrow-right",
-                HistoryDirection::Forward,
-                cx,
-            ))
+            .child(self.route_history_button(HistoryDirection::Back, cx))
+            .child(self.route_history_button(HistoryDirection::Forward, cx))
     }
 
-    fn route_history_button(
-        &self,
-        label: &'static str,
-        icon: &'static str,
-        direction: HistoryDirection,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    fn route_history_button(&self, direction: HistoryDirection, cx: &mut Context<Self>) -> Button {
+        let (id, icon, label) = match direction {
+            HistoryDirection::Back => ("chrome-Back", "arrow-left", "Back"),
+            HistoryDirection::Forward => ("chrome-Forward", "arrow-right", "Forward"),
+        };
         let enabled = self.history().step(direction).is_some() && !self.library_chooser_visible;
-        self.chrome_button(icon, label)
-            .when(enabled, |button| {
-                button
-                    .tab_index(0)
-                    .focus(|style| style.bg(rgb(HOVER)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.traverse_route_history(direction, window, cx);
-                    }))
-            })
-            .when(!enabled, |button| button.opacity(0.45).cursor_default())
+        icon_button(id, icon, label, false)
+            .disabled(!enabled)
+            .when(!enabled, |button| button.opacity(0.45))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.traverse_route_history(direction, window, cx);
+            }))
     }
 }
 
