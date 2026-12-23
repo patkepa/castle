@@ -180,7 +180,7 @@ pub(super) fn find(client: &LibraryClient, library: &AppSnapshot, query: &str) -
                     .map(|(note, excerpt)| ResultRow::note(library, note, excerpt)),
             );
             (
-                "Desktop index · lexical",
+                None,
                 SearchComparison::measure(Some(&desktop_ids), Some(&fallback_ids)),
             )
         }
@@ -192,14 +192,14 @@ pub(super) fn find(client: &LibraryClient, library: &AppSnapshot, query: &str) -
                     .map(|note| ResultRow::note(library, note, &note.excerpt)),
             );
             (
-                "Library search · index unavailable",
+                Some("Showing basic results while the search index is unavailable."),
                 SearchComparison::measure(None, Some(&fallback_ids)),
             )
         }
     };
     SearchResults {
         rows,
-        backend: Some(backend),
+        backend,
         comparison: Some(comparison),
     }
 }

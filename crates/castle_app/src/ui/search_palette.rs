@@ -159,6 +159,7 @@ impl CastleApp {
         }
         palette.revision += 1;
         palette.pending = true;
+        palette.backend = None;
 
         let selected = palette
             .preferred
@@ -384,6 +385,8 @@ impl CastleApp {
                         .child(
                             div()
                                 .id("search-results")
+                                .role(gpui::Role::ListBox)
+                                .aria_label("Search results")
                                 .p_2()
                                 .max_h(px(420.0))
                                 .min_h_0()
@@ -393,6 +396,10 @@ impl CastleApp {
                                     let target = row.target.clone();
                                     div()
                                         .id(("search-result", index))
+                                        .role(gpui::Role::ListBoxOption)
+                                        .aria_label(row.label.clone())
+                                        .aria_description(row.detail.clone())
+                                        .aria_selected(palette.selection == index)
                                         .min_h(px(44.))
                                         .border_1()
                                         .border_color(rgb(if palette.selection == index {
@@ -432,7 +439,7 @@ impl CastleApp {
                             menu.child(
                                 div()
                                     .px_4()
-                                    .pt_2()
+                                    .py_2()
                                     .text_xs()
                                     .text_color(rgb(MUTED))
                                     .child(label),
