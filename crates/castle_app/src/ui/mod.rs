@@ -710,7 +710,7 @@ impl CastleApp {
             self.people.leave(cx);
         }
         if self.route == Route::Tasks {
-            self.close_task_overlays(cx);
+            self.tasks.leave();
         }
         if matches!(self.route, Route::Sheet(_) | Route::SheetLibrary(_))
             || matches!(route, Route::Sheet(_) | Route::SheetLibrary(_))
@@ -725,7 +725,7 @@ impl CastleApp {
         self.clear_playlist_poster_queue();
         self.route = route;
         if self.route == Route::Tasks {
-            self.reset_task_selection(cx);
+            self.resume_task_selection(cx);
         }
         if was_canvas || self.route == Route::Canvas {
             self.refresh_canvas_web_previews(cx);

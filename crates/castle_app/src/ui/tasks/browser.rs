@@ -69,6 +69,14 @@ impl CastleApp {
         visible
     }
 
+    pub(in crate::ui) fn resume_task_selection(&mut self, cx: &mut Context<Self>) {
+        if self.tasks.selected.is_some() {
+            self.reconcile_task_selection(cx);
+        } else {
+            self.reset_task_selection(cx);
+        }
+    }
+
     pub(in crate::ui) fn reset_task_selection(&mut self, cx: &mut Context<Self>) {
         let id = self.library_state.snapshot().and_then(|library| {
             let today = Local::now().date_naive();

@@ -278,6 +278,20 @@ fn quick_add_saves_on_return_and_more_keeps_the_draft(cx: &mut gpui::TestAppCont
 }
 
 #[gpui::test]
+fn returning_to_tasks_keeps_the_selected_row(cx: &mut gpui::TestAppContext) {
+    exercise_tasks(cx, |app, cx, _| {
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.select_task("task_next", window, cx);
+                app.navigate(Route::library_root(), cx);
+                app.navigate(Route::Tasks, cx);
+                assert!(app.task_selected("task_next"));
+            })
+        });
+    });
+}
+
+#[gpui::test]
 fn explicit_date_wins_over_the_quick_entry_title(cx: &mut gpui::TestAppContext) {
     let saved = exercise_tasks(cx, |_app, cx, _| {
         cx.update(|window, cx| {

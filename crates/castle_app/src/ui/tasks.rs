@@ -76,6 +76,15 @@ pub(super) struct TasksState {
 }
 
 impl TasksState {
+    /// Navigation has already checked for unsaved edits. Close transient
+    /// controls, leaving the selected row and scroll position intact.
+    pub(super) fn leave(&mut self) {
+        self.relation_picker = None;
+        self.form = None;
+        self.pending_delete = None;
+        self.group_draft = None;
+    }
+
     /// A fresh state, open on Today or on all tasks.
     pub(super) fn new(policy: &Policy) -> Self {
         Self {
