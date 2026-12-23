@@ -127,6 +127,17 @@ impl CalendarState {
         }));
     }
 
+    /// Resume the previous period and scroll position without reopening a
+    /// transient event sheet. Direct links still choose their own date.
+    pub(super) fn resume(&mut self, cx: &mut Context<CastleApp>) {
+        self.form = None;
+        self.selection = None;
+        self.open_linked_event = false;
+        self.selected_event = None;
+        self.error = None;
+        self.start_clock(cx);
+    }
+
     pub(super) fn stop_clock(&mut self) {
         self.clock = None;
     }

@@ -478,6 +478,20 @@ mod tests {
     }
 
     #[gpui::test]
+    fn calendar_keeps_its_view_when_switching_sections(cx: &mut TestAppContext) {
+        let (_app, cx, fixture) = open(cx);
+        click(cx, "app-calendar");
+        cx.update(|window, cx| window.click("Year", cx));
+        click(cx, "app-tasks");
+        click(cx, "app-calendar");
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("Year").checked(), Some(true));
+        });
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
     fn calendar_buttons_keep_grid_and_form_interactions(cx: &mut TestAppContext) {
         let (app, cx, fixture) = open(cx);
         click(cx, "app-calendar");

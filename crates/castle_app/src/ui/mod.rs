@@ -701,10 +701,15 @@ impl CastleApp {
         if let Route::Note(note_id) = &route {
             self.note_history.record(note_id);
         }
-        if let Route::Calendar { date, event } = &route {
-            self.calendar = calendar::CalendarState::live(*date, event.clone(), cx);
-        } else {
-            self.calendar.stop_clock();
+        match &route {
+            Route::Calendar {
+                date: None,
+                event: None,
+            } => self.calendar.resume(cx),
+            Route::Calendar { date, event } => {
+                self.calendar = calendar::CalendarState::live(*date, event.clone(), cx);
+            }
+            _ => self.calendar.stop_clock(),
         }
         if self.route == Route::RelationshipGraph {
             self.people.leave(cx);
