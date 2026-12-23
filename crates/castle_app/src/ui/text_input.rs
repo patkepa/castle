@@ -11,7 +11,7 @@ use gpui::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::form_factor::FormFactor;
-use crate::theme::{ACCENT, ACTIVE, LINE, MUTED, PANEL, TEXT};
+use crate::theme::{ACCENT, LINE, MUTED, PANEL, TEXT};
 
 const EDITOR_LINE_HEIGHT: f32 = 22.0;
 const HISTORY_LIMIT: usize = 128;
@@ -110,6 +110,7 @@ pub(crate) struct TextInput {
     focus_handle: FocusHandle,
     content: String,
     placeholder: SharedString,
+    label: Option<SharedString>,
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
@@ -141,6 +142,7 @@ impl TextInput {
             focus_handle: cx.focus_handle().tab_stop(true),
             content: String::new(),
             placeholder: placeholder.into(),
+            label: None,
             selected_range: 0..0,
             selection_reversed: false,
             fill_width: false,
@@ -159,6 +161,15 @@ impl TextInput {
             find_matches: Vec::new(),
             active_match: None,
         }
+    }
+
+    pub(super) fn set_placeholder(&mut self, text: &'static str) {
+        self.placeholder = text.into();
+    }
+
+    pub(crate) fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
     }
 
     pub(crate) fn text(&self) -> &str {
@@ -893,6 +904,27 @@ impl gpui::Render for TextInput {
                 TextInputKind::SheetCell => "sheet-cell-value",
                 TextInputKind::Editor => "source-editor-input",
             })
+            .when(window.is_a11y_active(), |field| {
+                let role = match self.kind {
+                    TextInputKind::Editor => gpui::Role::MultilineTextInput,
+                    TextInputKind::Search
+                    | TextInputKind::TaskSearch
+                    | TextInputKind::PeopleSearch
+                    | TextInputKind::Find => gpui::Role::SearchInput,
+                    _ => gpui::Role::TextInput,
+                };
+                let label = self.label.clone().unwrap_or_else(|| {
+                    if self.placeholder.is_empty() {
+                        "Text".into()
+                    } else {
+                        self.placeholder.clone()
+                    }
+                });
+                field
+                    .role(role)
+                    .aria_label(label)
+                    .aria_value(self.content.clone())
+            })
             .key_context("CastleTextInput")
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
@@ -962,7 +994,7 @@ impl gpui::Render for TextInput {
                         element
                             .px_3()
                             .border_1()
-                            .border_color(rgb(if focused { ACTIVE } else { LINE }))
+                            .border_color(rgb(if focused { ACCENT } else { LINE }))
                             .bg(rgb(PANEL))
                             .text_xs()
                     })
@@ -989,7 +1021,7 @@ impl gpui::Render for TextInput {
                 let input = cx.entity();
                 base.size_full()
                     .border_1()
-                    .border_color(rgb(if focused { ACTIVE } else { LINE }))
+                    .border_color(rgb(if focused { ACCENT } else { LINE }))
                     .bg(rgb(PANEL))
                     .when(self.code, |editor| {
                         editor.font_family(crate::theme::CODE_FONT)

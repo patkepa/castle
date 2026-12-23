@@ -132,7 +132,7 @@ impl TaskForm {
             reserved_value(&fields.tags, GROUP),
         ];
         let inputs = std::array::from_fn(|index| {
-            let (id, _, placeholder) = FIELDS[index];
+            let (id, label, placeholder) = FIELDS[index];
             let input = cx.new(|cx| {
                 let kind = if id == "task-description" {
                     TextInputKind::Editor
@@ -143,7 +143,7 @@ impl TaskForm {
                     .then(|| quick::placeholder(index))
                     .flatten()
                     .unwrap_or(placeholder);
-                let mut input = TextInput::new(cx, kind, placeholder);
+                let mut input = TextInput::new(cx, kind, placeholder).label(label);
                 input.set_plain(quick && quick::PLAIN.contains(&index));
                 input.set_text(&original[index], cx);
                 input

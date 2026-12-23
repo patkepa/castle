@@ -547,7 +547,7 @@ impl CastleApp {
         self.search_palette = None;
         self.removal_pending = false;
         self.folder_removal_error = None;
-        self.search_input.update(cx, |input, cx| input.clear(cx));
+        self.reset_library_filter(cx);
 
         let previous_session = self.session.take();
         self.client = None;
@@ -731,9 +731,27 @@ impl CastleApp {
             self.refresh_canvas_web_previews(cx);
         }
         self.library_selection = 0;
-        self.search_input.update(cx, |input, cx| input.clear(cx));
+        self.reset_library_filter(cx);
         cx.notify();
         true
+    }
+
+    fn reset_library_filter(&self, cx: &mut Context<Self>) {
+        let placeholder = if matches!(
+            self.route,
+            Route::Library {
+                section: Some(_),
+                ..
+            }
+        ) {
+            "Filter notes and folders"
+        } else {
+            "Filter collections"
+        };
+        self.search_input.update(cx, |input, cx| {
+            input.set_placeholder(placeholder);
+            input.clear(cx);
+        });
     }
 
     fn focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
