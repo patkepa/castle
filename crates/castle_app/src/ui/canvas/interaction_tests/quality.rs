@@ -117,6 +117,37 @@ fn group_drag_and_nudge_move_only_cards_inside_the_original_frame(cx: &mut TestA
 }
 
 #[gpui::test]
+fn resizing_a_board_keeps_the_same_world_center(cx: &mut TestAppContext) {
+    let (app, cx, _fixture) = canvas_window(cx);
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    let center = app.update(cx, |view, cx| {
+        let board = view.canvas.active.as_mut().unwrap();
+        board.viewport = CanvasViewport {
+            x: 120.,
+            y: -280.,
+            zoom: 0.8,
+        };
+        cx.notify();
+        board.canvas_world_point(None)
+    });
+    cx.simulate_resize(gpui::size(px(740.), px(510.)));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.simulate_next_frame(cx);
+    });
+    cx.run_until_parked();
+    let after = app.read_with(cx, |app, _| {
+        app.canvas.active.as_ref().unwrap().canvas_world_point(None)
+    });
+    assert!(
+        (center.0 - after.0).abs() < 1. && (center.1 - after.1).abs() < 1.,
+        "{center:?} -> {after:?}"
+    );
+}
+
+#[gpui::test]
 fn fit_needs_a_selection_and_controls_keep_screen_size(cx: &mut TestAppContext) {
     let (app, cx, _fixture) = canvas_window(cx);
     cx.simulate_click(position(&app, cx, 220, 180), Modifiers::default());

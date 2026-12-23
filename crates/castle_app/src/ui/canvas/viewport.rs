@@ -72,6 +72,39 @@ pub(super) fn zoomed_font_size(size: f64, zoom: f64) -> Pixels {
 }
 
 impl CanvasViewport {
+    /// Keep a fitted board fitted. After a manual pan or zoom, keep the same
+    /// world point under the center of the canvas as its bounds change.
+    pub(super) fn resized(
+        self,
+        nodes: &[CanvasNode],
+        old: gpui::Size<Pixels>,
+        new: gpui::Size<Pixels>,
+    ) -> Self {
+        if old == new
+            || old.width <= px(0.)
+            || old.height <= px(0.)
+            || new.width <= px(0.)
+            || new.height <= px(0.)
+        {
+            return self;
+        }
+        let fit = |size: gpui::Size<Pixels>| {
+            Self::fit_to(
+                nodes.iter(),
+                f32::from(size.width) as f64,
+                f32::from(size.height) as f64,
+            )
+        };
+        if self == fit(old) {
+            return fit(new);
+        }
+        Self {
+            x: self.x + f32::from(old.width - new.width) as f64 / (2. * self.zoom),
+            y: self.y + f32::from(old.height - new.height) as f64 / (2. * self.zoom),
+            zoom: self.zoom,
+        }
+    }
+
     pub fn fit(nodes: &[CanvasNode]) -> Self {
         Self::fit_to(nodes.iter(), 740., 510.)
     }
@@ -144,5 +177,29 @@ impl OpenCanvas {
             |p| p - bounds.origin,
         ) - self.scroll.offset();
         self.viewport.world_at(location)
+    }
+}
+
+#[cfg(test)]
+mod resize_tests {
+    use super::*;
+    #[test]
+    fn resizing_preserves_a_manual_center_and_updates_a_fitted_board() {
+        let old = gpui::size(px(960.), px(760.));
+        let new = gpui::size(px(540.), px(480.));
+        let view = CanvasViewport {
+            x: 125.,
+            y: -290.,
+            zoom: 0.75,
+        };
+        let resized = view.resized(&[], old, new);
+        let before = view.world_at(point(old.width / 2., old.height / 2.));
+        let after = resized.world_at(point(new.width / 2., new.height / 2.));
+        assert!((before.0 - after.0).abs() < 1e-9 && (before.1 - after.1).abs() < 1e-9);
+        let fit = CanvasViewport::fit_to([].iter(), 960., 760.);
+        assert_eq!(
+            fit.resized(&[], old, new),
+            CanvasViewport::fit_to([].iter(), 540., 480.)
+        );
     }
 }

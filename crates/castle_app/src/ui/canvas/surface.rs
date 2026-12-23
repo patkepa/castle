@@ -84,7 +84,8 @@ impl CastleApp {
             move |bounds, window, _cx| {
                 #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
                 super::magnify::listen(weak.clone(), window, _cx);
-                if initial_fit || previews_changed || start_previews {
+                let resized = !initial_fit && room != bounds.size;
+                if initial_fit || resized || previews_changed || start_previews {
                     window.on_next_frame(move |window, cx| {
                         let _ = weak.update(cx, |this, cx| {
                             if let Some(active) = &mut this.canvas.active
@@ -110,6 +111,22 @@ impl CastleApp {
                                     },
                                 ));
                                 this.restore_canvas_view(cx);
+                            }
+                            if resized
+                                && let Some(active) = &mut this.canvas.active
+                                && active.focus == board
+                                && !active.initial_fit
+                            {
+                                let size = active.scroll.bounds().size;
+                                if size != room {
+                                    active.viewport = active.viewport.resized(
+                                        &active.document.data.nodes,
+                                        room,
+                                        size,
+                                    );
+                                    active.min_zoom = active.min_zoom.min(active.viewport.zoom);
+                                    cx.notify();
+                                }
                             }
                             if previews_changed {
                                 this.refresh_canvas_web_previews(cx);
