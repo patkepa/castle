@@ -3,6 +3,7 @@ mod model;
 pub(in crate::ui) use model::month_days;
 mod month;
 mod phone;
+mod popover;
 mod resize;
 mod selection;
 mod sidebar;
@@ -48,6 +49,7 @@ pub(super) struct CalendarState {
     /// The height the weeks of a month share, measured as they are drawn.
     month_height: f32,
     selected_event: Option<String>,
+    popover: popover::EventAnchor,
     open_linked_event: bool,
     clock: Option<gpui::Task<()>>,
     form: Option<form::EventForm>,
@@ -83,6 +85,7 @@ impl CalendarState {
             time_scroll,
             month_height: 600.,
             selected_event: None,
+            popover: popover::EventAnchor::new(anchor),
             open_linked_event: false,
             clock: None,
             form: None,
@@ -193,7 +196,7 @@ impl CastleApp {
             let note_id = event.note_id.clone();
             cx.defer_in(window, move |this, window, cx| {
                 if matches!(this.route, Route::Calendar { .. }) {
-                    this.edit_calendar_event(note_id, window, cx);
+                    this.edit_calendar_event(note_id, this.calendar.anchor, window, cx);
                 }
             });
         }
@@ -215,27 +218,34 @@ impl CastleApp {
                     .map(|event| self.render_event_details(event, cx)),
             )
         };
-        div()
+        let floating = self.calendar.uses_popover();
+        let calendar = div()
+            .relative()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .bg(rgb(CANVAS))
-            .child(self.render_calendar_toolbar(window, cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(body)
-                    .child(super::motion::inspector(
-                        "calendar-panel",
-                        width,
-                        NAV,
-                        panel,
-                    )),
-            )
-            .child(self.render_calendar_feedback(cx))
+            .child(self.render_calendar_toolbar(window, cx));
+        let row = div().flex().flex_1().min_h_0().child(body);
+        let feedback = self.render_calendar_feedback(cx);
+        if floating {
+            calendar
+                .child(row)
+                .child(feedback)
+                .when_some(panel, |calendar, panel| {
+                    calendar.child(self.event_popover(panel, cx))
+                })
+        } else {
+            calendar
+                .child(row.child(super::motion::inspector(
+                    "calendar-panel",
+                    width,
+                    NAV,
+                    panel,
+                )))
+                .child(feedback)
+        }
     }
 
     fn calendar_body(
@@ -388,7 +398,12 @@ impl CastleApp {
                     .child(
                         calendar_button("calendar-edit-event", "Edit event", false).on_click(
                             cx.listener(move |this, _, window, cx| {
-                                this.edit_calendar_event(form_id.clone(), window, cx);
+                                this.edit_calendar_event(
+                                    form_id.clone(),
+                                    this.calendar.popover.day,
+                                    window,
+                                    cx,
+                                );
                             }),
                         ),
                     )
@@ -759,8 +774,7 @@ impl CastleApp {
                     .flex()
                     .flex_col()
                     .h_full()
-                    // Fit all seven weekday labels beside the event form
-                    // before resorting to horizontal scrolling.
+                    // Keep weekday labels readable in narrow windows.
                     .min_w(px(if week {
                         TIME_LABEL_WIDTH + 7. * 80.
                     } else {
@@ -815,7 +829,13 @@ impl CastleApp {
             .debug_selector(move || id.to_string())
             .w_full()
             .overflow_hidden()
-            .rounded_sm();
+            .rounded_sm()
+            .when(
+                self.calendar.uses_popover()
+                    && day == self.calendar.popover.day
+                    && (item.kind == ItemKind::Draft || self.shows_event(&item)),
+                |entry| entry.relative().child(self.calendar.popover.measure()),
+            );
         if item.kind == ItemKind::Draft || self.calendar.resize.is_some() {
             return entry;
         }
@@ -829,7 +849,7 @@ impl CastleApp {
             .focus(|style| style.bg(rgb(HOVER)))
             .on_click(cx.listener(move |this, _, window, cx| {
                 if is_event {
-                    this.edit_calendar_event(note_id.clone(), window, cx);
+                    this.edit_calendar_event(note_id.clone(), day, window, cx);
                 } else {
                     this.show_task_in_tasks(&note_id, window, cx);
                 }

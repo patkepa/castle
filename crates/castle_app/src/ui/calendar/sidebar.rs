@@ -205,7 +205,7 @@ impl CastleApp {
                                 }
                                 this.calendar.anchor = date;
                                 if is_event {
-                                    this.edit_calendar_event(note_id.clone(), window, cx);
+                                    this.edit_calendar_event(note_id.clone(), date, window, cx);
                                 } else {
                                     this.show_task_in_tasks(&note_id, window, cx);
                                 }

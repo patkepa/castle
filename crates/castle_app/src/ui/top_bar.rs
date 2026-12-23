@@ -1198,6 +1198,88 @@ mod tests {
     }
 
     #[gpui::test]
+    fn event_popovers_leave_the_week_and_month_grids_in_place(cx: &mut TestAppContext) {
+        let (_, cx, fixture) = open_december(cx);
+        for (view, grid, spot, draft, right) in [
+            (
+                "Week",
+                "calendar-time-grid",
+                "calendar-slot-2026-12-21-555",
+                "calendar-entry-2026-12-21-new-event",
+                true,
+            ),
+            (
+                "Month",
+                "calendar-month-grid",
+                "month-create-2027-01-03",
+                "calendar-entry-2027-01-03-new-event",
+                false,
+            ),
+        ] {
+            choose_view(cx, view);
+            let before = cx.debug_bounds(grid).unwrap();
+            let slot = cx.debug_bounds(spot).unwrap();
+            click(cx, spot);
+            let popup = cx.debug_bounds("calendar-event-popover").unwrap();
+            let entry = cx.debug_bounds(draft).unwrap();
+            assert_eq!(cx.debug_bounds(grid).unwrap(), before);
+            assert_eq!(cx.debug_bounds(spot).unwrap(), slot);
+            if right {
+                assert!(popup.left() > entry.right());
+            } else {
+                assert!(popup.right() < entry.left());
+            }
+            assert!(popup.top() < entry.bottom() && popup.bottom() > entry.top());
+            // Clicking outside dismisses without starting a replacement draft.
+            click(cx, spot);
+            assert!(cx.debug_bounds("calendar-event-popover").is_none());
+            assert!(cx.debug_bounds(draft).is_none());
+            assert_eq!(cx.debug_bounds(grid).unwrap(), before);
+        }
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn an_event_popover_keeps_edits_when_dismissed_or_resized(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open_december(cx);
+        let note = app.read_with(cx, |app, _| {
+            app.library_state
+                .snapshot()
+                .unwrap()
+                .calendar_events
+                .iter()
+                .find(|event| event.id == "event_10")
+                .unwrap()
+                .note_id
+                .clone()
+        });
+        let grid = cx.debug_bounds("calendar-time-grid").unwrap();
+        let entry: &'static str = format!("calendar-entry-2026-12-23-{note}").leak();
+        click(cx, entry);
+        assert_eq!(cx.debug_bounds("calendar-time-grid").unwrap(), grid);
+        let popup = cx.debug_bounds("calendar-event-popover").unwrap();
+        assert!(popup.left() > cx.debug_bounds(entry).unwrap().right());
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input("Review");
+        click(cx, "calendar-slot-2026-12-21-555");
+        cx.update(|window, cx| window.click("calendar-keep-editing", cx));
+        cx.simulate_resize(size(px(500.), px(360.)));
+        cx.run_until_parked();
+        let popup = cx.debug_bounds("calendar-event-popover").unwrap();
+        assert!(popup.left() >= px(0.) && popup.right() <= px(500.));
+        assert!(popup.top() >= px(0.) && popup.bottom() <= px(360.));
+        cx.update(|window, cx| {
+            assert_eq!(window.find("calendar-title").value(), Some("Review"));
+            window.click("calendar-save-event", cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("calendar-event-popover").is_none());
+        let (saved, _) = fixture.session.client().read_calendar_event(note).unwrap();
+        assert_eq!(saved.title, "Review");
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
     fn a_drag_across_a_week_shows_the_event_it_makes(cx: &mut TestAppContext) {
         let (_app, cx, fixture) = open_december(cx);
         // Tall enough to show every hour.
@@ -1231,7 +1313,9 @@ mod tests {
             ["2026-12-22", "09:00", "2026-12-23", "11:00"]
         );
 
-        // All seven days still fit beside the form at desktop width.
+        // The form opens next to the day where the drag ended.
+        let popup = cx.debug_bounds("calendar-event-popover").unwrap();
+        assert!(popup.left() > wednesday.right());
         let grid = cx.debug_bounds("calendar-time-grid").unwrap();
         let sunday = cx.debug_bounds("calendar-slot-2026-12-27-540").unwrap();
         assert!(sunday.right() <= grid.right());
