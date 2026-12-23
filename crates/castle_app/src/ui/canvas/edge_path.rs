@@ -31,6 +31,8 @@ pub(super) enum Side {
 }
 
 impl Side {
+    pub(super) const ALL: [Self; 4] = [Self::Top, Self::Right, Self::Bottom, Self::Left];
+
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Left => "left",
@@ -95,7 +97,7 @@ impl Side {
             Self::Bottom => Self::Top,
         }
     }
-    fn direction(self, distance: Pixels) -> Point<Pixels> {
+    pub(super) fn direction(self, distance: Pixels) -> Point<Pixels> {
         match self {
             Self::Top => point(px(0.), -distance),
             Self::Right => point(distance, px(0.)),

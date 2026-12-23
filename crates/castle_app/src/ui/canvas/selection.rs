@@ -244,6 +244,12 @@ impl CastleApp {
                 right = right.max(f32::from(active.viewport.position(r.x + r.width, r.y).x));
             }
         }
+        // The points above the cards stay within reach below the controls.
+        let gap = if edge.is_some() {
+            10.
+        } else {
+            super::ports::room(active.viewport.zoom)
+        };
         let room = active.scroll.bounds().size;
         // Anchor to the selection in world space, size controls in screen space.
         let size = f32::from(self.metrics().canvas_action);
@@ -270,7 +276,7 @@ impl CastleApp {
             .absolute()
             .left(px(x.clamp(4., (f32::from(room.width) - width - 4.).max(4.))))
             .top(px(
-                (top - size - 20.).clamp(4., (f32::from(room.height) - size - 80.).max(4.))
+                (top - size - 10. - gap).clamp(4., (f32::from(room.height) - size - 80.).max(4.))
             ))
             .occlude()
             .flex()

@@ -169,6 +169,7 @@ impl CastleApp {
                         },
                     );
                 }
+                let board = hitbox.clone();
                 // Wheel zoom owns this gesture, including over scrollable card content.
                 window.on_mouse_event(move |event: &gpui::ScrollEvent, phase, window, cx| {
                     if phase != gpui::DispatchPhase::Capture || !hitbox.should_handle_scroll(window)
@@ -196,7 +197,7 @@ impl CastleApp {
                         }
                     });
                 });
-                super::gestures::capture_pointer(pointer_owner, window);
+                super::gestures::capture_pointer(pointer_owner, board, window);
                 for line in lines {
                     line.paint(bounds.origin, viewport.zoom as f32, window);
                 }
@@ -296,6 +297,7 @@ impl CastleApp {
                     }),
             )
             .children(active.drag_guides(&nodes))
+            .children(self.render_port(active, cx))
             .children(active.relation_menu.as_ref().map(|menu| menu.render(active)))
             .when_some(active.connection.drop_menu(), |stage, (source, x, y)| {
                 let mut position = viewport.position(x, y);

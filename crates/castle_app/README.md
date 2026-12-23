@@ -22,6 +22,10 @@ placement or reverts an unapplied inspector edit.
   ten units. Dragging a group moves cards fully inside its frame when the
   drag begins. Resizing the frame leaves its contents in place.
 
+Bring the pointer near the middle of a card's side and a point appears just
+outside it. Drag from the point to another card to draw an arrow, or to
+empty space to add a connected card. Groups have points too.
+
 Press **K** to place a task. A task card is edited in place:
 
 - Click the status to change it, or the round mark to finish or reopen the
@@ -34,10 +38,9 @@ Press **K** to place a task. A task card is edited in place:
 
 An arrow between two task cards is a relation between the tasks: one blocks
 the other (solid), is its parent (dashed), or is related to it (dotted).
-Drag from a card's edge to another card to add one. The arrow takes the
-colour of the status of the task it leaves. Click it to change what it
-means, swap its direction, or remove it. Relations are saved in the tasks,
-so every canvas that shows both tasks draws the same arrow.
+The arrow takes the colour of the status of the task it leaves. Click it to
+change what it means, swap its direction, or remove it. Relations are saved
+in the tasks, so every canvas that shows both tasks draws the same arrow.
 
 On desktop, press **L** to place a web link. Double-click a link card or
 choose **Browse in Canvas** in its inspector to interact with the page.

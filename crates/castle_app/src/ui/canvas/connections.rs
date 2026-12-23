@@ -6,7 +6,7 @@ use super::{
 use castle_runtime::{CanvasEdge, CanvasNode, CanvasNodeKind};
 use gpui::{Context, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window};
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Source {
     pub id: String,
     pub side: Side,
@@ -41,6 +41,9 @@ pub(super) enum Connection {
 }
 
 impl Connection {
+    pub(super) fn idle(&self) -> bool {
+        matches!(self, Self::Idle)
+    }
     pub(super) fn picking(&self) -> bool {
         matches!(self, Self::PickTarget { .. })
     }

@@ -93,6 +93,7 @@ impl OpenCanvas {
         }
         let anchor = self.canvas_world_point(pointer);
         self.viewport.zoom = zoom;
+        self.port = None;
         let after = self.canvas_world_point(pointer);
         self.viewport.x += anchor.0 - after.0;
         self.viewport.y += anchor.1 - after.1;
@@ -553,8 +554,15 @@ impl CastleApp {
 
 /// A card or inspector can cover the original hitbox during a drag. Once pressed,
 /// keep delivering motion and release to the gesture that owns the pointer.
-pub(super) fn capture_pointer(app: gpui::WeakEntity<CastleApp>, window: &mut Window) {
+pub(super) fn capture_pointer(
+    app: gpui::WeakEntity<CastleApp>,
+    board: gpui::Hitbox,
+    window: &mut Window,
+) {
     let moves = app.clone();
+    let presses = app.clone();
+    let exits = app.clone();
+    let pressed_board = board.clone();
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
         if phase != gpui::DispatchPhase::Capture {
             return;
@@ -569,8 +577,26 @@ pub(super) fn capture_pointer(app: gpui::WeakEntity<CastleApp>, window: &mut Win
                 this.move_wire(event, window, cx);
             } else if active.gesture.is_some() {
                 this.move_canvas_surface(event, window, cx);
+            } else {
+                let free = event.pressed_button.is_none() && board.is_hovered(window);
+                this.approach_port(free.then_some(event.position), cx);
             }
         });
+    });
+    // A finger lands without coming close first, so a tap by a side shows its
+    // point and the next one takes it.
+    window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+        if phase == gpui::DispatchPhase::Capture {
+            let on_board = pressed_board.is_hovered(window);
+            let _ = presses.update(cx, |this, cx| {
+                this.approach_port(on_board.then_some(event.position), cx);
+            });
+        }
+    });
+    window.on_mouse_event(move |_: &gpui::MouseExitEvent, phase, _, cx| {
+        if phase == gpui::DispatchPhase::Capture {
+            let _ = exits.update(cx, |this, cx| this.approach_port(None, cx));
+        }
     });
     window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
         if phase != gpui::DispatchPhase::Capture {

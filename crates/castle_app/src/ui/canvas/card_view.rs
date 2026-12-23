@@ -1,7 +1,6 @@
 use super::{
     CastleApp, OpenCanvas, canvas_button,
     cards::{canvas_note_heading, canvas_web_url},
-    edge_path::Side,
     edges::canvas_color,
     field_for,
     geometry::{Handle, display},
@@ -97,7 +96,6 @@ impl CastleApp {
                 )
             })
         };
-        let ports_shown = task.is_some() && active.hovered.as_deref() == Some(&node.id);
         let card = div()
             .id(SharedString::from(format!("canvas-item-{id}")))
             .tab_index(0)
@@ -412,67 +410,6 @@ impl CastleApp {
                             .group_hover("canvas-card", |s| s.opacity(1.))
                             .when(selected, |s| s.opacity(1.))
                             .child(super::CanvasText::new(preview, viewport.zoom)),
-                    )
-                },
-            )
-            .when(
-                !group && active.tool.is_none() && !active.inline_text,
-                |card| {
-                    card.children(
-                        [Side::Left, Side::Right, Side::Top, Side::Bottom].map(|side| {
-                            let source = super::connections::Source {
-                                id: node.id.clone(),
-                                side,
-                            };
-                            let hit_size = px((22. * viewport.zoom as f32).clamp(8., 22.));
-                            let dot = div()
-                                .id(SharedString::from(format!("port-{}", side.name())))
-                                .debug_selector(move || {
-                                    format!(
-                                        "canvas-{}-port-{}",
-                                        if selected { "selected" } else { "hover" },
-                                        side.name()
-                                    )
-                                })
-                                .absolute()
-                                .size(hit_size)
-                                .opacity(if ports_shown { 0.6 } else { 0. })
-                                .hover(|port| port.opacity(1.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    div()
-                                        .size(px((8. * viewport.zoom as f32).clamp(4., 12.)))
-                                        .rounded_full()
-                                        .border_1()
-                                        .border_color(rgb(TEXT))
-                                        .bg(rgb(ACCENT_HOVER)),
-                                )
-                                .cursor_crosshair();
-                            let dot = match side {
-                                Side::Left => {
-                                    dot.left_0().top(gpui::relative(0.50)).mt(-hit_size / 2.)
-                                }
-                                Side::Right => {
-                                    dot.right_0().top(gpui::relative(0.50)).mt(-hit_size / 2.)
-                                }
-                                Side::Top => {
-                                    dot.top_0().left(gpui::relative(0.50)).ml(-hit_size / 2.)
-                                }
-                                Side::Bottom => {
-                                    dot.bottom_0().left(gpui::relative(0.50)).ml(-hit_size / 2.)
-                                }
-                            };
-                            dot.on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    this.begin_wire(source.clone(), event.position, cx);
-                                }),
-                            )
-                            .on_click(|_, _, cx| cx.stop_propagation())
-                        }),
                     )
                 },
             )

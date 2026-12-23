@@ -29,6 +29,7 @@ pub(super) use magnify::listen as listen_magnify;
 mod markdown;
 mod media;
 mod model;
+mod ports;
 #[cfg(test)]
 mod render_tests;
 mod selection;
@@ -104,6 +105,8 @@ struct OpenCanvas {
     gesture: Option<gestures::SurfaceGesture>,
     tool: Option<PlacementTool>,
     connection: connections::Connection,
+    /// The point by a card's side that the pointer came close to.
+    port: Option<connections::Source>,
     /// The task card under the pointer.
     hovered: Option<String>,
     /// The editor open on a task card.
@@ -225,6 +228,7 @@ impl OpenCanvas {
             gesture: None,
             tool: None,
             connection: Default::default(),
+            port: None,
             hovered: None,
             task_menu: None,
             pulse: None,
@@ -933,6 +937,7 @@ impl OpenCanvas {
         self.drag = None;
         self.gesture = None;
         self.connection = Default::default();
+        self.port = None;
         self.hovered = None;
         self.task_menu = None;
         self.relation_menu = None;
