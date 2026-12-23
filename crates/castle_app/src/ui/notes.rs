@@ -2,7 +2,7 @@ pub(super) mod footnotes;
 
 use std::{path::PathBuf, time::Duration};
 
-use castle_runtime::{AppSnapshot, CatalogNote, NoteContent, UpdateViewPreference, github_slug};
+use castle_runtime::{AppSnapshot, CatalogNote, NoteContent, github_slug};
 use gpui::{
     Anchor, AnyElement, App, Context, Div, FocusHandle, FontWeight, ScrollAnchor, ScrollHandle,
     SharedString, Stateful, Task, Window, anchored, canvas, deferred, div, fill, point, prelude::*,
@@ -261,20 +261,6 @@ impl CastleApp {
                 },
             )
             .into_any_element()
-    }
-
-    pub(super) fn note_reading_progress_button(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> Option<gpui_kit::component::button::Button> {
-        self.client.as_ref()?;
-        let enabled = self.library_state.preferences().reading_progress;
-        Some(
-            self.toolbar_pill("note-reading-progress", "READING PROGRESS", enabled)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.update_preference(UpdateViewPreference::ToggleReadingProgress, cx);
-                })),
-        )
     }
 
     pub(super) fn note_header(&self, note: &CatalogNote) -> impl IntoElement {

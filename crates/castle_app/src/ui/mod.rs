@@ -60,7 +60,7 @@ use gpui::{
 };
 
 use gpui_kit::component::{
-    Disableable, Selectable,
+    Disableable,
     button::{Button, ButtonVariants},
 };
 
@@ -822,10 +822,7 @@ impl CastleApp {
                 show_project
                     && matches!(
                         self.route,
-                        Route::Note(_)
-                            | Route::Sheet(_)
-                            | Route::SheetLibrary(_)
-                            | Route::KnowledgeInsights
+                        Route::Sheet(_) | Route::SheetLibrary(_) | Route::KnowledgeInsights
                     ),
                 |main| main.child(self.page_toolbar(cx)),
             )
@@ -1045,20 +1042,11 @@ impl CastleApp {
         let editing = self.editor.is_some();
         let bundled_help = self.showing_bundled_help();
         let dirty = self.has_dirty_editor(cx);
-        div()
-            .min_h(px(40.0))
-            .w_full()
-            .flex_none()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .py_1()
-            .border_b_1()
-            .border_color(rgb(LINE_SOFT))
-            .bg(rgb(NAV))
-            .child(self.render_note_navigation(cx))
+        self.page_toolbar(cx)
+            .child(div().flex_1())
+            .when(!editing, |toolbar| {
+                toolbar.child(self.render_note_navigation(cx))
+            })
             .when(editing, |toolbar| {
                 toolbar.child(
                     Button::new("note-read-mode")
@@ -1067,12 +1055,11 @@ impl CastleApp {
                         .on_click(cx.listener(|this, _, _, cx| this.request_close_editor(cx))),
                 )
             })
-            .child(div().flex_1())
             .when(editing, |toolbar| {
                 toolbar.child(
                     controls::compact_button(
                         "save-note",
-                        if dirty { "SAVE" } else { "SAVED" },
+                        if dirty { "Save" } else { "Saved" },
                         false,
                     )
                     .h(px(26.))
@@ -1080,11 +1067,7 @@ impl CastleApp {
                     .on_click(cx.listener(|this, _, _, cx| this.save_editor(cx))),
                 )
             })
-            .when(!editing, |toolbar| {
-                toolbar.children(self.note_reading_progress_button(cx))
-            })
             .children(self.pin_note_button(cx))
-            .children(self.note_placement_buttons(cx))
             .when(!editing && !bundled_help, |toolbar| {
                 toolbar.child(
                     icon_button("note-actions", "more", "Note actions", false).on_click(
@@ -1102,29 +1085,6 @@ impl CastleApp {
                         ),
                 )
             })
-            .child(
-                icon_button("chrome-Note details", "panel-stats", "Note details", false)
-                    .disabled(true),
-            )
-    }
-
-    fn toolbar_pill(&self, id: &'static str, label: &'static str, selected: bool) -> Button {
-        toolbar_button(id)
-            .h(px(26.))
-            .px_3()
-            .rounded(px(0.))
-            .border_b_2()
-            .border_color(rgb(if selected { ACCENT } else { NAV }))
-            .selected(selected)
-            .toggled(selected)
-            .accessibility_label(label)
-            .child(
-                div()
-                    .text_size(px(9.))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(if selected { TEXT } else { MUTED }))
-                    .child(label),
-            )
     }
 
     fn render_library_chooser(&self, message: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
