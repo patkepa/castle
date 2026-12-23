@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- "The current editor stays in place until the last stage." The new view shows only with `CASTLE_NOTE_EDITOR=1`. Without it, saving, leaving and closing work exactly as they do now.
+- During the preview, saving, leaving and closing in the existing editor stayed unchanged. The unified editor is now the default for project Markdown notes.
 - "Opening a note and leaving it writes nothing."
 - "Castle saves one second after you stop typing, and at least every ten seconds during continuous typing."
 - "It also saves at once on ⌘S, leaving the note, switching libraries, closing the window, quitting, and when the app moves to the background on iPhone and iPad."

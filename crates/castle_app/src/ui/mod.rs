@@ -1035,6 +1035,7 @@ impl CastleApp {
     fn render_note_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         use gpui_kit::component::button::{Button, ButtonVariants};
         let editing = self.editor.is_some();
+        let bundled_help = self.showing_bundled_help();
         let dirty = self.has_dirty_editor(cx);
         div()
             .min_h(px(40.0))
@@ -1050,18 +1051,14 @@ impl CastleApp {
             .border_color(rgb(LINE_SOFT))
             .bg(rgb(NAV))
             .child(self.render_note_navigation(cx))
-            .child(
-                self.toolbar_pill("READ", !editing)
-                    .id("note-read-mode")
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| this.request_close_editor(cx))),
-            )
-            .child(
-                self.toolbar_pill("SOURCE", editing)
-                    .id("note-source-mode")
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, window, cx| this.start_editing(window, cx))),
-            )
+            .when(editing, |toolbar| {
+                toolbar.child(
+                    Button::new("note-read-mode")
+                        .ghost()
+                        .label("Read")
+                        .on_click(cx.listener(|this, _, _, cx| this.request_close_editor(cx))),
+                )
+            })
             .child(div().flex_1())
             .when(editing, |toolbar| {
                 toolbar.child(
@@ -1087,7 +1084,7 @@ impl CastleApp {
             })
             .children(self.pin_note_button(cx))
             .children(self.note_placement_buttons(cx))
-            .when(!editing, |toolbar| {
+            .when(!editing && !bundled_help, |toolbar| {
                 toolbar.child(
                     Button::new("note-actions")
                         .ghost()
@@ -1098,23 +1095,16 @@ impl CastleApp {
                         ),
                 )
             })
-            .child(
-                div()
-                    .id("edit-note")
-                    .group("icon-button")
-                    .size_7()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .hover(|style| style.bg(rgb(RAISED)))
-                    .on_click(cx.listener(|this, _, window, cx| this.start_editing(window, cx)))
-                    .child(
-                        icon("edit", 16, MUTED)
-                            .group_hover("icon-button", |style| style.text_color(rgb(TEXT))),
-                    ),
-            )
+            .when(!editing && bundled_help, |toolbar| {
+                toolbar.child(
+                    Button::new("customize-help")
+                        .ghost()
+                        .label("Customize")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.start_editing(window, cx)),
+                        ),
+                )
+            })
             .child(self.chrome_button("panel-stats", "Note details"))
     }
 

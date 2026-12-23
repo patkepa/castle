@@ -1,6 +1,6 @@
 # Unified note editor
 
-Approved on 2026-12-22. The desktop editor and stage 6 touch controls are available with `CASTLE_NOTE_EDITOR=1`. The iPhone input check is still open. Keep the existing editor as the default until it passes.
+Approved on 2026-12-22. Project Markdown notes now open in the unified editor by default on Mac, iPhone and iPad. Built-in Markdown help and MDX files open in the reader.
 
 Items marked **(call)** are choices made while writing this document, not something Patryk asked for.
 
@@ -203,7 +203,7 @@ Nothing measured so far speaks against GPUI Kit. The numbers leave out the time 
 
 ## Stage 3 result
 
-Checked on a Mac on 2026-12-22. Start Castle with `CASTLE_NOTE_EDITOR=1` to open notes in the new view.
+Checked on a Mac on 2026-12-22 during the editor preview.
 
 Times are from the key press to the end of layout and drawing commands, in a release build and a note of 10,004 lines. They leave out the GPU and the time macOS takes to deliver a key.
 
@@ -237,7 +237,7 @@ Castle does not watch its files. It hears about sync and its own forms, and the 
 
 ## Title and properties result
 
-The second half of stage 4 is available with `CASTLE_NOTE_EDITOR=1`. The regular reader is still the default. Use a copy of a project when trying the editor. It writes changes to the open project.
+The second half of stage 4 added title and property editing. Use a copy of a project when testing. Castle writes changes to the open project.
 
 - A matching first heading appears once. Editing the title updates its original source and any matching heading. Castle adds a title property when the name came from the file or Markdown formatting would change the name on reopening. An incoming wiki link by title keeps working through an alias.
 - The title, tags, properties and body share one undo history. Enter moves from the title into the body. A new note starts there. Tab visits the header controls. A number or date that is still incomplete leaves the last valid value in the document.
@@ -274,9 +274,9 @@ The accessibility tree keeps the note's headings, paragraphs, code and tables. I
 
 GPUI tests check the focused field, link and image labels, combined characters, reversed selections, long lines and changing table cells. VoiceOver itself still needs a hands-on check.
 
-## Device checks before switching
+## Device checks
 
-Before switching the default, check the following on iPhone and iPad with a copy of a project.
+Run these checks on iPhone and iPad with a copy of a project.
 
 - Scroll a long note, tap near the bottom and type. Check that the cursor stays above the keyboard after rotation. Try a hardware keyboard too.
 - Enter accents and Japanese text with the system keyboard. Move the cursor while composing, accept a candidate and press Backspace at a paragraph boundary. Undo and reopen the saved note.
@@ -293,7 +293,7 @@ Before switching the default, check the following on iPhone and iPad with a copy
 - **Speed:** typing in a 10,000-line note never drops below 60 frames per second on a Mac in a release build.
 - **Accessibility:** every control can be reached by keyboard and has a label, and VoiceOver reads the note's text.
 - `cargo xtask check`, then screenshots of the same notes before and after on Mac, iPad and iPhone.
-- Update `docs/gpui-desktop-architecture.md` and the Markdown help page. The READMEs do not describe the note editor.
+- Keep the app guide and the Markdown help page in sync with the editor.
 
 ## Left to the builder
 

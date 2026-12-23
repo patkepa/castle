@@ -5,7 +5,7 @@ use std::{collections::HashMap, ops::Range, rc::Rc, sync::Arc, time::Instant};
 use castle_runtime::{AppSnapshot, Block, BlockId, EditorState, MarkKind, NoteDocument, Unit};
 use gpui::{
     Action, AnyElement, AnyWindowHandle, App, ClipboardItem, Context, CursorStyle, EventEmitter,
-    FocusHandle, Focusable, Global, IntoElement, KeyBinding, ListAlignment, ListOffset, ListState,
+    FocusHandle, Focusable, IntoElement, KeyBinding, ListAlignment, ListOffset, ListState,
     MouseButton, Pixels, Render, Role, Subscription, Window, actions, div, list, prelude::*, px,
     rgb,
 };
@@ -42,11 +42,6 @@ mod surface;
 mod tests;
 mod touch;
 
-/// Present when notes open in this view instead of the reader.
-pub(super) struct UnifiedNotes;
-
-impl Global for UnifiedNotes {}
-
 /// Moves the caret, or with `select` that end of the selection.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = castle_note, no_json)]
@@ -70,9 +65,6 @@ actions!(castle_note, [Indent, Outdent, LineBreak, PasteLiteral]);
 const CONTEXT: &str = "CastleNoteEditor && !CastleNoteHeader";
 
 pub(super) fn bind_keys(cx: &mut App) {
-    if std::env::var_os("CASTLE_NOTE_EDITOR").is_some_and(|value| value == "1") {
-        cx.set_global(UnifiedNotes);
-    }
     let steps = [
         ("left", "shift-left", Step::Character { forward: false }),
         ("right", "shift-right", Step::Character { forward: true }),

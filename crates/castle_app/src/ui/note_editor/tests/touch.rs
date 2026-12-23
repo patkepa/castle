@@ -106,7 +106,7 @@ fn holding_and_sliding_moves_one_caret(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn holding_a_link_offers_edit_without_following_it_or_focusing_text(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app("# Walk\n\nVisit [[Harbor]]", true, cx);
+    let (library, cx) = open_in_app("# Walk\n\nVisit [[Harbor]]", cx);
     let editor = library.editor(cx);
     let link = point_at(&editor, "\u{fffc}", cx);
     hold(link, cx);
@@ -119,7 +119,7 @@ fn holding_a_link_offers_edit_without_following_it_or_focusing_text(cx: &mut Tes
 
 #[gpui::test]
 fn cancelling_a_hold_dismisses_the_link_preview(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app("# Walk\n\nVisit [[Harbor]]", true, cx);
+    let (library, cx) = open_in_app("# Walk\n\nVisit [[Harbor]]", cx);
     let editor = library.editor(cx);
     let link = point_at(&editor, "\u{fffc}", cx);
     hold(link, cx);

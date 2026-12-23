@@ -24,7 +24,7 @@ fn edit_body_and_open_form(library: &Library, cx: &mut VisualTestContext) {
 
 #[gpui::test]
 fn the_person_form_owns_the_name_and_tags_but_not_the_profession(cx: &mut TestAppContext) {
-    let (library, cx) = open_file("people/alex.md", "person_alex", PERSON, true, cx);
+    let (library, cx) = open_file("people/alex.md", "person_alex", PERSON, cx);
     assert!(cx.debug_bounds("note-locked-title").is_some());
     assert!(cx.debug_bounds("note-title").is_none());
     assert!(cx.debug_bounds("note-add-tag").is_none());
@@ -52,7 +52,7 @@ fn the_person_form_owns_the_name_and_tags_but_not_the_profession(cx: &mut TestAp
 
 #[gpui::test]
 fn the_task_form_can_save_after_opening_from_an_edited_note(cx: &mut TestAppContext) {
-    let (library, cx) = open_file("tasks/walk.md", "task_walk", TASK, true, cx);
+    let (library, cx) = open_file("tasks/walk.md", "task_walk", TASK, cx);
     press("note-properties", cx);
     assert!(cx.debug_bounds("note-input-status").is_none());
     assert!(cx.debug_bounds("note-input-created").is_some());
@@ -76,7 +76,7 @@ fn the_task_form_can_save_after_opening_from_an_edited_note(cx: &mut TestAppCont
 
 #[gpui::test]
 fn the_calendar_form_keeps_the_edited_note_and_its_other_properties(cx: &mut TestAppContext) {
-    let (library, cx) = open_file(EVENT_FILE, "event_walk", EVENT, true, cx);
+    let (library, cx) = open_file(EVENT_FILE, "event_walk", EVENT, cx);
     press("note-properties", cx);
     assert!(cx.debug_bounds("note-input-date").is_none());
     assert!(cx.debug_bounds("note-add-tag").is_some());
@@ -101,7 +101,7 @@ fn the_calendar_form_keeps_the_edited_note_and_its_other_properties(cx: &mut Tes
 
 #[gpui::test]
 fn a_conflict_keeps_the_edited_note_open_instead_of_opening_the_form(cx: &mut TestAppContext) {
-    let (library, cx) = open_file(EVENT_FILE, "event_walk", EVENT, true, cx);
+    let (library, cx) = open_file(EVENT_FILE, "event_walk", EVENT, cx);
     let other = EVENT.replace("Body", "Another version");
     std::fs::write(library.path(EVENT_FILE, cx), &other).unwrap();
     edit_body_and_open_form(&library, cx);
@@ -115,7 +115,7 @@ fn a_conflict_keeps_the_edited_note_open_instead_of_opening_the_form(cx: &mut Te
 
 #[gpui::test]
 fn a_form_save_refreshes_the_open_note_in_place(cx: &mut TestAppContext) {
-    let (library, cx) = open_file(EVENT_FILE, "event_walk", EVENT, true, cx);
+    let (library, cx) = open_file(EVENT_FILE, "event_walk", EVENT, cx);
     let editor = library.editor(cx);
     let client = library.session.client();
     let (event, source) = client.read_calendar_event("event_walk".into()).unwrap();

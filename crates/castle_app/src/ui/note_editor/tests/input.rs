@@ -509,7 +509,7 @@ fn an_empty_note_can_be_clicked_and_typed_into(cx: &mut TestAppContext) {
 #[gpui::test]
 fn clicking_a_link_follows_it(cx: &mut TestAppContext) {
     let source = "# Walk\n\nTo the [[harbor]] and [back](harbor.md) again.\n";
-    let (library, cx) = open_in_app(source, true, cx);
+    let (library, cx) = open_in_app(source, cx);
     for part in ["\u{fffc}", "back"] {
         library.app.update(cx, |app, cx| {
             app.route = Route::Note("notes/walk".into());

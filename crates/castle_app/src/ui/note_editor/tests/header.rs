@@ -18,7 +18,7 @@ pub(super) fn press(label: &'static str, cx: &mut VisualTestContext) {
 #[gpui::test]
 fn renaming_keeps_links_by_title_working(cx: &mut TestAppContext) {
     use castle_runtime::{ResolvedNoteLink, SaveSourceInput};
-    let (library, cx) = open_in_app(&SOURCE.replace("Walk", "Old Name"), true, cx);
+    let (library, cx) = open_in_app(&SOURCE.replace("Walk", "Old Name"), cx);
     let client = library.session.client();
     let other = client.read_source("notes/harbor").unwrap();
     client
@@ -52,7 +52,7 @@ fn renaming_keeps_links_by_title_working(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_long_title_wraps(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app(SOURCE, true, cx);
+    let (library, cx) = open_in_app(SOURCE, cx);
     let height = cx.debug_bounds("note-title").unwrap().size.height;
     press("note-title", cx);
     cx.simulate_keystrokes("cmd-a");
@@ -76,7 +76,7 @@ fn title(library: &Library, cx: &mut VisualTestContext) -> String {
 
 #[gpui::test]
 fn the_title_shows_once_and_saves_in_both_places(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app(SOURCE, true, cx);
+    let (library, cx) = open_in_app(SOURCE, cx);
     let editor = library.editor(cx);
     assert_eq!(title(&library, cx), "Walk");
     assert_eq!(shown(&editor, cx), "|Body");
@@ -97,7 +97,7 @@ fn the_title_shows_once_and_saves_in_both_places(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn enter_and_down_go_to_the_body_and_up_comes_back(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app(SOURCE, true, cx);
+    let (library, cx) = open_in_app(SOURCE, cx);
     let editor = library.editor(cx);
     press("note-title", cx);
     cx.simulate_keystrokes("enter");
@@ -112,7 +112,7 @@ fn enter_and_down_go_to_the_body_and_up_comes_back(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn an_empty_title_comes_back_when_left(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app(SOURCE, true, cx);
+    let (library, cx) = open_in_app(SOURCE, cx);
     press("note-title", cx);
     cx.simulate_keystrokes("cmd-a backspace enter");
     library.settle(cx);
@@ -122,15 +122,17 @@ fn an_empty_title_comes_back_when_left(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_new_note_opens_with_the_cursor_in_its_body(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app(SOURCE, true, cx);
-    let new = library
-        .session
-        .client()
-        .create_titled_note("notes".into(), "Brand new".into())
-        .unwrap();
-    library
-        .app
-        .update(cx, |app, cx| app.open_created_note(new.note_id, cx));
+    use crate::{route::Route, ui::library_creation::EntryKind};
+    let (library, cx) = open_in_app(SOURCE, cx);
+    cx.update(|window, cx| {
+        library.app.update(cx, |app, cx| {
+            app.navigate(Route::browse("notes", Vec::new()), cx);
+            app.open_library_creation(EntryKind::Note, window, cx);
+        });
+    });
+    library.settle(cx);
+    cx.simulate_input("Brand new");
+    cx.simulate_keystrokes("enter");
     library.settle(cx);
     cx.simulate_input("Start");
     assert_eq!(shown(&library.editor(cx), cx), "Start|");
@@ -146,7 +148,7 @@ pub(super) fn replace(label: &'static str, text: &str, cx: &mut VisualTestContex
 #[gpui::test]
 fn tags_can_be_added_suggested_and_removed(cx: &mut TestAppContext) {
     let source = "---\ntags:\n  - walk\n---\n# Walk\n\nBody\n";
-    let (library, cx) = open_in_app(source, true, cx);
+    let (library, cx) = open_in_app(source, cx);
     let client = library.session.client();
     let other = client.read_source("notes/harbor").unwrap();
     client
@@ -181,7 +183,7 @@ fn tags_can_be_added_suggested_and_removed(cx: &mut TestAppContext) {
 #[gpui::test]
 fn properties_start_collapsed_and_each_kind_is_editable(cx: &mut TestAppContext) {
     let source = "---\ncaption: 'Sea'  # keep\nsteps: 12\nday: 2026-10-10\ndone: false\npeople: ['Alex, Jr.', Kim]\n---\n# Walk\n\nBody\n";
-    let (library, cx) = open_in_app(source, true, cx);
+    let (library, cx) = open_in_app(source, cx);
     assert!(cx.debug_bounds("note-field-caption").is_none());
     press("note-properties", cx);
     replace("note-input-caption", "Sky", cx);
@@ -202,7 +204,7 @@ fn properties_start_collapsed_and_each_kind_is_editable(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn a_new_property_can_be_added_edited_removed_and_restored(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app("# Walk\n\nBody\n", true, cx);
+    let (library, cx) = open_in_app("# Walk\n\nBody\n", cx);
     press("note-properties", cx);
     replace("note-property-name", "color", cx);
     cx.simulate_keystrokes("enter");
@@ -228,7 +230,7 @@ fn a_new_property_can_be_added_edited_removed_and_restored(cx: &mut TestAppConte
 #[gpui::test]
 fn identity_and_nested_properties_are_read_only(cx: &mut TestAppContext) {
     let source = "---\nid: notes/walk\ntype: project\nschema_version: 1\nlocation:\n  lat: 54\n---\n# Walk\n";
-    let (library, cx) = open_in_app(source, true, cx);
+    let (library, cx) = open_in_app(source, cx);
     press("note-properties", cx);
     macro_rules! locked {
         ($key:literal) => {
@@ -246,7 +248,7 @@ fn identity_and_nested_properties_are_read_only(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn invalid_properties_leave_the_body_editable(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app(SOURCE, true, cx);
+    let (library, cx) = open_in_app(SOURCE, cx);
     let invalid = "---\nx: [\n---\n# Walk\n\nBody\n";
     std::fs::write(library.path("notes/walk.md", cx), invalid).unwrap();
     library.app.update(cx, |app, cx| app.check_open_note(cx));
@@ -263,7 +265,7 @@ fn invalid_properties_leave_the_body_editable(cx: &mut TestAppContext) {
 #[gpui::test]
 fn tab_visits_tag_and_property_controls_without_indenting_the_body(cx: &mut TestAppContext) {
     let source = "---\ntags: [morning]\ncolor: blue\n---\n# Walk\n\nBody\n";
-    let (library, cx) = open_in_app(source, true, cx);
+    let (library, cx) = open_in_app(source, cx);
     cx.simulate_accessibility_activation();
     library.settle(cx);
     press("note-title", cx);
@@ -305,7 +307,7 @@ fn tab_visits_tag_and_property_controls_without_indenting_the_body(cx: &mut Test
 #[gpui::test]
 fn an_incomplete_date_never_replaces_the_last_valid_date(cx: &mut TestAppContext) {
     let source = "---\nday: 2026-02-14\n---\n# Walk\n\nBody\n";
-    let (library, cx) = open_in_app(source, true, cx);
+    let (library, cx) = open_in_app(source, cx);
     press("note-properties", cx);
     replace("note-input-day", "2026-02-3", cx);
     assert_eq!(written(&library.editor(cx), cx), source);

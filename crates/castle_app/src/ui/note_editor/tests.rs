@@ -10,7 +10,7 @@ use gpui::{AppContext, Entity, TestAppContext, VisualTestContext, px, size};
 use gpui_kit::base::text::editor_host::Caret;
 
 use super::{
-    NoteEditor, UnifiedNotes,
+    NoteEditor,
     blocks::{Host, leaf_key},
 };
 use crate::{route::Route, ui::CastleApp};
@@ -242,20 +242,18 @@ impl Library {
     }
 }
 
-/// Opens `notes/walk.md`, in the new view if that is asked for.
+/// Opens `notes/walk.md` through the same route as the Library.
 pub(super) fn open_in_app<'a>(
     source: &str,
-    is_unified: bool,
     cx: &'a mut TestAppContext,
 ) -> (Library, &'a mut VisualTestContext) {
-    open_file("notes/walk.md", "notes/walk", source, is_unified, cx)
+    open_file("notes/walk.md", "notes/walk", source, cx)
 }
 
 fn open_file<'a>(
     path: &str,
     id: &str,
     source: &str,
-    is_unified: bool,
     cx: &'a mut TestAppContext,
 ) -> (Library, &'a mut VisualTestContext) {
     let temp = tempfile::tempdir().unwrap();
@@ -277,9 +275,6 @@ fn open_file<'a>(
     };
     cx.update(crate::theme::init_kit);
     cx.update(crate::ui::bind_keys);
-    if is_unified {
-        cx.update(|cx| cx.set_global(UnifiedNotes));
-    }
     let mut content = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
         let app = cx.new(|cx| {
@@ -311,11 +306,72 @@ fn open_file<'a>(
 }
 
 #[gpui::test]
-fn the_new_view_shows_only_when_asked_for(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app("# Walk\n\nTo the [[harbor]].\n", false, cx);
+fn markdown_opens_in_place_and_bundled_help_stays_in_the_reader(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app("# Walk\n\nTo the [[harbor]].\n", cx);
+    assert!(cx.debug_bounds("note-editor").is_some());
+    library.app.update(cx, |app, cx| {
+        app.navigate(Route::Note(crate::ui::markdown_help::NOTE_ID.into()), cx);
+    });
+    library.settle(cx);
     assert!(cx.debug_bounds("note-editor").is_none());
-    cx.update(|_, cx| cx.set_global(UnifiedNotes));
-    library.app.update(cx, |_, cx| cx.notify());
+    library.app.read_with(cx, |app, _| {
+        assert!(app.open_note.is_none());
+        assert!(app.editor.is_none());
+    });
+    library.app.update(cx, |app, cx| {
+        app.navigate(Route::Note("notes/harbor".into()), cx);
+    });
     library.settle(cx);
     assert!(cx.debug_bounds("note-editor").is_some());
+}
+
+#[gpui::test]
+fn customizing_help_opens_the_project_copy_in_place(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app("# Walk\n", cx);
+    cx.update(|window, cx| {
+        library
+            .app
+            .update(cx, |app, cx| app.open_markdown_help(window, cx));
+    });
+    library.settle(cx);
+    assert!(!library.path("notes/castle_help.md", cx).exists());
+    cx.update(|window, cx| {
+        library.app.update(cx, |app, cx| {
+            assert!(app.showing_bundled_help());
+            app.start_editing(window, cx);
+        });
+    });
+    library.settle(cx);
+    assert!(cx.debug_bounds("note-editor").is_some());
+    assert!(library.path("notes/castle_help.md", cx).exists());
+    library.app.read_with(cx, |app, _| {
+        assert!(!app.showing_bundled_help());
+        assert!(app.editor.is_none());
+    });
+}
+
+#[gpui::test]
+fn mdx_stays_in_the_reader_even_on_the_edit_shortcut(cx: &mut TestAppContext) {
+    let source = "# Trip\n\nRead this.\n";
+    let (library, cx) = open_file("notes/trip.mdx", "notes/trip", source, cx);
+    cx.update(|window, cx| {
+        library.app.update(cx, |app, cx| {
+            assert!(
+                app.library_state
+                    .snapshot()
+                    .unwrap()
+                    .note_by_id("notes/trip")
+                    .is_some()
+            );
+            app.focus_shell(window, cx);
+        });
+    });
+    cx.simulate_keystrokes("cmd-e");
+    library.settle(cx);
+    assert!(cx.debug_bounds("note-editor").is_none());
+    library.app.read_with(cx, |app, _| {
+        assert!(app.open_note.is_none());
+        assert!(app.editor.is_none());
+    });
+    assert_eq!(library.read("notes/trip.mdx", cx), source);
 }

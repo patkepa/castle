@@ -15,7 +15,7 @@ use gpui::{
 };
 
 use super::{
-    Host, NoteEditor, NoteEvent, PAGE_WIDTH, UnifiedNotes,
+    Host, NoteEditor, NoteEvent, PAGE_WIDTH,
     bar::Choice,
     saving::{Phase, SaveError, Saving, Seen, Ticket},
 };
@@ -114,11 +114,9 @@ impl OpenNote {
     }
 }
 
-/// Whether a note opens in the new view.
-pub(in crate::ui) fn opens_unified(note: &CatalogNote, cx: &App) -> bool {
-    cx.has_global::<UnifiedNotes>()
-        && note.content_path != markdown_help::CONTENT_PATH
-        && note.source_file.ends_with(".md")
+/// Only Markdown files in the project can be edited in place.
+pub(in crate::ui) fn editable_in_place(note: &CatalogNote) -> bool {
+    note.content_path != markdown_help::CONTENT_PATH && note.source_file.ends_with(".md")
 }
 
 /// Writes a note, off the main thread. Returns the new revision.
@@ -153,7 +151,7 @@ pub(super) fn write_note(
 }
 
 impl CastleApp {
-    /// The note in the new view, if it opens in that.
+    /// Leave built-in documents and unsupported formats to the reader.
     pub(in crate::ui) fn render_open_note(
         &self,
         library: &AppSnapshot,
@@ -162,7 +160,7 @@ impl CastleApp {
         beside: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !opens_unified(note, cx) {
+        if !editable_in_place(note) {
             return None;
         }
         let open = self.open_note.as_ref();

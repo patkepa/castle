@@ -39,7 +39,6 @@ struct MenuItem {
 enum MenuCommand {
     Open(Route),
     Copy(String, &'static str),
-    Edit,
     Place(PlacementKind, String),
     Pin(String),
     Create(EntryKind, Route),
@@ -200,9 +199,6 @@ impl CastleApp {
                     MenuItem::new("Copy record ID", Copy(note.id.clone(), "Record ID copied")),
                 ];
                 if self.client.is_some() {
-                    if &self.route == destination {
-                        items.push(MenuItem::new("Edit note", Edit));
-                    }
                     items.extend([
                         MenuItem::new("Move to…", Place(PlacementKind::Move, id.clone())),
                         MenuItem::new("Rename", Place(PlacementKind::Rename, id.clone())),
@@ -295,7 +291,6 @@ impl CastleApp {
                 cx.write_to_clipboard(ClipboardItem::new_string(value));
                 self.show_context_feedback(message, cx);
             }
-            MenuCommand::Edit => self.start_editing(window, cx),
             MenuCommand::Place(kind, note) => self.begin_note_placement(kind, note, window, cx),
             MenuCommand::Pin(path) => {
                 self.update_preference(UpdateViewPreference::ToggleFolderPin(path), cx)

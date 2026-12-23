@@ -257,9 +257,7 @@ impl CastleApp {
                         this.library_creation = None;
                         if !this.library_chooser_visible {
                             this.focus_shell(window, cx);
-                            if let Some(id) = note
-                                && cx.has_global::<super::note_editor::UnifiedNotes>()
-                            {
+                            if let Some(id) = note {
                                 this.open_created_note(id, cx);
                             }
                         }

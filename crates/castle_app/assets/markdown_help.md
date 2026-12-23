@@ -6,7 +6,9 @@ tags:
   - markdown
 ---
 
-Castle stores your knowledge as Markdown. The same renderer powers regular notes and built-in documents.
+Castle stores your notes as Markdown. Click or tap a note to start typing. Castle saves your changes automatically. Press ⌘S to save immediately.
+
+Select text to format it. Type `/` at the start of a line or after a space to insert a block, image or link. Type `[[` to look up another note. On the onscreen keyboard, use **Aa** for formatting and **+** to insert.
 
 ## Text and headings
 
@@ -53,7 +55,7 @@ Fenced code blocks keep formatting and are horizontally scrollable when needed.
 
 ## Built-in documents and overrides
 
-Castle ships this help page with the application. It is always available, even in a new library. When you choose Edit in the note workspace, Castle creates a normal Markdown file in your library and uses it instead of the built-in version from then on.
+Castle ships this help page with the application. It is always available, even in a new library. Choose **Customize** to make an editable copy in your library. Castle opens that copy the next time you visit this page.
 
 This guide overrides to `notes/castle_help.md`.
 

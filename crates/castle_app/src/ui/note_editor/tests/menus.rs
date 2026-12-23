@@ -112,7 +112,7 @@ fn command_k_edits_a_link_and_unlink_keeps_the_label(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn choosing_a_note_links_the_file_then_command_k_can_relabel_it(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app("# Walk\n\nVisit ", true, cx);
+    let (library, cx) = open_in_app("# Walk\n\nVisit ", cx);
     let editor = library.editor(cx);
     cx.update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
     place(&editor, "Visit|", cx);
@@ -144,7 +144,7 @@ fn choosing_a_note_links_the_file_then_command_k_can_relabel_it(cx: &mut TestApp
 
 #[gpui::test]
 fn hovering_a_note_link_offers_edit_without_navigation(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app("# Walk\n\nVisit [[Harbor]]", true, cx);
+    let (library, cx) = open_in_app("# Walk\n\nVisit [[Harbor]]", cx);
     let editor = library.editor(cx);
     let at = point_at(&editor, "\u{fffc}", cx);
     cx.simulate_event(MouseMoveEvent {
@@ -209,7 +209,7 @@ fn pasting_an_image_stores_its_bytes_and_editing_the_caption_undoes_separately(
     cx: &mut TestAppContext,
 ) {
     use gpui::{ClipboardItem, Image, ImageFormat};
-    let (library, cx) = open_in_app("# Walk\n\nSee ", true, cx);
+    let (library, cx) = open_in_app("# Walk\n\nSee ", cx);
     let editor = library.editor(cx);
     let mut buffer = std::io::Cursor::new(Vec::new());
     image::DynamicImage::new_rgba8(4, 4)
@@ -252,7 +252,7 @@ fn heading_destinations_survive_loading_and_jump_in_an_open_note(cx: &mut TestAp
         "street\n\n".repeat(90),
         "harbor\n\n".repeat(100)
     );
-    let (library, cx) = open_in_app(&text, true, cx);
+    let (library, cx) = open_in_app(&text, cx);
     let navigate = |note: &str, heading: Option<&str>, cx: &mut gpui::VisualTestContext| {
         library.app.update(cx, |app, cx| {
             assert!(app.navigate_with_history(
@@ -279,7 +279,7 @@ fn mentions_scroll_to_the_referenced_link_even_after_a_web_link(cx: &mut TestApp
         "street\n\n".repeat(90),
         "garden\n\n".repeat(100)
     );
-    let (library, cx) = open_in_app(&text, true, cx);
+    let (library, cx) = open_in_app(&text, cx);
     library.app.update(cx, |app, cx| {
         let target = app
             .library_state
@@ -329,7 +329,7 @@ fn wrapped_selection_stays_visible_below_the_toolbar(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_image_picker_replaces_its_query_only_after_success(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app("# Walk\n\nBody", true, cx);
+    let (library, cx) = open_in_app("# Walk\n\nBody", cx);
     let editor = library.editor(cx);
     cx.update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
     place(&editor, "Body|", cx);
@@ -356,7 +356,7 @@ fn the_image_picker_replaces_its_query_only_after_success(cx: &mut TestAppContex
 
 #[gpui::test]
 fn stale_image_imports_do_not_overwrite_new_typing(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app("# Walk\n\nBody", true, cx);
+    let (library, cx) = open_in_app("# Walk\n\nBody", cx);
     let editor = library.editor(cx);
     cx.update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
     place(&editor, "Body|", cx);
@@ -373,7 +373,7 @@ fn stale_image_imports_do_not_overwrite_new_typing(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn choosing_link_to_note_replaces_the_whole_slash_query(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app("# Walk\n\nVisit", true, cx);
+    let (library, cx) = open_in_app("# Walk\n\nVisit", cx);
     let editor = library.editor(cx);
     cx.update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
     place(&editor, "Visit|", cx);
