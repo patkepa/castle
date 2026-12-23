@@ -37,15 +37,16 @@ impl CastleApp {
     }
 
     pub(in crate::ui) fn animate_tasks(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.tasks.completing.is_empty() && self.tasks.landing.is_none() {
+        self.animate_card_drag(window, cx);
+        if self.tasks.completing.is_empty() && self.tasks.keyboard_landing.is_none() {
             return;
         }
         let now = cx.background_executor().now();
         let mode = self.library_state.preferences().task_view_mode;
         let snap = !self.route.is_tasks() || cx.reduce_motion();
-        if let Some((_, start)) = self.tasks.landing {
+        if let Some((_, start)) = self.tasks.keyboard_landing {
             if snap || mode != TaskViewMode::Kanban || now.duration_since(start) >= FADE {
-                self.tasks.landing = None;
+                self.tasks.keyboard_landing = None;
             } else {
                 window.request_animation_frame();
             }

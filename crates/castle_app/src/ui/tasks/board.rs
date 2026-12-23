@@ -1,14 +1,16 @@
-use crate::ui::motion::{FADE, POPOVER};
-use castle_runtime::{Task, TaskDropEdge, TaskMoveTarget, TaskStatus};
+use crate::ui::motion::FADE;
+use castle_runtime::{Task, TaskStatus};
 use chrono::NaiveDate;
-use gpui::{AnimationExt, SpringAnimation};
-use gpui::{Context, Div, FontWeight, Role, SharedString, Stateful, div, prelude::*, px, rgb};
+use gpui::{
+    Context, Div, FontWeight, Role, ScrollHandle, SharedString, Stateful, div, prelude::*, px, rgb,
+};
 
 use super::{
     CastleApp, TASK_STATUSES,
     browser::{due_color, progress},
+    card_drag::CARD_GAP,
     form::readable_status,
-    ordering::{CARD_GAP, TaskFace},
+    ordering::TaskFace,
     presentation::{due_label, task_date},
     relations::{parent_title, waiting_label},
     status_color,
@@ -45,14 +47,18 @@ impl CastleApp {
         self.task_order_keys(board, cx).children(
             TASK_STATUSES
                 .into_iter()
-                .filter(|status| self.tasks.filter.is_none_or(|filter| filter == *status))
-                .map(|status| {
-                    let column = tasks
+                .zip(&self.tasks.board_scroll)
+                .filter(|(status, _)| self.tasks.filter.is_none_or(|filter| filter == *status))
+                .map(|(status, scroll)| {
+                    let mut column = tasks
                         .iter()
                         .copied()
                         .filter(|task| task.status == status)
                         .collect::<Vec<_>>();
-                    self.task_column(status, &column, today, cx)
+                    if let Some(drag) = &self.tasks.card_drag {
+                        drag.project(status, &mut column);
+                    }
+                    self.task_column(status, scroll, &column, today, cx)
                 }),
         )
     }
@@ -60,6 +66,7 @@ impl CastleApp {
     fn task_column(
         &self,
         status: TaskStatus,
+        scroll: &ScrollHandle,
         tasks: &[&Task],
         today: NaiveDate,
         cx: &mut Context<Self>,
@@ -71,13 +78,17 @@ impl CastleApp {
             )))
             .min_h_0()
             .flex_1()
+            .track_scroll(scroll)
             .overflow_y_scroll()
             .pb_3()
-            .children(
-                tasks
-                    .iter()
-                    .map(|task| self.task_card(task, today, cx).into_any_element()),
-            );
+            .children(tasks.iter().enumerate().map(|(index, task)| {
+                if let Some(drag) = &self.tasks.card_drag
+                    && drag.task.id == task.id
+                {
+                    return self.card_destination(drag, today, cx).into_any_element();
+                }
+                self.task_card(task, index, today, cx).into_any_element()
+            }));
         div()
             .min_w(px(216.))
             .flex_1()
@@ -111,20 +122,21 @@ impl CastleApp {
                             .child(tasks.len().to_string()),
                     ),
             )
-            .child(self.task_drop_target(list, TaskMoveTarget::End(status), cx))
+            .child(self.card_drop_target(list, status, scroll, tasks.len(), cx))
     }
 
-    fn task_card(&self, task: &Task, today: NaiveDate, cx: &mut Context<Self>) -> impl IntoElement {
+    fn task_card(
+        &self,
+        task: &Task,
+        index: usize,
+        today: NaiveDate,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let id = task.id.clone();
         let card_id = SharedString::from(format!("task-card-{id}"));
-        let gap = match self.card_gap(&id, cx) {
-            Some(TaskDropEdge::Before) => CARD_GAP,
-            Some(TaskDropEdge::After) => -CARD_GAP,
-            None => 0.,
-        };
         let landing = self
             .tasks
-            .landing
+            .keyboard_landing
             .as_ref()
             .filter(|(moved, _)| moved == &id)
             .map(|(_, start)| {
@@ -138,6 +150,7 @@ impl CastleApp {
             });
         let card = self
             .task_card_face(task, today)
+            .when(self.tasks_busy(&id), |card| card.border_color(rgb(ACCENT)))
             .id(card_id.clone())
             .debug_selector(move || card_id.to_string())
             .when(self.task_selected(&id), |card| {
@@ -154,25 +167,23 @@ impl CastleApp {
                     this.task_list_focus.focus(window, cx);
                 }
             }));
-        // Keep both drop zones on the slot, so the gap also accepts a drop.
+        let face = div().child(self.task_context_menu(card, task, cx));
+        let face = match &self.tasks.card_drag {
+            Some(drag) => drag
+                .shift_neighbor(face, task.status, index)
+                .into_any_element(),
+            None => face.into_any_element(),
+        };
         let slot = div()
             .id(SharedString::from(format!("task-slot-{}", task.id)))
-            .mb_2()
+            .mb(CARD_GAP)
             .when_some(landing, |slot, t| {
                 slot.relative()
                     .top(px(-8. * (1. - t)))
                     .opacity(0.65 + 0.35 * t)
             })
-            .child(
-                div()
-                    .child(self.task_context_menu(card, task, cx))
-                    .with_spring(
-                        "gap",
-                        SpringAnimation::new(POPOVER).to(gap).with_epsilon(0.1),
-                        |slot, gap| slot.pt(px(gap.max(0.))).pb(px((-gap).max(0.))),
-                    ),
-            );
-        self.task_reorderable(slot, task, TaskFace::Card, cx)
+            .child(face);
+        self.task_reorderable(slot, task, TaskFace::Card(index), cx)
     }
 
     /// What a card looks like, on the board and while it is dragged.
@@ -186,11 +197,7 @@ impl CastleApp {
             .p_3()
             .border_1()
             .rounded_md()
-            .border_color(rgb(if selected || self.tasks_busy(&task.id) {
-                ACCENT
-            } else {
-                LINE
-            }))
+            .border_color(rgb(if selected { ACCENT } else { LINE }))
             .bg(rgb(if selected { ACTIVE } else { PANEL }))
             .child(
                 div()

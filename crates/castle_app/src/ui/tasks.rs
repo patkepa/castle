@@ -1,5 +1,6 @@
 mod board;
 mod browser;
+mod card_drag;
 mod context_menu;
 pub(super) mod fields;
 mod form;
@@ -44,7 +45,9 @@ pub(super) struct TasksState {
     /// they were in until they settle into Completed.
     lingering: HashMap<String, presentation::DateGroup>,
     completing: HashMap<String, transitions::Completion>,
-    landing: Option<(String, std::time::Instant)>,
+    keyboard_landing: Option<(String, std::time::Instant)>,
+    card_drag: Option<card_drag::CardDrag>,
+    board_scroll: [ScrollHandle; TASK_STATUSES.len()],
     /// Whether the phone list shows its completed tasks, or only a row
     /// counting them.
     completed_open: bool,
@@ -88,7 +91,8 @@ impl TasksState {
     /// controls, leaving the selected row and scroll position intact.
     pub(super) fn leave(&mut self) {
         self.completing.clear();
-        self.landing = None;
+        self.keyboard_landing = None;
+        self.card_drag = None;
         self.relation_picker = None;
         self.form = None;
         self.pending_delete = None;
@@ -303,6 +307,12 @@ impl CastleApp {
             return;
         }
         let moving = matches!(edit, TaskEdit::Move { .. });
+        let card_drop = moving
+            && self
+                .tasks
+                .card_drag
+                .as_ref()
+                .is_some_and(|drag| drag.task.id == task_id);
         if let TaskEdit::Command(TaskCommand::ChangeStatus { status }) = &edit {
             self.prepare_completion(&task_id, *status, cx);
         }
@@ -346,12 +356,19 @@ impl CastleApp {
                 this.tasks.busy.remove(&task_id);
                 if result.is_err() {
                     this.tasks.completing.remove(&task_id);
+                }
+                if card_drop {
+                    if !matches!(result, Ok(Some(_))) {
+                        this.return_card(&task_id, cx);
+                    }
                 } else if moving
+                    && result.is_ok()
                     && this.route.is_tasks()
                     && !cx.reduce_motion()
                     && this.library_state.preferences().task_view_mode == TaskViewMode::Kanban
                 {
-                    this.tasks.landing = Some((task_id.clone(), cx.background_executor().now()));
+                    this.tasks.keyboard_landing =
+                        Some((task_id.clone(), cx.background_executor().now()));
                 }
                 if result.is_ok()
                     && let Some(title) = &added_title

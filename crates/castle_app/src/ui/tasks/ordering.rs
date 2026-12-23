@@ -1,21 +1,21 @@
 use std::{cell::Cell, rc::Rc};
 
-use castle_runtime::{SessionEpoch, Task, TaskDropEdge, TaskMoveTarget};
+use castle_runtime::{SessionEpoch, Task, TaskDropEdge, TaskMoveTarget, TaskStatus};
 use chrono::Local;
 use gpui::{
     App, Bounds, Context, Div, Entity, Pixels, Point, Render, ScrollHandle, Stateful, Window,
     canvas, div, point, prelude::*, px, rgb, size,
 };
 
-use super::{CastleApp, TASK_STATUSES, TaskEdit};
+use super::{CastleApp, TASK_STATUSES, TaskEdit, card_drag::CardDrag};
 use crate::{
     theme::*,
     ui::actions::{ReorderTaskDown, ReorderTaskLeft, ReorderTaskRight, ReorderTaskUp},
 };
 
-struct DraggedTask {
+pub(super) struct DraggedTask {
     epoch: SessionEpoch,
-    id: String,
+    pub id: String,
     revision: String,
 }
 
@@ -23,47 +23,30 @@ struct DraggedTask {
 #[derive(Clone, Copy)]
 pub(super) enum TaskFace {
     Row,
-    Card,
+    Card(usize),
 }
 
-pub(super) const CARD_GAP: f32 = 12.;
-
-/// Where a dragged task would land. The hovered task records it while it is
-/// laid out, and the preview takes it to draw above itself: the framework
-/// paints the preview over everything else.
-pub(super) type DropLine = Rc<Cell<Option<DropIndicator>>>;
-
-pub(super) struct DropIndicator {
-    line: Bounds<Pixels>,
-    card: Option<(String, TaskDropEdge)>,
-}
+/// The hovered list row records a line for the preview to draw above itself.
+pub(super) type DropLine = Rc<Cell<Option<Bounds<Pixels>>>>;
 
 pub(super) struct TaskDragPreview {
     app: Entity<CastleApp>,
-    task: Task,
+    task: Rc<Task>,
     face: TaskFace,
     width: Pixels,
     /// Where the pointer holds the task, from its top left corner.
     grab: Point<Pixels>,
-    gap: Option<(String, TaskDropEdge)>,
 }
 
 impl Render for TaskDragPreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let origin = window.mouse_position() - self.grab;
         let app = self.app.read(cx);
-        let indicator = app.tasks.drop_line.take();
-        let line = indicator.as_ref().map(|indicator| indicator.line);
-        let gap = indicator.and_then(|indicator| indicator.card);
-        if self.gap != gap {
-            self.gap = gap;
-            let id = self.app.entity_id();
-            window.on_next_frame(move |_, cx| cx.notify(id));
-        }
+        let line = app.tasks.drop_line.take();
         let today = Local::now().date_naive();
         let face = match self.face {
-            TaskFace::Row => app.task_row_preview(&self.task, today),
-            TaskFace::Card => app.task_card_face(&self.task, today),
+            TaskFace::Row => app.task_row_preview(&self.task, today).shadow_lg(),
+            TaskFace::Card(_) => app.lifted_card(&self.task, today, 1.),
         };
         // The preview is drawn outside the shell, so it repeats its text style.
         div()
@@ -72,11 +55,7 @@ impl Render for TaskDragPreview {
             .font_family(".SystemUIFont")
             .text_size(px(14.))
             .text_color(rgb(TEXT))
-            .child(
-                face.debug_selector(|| "task-drag-preview".into())
-                    .w_full()
-                    .shadow_lg(),
-            )
+            .child(face.debug_selector(|| "task-drag-preview".into()).w_full())
             .when_some(line, |preview, line| {
                 preview.child(
                     div()
@@ -93,7 +72,7 @@ impl Render for TaskDragPreview {
 }
 
 /// Records the drop line for one half of a task while the pointer is over it.
-fn drop_line_probe(line: DropLine, edge: TaskDropEdge, card: Option<String>) -> impl IntoElement {
+fn drop_line_probe(line: DropLine, edge: TaskDropEdge) -> impl IntoElement {
     canvas(
         move |bounds, window, _| {
             let visible = bounds.intersect(&window.content_mask().bounds);
@@ -105,13 +84,10 @@ fn drop_line_probe(line: DropLine, edge: TaskDropEdge, card: Option<String>) -> 
                 TaskDropEdge::Before => bounds.top(),
                 TaskDropEdge::After => bounds.bottom() - thickness,
             };
-            line.set(Some(DropIndicator {
-                card: card.map(|id| (id, edge)),
-                line: Bounds::new(
-                    point(bounds.left(), top),
-                    size(bounds.size.width, thickness),
-                ),
-            }));
+            line.set(Some(Bounds::new(
+                point(bounds.left(), top),
+                size(bounds.size.width, thickness),
+            )));
         },
         |_, _, _, _| {},
     )
@@ -119,15 +95,6 @@ fn drop_line_probe(line: DropLine, edge: TaskDropEdge, card: Option<String>) -> 
 }
 
 impl CastleApp {
-    pub(super) fn card_gap(&self, id: &str, cx: &App) -> Option<TaskDropEdge> {
-        if !cx.has_active_drag() || cx.reduce_motion() {
-            return None;
-        }
-        let preview = self.tasks.drag.as_ref()?.upgrade()?;
-        let (target, edge) = preview.read(cx).gap.as_ref()?;
-        (id == target).then_some(*edge)
-    }
-
     fn task_drag(&self, task: &Task) -> Option<DraggedTask> {
         if self.client.is_none()
             || self.tasks.busy.contains(&task.id)
@@ -160,21 +127,32 @@ impl CastleApp {
         if let Some(dragged) = self.task_drag(task) {
             let app = cx.entity();
             let task = task.clone();
-            // Only measures the element, so the preview can match its width.
+            // Measure the actual face, including wrapped titles and metadata.
             let measured = ScrollHandle::new();
             element = element.track_scroll(&measured).on_drag(
                 dragged,
-                move |_: &DraggedTask, grab, _, cx| {
+                move |dragged: &DraggedTask, grab, window, cx| {
+                    let bounds = measured.bounds();
+                    let task = Rc::new(task.clone());
                     let preview = cx.new(|_| TaskDragPreview {
                         app: app.clone(),
                         task: task.clone(),
                         face,
-                        width: measured.bounds().size.width,
+                        width: bounds.size.width,
                         grab,
-                        gap: None,
                     });
                     app.update(cx, |app, cx| {
-                        app.tasks.landing = None;
+                        app.tasks.keyboard_landing = None;
+                        if let TaskFace::Card(index) = face {
+                            app.tasks.card_drag = Some(CardDrag::new(
+                                task,
+                                index,
+                                bounds,
+                                grab,
+                                dragged.revision.clone(),
+                                window,
+                            ));
+                        }
                         app.tasks.drag = Some(preview.downgrade());
                         cx.notify();
                     });
@@ -183,18 +161,13 @@ impl CastleApp {
             );
         }
 
+        // The entire column accepts board drops, including the space between cards.
+        if matches!(face, TaskFace::Card(_)) {
+            return element;
+        }
         let dragged = self.dragged_task(cx);
         let lifted = dragged == Some(task.id.as_str());
         let accepts = dragged.is_some() && !lifted;
-        // A gap below a card increases the slot's height. Keep the dividing
-        // line from moving past a pointer just below the original midpoint.
-        let shift = if matches!(face, TaskFace::Card)
-            && self.card_gap(&task.id, cx) == Some(TaskDropEdge::After)
-        {
-            px(CARD_GAP / 2.)
-        } else {
-            px(0.)
-        };
         element
             .when(lifted, |element| element.opacity(0.4))
             .relative()
@@ -205,15 +178,10 @@ impl CastleApp {
                     .absolute()
                     .left_0()
                     .right_0()
-                    .when(upper, |zone| {
-                        zone.top_0().bottom(gpui::relative(0.5)).mb(shift)
-                    })
-                    .when(!upper, |zone| {
-                        zone.bottom_0().top(gpui::relative(0.5)).mt(-shift)
-                    })
+                    .when(upper, |zone| zone.top_0().bottom(gpui::relative(0.5)))
+                    .when(!upper, |zone| zone.bottom_0().top(gpui::relative(0.5)))
                     .when(accepts, |zone| {
-                        let card = matches!(face, TaskFace::Card).then(|| task.id.clone());
-                        zone.child(drop_line_probe(self.tasks.drop_line.clone(), edge, card))
+                        zone.child(drop_line_probe(self.tasks.drop_line.clone(), edge))
                     })
                     .on_drop(cx.listener({
                         let id = task.id.clone();
@@ -231,20 +199,29 @@ impl CastleApp {
             }))
     }
 
-    pub(super) fn task_drop_target(
+    pub(super) fn task_filter_drop_target(
         &self,
         element: Stateful<Div>,
-        target: TaskMoveTarget,
+        status: TaskStatus,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         element
             .drag_over(|style, _: &DraggedTask, _, _| style.bg(rgb(RAISED)))
-            .on_drop(cx.listener(move |this, dragged: &DraggedTask, _, cx| {
-                this.drop_task(dragged, target.clone(), cx);
+            .on_drop(cx.listener(move |this, dragged: &DraggedTask, window, cx| {
+                if this.tasks.card_drag.is_some() {
+                    this.drop_card(dragged, status, None, window, cx);
+                } else {
+                    this.drop_task(dragged, TaskMoveTarget::End(status), cx);
+                }
             }))
     }
 
-    fn drop_task(&mut self, dragged: &DraggedTask, target: TaskMoveTarget, cx: &mut Context<Self>) {
+    pub(super) fn drop_task(
+        &mut self,
+        dragged: &DraggedTask,
+        target: TaskMoveTarget,
+        cx: &mut Context<Self>,
+    ) {
         if self.library_state.active_epoch() != Some(dragged.epoch) {
             return;
         }

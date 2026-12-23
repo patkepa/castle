@@ -1,4 +1,4 @@
-use castle_runtime::{TaskMoveTarget, TaskStatus, TaskViewMode, UpdateViewPreference};
+use castle_runtime::{TaskStatus, TaskViewMode, UpdateViewPreference};
 use gpui::{Context, Div, Entity, Focusable, SharedString, Window, div, prelude::*, px, rgb};
 use gpui_kit::component::{
     Disableable, Icon, Selectable, Sizable,
@@ -198,7 +198,7 @@ impl CastleApp {
                             ),
                     );
                 match status {
-                    Some(status) => self.task_drop_target(filter, TaskMoveTarget::End(status), cx),
+                    Some(status) => self.task_filter_drop_target(filter, status, cx),
                     None => filter,
                 }
             }))
