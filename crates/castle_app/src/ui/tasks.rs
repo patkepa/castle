@@ -69,6 +69,7 @@ pub(super) struct TasksState {
     form: Option<form::TaskForm>,
     forms: form::FormRecovery,
     selected: Option<form::SelectedTask>,
+    inspector_dismissed: bool,
     notice: Option<String>,
     reminders: reminders::ReminderState,
     pending_delete: Option<String>,
@@ -115,6 +116,7 @@ impl TasksState {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PanelLayout {
     Sidebar,
+    Closing,
     FullScreen,
 }
 
@@ -163,6 +165,29 @@ impl CastleApp {
             self.task_content_width(window)
         } else {
             INSPECTOR_WIDTH
+        };
+        let exit = if self.tasks.inspector_dismissed
+            && panel.is_none()
+            && self.tasks.selected.is_none()
+            && let Some((Some(old), t)) = &swap
+            && let Some(task) = library.tasks.iter().find(|task| task.id == old.id)
+        {
+            Some(
+                div()
+                    .debug_selector(|| "task-inspector-exit".into())
+                    .relative()
+                    .flex()
+                    .flex_none()
+                    .w(px(width))
+                    .opacity(1. - gpui::ease_in_out(*t))
+                    .child(
+                        self.render_task_inspector(task, old, PanelLayout::Closing, cx)
+                            .w_full(),
+                    )
+                    .child(div().absolute().inset_0().occlude()),
+            )
+        } else {
+            None
         };
         let panel = panel.map(|panel| {
             let mut layers = div()
@@ -243,10 +268,22 @@ impl CastleApp {
                     .map(|row| {
                         if compact {
                             row.child(div().absolute().inset_0().flex().justify_end().child(
-                                motion::inspector("compact-task-panel", width, PANEL, panel),
+                                motion::inspector_with_exit(
+                                    "compact-task-panel",
+                                    width,
+                                    PANEL,
+                                    panel,
+                                    exit,
+                                ),
                             ))
                         } else {
-                            row.child(motion::inspector("task-panel", width, PANEL, panel))
+                            row.child(motion::inspector_with_exit(
+                                "task-panel",
+                                width,
+                                PANEL,
+                                panel,
+                                exit,
+                            ))
                         }
                     }),
             )
@@ -563,7 +600,9 @@ impl CastleApp {
         }
         if self.tasks.form.take().is_none() {
             self.close_phone_task_detail(cx);
-            self.tasks.selected = None;
+            if self.tasks.selected.take().is_some() && !self.on_phone() {
+                self.tasks.inspector_dismissed = true;
+            }
         }
         self.tasks.pending_delete = None;
         cx.notify();

@@ -42,6 +42,7 @@ fn card() -> Div {
     div()
         .flex()
         .flex_col()
+        .flex_none()
         .rounded(px(14.))
         .bg(rgb(CARD))
         .overflow_hidden()
@@ -123,6 +124,7 @@ impl CastleApp {
         div()
             .flex()
             .flex_col()
+            .flex_none()
             .gap_1()
             .child(
                 div().flex().items_start().gap_1().child(check).child(
@@ -157,6 +159,7 @@ impl CastleApp {
         let clear: Hsla = rgba(0x00000000).into();
         div()
             .flex()
+            .flex_none()
             .p(px(3.))
             .gap(px(3.))
             .rounded(px(12.))
@@ -320,6 +323,7 @@ impl CastleApp {
         let editable = self.client.is_some();
         div()
             .id(SharedString::from(format!("phone-detail-row-{row:?}")))
+            .debug_selector(move || format!("phone-detail-row-{row:?}"))
             .h(px(ROW))
             .px_4()
             .flex()

@@ -88,7 +88,7 @@ impl CastleApp {
                     .py_2()
                     .border_b_1()
                     .border_color(rgb(LINE))
-                    .children(self.people_view_tabs(cx)),
+                    .child(self.people_view_tabs(cx)),
             )
             .child(
                 div()

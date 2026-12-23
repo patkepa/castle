@@ -5,7 +5,8 @@ use std::cell::OnceCell;
 
 use castle_runtime::EditorState;
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, IntoElement, Window, div, prelude::*, rgb,
+    App, Context, Entity, FocusHandle, Focusable, IntoElement, Pixels, Window, div, prelude::*, px,
+    rgb,
 };
 
 use super::{Host, NoteEditor, NoteEvent};
@@ -19,7 +20,7 @@ pub(super) struct Field {
     /// Includes the editor's floating tools, link form and find input.
     pub(super) scope: FocusHandle,
     pub(super) card_zoom: Option<f32>,
-    pub(super) auto_grow: bool,
+    pub(super) auto_height: Option<Pixels>,
     // Drawing, dirty checks and draft recovery can read the same value many
     // times per edit. Keep the original bytes until the first actual edit.
     pub(super) markdown: OnceCell<String>,
@@ -39,7 +40,7 @@ impl NoteEditor {
                 label,
                 scope: cx.focus_handle(),
                 card_zoom: None,
-                auto_grow: false,
+                auto_height: None,
                 markdown: OnceCell::from(source.to_owned()),
             });
             editor
@@ -81,7 +82,33 @@ impl NoteEditor {
 
     pub(in crate::ui) fn auto_grow(&mut self) {
         if let Some(field) = &mut self.field {
-            field.auto_grow = true;
+            field.auto_height = Some(px(36.));
+        }
+    }
+
+    // The list's intrinsic size is measured before the page width is known.
+    // Use the laid-out rows so wrapped lines count, up to a scrollable viewport.
+    pub(super) fn measure_field(&mut self, cx: &mut Context<Self>) {
+        let Some(height) = self
+            .field
+            .as_mut()
+            .and_then(|field| field.auto_height.as_mut())
+        else {
+            return;
+        };
+        let first = self.list.bounds_for_item(0);
+        let last = self
+            .list
+            .bounds_for_item(self.list.item_count().saturating_sub(1));
+        let measured = match (first, last) {
+            (Some(first), Some(last)) => (last.bottom() - first.top())
+                .ceil()
+                .clamp(px(36.), px(240.)),
+            _ => px(240.),
+        };
+        if *height != measured {
+            *height = measured;
+            cx.notify();
         }
     }
 

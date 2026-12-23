@@ -36,13 +36,15 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let title = task.title.clone();
-        let editable =
-            self.client.is_some() && !self.tasks_busy(&task.id) && !self.task_form_edits(&task.id);
+        let editable = layout != PanelLayout::Closing
+            && self.client.is_some()
+            && !self.tasks_busy(&task.id)
+            && !self.task_form_edits(&task.id);
         let today = Local::now().date_naive();
         let estimate = if task.estimate_minutes == 0 {
             "Set estimate".to_owned()
         } else {
-            format!("{} min", task.estimate_minutes)
+            crate::ui::tasks::fields::estimate_label(task.estimate_minutes)
         };
         let date = planned_label(task, today);
         let open = Route::Note(task.note_id.clone());
@@ -134,7 +136,9 @@ impl CastleApp {
                             )),
                     )
                     .child(self.inspector_checklist(task, selection, editable, cx))
-                    .child(self.render_inspector_relations(task, tasks, cx))
+                    .when(layout != PanelLayout::Closing, |details| {
+                        details.child(self.render_inspector_relations(task, tasks, cx))
+                    })
                     .children(
                         inspector_metadata(task)
                             .into_iter()
@@ -151,6 +155,7 @@ impl CastleApp {
                     .gap_1()
                     .child(
                         Button::new("open-task-note")
+                            .disabled(layout == PanelLayout::Closing)
                             .small()
                             .ghost()
                             .label("Open note")
@@ -172,6 +177,7 @@ impl CastleApp {
                                         this.tasks.form = None;
                                         this.tasks.relation_picker = None;
                                         this.tasks.selected = None;
+                                        this.tasks.inspector_dismissed = true;
                                         this.task_list_focus.focus(window, cx);
                                         cx.notify();
                                     }

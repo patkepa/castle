@@ -35,6 +35,7 @@ mod phone;
 mod playback;
 mod playlists;
 mod preferences;
+mod preview;
 mod route_history;
 mod search_palette;
 mod sheets;
@@ -114,6 +115,7 @@ pub struct CastleApp {
     phone: Option<phone::PhoneNavigation>,
     note_history: note_navigation::NoteHistory,
     note_history_open: bool,
+    expanded_backlink: Option<String>,
     note_placement: Option<note_placement::NotePlacement>,
     note_scroll: ScrollHandle,
     pending_heading: Option<String>,
@@ -142,6 +144,7 @@ pub struct CastleApp {
     shell_focus: FocusHandle,
     focus_regions: focus_regions::FocusRegions,
     library_selection: usize,
+    library_filter: String,
     library_scroll: UniformListScrollHandle,
     library_motion: LibraryMotion,
     task_search_input: Entity<TextInput>,
@@ -199,9 +202,18 @@ impl CastleApp {
         let client = session.as_ref().map(LibrarySession::client);
         let search_input =
             cx.new(|cx| TextInput::new(cx, TextInputKind::Search, "Filter collections"));
-        cx.observe(&search_input, |this, _, cx| {
-            this.library_selection = 0;
-            cx.notify();
+        cx.observe(&search_input, |this, input, cx| {
+            let query = input.read(cx).text();
+            if this.library_filter != query {
+                this.library_filter = query.to_owned();
+                this.library_selection = 0;
+                this.library_scroll
+                    .0
+                    .borrow()
+                    .base_handle
+                    .set_offset(Default::default());
+                cx.notify();
+            }
         })
         .detach();
         let task_search_input =
@@ -261,6 +273,7 @@ impl CastleApp {
             phone,
             note_history: note_navigation::NoteHistory::default(),
             note_history_open: false,
+            expanded_backlink: None,
             note_placement: None,
             note_scroll: ScrollHandle::new(),
             pending_heading: None,
@@ -288,6 +301,7 @@ impl CastleApp {
             shell_focus: cx.focus_handle(),
             focus_regions: focus_regions::FocusRegions::new(cx),
             library_selection: 0,
+            library_filter: String::new(),
             library_scroll: UniformListScrollHandle::new(),
             library_motion: LibraryMotion::default(),
             task_search_input,
@@ -560,6 +574,7 @@ impl CastleApp {
         self.search_index_update = None;
         self.note_history = note_navigation::NoteHistory::default();
         self.note_history_open = false;
+        self.expanded_backlink = None;
         self.note_placement = None;
         self.note_scroll = ScrollHandle::new();
         self.pending_heading = None;
@@ -691,6 +706,7 @@ impl CastleApp {
         if self.route != route && !self.save_then(Leave::Navigate(navigation.clone()), cx) {
             return false;
         }
+        self.remember_page_position(&navigation, cx);
         self.history_mut().commit(navigation);
         self.editor = None;
         if self.route != route {
@@ -718,6 +734,7 @@ impl CastleApp {
         }
         self.note_media_error = None;
         self.note_history_open = false;
+        self.expanded_backlink = None;
         self.note_placement = None;
         self.note_scroll = ScrollHandle::new();
         self.pending_heading = heading;
@@ -760,13 +777,17 @@ impl CastleApp {
         if was_canvas || self.route == Route::Canvas {
             self.refresh_canvas_web_previews(cx);
         }
-        self.library_selection = 0;
         self.reset_library_filter(cx);
+        if self.pending_heading.is_none()
+            && let Some(route_history::PagePosition::Reader(offset)) = self.history().position()
+        {
+            self.note_scroll.set_offset(*offset);
+        }
         cx.notify();
         true
     }
 
-    fn reset_library_filter(&self, cx: &mut Context<Self>) {
+    fn reset_library_filter(&mut self, cx: &mut Context<Self>) {
         let placeholder = if matches!(
             self.route,
             Route::Library {
@@ -778,10 +799,36 @@ impl CastleApp {
         } else {
             "Filter collections"
         };
+        self.library_selection = 0;
+        if !self.on_phone() {
+            self.library_scroll = UniformListScrollHandle::new();
+        }
+        let position = self.history().position().cloned();
+        self.library_filter = match &position {
+            Some(route_history::PagePosition::Library { filter, .. }) => filter.clone(),
+            _ => String::new(),
+        };
         self.search_input.update(cx, |input, cx| {
             input.set_placeholder(placeholder);
-            input.clear(cx);
+            input.set_text(self.library_filter.clone(), cx);
         });
+        if let Some(route_history::PagePosition::Library {
+            selected, offset, ..
+        }) = position
+        {
+            if let Some(item) = selected {
+                self.library_selection = self
+                    .selectable_library_routes(cx)
+                    .iter()
+                    .position(|route| *route == item)
+                    .unwrap_or_default();
+            }
+            self.library_scroll
+                .0
+                .borrow()
+                .base_handle
+                .set_offset(offset);
+        }
     }
 
     fn focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
@@ -922,16 +969,14 @@ impl CastleApp {
             .child(div().flex_1())
             .when(!two_rows, |row| actions(row, cx))
             .child(self.search_input.clone())
-            .child(
-                div()
-                    .h(px(28.0))
-                    .flex()
-                    .border_1()
-                    .border_color(rgb(LINE))
-                    .flex_none()
-                    .child(self.view_toggle(ViewMode::List, cx))
-                    .child(self.view_toggle(ViewMode::Grid, cx)),
-            );
+            .child(controls::view_switcher(
+                "library-view-selection",
+                usize::from(self.view_mode() == ViewMode::Grid),
+                [
+                    self.view_toggle(ViewMode::List, cx),
+                    self.view_toggle(ViewMode::Grid, cx),
+                ],
+            ));
         div().flex_none().child(top).when(two_rows, |toolbar| {
             toolbar.child(actions(
                 div()
@@ -958,9 +1003,6 @@ impl CastleApp {
         let selected = self.view_mode() == mode;
         icon_button(id, name, label, selected)
             .w(px(30.))
-            .h_full()
-            .rounded(px(0.))
-            .toggled(selected)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.exit_library_playlist(cx);
                 this.update_preference(castle_runtime::UpdateViewPreference::LibraryMode(mode), cx);
@@ -1293,7 +1335,7 @@ impl CastleApp {
         };
         match &self.route {
             Route::Library { .. } => self
-                .render_library(library, &self.route, &self.library_scroll, cx)
+                .render_library(library, &self.route, &self.library_scroll, window, cx)
                 .into_any_element(),
             Route::Note(note_id) => self.render_note(library, note_id, heading, window, cx),
             Route::AgentsChat => self

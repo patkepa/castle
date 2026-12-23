@@ -13,6 +13,8 @@ pub(super) struct Destination {
 #[derive(Clone)]
 pub(super) enum Navigation {
     Push(Destination),
+    /// A workspace tab returning to its last page.
+    Resume(Destination),
     Replace(Destination),
     Traverse(usize),
 }
@@ -29,8 +31,35 @@ pub(super) enum HistoryDirection {
     Forward,
 }
 
+#[derive(Clone)]
+pub(super) enum PagePosition {
+    Library {
+        filter: String,
+        selected: Option<Route>,
+        offset: gpui::Point<gpui::Pixels>,
+    },
+    Note(gpui::ListOffset),
+    /// A search destination waiting for the editable document to load.
+    Passage(String),
+    Reader(gpui::Point<gpui::Pixels>),
+}
+
+struct HistoryEntry {
+    destination: Destination,
+    position: Option<PagePosition>,
+}
+
+impl HistoryEntry {
+    fn new(destination: Destination) -> Self {
+        Self {
+            destination,
+            position: None,
+        }
+    }
+}
+
 pub(super) struct RouteHistory {
-    entries: Vec<Destination>,
+    entries: Vec<HistoryEntry>,
     index: usize,
 }
 
@@ -43,18 +72,20 @@ impl Default for RouteHistory {
 impl RouteHistory {
     pub(super) fn new(route: Route) -> Self {
         Self {
-            entries: vec![Destination {
+            entries: vec![HistoryEntry::new(Destination {
                 route,
                 heading: None,
-            }],
+            })],
             index: 0,
         }
     }
 
     pub(super) fn destination<'a>(&'a self, navigation: &'a Navigation) -> Option<&'a Destination> {
         match navigation {
-            Navigation::Push(destination) | Navigation::Replace(destination) => Some(destination),
-            Navigation::Traverse(index) => self.entries.get(*index),
+            Navigation::Push(destination)
+            | Navigation::Resume(destination)
+            | Navigation::Replace(destination) => Some(destination),
+            Navigation::Traverse(index) => self.entries.get(*index).map(|entry| &entry.destination),
         }
     }
 
@@ -70,7 +101,7 @@ impl RouteHistory {
         self.entries[..=self.index]
             .iter()
             .rev()
-            .map(|entry| &entry.route)
+            .map(|entry| &entry.destination.route)
     }
 
     /// How many entries lie behind the current one.
@@ -80,28 +111,88 @@ impl RouteHistory {
 
     /// The entry a back step returns to.
     pub(super) fn previous(&self) -> Option<&Destination> {
-        self.entries.get(self.index.checked_sub(1)?)
+        self.entries
+            .get(self.index.checked_sub(1)?)
+            .map(|entry| &entry.destination)
     }
 
     pub(super) fn current(&self) -> &Destination {
-        &self.entries[self.index]
+        &self.entries[self.index].destination
+    }
+
+    pub(super) fn position(&self) -> Option<&PagePosition> {
+        self.entries[self.index].position.as_ref()
+    }
+
+    pub(super) fn set_position(&mut self, position: PagePosition) {
+        self.entries[self.index].position = Some(position);
     }
 
     pub(super) fn commit(&mut self, navigation: Navigation) {
+        let resume = matches!(navigation, Navigation::Resume(_));
         match navigation {
-            Navigation::Push(destination) if self.current() != &destination => {
+            Navigation::Push(destination) | Navigation::Resume(destination) => {
+                if self.current() == &destination {
+                    return;
+                }
                 self.entries.truncate(self.index + 1);
-                self.entries.push(destination);
+                let mut entry = HistoryEntry::new(destination);
+                if resume {
+                    entry.position = self
+                        .entries
+                        .iter()
+                        .rev()
+                        .find(|last| last.destination.route == entry.destination.route)
+                        .and_then(|last| last.position.clone());
+                }
+                self.entries.push(entry);
                 self.index += 1;
             }
-            Navigation::Push(_) => {}
-            Navigation::Replace(destination) => self.entries[self.index] = destination,
+            Navigation::Replace(destination) => {
+                self.entries[self.index] = HistoryEntry::new(destination)
+            }
             Navigation::Traverse(index) => self.index = index,
         }
     }
 }
 
 impl CastleApp {
+    /// Save a position on the history entry, so two visits to the same folder
+    /// can have different filters. The phone owns separate per-tab scroll state.
+    pub(super) fn remember_page_position(&mut self, navigation: &Navigation, cx: &gpui::App) {
+        if self.on_phone() {
+            return;
+        }
+        let position = match &self.route {
+            Route::Library { .. } => {
+                let routes = self.selectable_library_routes(cx);
+                let selected = match navigation {
+                    Navigation::Push(next) if routes.contains(&next.route) => {
+                        Some(next.route.clone())
+                    }
+                    _ => routes.get(self.library_selection).cloned(),
+                };
+                PagePosition::Library {
+                    filter: self.search_input.read(cx).text().to_owned(),
+                    selected,
+                    offset: self.library_scroll.0.borrow().base_handle.offset(),
+                }
+            }
+            Route::Note(_) => {
+                if let Some(open) = &self.open_note {
+                    let Some(offset) = open.scroll_position(cx) else {
+                        return;
+                    };
+                    PagePosition::Note(offset)
+                } else {
+                    PagePosition::Reader(self.note_scroll.offset())
+                }
+            }
+            _ => return,
+        };
+        self.desktop_history.set_position(position);
+    }
+
     pub(super) fn history(&self) -> &RouteHistory {
         match &self.phone {
             Some(phone) => phone.history(phone.active),

@@ -60,6 +60,7 @@ pub(in crate::ui) struct Metrics {
     pub library_page: Rems,
     /// Space below a library page. Lists scroll through it.
     pub library_page_bottom: Rems,
+    pub library_heading: Pixels,
     /// Inset of the playlist controls within a library page.
     pub library_inset_x: Rems,
     pub library_inset_top: Rems,
@@ -87,6 +88,7 @@ pub(in crate::ui) struct Metrics {
 const DESKTOP_METRICS: Metrics = Metrics {
     library_page: rems(2.),
     library_page_bottom: rems(4.),
+    library_heading: px(26.),
     library_inset_x: rems(0.),
     library_inset_top: rems(0.),
     framed_lists: true,
@@ -107,6 +109,7 @@ const DESKTOP_METRICS: Metrics = Metrics {
 const PHONE_METRICS: Metrics = Metrics {
     library_page: rems(0.),
     library_page_bottom: rems(0.),
+    library_heading: px(22.),
     library_inset_x: rems(1.),
     library_inset_top: rems(0.5),
     framed_lists: false,

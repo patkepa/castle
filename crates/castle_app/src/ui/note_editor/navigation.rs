@@ -40,6 +40,24 @@ impl NoteEditor {
         } else {
             return;
         };
+        self.reveal_destination(row, target, cx);
+    }
+
+    pub(super) fn jump_to_passage(&mut self, query: &str, cx: &mut Context<Self>) {
+        let find = |text| super::find::Find::first_hit(text, &self.state, &self.host);
+        let hit = find(query).or_else(|| {
+            query
+                .contains(' ')
+                .then(|| query.split_whitespace().max_by_key(|word| word.len()))
+                .flatten()
+                .and_then(find)
+        });
+        if let Some(at) = hit {
+            self.reveal_destination(self.row_of(at), Some(at), cx);
+        }
+    }
+
+    fn reveal_destination(&mut self, row: usize, target: Option<Position>, cx: &mut Context<Self>) {
         self.list.scroll_to(ListOffset {
             item_ix: row,
             offset_in_item: px(0.),

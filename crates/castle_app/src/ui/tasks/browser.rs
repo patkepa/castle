@@ -84,7 +84,7 @@ impl CastleApp {
     }
 
     pub(in crate::ui) fn resume_task_selection(&mut self, cx: &mut Context<Self>) {
-        if self.tasks.selected.is_some() {
+        if self.tasks.selected.is_some() || self.tasks.inspector_dismissed {
             self.reconcile_task_selection(cx);
         } else {
             self.reset_task_selection(cx);
@@ -101,6 +101,7 @@ impl CastleApp {
         self.tasks.selected = id
             .filter(|_| {
                 self.policy().selects_first_task
+                    && !self.tasks.inspector_dismissed
                     && self.library_state.preferences().task_view_mode == TaskViewMode::List
             })
             .map(|id| SelectedTask::initial(id, cx));

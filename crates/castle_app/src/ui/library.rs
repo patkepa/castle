@@ -35,7 +35,7 @@ impl CastleApp {
             })
     }
 
-    fn selectable_library_routes(&self, cx: &gpui::App) -> Vec<Route> {
+    pub(super) fn selectable_library_routes(&self, cx: &gpui::App) -> Vec<Route> {
         let Some(library) = self.library_state.snapshot() else {
             return Vec::new();
         };

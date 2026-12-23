@@ -127,6 +127,47 @@ fn enter_projects(cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
+fn a_pending_query_keeps_its_viewport_without_exposing_stale_results(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    let (fixture, cx) = open(&["Cobalt", "Garden"], cx);
+    cx.update(|window, cx| {
+        cx.set_reduce_motion(true);
+        window.render_frame(cx);
+    });
+    let height =
+        |cx: &mut VisualTestContext| cx.debug_bounds("search-palette").unwrap().size.height;
+    let open = height(cx);
+    cx.simulate_input("unmatchedzz");
+    cx.run_until_parked();
+    cx.update(|window, cx| window.render_frame(cx));
+    assert_eq!(height(cx), open);
+    assert!(fixture.palette(cx, |palette| palette.pending
+        && !palette.show_progress
+        && palette.rows.is_empty()));
+    assert!(fixture.palette(cx, |palette| !palette.displayed_rows().is_empty()));
+    cx.simulate_keystrokes("enter");
+    assert!(fixture.is_open(cx));
+    let bounds = cx.debug_bounds("search-palette").unwrap();
+    cx.simulate_click(
+        gpui::point(bounds.center().x, bounds.top() + px(60.)),
+        Default::default(),
+    );
+    assert!(fixture.is_open(cx));
+    assert!(fixture.palette(cx, |palette| palette.active_action.is_none()));
+    finish_search(cx);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("clear-search-palette", cx);
+    });
+    cx.run_until_parked();
+    assert!(fixture.palette(cx, |palette| palette.query.is_empty()
+        && !palette.rows.is_empty()));
+    cx.simulate_input("garden");
+    finish_search(cx);
+    assert_eq!(fixture.selected(cx), "Garden");
+}
+
+#[gpui::test]
 fn refining_search_keeps_the_highlight_and_return_opens_it(cx: &mut TestAppContext) {
     let (fixture, cx) = open(&["Cobalt blue", "Cobalt green", "Copper wire"], cx);
     let highlighted =

@@ -559,7 +559,8 @@ impl Render for NoteEditor {
         let view = cx.entity();
         let inset = self.horizontal_inset(window);
         let embedded = self.field.is_some();
-        let auto_grow = self.field.as_ref().is_some_and(|field| field.auto_grow);
+        let auto_height = self.field.as_ref().and_then(|field| field.auto_height);
+        let auto_grow = auto_height.is_some();
         let vertical = self.field.as_ref().map_or(px(0.), |field| {
             field.card_zoom.map_or(px(6.), |zoom| px(14. * zoom))
         });
@@ -587,11 +588,7 @@ impl Render for NoteEditor {
         })
         .w_full()
         .when(!auto_grow, |rows| rows.h_full())
-        .when(auto_grow, |rows| {
-            rows.with_sizing_behavior(gpui::ListSizingBehavior::Infer)
-                .min_h(px(36.))
-                .max_h(px(240.))
-        });
+        .when_some(auto_height, |rows, height| rows.h(height));
         let editor = div()
             .id("note-editor")
             .debug_selector(|| "note-editor".into())

@@ -48,6 +48,31 @@ pub(super) fn button(id: &'static str, label: &'static str) -> Button {
         .label(label)
 }
 
+/// Workspace view choices use the same moving selection as the app tabs.
+/// Kit keeps each button's keyboard navigation and pressed state.
+pub(super) fn view_switcher(
+    id: &'static str,
+    selected: usize,
+    buttons: impl IntoIterator<Item = Button>,
+) -> Div {
+    let choices =
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .children(buttons.into_iter().enumerate().map(|(index, button)| {
+                button
+                    .h(px(28.))
+                    .rounded(px(6.))
+                    .toggled(index == selected)
+                    .selected(index == selected)
+                    .when(index == selected, |button| {
+                        button.bg(gpui::transparent_black())
+                    })
+            }));
+    super::motion::selection(id, choices, Some(selected))
+}
+
 /// Keep Kit's controlled checkbox, including its keyboard and accessibility
 /// behaviour, and let the tick draw inside the indicator.
 pub(super) fn completion_checkbox(

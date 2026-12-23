@@ -17,7 +17,7 @@ use gpui::{
     Stateful, div, point, prelude::*, px, relative, rgb,
 };
 use gpui_kit::component::{
-    Selectable, Sizable,
+    Sizable,
     button::{Button, ButtonVariants},
     menu::ContextMenuExt,
     tooltip::Tooltip,
@@ -56,6 +56,7 @@ pub(super) struct CalendarState {
     error: Option<String>,
     /// What a press or drag on the calendar covers until it is released.
     selection: Option<Selection>,
+    hovered_slot: Option<Spot>,
     browsed: Option<sidebar::BrowsedMonth>,
 }
 
@@ -88,6 +89,7 @@ impl CalendarState {
             saving: false,
             error: None,
             selection: None,
+            hovered_slot: None,
             browsed: None,
         }
     }
@@ -132,6 +134,7 @@ impl CalendarState {
     pub(super) fn resume(&mut self, cx: &mut Context<CastleApp>) {
         self.form = None;
         self.selection = None;
+        self.hovered_slot = None;
         self.open_linked_event = false;
         self.selected_event = None;
         self.error = None;
@@ -486,18 +489,21 @@ impl CastleApp {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .children(View::ALL.map(|candidate| {
-                        Button::new(candidate.label())
-                            .ghost()
-                            .small()
-                            .label(candidate.label())
-                            .toggled(view == candidate)
-                            .selected(view == candidate)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.calendar.view = candidate;
-                                cx.notify();
-                            }))
-                    }))
+                    .child(super::controls::view_switcher(
+                        "calendar-view-selection",
+                        View::ALL
+                            .iter()
+                            .position(|candidate| *candidate == view)
+                            .unwrap_or_default(),
+                        View::ALL.map(|candidate| {
+                            super::controls::toolbar_button(candidate.label())
+                                .label(candidate.label())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.calendar.view = candidate;
+                                    cx.notify();
+                                }))
+                        }),
+                    ))
                     .child(div().ml_1().child(self.calendar_create_button(cx))),
             )
     }
@@ -553,6 +559,11 @@ impl CastleApp {
     ) -> AnyElement {
         // Seven columns need less drawn around them than one.
         let week = days.len() == 7;
+        let preview = self
+            .calendar
+            .selection
+            .map(Selection::pointer)
+            .or(self.calendar.hovered_slot);
         let (line, margin) = if week {
             (LINE_SOFT, CANVAS)
         } else {
@@ -588,13 +599,19 @@ impl CastleApp {
             .border_color(rgb(line))
             .child(div().w(px(TIME_LABEL_WIDTH)).flex_none())
             .children(days.iter().map(|day| {
-                let heading = column(div()).flex().items_center().px_2().text_sm();
+                let active = matches!(preview, Some(Spot::Slot(date, _)) if date == day.date);
+                let heading = column(div())
+                    .flex()
+                    .items_center()
+                    .px_2()
+                    .text_sm()
+                    .when(active, |heading| heading.bg(rgb(ACTIVE)));
                 if week {
                     return heading
                         .gap(px(6.))
                         .child(
                             div()
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(if active { ACCENT_HOVER } else { MUTED }))
                                 .child(day.date.format("%a").to_string()),
                         )
                         .child(day_number(day.date, day.date == today, TEXT).size(px(26.)));
@@ -652,6 +669,7 @@ impl CastleApp {
                     .h(px(HOUR_HEIGHT * 24.0))
                     .children(Spot::slots(date).map(|(time, spot)| {
                         let id = SharedString::from(format!("calendar-slot-{date}-{time}"));
+                        let highlighted = preview == Some(spot);
                         let slot = div()
                             .id(id.clone())
                             .debug_selector(move || id.to_string())
@@ -660,8 +678,30 @@ impl CastleApp {
                                 row.tab_index(0).border_t_1().border_color(rgb(line))
                             })
                             .when(!dragging, |row| {
-                                row.hover(|row| row.bg(rgb(HOVER)))
-                                    .focus(|row| row.bg(rgb(HOVER)))
+                                row.on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                                    if *over {
+                                        this.calendar.hovered_slot = Some(spot);
+                                    } else if this.calendar.hovered_slot == Some(spot) {
+                                        this.calendar.hovered_slot = None;
+                                    } else {
+                                        return;
+                                    }
+                                    cx.notify();
+                                }))
+                            })
+                            .when(highlighted || time % 60 == 0, |row| {
+                                let label =
+                                    format!("{} {}", date.format("%a"), minutes_label(time));
+                                row.px_1()
+                                    .text_size(px(11.))
+                                    .line_height(px(HOUR_HEIGHT / 4.))
+                                    .text_color(gpui::transparent_black())
+                                    .focus(|row| row.bg(rgb(ACTIVE)).text_color(rgb(ACCENT_HOVER)))
+                                    .when(highlighted, |row| {
+                                        row.bg(rgb(ACTIVE)).text_color(rgb(ACCENT_HOVER))
+                                    })
+                                    .aria_label(label.clone())
+                                    .child(label)
                             });
                         self.selects_spot(slot, spot, cx)
                     }));
@@ -709,7 +749,13 @@ impl CastleApp {
                     .flex()
                     .flex_col()
                     .h_full()
-                    .min_w(px(if week { 712.0 } else { 300.0 }))
+                    // Fit all seven weekday labels beside the event form
+                    // before resorting to horizontal scrolling.
+                    .min_w(px(if week {
+                        TIME_LABEL_WIDTH + 7. * 80.
+                    } else {
+                        300.
+                    }))
                     .child(headings)
                     .children(all_day)
                     .child(

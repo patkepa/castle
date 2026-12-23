@@ -51,6 +51,10 @@ impl Selection {
         }
     }
 
+    pub(super) fn pointer(self) -> Spot {
+        self.pointer
+    }
+
     pub(super) fn first_day(self) -> NaiveDate {
         self.anchor.min(self.pointer).start().0
     }

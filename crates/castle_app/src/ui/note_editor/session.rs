@@ -94,6 +94,22 @@ impl Ready {
 }
 
 impl OpenNote {
+    pub(in crate::ui) fn refresh_connections(&self, cx: &mut App) {
+        if let Some(editor) = self.editor() {
+            editor.update(cx, |editor, cx| {
+                if editor.connections_below {
+                    let end = editor.list.item_count();
+                    editor.list.remeasure_items(end.saturating_sub(1)..end);
+                    cx.notify();
+                }
+            });
+        }
+    }
+
+    pub(in crate::ui) fn scroll_position(&self, cx: &App) -> Option<gpui::ListOffset> {
+        Some(self.editor()?.read(cx).list.logical_scroll_top())
+    }
+
     fn ready(&mut self) -> Option<&mut Ready> {
         match &mut self.state {
             State::Ready(ready) => Some(ready),
@@ -105,7 +121,6 @@ impl OpenNote {
         matches!(&self.state, State::Ready(ready) if ready.saving.is_unsaved())
     }
 
-    #[cfg(test)]
     pub(super) fn editor(&self) -> Option<&Entity<NoteEditor>> {
         match &self.state {
             State::Ready(ready) => Some(&ready.editor),
@@ -151,6 +166,15 @@ pub(super) fn write_note(
 }
 
 impl CastleApp {
+    pub(in crate::ui) fn reveal_search_passage(&mut self, query: String, cx: &mut Context<Self>) {
+        if let Some(editor) = self.open_note.as_ref().and_then(OpenNote::editor) {
+            editor.update(cx, |editor, cx| editor.jump_to_passage(&query, cx));
+        } else {
+            self.history_mut()
+                .set_position(crate::ui::route_history::PagePosition::Passage(query));
+        }
+    }
+
     /// Leave built-in documents and unsupported formats to the reader.
     pub(in crate::ui) fn render_open_note(
         &self,
@@ -445,6 +469,19 @@ impl CastleApp {
                 && let Some(anchor) = &destination.heading
             {
                 editor.jump_to(anchor, cx);
+            } else if !created
+                && matches!(&destination.route, Route::Note(id) if id == &source.note_id)
+            {
+                use crate::ui::route_history::PagePosition;
+                match self.history().position() {
+                    Some(PagePosition::Note(offset))
+                        if offset.item_ix < editor.list.item_count() =>
+                    {
+                        editor.list.scroll_to(*offset);
+                    }
+                    Some(PagePosition::Passage(query)) => editor.jump_to_passage(query, cx),
+                    _ => {}
+                }
             }
             editor
         });

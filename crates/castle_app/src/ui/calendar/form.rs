@@ -389,9 +389,13 @@ impl CastleApp {
             .child(row().child(form.field(3)).child(form.field(4)))
             .child(label("Repeat"))
             .child(
-                row().children([(false, "Does not repeat"), (true, "Every week")].map(
-                    |(repeat, text)| {
-                        calendar_button(text, text, weekly == repeat)
+                row().children(
+                    [
+                        (false, "Does not repeat", "Never"),
+                        (true, "Every week", "Weekly"),
+                    ]
+                    .map(|(repeat, id, label)| {
+                        calendar_button(id, label, weekly == repeat)
                             .toggled(weekly == repeat)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let Some(form) = &mut this.calendar.form else {
@@ -405,8 +409,8 @@ impl CastleApp {
                                 }
                                 cx.notify();
                             }))
-                    },
-                )),
+                    }),
+                ),
             )
             .when(weekly, |attrs| attrs.child(form.field(5)))
             .child(label("Kind"))

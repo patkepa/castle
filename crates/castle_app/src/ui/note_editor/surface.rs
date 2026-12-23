@@ -403,6 +403,7 @@ impl Element for Surface {
             if view.host.set_page_width(page) {
                 cx.notify();
             }
+            view.measure_field(cx);
             view.resize_body(bounds, window);
             view.laid_out(bounds, cx);
             view.update_anchor(bounds, cx);

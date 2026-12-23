@@ -77,6 +77,18 @@ pub(super) fn inspector(
     background: u32,
     content: Option<impl IntoElement + 'static>,
 ) -> impl IntoElement {
+    inspector_with_exit(id, width, background, content, None)
+}
+
+/// The outgoing view is clipped to the spring's current width, but never
+/// contributes to its target. Reopening immediately replaces the exit layer.
+pub(super) fn inspector_with_exit(
+    id: &'static str,
+    width: f32,
+    background: u32,
+    content: Option<impl IntoElement + 'static>,
+    exit: Option<Div>,
+) -> impl IntoElement {
     let target = if content.is_some() { width } else { 0. };
     div().relative().flex_none().overflow_hidden().with_spring(
         id,
@@ -95,6 +107,7 @@ pub(super) fn inspector(
                             .bg(rgb(background))
                             .border_l_1()
                             .border_color(rgb(LINE))
+                            .children(exit)
                     })
                 })
         },

@@ -351,6 +351,7 @@ impl CastleApp {
             return false;
         }
         self.tasks.form = None;
+        self.tasks.inspector_dismissed = false;
         self.tasks.relation_picker = None;
         if self
             .tasks
@@ -579,6 +580,7 @@ impl CastleApp {
                             this.ready_next_quick_task(window, cx);
                             this.journal_task_form(cx);
                         } else {
+                            this.tasks.inspector_dismissed = false;
                             this.tasks.selected = Some(SelectedTask::new(saved.task.id, cx));
                             this.focus_shell(window, cx);
                         }
@@ -661,11 +663,27 @@ impl CastleApp {
                     let tags = quick::tag_preview(typed, form, cx);
                     if !tags.is_empty() {
                         field = field.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(ACCENT_HOVER))
+                            Button::new("edit-parsed-tags")
                                 .debug_selector(|| "task-tag-preview".into())
-                                .child(tags),
+                                .ghost()
+                                .xsmall()
+                                .accessibility_label(format!("Edit tags, {tags}"))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(rgb(ACCENT_HOVER))
+                                        .child(tags),
+                                )
+                                .disabled(form.busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if let Some(form) = this.editable_task_form() {
+                                        quick::apply_typed_details(form, cx);
+                                        form.mode = FormMode::Full;
+                                        form.inputs[6].focus_handle(cx).focus(window, cx);
+                                        cx.notify();
+                                    }
+                                })),
                         );
                     } else if input.text(cx).is_empty() {
                         field = field.child(
@@ -717,6 +735,7 @@ impl CastleApp {
             .id("task-form-fields")
             .min_h_0()
             .flex_1()
+            .when(compact && desktop, |fields| fields.flex_initial())
             .overflow_y_scroll()
             .flex()
             .flex_col()
@@ -824,7 +843,13 @@ impl CastleApp {
             .child(
                 primary_action(
                     "submit-task-form",
-                    if form.busy { "Saving…" } else { "Save" },
+                    if form.busy {
+                        "Saving…"
+                    } else if form.editing.is_none() {
+                        "Add task"
+                    } else {
+                        "Save"
+                    },
                     cx,
                 )
                 .disabled(form.busy)
@@ -1006,8 +1031,8 @@ fn inspector_metadata(task: &Task) -> [(&'static str, String); 7] {
         ),
         ("Group", reserved_value(&task.tags, GROUP)),
         ("Tags", tags),
-        ("Target person", target),
-        ("Cooperators", cooperators),
+        ("Assignee", target),
+        ("Collaborators", cooperators),
     ]
 }
 

@@ -13,7 +13,7 @@ use super::{
     CastleApp,
     actions::ToggleSearchPalette,
     icons::{ProjectIcon, icon, motion},
-    route_history::Navigation,
+    route_history::{Destination, Navigation},
     sidebar::SidebarApp,
 };
 use crate::{route::Route, theme::*};
@@ -85,23 +85,26 @@ impl CastleApp {
             .flex_none()
             .when(!show_name, |button| button.size(px(26.)).p_0())
             .rounded(px(6.))
-            .border_1()
-            .border_color(rgb(if open { MUTED } else { LINE }))
+            .when(open, |button| button.bg(rgb(ACTIVE)))
             .accessibility_label("Castle settings")
             .aria_expanded(open)
             .tooltip(format!("{name} · Settings"))
             .child(mark.render(TEXT))
             .when(show_name, |button| {
-                button.h(px(28.)).px_2().child(
-                    div()
-                        .debug_selector(|| "top-bar-project-name".into())
-                        .max_w(px(144.))
-                        .truncate()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(TEXT))
-                        .child(name.to_owned()),
-                )
+                button
+                    .h(px(28.))
+                    .px_2()
+                    .child(
+                        div()
+                            .debug_selector(|| "top-bar-project-name".into())
+                            .max_w(px(144.))
+                            .truncate()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(TEXT))
+                            .child(name.to_owned()),
+                    )
+                    .child(icon("chevron-down", 12, MUTED))
             })
     }
 
@@ -190,13 +193,17 @@ impl CastleApp {
         }
         // A second click on Library goes home. Other sections keep their
         // own selection and view, independent of how they were opened.
-        let route = if app == SidebarApp::Library && self.sidebar_app() != Some(app) {
-            self.last_library_route()
-                .unwrap_or_else(Route::library_root)
+        let navigation = if app == SidebarApp::Library && self.sidebar_app() != Some(app) {
+            Navigation::Resume(Destination {
+                route: self
+                    .last_library_route()
+                    .unwrap_or_else(Route::library_root),
+                heading: None,
+            })
         } else {
-            app.start_page()
+            Navigation::push(app.start_page(), None)
         };
-        if self.navigate_with_history(Navigation::push(route, None), cx) {
+        if self.navigate_with_history(navigation, cx) {
             self.focus_shell(window, cx);
         }
     }
@@ -1163,6 +1170,10 @@ mod tests {
             ["2026-12-22", "09:00", "2026-12-23", "11:00"]
         );
 
+        // All seven days still fit beside the form at desktop width.
+        let grid = cx.debug_bounds("calendar-time-grid").unwrap();
+        let sunday = cx.debug_bounds("calendar-slot-2026-12-27-540").unwrap();
+        assert!(sunday.right() <= grid.right());
         // The draft stays while the form is open, and follows it.
         assert_eq!(
             cx.debug_bounds(WEDNESDAY).unwrap().size.height,

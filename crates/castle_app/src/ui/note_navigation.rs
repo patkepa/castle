@@ -30,6 +30,15 @@ impl NoteHistory {
         }
     }
 
+    pub(super) fn recent(&self) -> impl Iterator<Item = &str> {
+        let mut seen = HashSet::new();
+        self.entries
+            .iter()
+            .rev()
+            .map(String::as_str)
+            .filter(move |id| seen.insert(*id))
+    }
+
     fn previous(&self) -> impl Iterator<Item = (usize, &str)> {
         let mut seen = HashSet::new();
         self.entries

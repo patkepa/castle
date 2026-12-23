@@ -391,6 +391,75 @@ fn sidebar_notes_keep_their_place_at_the_bottom(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+fn history_restores_folder_filter_selected_note_and_scroll(cx: &mut gpui::TestAppContext) {
+    use crate::ui::route_history::HistoryDirection::{Back, Forward};
+    let temp = tempfile::tempdir().unwrap();
+    let notes = temp.path().join("library/notes");
+    fs::create_dir_all(&notes).unwrap();
+    for index in 0..45 {
+        fs::write(
+            notes.join(format!("idea_{index}.md")),
+            format!("# Idea {index}\n"),
+        )
+        .unwrap();
+    }
+    fs::write(notes.join("other.md"), "# Something else\n").unwrap();
+    let (app, cx, session) = open(cx, temp.path());
+    let folder = Route::browse("notes", vec![]);
+    let note = Route::Note("notes/idea_10".into());
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.navigate(folder.clone(), cx);
+            app.search_input
+                .update(cx, |input, cx| input.set_text("idea", cx));
+        });
+        window.render_frame(cx);
+    });
+    cx.run_until_parked();
+    let offset = gpui::point(px(0.), px(-125.));
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.library_scroll.0.borrow().base_handle.set_offset(offset);
+            app.navigate(note.clone(), cx);
+            app.traverse_route_history(Back, window, cx);
+        });
+        window.render_frame(cx);
+    });
+    cx.run_until_parked();
+    let check = |cx: &VisualTestContext| {
+        app.read_with(cx, |app, cx| {
+            assert_eq!(app.route, folder);
+            assert_eq!(app.search_input.read(cx).text(), "idea");
+            assert_eq!(app.selected_library_route(cx), Some(note.clone()));
+            assert_eq!(app.library_scroll.0.borrow().base_handle.offset(), offset);
+        })
+    };
+    check(cx);
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.traverse_route_history(Forward, window, cx);
+            assert_eq!(app.route, note);
+            app.navigate(folder.clone(), cx);
+            assert!(app.search_input.read(cx).text().is_empty());
+            app.traverse_route_history(Back, window, cx);
+            app.traverse_route_history(Back, window, cx);
+        });
+        window.render_frame(cx);
+    });
+    cx.run_until_parked();
+    check(cx);
+    cx.update(|window, cx| {
+        window.click("tasks", cx);
+        window.render_frame(cx);
+        window.click("library", cx);
+        window.render_frame(cx);
+    });
+    cx.run_until_parked();
+    check(cx);
+    session.shutdown();
+}
+
+#[gpui::test]
 fn library_tiles_match_their_row_height(cx: &mut gpui::TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let library = temp.path().join("library");

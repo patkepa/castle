@@ -90,11 +90,13 @@ impl CastleApp {
         window.focus(&input.focus_handle(cx), cx);
         // Drop search results that are still on their way.
         palette.revision += 1;
+        palette.pending = false;
+        palette.show_progress = false;
         palette.projects = Some(ProjectStep { input, projects });
         self.refresh_project_rows(cx);
     }
 
-    fn refresh_project_rows(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn refresh_project_rows(&mut self, cx: &mut Context<Self>) {
         let Some(step) = self
             .search_palette
             .as_ref()

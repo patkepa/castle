@@ -306,6 +306,69 @@ fn open_file<'a>(
 }
 
 #[gpui::test]
+fn back_restores_the_reading_position_in_an_editable_note(cx: &mut TestAppContext) {
+    use crate::ui::route_history::{HistoryDirection, Navigation};
+    let (library, cx) = open_in_app(
+        &format!("# Walk\n\n{}", "Over the bridge.\n\n".repeat(90)),
+        cx,
+    );
+    library.app.update(cx, |app, _| {
+        let route = app.route.clone();
+        app.history_mut().commit(Navigation::push(route, None));
+    });
+    let editor = library.editor(cx);
+    editor.update(cx, |editor, cx| {
+        editor.list.scroll_to(gpui::ListOffset {
+            item_ix: 32,
+            offset_in_item: px(6.),
+        });
+        cx.notify();
+    });
+    library.settle(cx);
+    let before = editor.read_with(cx, |editor, _| editor.list.logical_scroll_top());
+    assert_eq!(before.item_ix, 32);
+    library
+        .app
+        .update(cx, |app, cx| app.navigate(Route::Tasks, cx));
+    library.settle(cx);
+    cx.update(|window, cx| {
+        library.app.update(cx, |app, cx| {
+            app.traverse_route_history(HistoryDirection::Back, window, cx)
+        });
+    });
+    library.settle(cx);
+    assert_eq!(
+        library
+            .editor(cx)
+            .read_with(cx, |editor, _| editor.list.logical_scroll_top()),
+        before
+    );
+}
+
+#[gpui::test]
+fn a_search_passage_scrolls_and_highlights_without_selecting_or_editing(cx: &mut TestAppContext) {
+    let source = format!(
+        "# Walk\n\n{}A quiet garden.\n\n{}",
+        "Over the bridge.\n\n".repeat(52),
+        "Onward.\n\n".repeat(50)
+    );
+    let (library, cx) = open_in_app(&source, cx);
+    let editor = library.editor(cx);
+    let before = editor.read_with(cx, |editor, _| editor.state.selection());
+    cx.update(|_, cx| cx.set_reduce_motion(false));
+    library
+        .app
+        .update(cx, |app, cx| app.reveal_search_passage("GARDEN".into(), cx));
+    cx.run_until_parked();
+    editor.read_with(cx, |editor, _| {
+        assert!(editor.list.logical_scroll_top().item_ix > 40);
+        assert_eq!(editor.state.selection(), before);
+    });
+    assert!(cx.debug_bounds("note-jump-highlight").is_some());
+    assert_eq!(library.read("notes/walk.md", cx), source);
+}
+
+#[gpui::test]
 fn heading_jumps_highlight_the_destination_without_editing_the_note(cx: &mut TestAppContext) {
     let source = "# Walk\n\nSome text.\n\n## Harbor\n\nMore text.\n";
     let (library, cx) = open_in_app(source, cx);

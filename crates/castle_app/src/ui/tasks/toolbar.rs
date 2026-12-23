@@ -12,7 +12,7 @@ use crate::{
     theme::*,
     ui::{
         actions::SaveNote,
-        controls::{form_input, primary_action},
+        controls::{form_input, primary_action, toolbar_button, view_switcher},
         icons::icon,
     },
 };
@@ -233,23 +233,19 @@ impl CastleApp {
             .items_center()
             .gap_1()
             .flex_none()
-            .children(
+            .child(view_switcher(
+                "tasks-view-selection",
+                usize::from(mode == TaskViewMode::Kanban),
                 [
                     (TaskViewMode::List, "List"),
                     (TaskViewMode::Kanban, "Board"),
                 ]
                 .map(|(value, label)| {
-                    Button::new(label)
-                        .ghost()
-                        .small()
-                        .label(label)
-                        .toggled(mode == value)
-                        .selected(mode == value)
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.switch_task_view(value, cx)),
-                        )
+                    toolbar_button(label).label(label).on_click(
+                        cx.listener(move |this, _, _, cx| this.switch_task_view(value, cx)),
+                    )
                 }),
-            )
+            ))
             .child(
                 if self.tasks.form.is_some() {
                     Button::new("new-task").ghost().small().label("New task")

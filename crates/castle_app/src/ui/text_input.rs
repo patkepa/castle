@@ -929,6 +929,16 @@ impl gpui::Render for TextInput {
                     .when(!self.plain, |element| {
                         element
                             .px_3()
+                            .when(
+                                matches!(
+                                    self.kind,
+                                    TextInputKind::Search
+                                        | TextInputKind::TaskSearch
+                                        | TextInputKind::PeopleSearch
+                                        | TextInputKind::Find
+                                ),
+                                |field| field.rounded(px(6.)),
+                            )
                             .border_1()
                             .border_color(rgb(if focused { ACCENT } else { LINE }))
                             .bg(rgb(PANEL))

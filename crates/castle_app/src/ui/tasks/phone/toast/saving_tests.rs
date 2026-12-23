@@ -412,6 +412,25 @@ fn task_edit_queued_behind_a_child_relation_uses_the_parents_revision(
 }
 
 #[gpui::test]
+fn phone_detail_preserves_rows_and_fits_wrapped_notes(cx: &mut gpui::TestAppContext) {
+    exercise_tasks(cx, |_, cx, _, _| {
+        cx.update(|window, _| window.activate_window());
+        let before = cx.debug_bounds("note-editor").unwrap();
+        cx.simulate_click(before.center(), Default::default());
+        cx.simulate_input("Review all of the interview notes from this month before sharing the report with everyone on the team.");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+        let after = cx.debug_bounds("note-editor").unwrap();
+        assert!(after.size.height > before.size.height);
+        let first = cx.debug_bounds("phone-detail-row-Due").unwrap();
+        let last = cx.debug_bounds("phone-detail-row-Estimate").unwrap();
+        assert!(first.top() >= after.bottom());
+        assert_eq!(first.size.height, px(48.));
+        assert!(last.bottom() - first.top() >= px(9. * 48.));
+    });
+}
+
+#[gpui::test]
 fn phone_task_markdown_saves_formatting_on_blur(cx: &mut gpui::TestAppContext) {
     let expected = "**Bring water**\n\n- Pack lunch";
     let saved = exercise_tasks(cx, |app, cx, _, _| {

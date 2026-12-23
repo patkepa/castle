@@ -60,7 +60,7 @@ impl CastleApp {
         }
         active.cancel_gesture();
         let input =
-            cx.new(|cx| TextInput::new(cx, TextInputKind::Palette, "Find on canvas").fill_width());
+            cx.new(|cx| TextInput::new(cx, TextInputKind::Palette, "Find on board").fill_width());
         cx.observe(&input, |this, input, cx| {
             let Some(active) = &mut this.canvas.active else {
                 return;

@@ -1094,7 +1094,7 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> Div {
         aside = aside.when(show_outline, |aside| {
-            aside.child(self.outline_label("ON THIS PAGE"))
+            aside.child(self.outline_label("On this page"))
         });
         for heading in content.headings.iter().filter(|_| show_outline) {
             let heading_id = heading.id.clone();
@@ -1126,56 +1126,81 @@ impl CastleApp {
         if content.backlinks.is_empty() {
             return aside;
         }
-        let total_mentions = content
-            .backlinks
-            .iter()
-            .map(|group| group.occurrences.len())
-            .sum::<usize>();
-        let total_notes = content.backlinks.len();
-        aside = aside
-            .child(div().mt_7().child(self.outline_label("CONNECTIONS")))
-            .child(div().mt_1().text_xs().text_color(rgb(MUTED)).child(format!(
-                "{total_mentions} {} from {total_notes} {}",
-                if total_mentions == 1 {
-                    "mention"
-                } else {
-                    "mentions"
-                },
-                if total_notes == 1 { "note" } else { "notes" },
-            )));
+        aside = aside.child(
+            div()
+                .mt_6()
+                .mb_1()
+                .child(self.outline_label(format!("Connections ({})", content.backlinks.len()))),
+        );
         for backlink in &content.backlinks {
-            if let Some(note) = library.note_by_id(&backlink.source_note_id) {
-                let route = Route::Note(note.id.clone());
-                let count = backlink.occurrences.len();
-                let mut group = div()
-                    .id(SharedString::from(format!("backlink-{}", note.id)))
-                    .mt_3()
-                    .child(
-                        markdown_link("source-note".into(), false)
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .on_click(cx.listener({
-                                let route = route.clone();
-                                move |this, _, window, cx| {
-                                    this.follow_reader_route(route.clone(), None, window, cx)
-                                }
-                            }))
-                            .child(note.title.clone()),
-                    )
-                    .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
-                        "{} · {count} {}",
-                        note.section_label,
-                        if count == 1 { "mention" } else { "mentions" },
-                    )));
+            let Some(note) = library.note_by_id(&backlink.source_note_id) else {
+                continue;
+            };
+            let route = Route::Note(note.id.clone());
+            let id = note.id.clone();
+            let expanded = self.expanded_backlink.as_ref() == Some(&id);
+            let count = backlink.occurrences.len();
+            let title = markdown_link("source-note".into(), false)
+                .min_w_0()
+                .flex_1()
+                .truncate()
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .on_click(cx.listener({
+                    let route = route.clone();
+                    move |this, _, window, cx| {
+                        this.follow_reader_route(route.clone(), None, window, cx)
+                    }
+                }))
+                .child(note.title.clone());
+            let toggle =
+                super::controls::toolbar_button(SharedString::from(format!("mentions-{id}")))
+                    .size(px(26.))
+                    .p_0()
+                    .accessibility_label(format!(
+                        "{} mentions in {}",
+                        if expanded { "Hide" } else { "Show" },
+                        note.title
+                    ))
+                    .aria_expanded(expanded)
+                    .child(super::icons::motion::disclosure(expanded, 14, MUTED))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.expanded_backlink = (!expanded).then(|| id.clone());
+                        if let Some(open) = &this.open_note {
+                            open.refresh_connections(cx);
+                        }
+                        cx.notify();
+                    }));
+            let mut group = div()
+                .id(SharedString::from(format!("backlink-{}", note.id)))
+                .child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .items_center()
+                        .min_h(px(30.))
+                        .child(title)
+                        .when(count > 1, |row| {
+                            row.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(MUTED))
+                                    .child(count.to_string()),
+                            )
+                        })
+                        .when(count > 0, |row| row.child(toggle)),
+                );
+            if expanded {
                 for (index, occurrence) in backlink.occurrences.iter().enumerate() {
                     let anchor = occurrence.anchor_id.clone();
                     let route = route.clone();
+                    let excerpt = super::preview::plain_preview(&occurrence.context);
                     group = group.child(
                         markdown_link(anchor.clone(), false)
-                            .mt_2()
-                            .pl_2()
+                            .mb_2()
                             .text_xs()
-                            .line_clamp(3)
+                            .text_color(rgb(TEXT_SECONDARY))
+                            .line_clamp(4)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.follow_reader_route(
                                     route.clone(),
@@ -1184,25 +1209,25 @@ impl CastleApp {
                                     cx,
                                 );
                             }))
-                            .child(if occurrence.context.is_empty() {
+                            .child(if excerpt.is_empty() {
                                 format!("Mention {}", index + 1)
                             } else {
-                                occurrence.context.clone()
+                                excerpt
                             }),
                     );
                 }
-                aside = aside.child(group);
             }
+            aside = aside.child(group);
         }
         aside
     }
 
-    fn outline_label(&self, label: &'static str) -> impl IntoElement {
+    fn outline_label(&self, label: impl Into<SharedString>) -> impl IntoElement {
         div()
-            .text_size(px(9.0))
-            .font_weight(FontWeight::BOLD)
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(MUTED))
-            .child(label)
+            .child(label.into())
     }
 }
 
@@ -1342,7 +1367,7 @@ fn markdown_link(id: String, inside_canvas: bool) -> gpui::Stateful<gpui::Div> {
 }
 
 fn note_link_preview(note: &CatalogNote) -> NoteLinkPreview {
-    let excerpt = note.excerpt.trim();
+    let excerpt = super::preview::plain_preview(&note.excerpt);
     NoteLinkPreview {
         title: note.title.clone().into(),
         section_label: note.section_label.clone().into(),
@@ -1350,7 +1375,7 @@ fn note_link_preview(note: &CatalogNote) -> NoteLinkPreview {
         excerpt: if excerpt.is_empty() {
             "No preview available.".into()
         } else {
-            excerpt.to_owned().into()
+            excerpt.into()
         },
     }
 }

@@ -573,19 +573,26 @@ impl CastleApp {
         cx.notify();
     }
 
-    fn people_view_tabs(&self, cx: &mut Context<Self>) -> Vec<gpui::Stateful<Div>> {
-        [
-            (Mode::Split, "Split view"),
-            (Mode::Hierarchy, "Hierarchy view"),
-            (Mode::Graph, "Graph view"),
-            (Mode::Map, "Map"),
-        ]
-        .into_iter()
-        .map(|(choice, label)| {
-            people_button(label, label, self.people.mode == choice)
-                .on_click(cx.listener(move |this, _, _, cx| this.set_people_mode(choice, cx)))
-        })
-        .collect()
+    fn people_view_tabs(&self, cx: &mut Context<Self>) -> Div {
+        let modes = [
+            (Mode::Split, "Split view", "Split"),
+            (Mode::Hierarchy, "Hierarchy view", "Hierarchy"),
+            (Mode::Graph, "Graph view", "Graph"),
+            (Mode::Map, "Map", "Map"),
+        ];
+        super::controls::view_switcher(
+            "people-view-selection",
+            modes
+                .iter()
+                .position(|(choice, _, _)| *choice == self.people.mode)
+                .unwrap_or_default(),
+            modes.map(|(choice, id, label)| {
+                super::controls::toolbar_button(id)
+                    .accessibility_label(id)
+                    .label(label)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_people_mode(choice, cx)))
+            }),
+        )
     }
 
     pub(super) fn render_people(&self, library: &AppSnapshot, cx: &mut Context<Self>) -> Div {
@@ -611,7 +618,7 @@ impl CastleApp {
                         .py_2()
                         .border_b_1()
                         .border_color(rgb(LINE))
-                        .children(self.people_view_tabs(cx)),
+                        .child(self.people_view_tabs(cx)),
                 )
                 .child(self.render_people_map(library, view, cx));
         }
@@ -654,7 +661,7 @@ impl CastleApp {
                     .py_2()
                     .border_b_1()
                     .border_color(rgb(LINE))
-                    .children(self.people_view_tabs(cx)),
+                    .child(self.people_view_tabs(cx)),
             )
             .when(mode == Mode::Split, |workspace| {
                 workspace.child(

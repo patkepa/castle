@@ -59,6 +59,7 @@ const PAGES: [(&str, &str, &str, &str, &str); 6] = [
     ),
 ];
 
+#[derive(Clone)]
 pub(super) struct ResultRow {
     pub(super) label: String,
     pub(super) detail: String,
@@ -101,10 +102,11 @@ impl ResultRow {
                 PaletteTarget::Route(Route::Note(note.id.clone())),
             ),
         };
+        let excerpt = crate::ui::preview::plain_preview(excerpt);
         Self {
             label: note.title.clone(),
             detail: if castle_runtime::is_library_section(&note.section) {
-                excerpt.to_owned()
+                excerpt
             } else if excerpt.is_empty() {
                 note.section_label.clone()
             } else {

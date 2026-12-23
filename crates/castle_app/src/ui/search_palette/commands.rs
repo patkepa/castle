@@ -53,11 +53,11 @@ impl PaletteAction {
 
     fn label(&self, app: &CastleApp) -> &'static str {
         match self {
-            Self::CreateTask => "Create task",
-            Self::CreateEvent => "Create event",
-            Self::CreatePerson => "Create person",
+            Self::CreateTask => "New task",
+            Self::CreateEvent => "New event",
+            Self::CreatePerson => "New person",
             Self::NewFolderNote { .. } => "New note",
-            Self::TodayJournal => "Open today’s journal",
+            Self::TodayJournal => "Today’s journal",
             Self::SwitchProject => "Switch project…",
             Self::OpenProject => "Open project…",
             Self::NewProject => "New project…",
@@ -65,18 +65,18 @@ impl PaletteAction {
             Self::ToggleSidebar if !app.sidebar_visible() => "Show sidebar",
             Self::ToggleSidebar => "Hide sidebar",
             Self::ToggleOutline if app.library_state.preferences().table_of_contents => {
-                "Hide On this page panel"
+                "Hide outline"
             }
-            Self::ToggleOutline => "Show On this page panel",
+            Self::ToggleOutline => "Show outline",
         }
     }
 
     fn description(&self) -> String {
         match self {
             Self::CreateTask => "Create a personal task and open Tasks.",
-            Self::CreateEvent => "Create a one-hour event today and open Calendar.",
+            Self::CreateEvent => "Today · 1 hour",
             Self::CreatePerson => "Create a minimal person record in People.",
-            Self::NewFolderNote { label, .. } => return format!("Create Markdown in {label}."),
+            Self::NewFolderNote { label, .. } => return format!("In {label}"),
             Self::TodayJournal => "Open or create the journal entry for today.",
             Self::SwitchProject => "Go to a recent project, or open or create one.",
             Self::OpenProject => "Choose a .castle file.",
@@ -90,9 +90,9 @@ impl PaletteAction {
 
     fn keywords(&self) -> &'static str {
         match self {
-            Self::CreateTask => "new task todo work",
-            Self::CreateEvent => "new event calendar meeting appointment",
-            Self::CreatePerson => "new person people contact relationship",
+            Self::CreateTask => "create task todo work",
+            Self::CreateEvent => "create event calendar meeting appointment",
+            Self::CreatePerson => "create person people contact relationship",
             Self::NewFolderNote { .. } => "create note markdown current folder library",
             Self::TodayJournal => "today journal diary daily note",
             Self::SwitchProject => "switch project workspace library folder new file",
@@ -100,7 +100,7 @@ impl PaletteAction {
             Self::NewProject => "add workspace library",
             Self::ProjectOptions => "settings import archive media sync workspace library",
             Self::ToggleSidebar => "toggle panel sidebar interface",
-            Self::ToggleOutline => "toggle panel outline contents interface",
+            Self::ToggleOutline => "toggle panel outline contents interface on this page",
         }
     }
 

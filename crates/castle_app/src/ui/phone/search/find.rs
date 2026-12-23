@@ -11,7 +11,10 @@ use chrono::{Datelike, Local, NaiveDate};
 
 use crate::{
     route::{Route, folder_path},
-    ui::library::{recent_notes, title_case},
+    ui::{
+        library::{recent_notes, title_case},
+        preview::{marks, plain_preview},
+    },
 };
 
 /// The most of one kind a search keeps.
@@ -367,7 +370,7 @@ fn notes(client: Option<&LibraryClient>, library: &AppSnapshot, query: &Query) -
 }
 
 fn note_hit(note: &CatalogNote, marks: Vec<Range<usize>>, excerpt: String) -> Hit {
-    let excerpt = excerpt.split_whitespace().collect::<Vec<_>>().join(" ");
+    let excerpt = plain_preview(&excerpt);
     let place = note_place(note);
     Hit {
         kind: Kind::Notes,
@@ -469,39 +472,6 @@ fn folders(library: &AppSnapshot, query: &Query) -> Vec<Hit> {
         .take(KIND_LIMIT)
         .map(|(_, _, hit)| hit)
         .collect()
-}
-
-/// The byte ranges of `text` that spell one of `tokens`, matched the way
-/// search matches: ignoring case and accents. Ranges are sorted and merged.
-pub(super) fn marks(text: &str, tokens: &[&str]) -> Vec<Range<usize>> {
-    // The normalized text, and for each of its bytes the original character.
-    let mut normalized = String::new();
-    let mut origin = Vec::new();
-    for (start, character) in text.char_indices() {
-        let end = start + character.len_utf8();
-        let folded = normalize_search_text(&text[start..end]);
-        origin.extend(std::iter::repeat_n(start..end, folded.len()));
-        normalized.push_str(&folded);
-    }
-    let mut ranges = tokens
-        .iter()
-        .filter(|token| !token.is_empty())
-        .flat_map(|token| {
-            normalized
-                .match_indices(token)
-                .map(|(at, _)| origin[at].start..origin[at + token.len() - 1].end)
-                .collect::<Vec<_>>()
-        })
-        .collect::<Vec<_>>();
-    ranges.sort_by_key(|range| range.start);
-    let mut merged: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
-    for range in ranges {
-        match merged.last_mut() {
-            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
-            _ => merged.push(range),
-        }
-    }
-    merged
 }
 
 fn parse_date(value: &str) -> Option<NaiveDate> {

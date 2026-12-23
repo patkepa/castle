@@ -72,6 +72,7 @@ impl CastleApp {
         &self,
         library: &AppSnapshot,
         phone: &PhoneNavigation,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let history = self.history();
@@ -100,13 +101,13 @@ impl CastleApp {
             return page;
         }
         let scroll = phone.folders.get(route).cloned().unwrap_or_default();
-        page.child(self.render_library(library, route, &scroll, cx))
+        page.child(self.render_library(library, route, &scroll, window, cx))
     }
 
     /// The height of one row in the library's lists.
     pub(in crate::ui) fn library_row_height(&self, columns: usize) -> f32 {
         match (columns, self.on_phone()) {
-            (3, _) => 152.,
+            (3, _) => 108.,
             (_, true) => ROW_HEIGHT,
             _ => 64.,
         }
@@ -120,7 +121,7 @@ impl CastleApp {
         id: SharedString,
         icon_name: &str,
         title: String,
-        detail: String,
+        detail: Option<String>,
         note: bool,
         destination: Route,
         cx: &mut Context<Self>,
@@ -157,13 +158,15 @@ impl CastleApp {
                             .flex()
                             .flex_col()
                             .child(div().truncate().text_color(rgb(TEXT)).child(title))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(rgb(MUTED))
-                                    .child(detail),
-                            ),
+                            .when_some(detail, |content, detail| {
+                                content.child(
+                                    div()
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(rgb(MUTED))
+                                        .child(detail),
+                                )
+                            }),
                     )
                     .child(icon("chevron-right", 16, MUTED)),
             )

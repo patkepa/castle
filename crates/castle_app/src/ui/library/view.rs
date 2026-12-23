@@ -30,6 +30,7 @@ impl CastleApp {
         library: &AppSnapshot,
         route: &Route,
         scroll: &UniformListScrollHandle,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let Route::Library { section, directory } = route else {
@@ -79,16 +80,30 @@ impl CastleApp {
                 .collect::<Vec<_>>();
             // The phone names the place in its top bar instead.
             if !self.on_phone() {
-                page = page.child(self.library_heading(
-                    &current_label,
-                    &format!(
-                        "{} {} and {} {}",
-                        folder_count,
-                        plural(folder_count, "folder", "folders"),
-                        note_count,
-                        plural(note_count, "note", "notes")
-                    ),
-                ));
+                let total = folder_count + note_count;
+                let summary = if query.is_empty() {
+                    let mut counts = Vec::new();
+                    if folder_count > 0 {
+                        counts.push(format!(
+                            "{folder_count} {}",
+                            plural(folder_count, "folder", "folders")
+                        ));
+                    }
+                    if note_count > 0 || folder_count == 0 {
+                        counts.push(format!(
+                            "{note_count} {}",
+                            plural(note_count, "note", "notes")
+                        ));
+                    }
+                    counts.join(" · ")
+                } else {
+                    format!(
+                        "{} of {total} {}",
+                        folders.len() + notes.len(),
+                        plural(total, "item", "items")
+                    )
+                };
+                page = page.child(self.library_heading(&current_label, &summary));
             }
             if let Some((controls, body)) =
                 self.render_library_playlists(library, route, &notes, cx)
@@ -162,9 +177,18 @@ impl CastleApp {
             }
             if query.is_empty()
                 && self.policy().library_creation_buttons
-                && let Some(row) = self.resume_note_row(library, cx)
+                && window.viewport_size().height >= px(420.)
+                && let Some(row) = self.resume_note_row(library, window, cx)
             {
                 page = page.child(row);
+            }
+            if self.policy().library_creation_buttons {
+                let summary = if query.is_empty() {
+                    String::new()
+                } else {
+                    format!("{} of {}", sections.len(), library.sections.len())
+                };
+                page = page.child(self.library_heading("Collections", &summary).mb_4());
             }
             page = if sections.is_empty() {
                 page.child(self.empty_search())
@@ -176,74 +200,100 @@ impl CastleApp {
         page
     }
 
-    fn resume_note_row(&self, library: &AppSnapshot, cx: &mut Context<Self>) -> Option<Div> {
-        let latest = self.desktop_history.recent_routes().find_map(|route| {
-            let Route::Note(id) = route else { return None };
-            library
-                .note_by_id(id)
-                .filter(|note| is_library_section(&note.section))
-        });
-        let (heading, note) = match latest {
-            Some(note) => ("Continue reading", note),
-            None => (
-                "Recently edited",
-                library
-                    .notes
-                    .iter()
-                    .filter(|note| is_library_section(&note.section))
-                    .max_by(|a, b| a.modified_at.cmp(&b.modified_at))?,
-            ),
+    fn resume_note_row(
+        &self,
+        library: &AppSnapshot,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        // Leave the collections reachable below the fixed home page heading.
+        let limit = if window.viewport_size().height < px(560.) {
+            1
+        } else {
+            3
         };
-        let id = note.id.clone();
+        let mut notes = self
+            .note_history
+            .recent()
+            .filter_map(|id| library.note_by_id(id))
+            .filter(|note| is_library_section(&note.section))
+            .take(limit)
+            .collect::<Vec<_>>();
+        let heading = if notes.is_empty() {
+            notes = recent_notes(library, limit);
+            "Recently edited"
+        } else {
+            "Continue reading"
+        };
+        if notes.is_empty() {
+            return None;
+        }
         Some(
             div()
                 .flex_none()
-                .flex()
-                .gap_3()
-                .items_center()
-                .mb_3()
-                .child(div().text_sm().text_color(rgb(MUTED)).child(heading))
-                .child(
-                    toolbar_button("resume-note")
-                        .min_w_0()
+                .mb_6()
+                .child(self.library_heading(heading, "").mb_2())
+                .children(notes.into_iter().enumerate().map(|(index, note)| {
+                    let id = note.id.clone();
+                    let button = if index == 0 {
+                        toolbar_button("resume-note")
+                    } else {
+                        toolbar_button(("recent-note", index))
+                    };
+                    button
+                        .w_full()
+                        .h(px(38.))
+                        .justify_start()
+                        .gap_3()
                         .accessibility_label(format!("Open {}", note.title))
-                        .child(icon("document", 16, ACCENT_HOVER))
-                        .child(div().min_w_0().truncate().child(note.title.clone()))
+                        .child(icon("document", 16, MUTED))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .truncate()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(note.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .child(note.section_label.clone()),
+                        )
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.follow_reader_route(Route::Note(id.clone()), None, window, cx);
-                        })),
-                ),
+                        }))
+                })),
         )
     }
 
-    fn library_heading(&self, label: &str, summary: &str) -> impl IntoElement {
+    fn library_heading(&self, label: &str, summary: &str) -> Div {
         div()
             .flex()
-            .items_end()
-            .justify_between()
-            .gap_8()
-            .pt_3()
-            .pb_7()
-            .border_b_1()
-            .border_color(rgb(LINE))
+            .flex_none()
+            .items_center()
+            .gap_3()
             .child(
                 div()
-                    .child(
-                        div()
-                            .text_size(self.metrics().note_title_size)
-                            .line_height(self.metrics().note_title_line_height)
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(TEXT))
-                            .child(label.to_owned()),
-                    )
-                    .child(
-                        div()
-                            .mt_2()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child(summary.to_owned()),
-                    ),
+                    .min_w_0()
+                    .truncate()
+                    .text_size(self.metrics().library_heading)
+                    .line_height(px(34.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT))
+                    .child(label.to_owned()),
             )
+            .when(!summary.is_empty(), |row| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .text_sm()
+                        .text_color(rgb(MUTED))
+                        .child(summary.to_owned()),
+                )
+            })
     }
 
     fn render_sections(
@@ -264,13 +314,15 @@ impl CastleApp {
         uniform_list(
             list_id,
             row_count,
-            cx.processor(move |this, rows: Range<usize>, _, cx| {
+            cx.processor(move |this, rows: Range<usize>, window, cx| {
+                let focused =
+                    window.last_input_was_keyboard() && this.shell_focus.is_focused(window);
                 rows.map(|row| {
                     let mut container = div()
                         .h(px(this.library_row_height(columns)))
                         .w_full()
                         .when(this.metrics().framed_lists, |row| {
-                            row.border_l_1().border_color(rgb(LINE))
+                            row.border_l_1().border_color(rgb(LINE_SOFT))
                         })
                         .when(columns == 3, |row| row.grid().grid_cols(3))
                         .when(columns == 1, |row| row.flex());
@@ -284,6 +336,7 @@ impl CastleApp {
                             this.section_tile(section, index == selected, cx),
                             index,
                             columns,
+                            focused && index == selected,
                         ));
                     }
                     container
@@ -302,7 +355,7 @@ impl CastleApp {
 
     /// Holds a tile in its row. The first row draws the top of the frame over
     /// its tiles, so the frame ends where the tiles do.
-    fn framed_tile(&self, tile: AnyElement, index: usize, columns: usize) -> Div {
+    fn framed_tile(&self, tile: AnyElement, index: usize, columns: usize, focused: bool) -> Div {
         let tile = div().relative().min_w_0().w_full().child(tile).when(
             index < columns && self.metrics().framed_lists,
             |tile| {
@@ -313,10 +366,19 @@ impl CastleApp {
                         .left_0()
                         .right_0()
                         .h(px(1.))
-                        .bg(rgb(LINE)),
+                        .bg(rgb(LINE_SOFT)),
                 )
             },
         );
+        let tile = tile.when(focused, |tile| {
+            tile.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .border_1()
+                    .border_color(rgb(ACCENT)),
+            )
+        });
         self.moving_tile(tile, index, columns)
     }
 
@@ -335,62 +397,16 @@ impl CastleApp {
             section.count,
             plural(section.count, "note", "notes")
         );
-        if self.on_phone() {
-            return self.phone_library_row(
-                SharedString::from(format!("section-tile-{}", section.id)),
-                &section.icon,
-                section.label.clone(),
-                detail,
-                false,
-                destination,
-                cx,
-            );
-        }
-        let grid = self.view_mode() == ViewMode::Grid;
-        self.library_context_target(
-            div().id(SharedString::from(format!("section-tile-{}", section.id))),
-            destination.clone(),
+        self.entry_tile(
+            SharedString::from(format!("section-tile-{}", section.id)),
+            &section.icon,
+            section.label.clone(),
+            Some(detail),
             false,
+            selected,
+            destination,
             cx,
         )
-        .debug_selector(|| format!("section-tile-{}", section.id))
-        .role(gpui::Role::Button)
-        .aria_label(section.label.clone())
-        .aria_description(detail.clone())
-        .min_h(self.tile_height())
-        .flex()
-        .when(grid, |tile| tile.flex_col().items_start().justify_between())
-        .when(!grid, |tile| tile.items_center().gap_3())
-        .px_4()
-        .when(grid, |tile| tile.py_4())
-        .when(!grid, |tile| tile.py_2())
-        .border_r_1()
-        .border_b_1()
-        .border_color(rgb(LINE))
-        .bg(rgb(if selected { ACTIVE } else { CANVAS }))
-        .cursor_pointer()
-        .text_color(rgb(TEXT))
-        .hover(|style| style.bg(rgb(HOVER)))
-        .on_click(cx.listener(move |this, _, window, cx| {
-            this.focus_shell(window, cx);
-            this.navigate(destination.clone(), cx);
-        }))
-        .child(self.library_icon(&section.icon, false))
-        .child(
-            div()
-                .min_w_0()
-                .when(grid, |content| content.mt_4().w_full())
-                .child(
-                    div()
-                        .truncate()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(section.label.clone()),
-                )
-                .child(div().mt_1().text_xs().text_color(rgb(MUTED)).child(detail)),
-        )
-        .child(div().ml_auto().child(icon("chevron-right", 16, MUTED)))
-        .into_any_element()
     }
 
     fn render_entries(
@@ -423,13 +439,15 @@ impl CastleApp {
         uniform_list(
             list_id,
             row_count,
-            cx.processor(move |this, rows: Range<usize>, _, cx| {
+            cx.processor(move |this, rows: Range<usize>, window, cx| {
+                let focused =
+                    window.last_input_was_keyboard() && this.shell_focus.is_focused(window);
                 rows.map(|row| {
                     let mut container = div()
                         .h(px(this.library_row_height(columns)))
                         .w_full()
                         .when(this.metrics().framed_lists, |row| {
-                            row.border_l_1().border_color(rgb(LINE))
+                            row.border_l_1().border_color(rgb(LINE_SOFT))
                         })
                         .when(columns == 3, |row| row.grid().grid_cols(3))
                         .when(columns == 1, |row| row.flex());
@@ -447,7 +465,12 @@ impl CastleApp {
                                 .note_tile(note, index == selected, cx)
                                 .into_any_element(),
                         };
-                        container = container.child(this.framed_tile(tile, index, columns));
+                        container = container.child(this.framed_tile(
+                            tile,
+                            index,
+                            columns,
+                            focused && index == selected,
+                        ));
                     }
                     container
                 })
@@ -459,7 +482,7 @@ impl CastleApp {
         .track_scroll(scroll)
         .pb(self.scroll_clearance())
         .when(self.metrics().framed_lists, |list| {
-            list.mt_6().pb(self.metrics().library_page_bottom)
+            list.mt_4().pb(self.metrics().library_page_bottom)
         })
     }
 
@@ -497,7 +520,7 @@ impl CastleApp {
             )),
             "folder-close",
             name,
-            detail,
+            Some(detail),
             false,
             selected,
             destination,
@@ -515,10 +538,13 @@ impl CastleApp {
             SharedString::from(format!("note-tile-{}", note.id)),
             "document",
             note.title.clone(),
-            if note.tags.is_empty() {
-                format!("{} words", note.word_count)
+            if self.view_mode() == ViewMode::Grid
+                && !note.excerpt.trim().is_empty()
+                && note.excerpt != castle_runtime::NO_EXCERPT
+            {
+                Some(crate::ui::preview::plain_preview(&note.excerpt))
             } else {
-                note.tags.join(" · ")
+                (!note.tags.is_empty()).then(|| note.tags.join(" · "))
             },
             true,
             selected,
@@ -531,9 +557,9 @@ impl CastleApp {
     fn entry_tile(
         &self,
         id: SharedString,
-        icon_name: &'static str,
+        icon_name: &str,
         title: String,
-        detail: String,
+        detail: Option<String>,
         note: bool,
         selected: bool,
         destination: Route,
@@ -547,17 +573,16 @@ impl CastleApp {
             .debug_selector(|| id.to_string())
             .role(gpui::Role::Button)
             .aria_label(title.clone())
-            .aria_description(detail.clone())
-            .min_h(self.tile_height())
+            .when_some(detail.clone(), |tile, detail| tile.aria_description(detail))
+            .h(self.tile_height())
             .flex()
-            .when(grid, |tile| tile.flex_col().items_start())
-            .when(!grid, |tile| tile.items_center().gap_3())
+            .items_center()
+            .gap_3()
             .px_4()
-            .when(grid, |tile| tile.py_4())
-            .when(!grid, |tile| tile.py_2())
+            .overflow_hidden()
             .border_r_1()
             .border_b_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(LINE_SOFT))
             .bg(rgb(if selected { ACTIVE } else { CANVAS }))
             .cursor_pointer()
             .hover(|style| style.bg(rgb(HOVER)))
@@ -565,11 +590,18 @@ impl CastleApp {
                 this.focus_shell(window, cx);
                 this.navigate(destination.clone(), cx)
             }))
-            .child(self.library_icon(icon_name, note))
+            .when(!note || !grid, |tile| {
+                tile.child(icon(
+                    icon_name,
+                    if grid { 20 } else { 16 },
+                    if note { MUTED } else { ACCENT_HOVER },
+                ))
+            })
             .child(
                 div()
                     .min_w_0()
-                    .when(grid, |content| content.mt_4().w_full())
+                    .flex_1()
+                    .when(note && grid, |content| content.h(px(60.)))
                     .child(
                         div()
                             .truncate()
@@ -578,21 +610,20 @@ impl CastleApp {
                             .text_color(rgb(TEXT))
                             .child(title),
                     )
-                    .child(
-                        div()
-                            .mt_1()
-                            .truncate()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child(detail),
-                    ),
+                    .when_some(detail, |content, detail| {
+                        content.child(
+                            div()
+                                .mt_1()
+                                .text_xs()
+                                .line_height(px(18.))
+                                .when(note && grid, |line| line.line_clamp(2))
+                                .when(!note || !grid, |line| line.truncate())
+                                .text_color(rgb(MUTED))
+                                .child(detail),
+                        )
+                    }),
             )
-            .child(
-                div()
-                    .ml_auto()
-                    .when(grid, |arrow| arrow.mt_auto())
-                    .child(icon("chevron-right", 16, MUTED)),
-            )
+            .when(!note, |tile| tile.child(icon("chevron-right", 14, MUTED)))
             .into_any_element()
     }
 

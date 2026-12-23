@@ -229,6 +229,24 @@ fn status_picker_cancels_confirms_and_saves_on_reopen(cx: &mut gpui::TestAppCont
 }
 
 #[gpui::test]
+fn dismissed_details_stay_closed_across_workspaces_until_a_row_is_selected(
+    cx: &mut gpui::TestAppContext,
+) {
+    exercise_tasks(cx, |app, cx, _| {
+        cx.update(|window, cx| {
+            window.click("close-task-inspector", cx);
+            app.update(cx, |app, cx| {
+                app.navigate(crate::route::Route::library_root(), cx);
+                app.navigate(crate::route::Route::Tasks, cx);
+                assert!(app.tasks.selected.is_none());
+                app.select_task("task_next", window, cx);
+                assert_eq!(app.tasks.selected.as_ref().unwrap().id, "task_next");
+            });
+        });
+    });
+}
+
+#[gpui::test]
 fn closing_the_inspector_gives_the_list_its_width_back_gradually(cx: &mut gpui::TestAppContext) {
     exercise_tasks(cx, |_app, cx, _| {
         let width = |cx: &mut gpui::VisualTestContext| {
@@ -242,10 +260,13 @@ fn closing_the_inspector_gives_the_list_its_width_back_gradually(cx: &mut gpui::
         cx.run_until_parked();
         advance_frame(cx, 60);
         let partial = width(cx);
+        assert!(cx.debug_bounds("task-inspector-exit").is_some());
+        cx.update(|window, _| assert!(window.try_find("close-task-inspector").is_none()));
         for _ in 0..28 {
             advance_frame(cx, 16);
         }
         let closed = width(cx);
+        assert!(cx.debug_bounds("task-inspector-exit").is_none());
         assert!(
             open < partial && partial < closed,
             "{open:?} {partial:?} {closed:?}"

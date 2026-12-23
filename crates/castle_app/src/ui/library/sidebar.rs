@@ -104,7 +104,7 @@ impl CastleApp {
             .pb(bottom_space)
             .when(
                 notes.is_empty() && view == SidebarNoteView::Pinned,
-                |list| list.child(sidebar_message("No pinned notes")),
+                |list| list.child(sidebar_message("Pin a note to keep it here.")),
             )
             .children(notes.into_iter().map(|note| {
                 let destination = Route::Note(note.id.clone());

@@ -169,7 +169,7 @@ impl CastleApp {
                     .render_phone_calendar(library, beneath, window, cx)
                     .into_any_element(),
                 PhoneTab::Documents if beneath => self
-                    .render_phone_documents_beneath(library, phone, cx)
+                    .render_phone_documents_beneath(library, phone, window, cx)
                     .into_any_element(),
                 PhoneTab::Documents => self
                     .render_phone_documents(library, heading, window, cx)
