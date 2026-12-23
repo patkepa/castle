@@ -12,7 +12,7 @@ use gpui::{
     AnyElement, Context, Div, FontWeight, MouseButton, Pixels, ScrollHandle, SharedString,
     Stateful, div, point, prelude::*, px, relative, rgb,
 };
-use gpui_kit::component::{button::Button, menu::ContextMenuExt};
+use gpui_kit::component::{button::Button, menu::ContextMenuExt, tooltip::Tooltip};
 
 use super::{
     CastleApp,
@@ -950,13 +950,19 @@ impl CastleApp {
         let is_event = item.kind == ItemKind::Event;
         let selected = is_event && self.calendar.selected_event.as_deref() == Some(item.note_id);
         let marker = if is_event { ACCENT } else { SCHEDULED_TASK };
+        let short = height.is_some_and(|height| height < px(38.));
+        let label = SharedString::from(item.label(day));
         let entry = div()
             .id(SharedString::from(format!(
                 "calendar-entry-{day}-{note_id}"
             )))
+            .role(gpui::Role::Button)
+            .aria_label(label.clone())
+            .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
             .tab_index(0)
             .w_full()
-            .when_some(height, |entry, height| entry.h(height))
+            .when_some(height, |entry, height| entry.h(height.max(px(14.))))
+            .when(short, |entry| entry.flex().flex_col().justify_center())
             .block_mouse_except_scroll()
             .cursor_pointer()
             .overflow_hidden()
@@ -982,13 +988,16 @@ impl CastleApp {
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .truncate()
-                    .child(if item.kind == ItemKind::Deadline {
+                    .line_height(px(14.))
+                    .child(if short {
+                        format!("{} · {}", minutes_label(item.start), item.title)
+                    } else if item.kind == ItemKind::Deadline {
                         format!("Deadline · {}", item.title)
                     } else {
                         item.title.to_owned()
                     }),
             )
-            .when(height.is_some(), |entry| {
+            .when(height.is_some() && !short, |entry| {
                 entry.child(
                     div()
                         .text_xs()

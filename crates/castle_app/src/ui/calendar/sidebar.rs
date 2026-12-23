@@ -169,7 +169,7 @@ impl CastleApp {
         now: chrono::NaiveDateTime,
         cx: &mut Context<Self>,
     ) -> Div {
-        let days = upcoming(&library.calendar_events, now);
+        let days = upcoming(&library.calendar_events, &library.tasks, now);
         div()
             .when(days.is_empty(), |list| {
                 list.child(sidebar_message("Nothing in the next 7 days"))
@@ -185,10 +185,11 @@ impl CastleApp {
                     .child(sidebar_message(heading))
                     .children(items.into_iter().map(|item| {
                         let note_id = item.note_id.to_owned();
+                        let is_event = item.kind == ItemKind::Event;
                         div()
                             .id(SharedString::from(format!("upcoming-{date}-{note_id}")))
                             .role(Role::Button)
-                            .aria_label(format!("{}, {}", item.title, item.time()))
+                            .aria_label(item.label(date))
                             .tab_index(0)
                             .px_2()
                             .py_1()
@@ -203,13 +204,21 @@ impl CastleApp {
                                     .text_color(rgb(TEXT_SECONDARY))
                                     .child(item.title.to_owned()),
                             )
-                            .child(div().text_xs().text_color(rgb(MUTED)).child(item.time()))
+                            .child(div().text_xs().text_color(rgb(MUTED)).child(if is_event {
+                                item.time()
+                            } else {
+                                format!("Task · {}", item.time())
+                            }))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if this.calendar.busy() {
                                     return;
                                 }
                                 this.calendar.anchor = date;
-                                this.edit_calendar_event(note_id.clone(), window, cx);
+                                if is_event {
+                                    this.edit_calendar_event(note_id.clone(), window, cx);
+                                } else {
+                                    this.show_task_in_tasks(&note_id, window, cx);
+                                }
                             }))
                     }))
             }))
