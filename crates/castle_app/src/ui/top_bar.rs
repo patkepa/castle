@@ -852,6 +852,139 @@ mod tests {
         fixture.session.shutdown();
     }
 
+    fn press(cx: &mut VisualTestContext, from: &'static str) {
+        let from = cx.debug_bounds(from).unwrap().center();
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    fn drag_to(cx: &mut VisualTestContext, to: &'static str) {
+        let to = cx.debug_bounds(to).unwrap().center();
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    fn release(cx: &mut VisualTestContext, over: &'static str) {
+        let over = cx.debug_bounds(over).unwrap().center();
+        cx.simulate_mouse_up(over, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    /// The date, start, end date and end in the open event form.
+    fn event_times(cx: &mut VisualTestContext) -> [String; 4] {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            [
+                "calendar-date",
+                "calendar-start",
+                "calendar-end-date",
+                "calendar-end",
+            ]
+            .map(|field| window.find(field).value().unwrap_or_default().to_owned())
+        })
+    }
+
+    #[gpui::test]
+    fn a_drag_across_a_week_shows_the_event_it_makes(cx: &mut TestAppContext) {
+        let (_app, cx, fixture) = open_december(cx);
+        // Tall enough to show every hour.
+        cx.simulate_resize(size(px(1240.), px(1700.)));
+        cx.run_until_parked();
+        const TUESDAY: &str = "calendar-entry-2026-12-22-new-event";
+        const WEDNESDAY: &str = "calendar-entry-2026-12-23-new-event";
+        const HOUR: f32 = 56.;
+
+        press(cx, "calendar-slot-2026-12-22-540");
+        let start = cx.debug_bounds("calendar-slot-2026-12-22-540").unwrap();
+        let draft = cx.debug_bounds(TUESDAY).unwrap();
+        assert_eq!((draft.top(), draft.size.height), (start.top(), px(HOUR)));
+
+        // Wednesday has an event at 10:00, which the drag passes over.
+        drag_to(cx, "calendar-slot-2026-12-23-645");
+        let tuesday = cx.debug_bounds(TUESDAY).unwrap();
+        let wednesday = cx.debug_bounds(WEDNESDAY).unwrap();
+        assert_eq!(tuesday.size.height, px(15. * HOUR));
+        assert_eq!(wednesday.size.height, px(11. * HOUR));
+        cx.simulate_keystrokes("escape");
+        assert!(cx.debug_bounds(TUESDAY).is_none());
+        release(cx, "calendar-slot-2026-12-23-645");
+        assert!(cx.debug_bounds("calendar-date").is_none());
+
+        press(cx, "calendar-slot-2026-12-22-540");
+        drag_to(cx, "calendar-slot-2026-12-23-645");
+        release(cx, "calendar-slot-2026-12-23-645");
+        assert_eq!(
+            event_times(cx),
+            ["2026-12-22", "09:00", "2026-12-23", "11:00"]
+        );
+
+        // The draft stays while the form is open, and follows it.
+        assert_eq!(
+            cx.debug_bounds(WEDNESDAY).unwrap().size.height,
+            px(11. * HOUR)
+        );
+        click(cx, "calendar-end");
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input("12:00");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.debug_bounds(WEDNESDAY).unwrap().size.height,
+            px(12. * HOUR)
+        );
+        // Now that it holds changes, a press elsewhere leaves it alone.
+        press(cx, "calendar-slot-2026-12-25-540");
+        assert!(
+            cx.debug_bounds("calendar-entry-2026-12-25-new-event")
+                .is_none()
+        );
+        assert!(cx.debug_bounds(TUESDAY).is_some());
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn a_drag_across_a_month_makes_one_event_of_its_days(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open_december(cx);
+        choose_view(cx, "Month");
+        press(cx, "month-create-2026-12-24");
+        drag_to(cx, "month-create-2026-12-22");
+        // The 23rd has more events than fit, and still shows this one.
+        for day in 22..=24 {
+            let draft = format!("calendar-entry-2026-12-{day}-new-event");
+            assert!(cx.debug_bounds(draft.leak()).is_some(), "{day}");
+        }
+        release(cx, "month-create-2026-12-22");
+        assert_eq!(
+            event_times(cx),
+            ["2026-12-22", "09:00", "2026-12-24", "17:00"]
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // Neither a day's number nor its entries get in the way of a drag.
+        let task = app.read_with(cx, |app, _| {
+            app.library_state.snapshot().unwrap().tasks[0]
+                .note_id
+                .clone()
+        });
+        let task: &'static str = format!("calendar-entry-2026-12-11-{task}").leak();
+        for over in [task, "month-day-2026-12-11"] {
+            press(cx, "month-create-2026-12-09");
+            drag_to(cx, over);
+            release(cx, over);
+            assert_eq!(
+                event_times(cx),
+                ["2026-12-09", "09:00", "2026-12-11", "17:00"]
+            );
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+        }
+        // Pressing a day's number opens the day and starts nothing.
+        click(cx, "month-day-2026-12-10");
+        assert!(shows_view(cx, "Day"));
+        assert!(cx.debug_bounds("calendar-date").is_none());
+        fixture.session.shutdown();
+    }
+
     #[gpui::test]
     fn the_calendar_arrows_stay_under_the_pointer(cx: &mut TestAppContext) {
         let (_app, cx, fixture) = open_december(cx);

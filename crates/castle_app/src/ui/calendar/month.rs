@@ -76,7 +76,7 @@ impl CastleApp {
                         });
                     })
                     .child(
-                        div()
+                        self.ends_selection(div(), cx)
                             .id("calendar-month-grid")
                             .debug_selector(|| "calendar-month-grid".into())
                             .flex_1()
@@ -95,7 +95,7 @@ impl CastleApp {
 
     fn month_day(
         &self,
-        day: CalendarDay<'_>,
+        mut day: CalendarDay<'_>,
         height: f32,
         today: NaiveDate,
         cx: &mut Context<Self>,
@@ -107,6 +107,8 @@ impl CastleApp {
             (OUTSIDE_MONTH, MUTED)
         };
         let room = ((height - NUMBER_HEIGHT - DAY_BOTTOM) / ENTRY_HEIGHT) as usize;
+        // The count of the rest must not swallow the event being made.
+        day.items.sort_by_key(|item| item.kind != ItemKind::Draft);
         let total = day.items.len();
         let shown = entries_shown(total, room);
         div()
@@ -116,9 +118,9 @@ impl CastleApp {
             .overflow_hidden()
             .border_t_1()
             .border_color(rgb(LINE_SOFT))
-            .child(
+            .child({
                 // Fills the day beneath its number and entries.
-                div()
+                let area = div()
                     .id(SharedString::from(format!("month-create-{date}")))
                     .debug_selector(move || format!("month-create-{date}"))
                     .absolute()
@@ -126,13 +128,10 @@ impl CastleApp {
                     .role(gpui::Role::Button)
                     .aria_label(format!("New event on {}", date.format("%A, %B %-d, %Y")))
                     .tab_index(0)
-                    .cursor_pointer()
                     .hover(|style| style.bg(rgb(PANEL)))
-                    .focus(|style| style.bg(rgb(HOVER)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.new_calendar_event(date, 9 * 60, None, window, cx);
-                    })),
-            )
+                    .focus(|style| style.bg(rgb(HOVER)));
+                self.selects_spot(area, Spot::Day(date), cx)
+            })
             .child(
                 div()
                     .h(px(NUMBER_HEIGHT))
@@ -140,17 +139,19 @@ impl CastleApp {
                     .flex()
                     .items_center()
                     .child(
-                        Button::new(SharedString::from(format!("month-day-{date}")))
-                            .debug_selector(move || format!("month-day-{date}"))
-                            .ghost()
-                            .size(px(24.))
-                            .p_0()
-                            .rounded_full()
-                            .accessibility_label(date.format("%A, %B %-d, %Y").to_string())
-                            .child(day_number(date, date == today, color).size(px(24.)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_calendar_day(date, cx);
-                            })),
+                        self.covers_spots(div()).child(
+                            Button::new(SharedString::from(format!("month-day-{date}")))
+                                .debug_selector(move || format!("month-day-{date}"))
+                                .ghost()
+                                .size(px(24.))
+                                .p_0()
+                                .rounded_full()
+                                .accessibility_label(date.format("%A, %B %-d, %Y").to_string())
+                                .child(day_number(date, date == today, color).size(px(24.)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_calendar_day(date, cx);
+                                })),
+                        ),
                     ),
             )
             .children(
@@ -162,21 +163,23 @@ impl CastleApp {
             .when(shown < total, |cell| {
                 cell.child(
                     div().px(px(4.)).flex().child(
-                        Button::new(SharedString::from(format!("month-more-{date}")))
-                            .debug_selector(move || format!("month-more-{date}"))
-                            .ghost()
-                            .xsmall()
-                            .h(px(ENTRY_HEIGHT - 2.))
-                            .px(px(6.))
-                            .text_color(rgb(MUTED))
-                            .label(format!("+{} more", total - shown))
-                            .accessibility_label(format!(
-                                "Show all {total} entries on {}",
-                                date.format("%A, %B %-d")
-                            ))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_calendar_day(date, cx);
-                            })),
+                        self.covers_spots(div()).child(
+                            Button::new(SharedString::from(format!("month-more-{date}")))
+                                .debug_selector(move || format!("month-more-{date}"))
+                                .ghost()
+                                .xsmall()
+                                .h(px(ENTRY_HEIGHT - 2.))
+                                .px(px(6.))
+                                .text_color(rgb(MUTED))
+                                .label(format!("+{} more", total - shown))
+                                .accessibility_label(format!(
+                                    "Show all {total} entries on {}",
+                                    date.format("%A, %B %-d")
+                                ))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_calendar_day(date, cx);
+                                })),
+                        ),
                     ),
                 )
             })
@@ -198,7 +201,10 @@ impl CastleApp {
             .gap(px(6.))
             .text_xs()
             .text_color(rgb(color))
-            .when(self.shows_event(&item), |entry| entry.bg(rgb(ACTIVE)))
+            .when(
+                item.kind == ItemKind::Draft || self.shows_event(&item),
+                |entry| entry.bg(rgb(ACTIVE)),
+            )
             .child(
                 div()
                     .flex_none()

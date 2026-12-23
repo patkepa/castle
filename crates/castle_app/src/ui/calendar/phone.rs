@@ -55,9 +55,15 @@ impl CastleApp {
         } else {
             let date = self.calendar.anchor;
             let now = Local::now();
+            let draft = self.calendar_draft(cx);
             let day = CalendarDay {
                 date,
-                items: scheduled_items(&library.calendar_events, &library.tasks, date),
+                items: scheduled_items(
+                    &library.calendar_events,
+                    &library.tasks,
+                    draft.as_ref(),
+                    date,
+                ),
             };
             let bar = TopBar::new();
             let page = page

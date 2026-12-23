@@ -13,7 +13,7 @@ use gpui_kit::component::{
     input::{InputState, Textarea, TextareaState},
 };
 
-use super::{CastleApp, calendar_button};
+use super::{CastleApp, calendar_button, selection::Selection};
 use crate::{
     theme::*,
     ui::{actions::SaveNote, controls::form_input},
@@ -113,6 +113,11 @@ impl EventForm {
         }
     }
 
+    /// The event as filled in so far, unless it edits a saved one.
+    pub(super) fn new_event_values(&self, cx: &gpui::App) -> Option<CalendarEventFields> {
+        self.source.is_none().then(|| self.values(cx))
+    }
+
     fn field(&self, index: usize) -> Div {
         let (id, label, _) = FIELDS[index];
         div()
@@ -162,39 +167,16 @@ impl CastleApp {
 
     pub(super) fn new_calendar_event(
         &mut self,
-        date: NaiveDate,
-        minute: u32,
-        end_minute: Option<u32>,
+        selection: Selection,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.calendar.busy() || !self.can_leave_calendar_form(cx) {
             return;
         }
-        let end = end_minute.unwrap_or(minute + 60);
-        let end_date = if end >= 24 * 60 {
-            date.succ_opt()
-                .map(|date| date.to_string())
-                .unwrap_or_default()
-        } else {
-            String::new()
-        };
-        let clock = |minute| format!("{:02}:{:02}", minute / 60 % 24, minute % 60);
-        let fields = CalendarEventFields {
-            title: String::new(),
-            description: String::new(),
-            date: date.to_string(),
-            start_time: clock(minute),
-            end_time: clock(end),
-            end_date,
-            recurrence: None,
-            repeat_until: String::new(),
-            kind: CalendarEventKind::Work,
-            people_ids: Vec::new(),
-        };
         self.calendar.selected_event = None;
-        self.calendar.anchor = date;
-        self.show_event_form(fields, None, window, cx);
+        self.calendar.anchor = selection.first_day();
+        self.show_event_form(selection.fields(), None, window, cx);
     }
 
     pub(super) fn edit_calendar_event(

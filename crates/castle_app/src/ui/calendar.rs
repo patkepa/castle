@@ -3,6 +3,7 @@ mod model;
 pub(in crate::ui) use model::month_days;
 mod month;
 mod phone;
+mod selection;
 mod sidebar;
 mod year;
 
@@ -30,10 +31,10 @@ use super::{
 };
 use crate::{route::Route, theme::*};
 use model::{DAY_END, Item, ItemKind, View, minutes_label, place, scheduled_items, week_days};
+use selection::{Selection, Spot};
 
 const HOUR_HEIGHT: f32 = 56.0;
 const TIME_LABEL_WIDTH: f32 = 56.0;
-const SLOT_MINUTES: u32 = 15;
 const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 /// Days that belong to the months on either side.
 const OUTSIDE_MONTH: u32 = 0x5c5c5c;
@@ -52,7 +53,8 @@ pub(super) struct CalendarState {
     loading: bool,
     pub(super) saving: bool,
     error: Option<String>,
-    selection: Option<TimeSelection>,
+    /// What a press or drag on the calendar covers until it is released.
+    selection: Option<Selection>,
     browsed: Option<sidebar::BrowsedMonth>,
 }
 
@@ -151,20 +153,6 @@ impl CalendarState {
     }
 }
 
-#[derive(Clone, Copy)]
-struct TimeSelection {
-    date: NaiveDate,
-    anchor: u32,
-    minute: u32,
-}
-
-impl TimeSelection {
-    fn contains(self, date: NaiveDate, minute: u32) -> bool {
-        self.date == date
-            && (self.anchor.min(self.minute)..=self.anchor.max(self.minute)).contains(&minute)
-    }
-}
-
 struct CalendarDay<'a> {
     date: NaiveDate,
     items: Vec<Item<'a>>,
@@ -219,11 +207,17 @@ impl CastleApp {
             View::Month => month_days(anchor, false),
             View::Year => Vec::new(),
         };
+        let draft = self.calendar_draft(cx);
         let days = dates
             .into_iter()
             .map(|date| CalendarDay {
                 date,
-                items: scheduled_items(&library.calendar_events, &library.tasks, date),
+                items: scheduled_items(
+                    &library.calendar_events,
+                    &library.tasks,
+                    draft.as_ref(),
+                    date,
+                ),
             })
             .collect::<Vec<_>>();
         let body = match view {
@@ -390,7 +384,7 @@ impl CastleApp {
         if !matches!(self.route, Route::Calendar { .. }) {
             return false;
         }
-        if self.calendar.busy() {
+        if self.cancel_calendar_selection(cx) || self.calendar.busy() {
             return true;
         }
         if self.confirm_calendar_discard(cx) {
@@ -532,7 +526,7 @@ impl CastleApp {
         } else {
             9 * 60
         };
-        self.new_calendar_event(date, minute, None, window, cx);
+        self.new_calendar_event(Selection::at(Spot::Slot(date, minute)), window, cx);
     }
 
     fn render_time_grid(
@@ -629,7 +623,9 @@ impl CastleApp {
                         )
                     }))
             });
-        let tracks = div()
+        let dragging = self.calendar.selection.is_some();
+        let tracks = self
+            .ends_selection(div(), cx)
             .flex()
             .child(labels)
             .children(days.into_iter().map(|day| {
@@ -638,80 +634,21 @@ impl CastleApp {
                 let mut timeline = div()
                     .id(SharedString::from(format!("calendar-track-{date}")))
                     .relative()
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            let Some(selection) = this.calendar.selection.take() else {
-                                return;
-                            };
-                            let start = selection.anchor.min(selection.minute);
-                            let end = (selection.anchor != selection.minute)
-                                .then(|| selection.anchor.max(selection.minute) + SLOT_MINUTES);
-                            this.new_calendar_event(selection.date, start, end, window, cx);
-                        }),
-                    )
-                    .on_mouse_up_out(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            if this
-                                .calendar
-                                .selection
-                                .is_some_and(|selection| selection.date == date)
-                            {
-                                this.calendar.selection = None;
-                                cx.notify();
-                            }
-                        }),
-                    )
                     .h(px(HOUR_HEIGHT * 24.0))
-                    .children((0..DAY_END / SLOT_MINUTES).map(|slot| {
-                        let time = slot * SLOT_MINUTES;
-                        let selected = self
-                            .calendar
-                            .selection
-                            .is_some_and(|range| range.contains(date, time));
-                        div()
-                            .id(SharedString::from(format!("calendar-slot-{date}-{time}")))
+                    .children(Spot::slots(date).map(|(time, spot)| {
+                        let id = SharedString::from(format!("calendar-slot-{date}-{time}"));
+                        let slot = div()
+                            .id(id.clone())
+                            .debug_selector(move || id.to_string())
                             .h(px(HOUR_HEIGHT / 4.0))
-                            .when(slot % 4 == 0, |row| {
+                            .when(time % 60 == 0, |row| {
                                 row.tab_index(0).border_t_1().border_color(rgb(line))
                             })
-                            .when(selected, |row| row.bg(rgb(ACTIVE)))
-                            .cursor_pointer()
-                            .hover(|row| row.bg(rgb(HOVER)))
-                            .focus(|row| row.bg(rgb(HOVER)))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    if !this.calendar.busy() {
-                                        this.calendar.selection = Some(TimeSelection {
-                                            date,
-                                            anchor: time,
-                                            minute: time,
-                                        });
-                                        cx.notify();
-                                    }
-                                }),
-                            )
-                            .on_mouse_move(cx.listener(
-                                move |this, event: &gpui::MouseMoveEvent, _, cx| {
-                                    if event.pressed_button == Some(MouseButton::Left)
-                                        && let Some(selection) = &mut this.calendar.selection
-                                        && selection.date == date
-                                        && selection.minute != time
-                                    {
-                                        selection.minute = time;
-                                        cx.notify();
-                                    }
-                                },
-                            ))
-                            .on_click(cx.listener(
-                                move |this, event: &gpui::ClickEvent, window, cx| {
-                                    if matches!(event, gpui::ClickEvent::Keyboard(_)) {
-                                        this.new_calendar_event(date, time, None, window, cx);
-                                    }
-                                },
-                            ))
+                            .when(!dragging, |row| {
+                                row.hover(|row| row.bg(rgb(HOVER)))
+                                    .focus(|row| row.bg(rgb(HOVER)))
+                            });
+                        self.selects_spot(slot, spot, cx)
                     }));
                 for placed in place(
                     day.items
@@ -778,7 +715,18 @@ impl CastleApp {
             && self.calendar.selected_event.as_deref() == Some(item.note_id)
     }
 
-    /// An entry that opens its event or task. Each view adds its own look.
+    /// Keeps presses on what lies over a day from starting an event beneath
+    /// it. A drag already under way passes through.
+    fn covers_spots<E: InteractiveElement>(&self, element: E) -> E {
+        if self.calendar.selection.is_some() {
+            element
+        } else {
+            element.block_mouse_except_scroll()
+        }
+    }
+
+    /// An entry that opens its event or task, or a draft, which does nothing.
+    /// Each view adds its own look.
     fn calendar_entry(
         &self,
         item: Item<'_>,
@@ -789,18 +737,22 @@ impl CastleApp {
         let is_event = item.kind == ItemKind::Event;
         let label = SharedString::from(item.label(day));
         let id = SharedString::from(format!("calendar-entry-{day}-{note_id}"));
-        div()
+        let entry = self
+            .covers_spots(div())
             .id(id.clone())
             .debug_selector(move || id.to_string())
+            .w_full()
+            .overflow_hidden()
+            .rounded_sm();
+        if item.kind == ItemKind::Draft {
+            return entry;
+        }
+        entry
             .role(gpui::Role::Button)
             .aria_label(label.clone())
             .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
             .tab_index(0)
-            .w_full()
-            .block_mouse_except_scroll()
             .cursor_pointer()
-            .overflow_hidden()
-            .rounded_sm()
             .hover(|style| style.bg(rgb(HOVER)))
             .focus(|style| style.bg(rgb(HOVER)))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -838,7 +790,9 @@ impl CastleApp {
                     .font_weight(FontWeight::SEMIBOLD)
                     .truncate()
                     .line_height(px(14.))
-                    .child(if short {
+                    .child(if short && item.kind == ItemKind::Draft {
+                        format!("{} · {}", item.time(), item.title)
+                    } else if short {
                         format!("{} · {}", minutes_label(item.start), item.title)
                     } else {
                         item.heading()

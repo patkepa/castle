@@ -7,6 +7,8 @@ use crate::theme::ACCENT;
 
 pub(super) const DAY_END: u32 = 24 * 60;
 const SCHEDULED_TASK: u32 = 0x6faa87;
+/// Stands in for the note of an event that has not been saved.
+pub(super) const DRAFT_ID: &str = "new-event";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum View {
@@ -117,13 +119,19 @@ pub(super) struct Item<'a> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ItemKind {
     Event,
+    /// An event that has not been saved yet.
+    Draft,
     Task,
     TaskStart,
     AllDayTask,
     Deadline,
 }
 
-impl Item<'_> {
+impl<'a> Item<'a> {
+    fn order(&self) -> (bool, u32, u32, &'a str) {
+        (!self.all_day(), self.start, self.end, self.title)
+    }
+
     pub(super) fn all_day(&self) -> bool {
         matches!(self.kind, ItemKind::AllDayTask | ItemKind::Deadline)
     }
@@ -137,7 +145,7 @@ impl Item<'_> {
     }
 
     pub(super) fn marker(&self) -> u32 {
-        if self.kind == ItemKind::Event {
+        if matches!(self.kind, ItemKind::Event | ItemKind::Draft) {
             ACCENT
         } else {
             SCHEDULED_TASK
@@ -182,7 +190,7 @@ pub(super) fn minute(value: &str) -> Option<u32> {
 /// The first and last day of the occurrence that covers `day`.
 fn occurrence(event: &CalendarEvent, day: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
     let original = NaiveDate::parse_from_str(&event.date, "%Y-%m-%d").ok()?;
-    let duration = event_end_date(event).map_or(0, |end| (end - original).num_days().max(0) as u64);
+    let duration = event_end(event).map_or(0, |(end, _)| (end - original).num_days().max(0) as u64);
     if day < original {
         return None;
     }
@@ -204,8 +212,14 @@ fn occurrence(event: &CalendarEvent, day: NaiveDate) -> Option<(NaiveDate, Naive
     (day <= end_date).then_some((start_date, end_date))
 }
 
-fn event_end_date(event: &CalendarEvent) -> Option<NaiveDate> {
-    NaiveDate::parse_from_str(event.end_date.as_deref()?, "%Y-%m-%d").ok()
+/// The last day an event with an end date covers, and when it ends that day.
+/// One that ends at midnight covers all of the day before.
+fn event_end(event: &CalendarEvent) -> Option<(NaiveDate, u32)> {
+    let date = NaiveDate::parse_from_str(event.end_date.as_deref()?, "%Y-%m-%d").ok()?;
+    match event.end_time.as_deref().and_then(minute) {
+        None | Some(0) => Some((date.pred_opt()?, DAY_END)),
+        Some(end) => Some((date, end)),
+    }
 }
 
 fn event_item(event: &CalendarEvent, day: NaiveDate) -> Option<Item<'_>> {
@@ -218,8 +232,8 @@ fn event_item(event: &CalendarEvent, day: NaiveDate) -> Option<Item<'_>> {
     let explicit_end = event.end_time.as_deref().and_then(minute);
     let end = if day < end_date {
         DAY_END
-    } else if event_end_date(event).is_some() {
-        explicit_end.unwrap_or(0)
+    } else if let Some((_, end)) = event_end(event) {
+        end
     } else if let Some(end) = explicit_end {
         if end > start { end } else { DAY_END }
     } else {
@@ -237,14 +251,22 @@ fn event_item(event: &CalendarEvent, day: NaiveDate) -> Option<Item<'_>> {
 pub(super) fn scheduled_items<'a>(
     events: &'a [CalendarEvent],
     tasks: &'a [Task],
+    draft: Option<&'a CalendarEvent>,
     day: NaiveDate,
 ) -> Vec<Item<'a>> {
+    let draft = draft
+        .and_then(|event| event_item(event, day))
+        .map(|item| Item {
+            kind: ItemKind::Draft,
+            ..item
+        });
     let mut items = events
         .iter()
         .filter_map(|event| event_item(event, day))
+        .chain(draft)
         .chain(task_items(tasks, day))
         .collect::<Vec<_>>();
-    items.sort_by_key(|item| (!item.all_day(), item.start, item.end, item.title));
+    items.sort_by_key(Item::order);
     items
 }
 
@@ -292,7 +314,7 @@ pub(super) fn busy_days(
         let Some(original) = parse(&event.date) else {
             continue;
         };
-        let days = event_end_date(event).map_or(0, |end| (end - original).num_days().max(0) as u64);
+        let days = event_end(event).map_or(0, |(end, _)| (end - original).num_days().max(0) as u64);
         let weekly = event.recurrence == Some(CalendarEventRecurrence::Weekly);
         let last_start = if weekly {
             let limit = event.repeat_until.as_deref().and_then(parse);
@@ -351,7 +373,7 @@ pub(super) fn upcoming<'a>(
                 .chain(task_items(tasks, day))
                 .filter(|item| day > today || item.all_day() || item.end > minute)
                 .collect::<Vec<_>>();
-            items.sort_by_key(|item| (!item.all_day(), item.start, item.end, item.title));
+            items.sort_by_key(Item::order);
             items.truncate(room);
             room -= items.len();
             (!items.is_empty()).then_some((day, items))
@@ -469,7 +491,7 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let items = scheduled_items(&[], &tasks, day);
+        let items = scheduled_items(&[], &tasks, None, day);
         assert_eq!(
             items.iter().map(Item::time).collect::<Vec<_>>(),
             ["All day", "Deadline", "09:30", "23:50–24:00"]
@@ -483,7 +505,7 @@ mod tests {
         assert!(days[1].1[0].kind == ItemKind::Deadline);
         let next = day.succ_opt().unwrap();
         assert!(busy_days(&[], &tasks, next, next).contains(&next));
-        let items = scheduled_items(&[], &tasks, next);
+        let items = scheduled_items(&[], &tasks, None, next);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].title, "Write");
         assert!(items[0].all_day());
@@ -538,7 +560,9 @@ mod tests {
         trip.end_date = Some("2026-01-02".into());
         let mut away = event("away", "2026-12-30", "08:00", "18:00");
         away.end_date = Some("2027-01-04".into());
-        let events = [weekly, ended, trip, away];
+        let mut late = event("late", "2026-07-03", "20:00", "00:00");
+        late.end_date = Some("2026-07-04".into());
+        let events = [weekly, ended, trip, away, late];
         let tasks = [Task {
             title: "File".into(),
             tags: vec!["deadline:2026-06-12".into()],
@@ -549,10 +573,16 @@ mod tests {
         let shown = first
             .iter_days()
             .take_while(|day| *day <= last)
-            .filter(|day| !scheduled_items(&events, &tasks, *day).is_empty())
+            .filter(|day| !scheduled_items(&events, &tasks, None, *day).is_empty())
             .collect::<HashSet<_>>();
         assert_eq!(busy_days(&events, &tasks, first, last), shown);
         assert!(shown.contains(&date("2026-06-12")) && shown.contains(&date("2026-03-08")));
+        // An event that ends at midnight does not touch the next day.
+        assert_eq!(
+            event_item(&events[4], date("2026-07-03")).unwrap().time(),
+            "20:00–24:00"
+        );
+        assert!(!shown.contains(&date("2026-07-04")));
     }
 
     fn listed(events: &[CalendarEvent], now: &str) -> Vec<(String, Vec<String>)> {
