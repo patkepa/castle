@@ -191,14 +191,7 @@ fn empty_message(group: &TaskGroup, query: &str) -> (String, &'static str) {
     if !query.is_empty() {
         return (format!("No tasks match “{query}”"), "Try another word.");
     }
-    let title = match group {
-        TaskGroup::Today => "Nothing due today".to_owned(),
-        TaskGroup::Upcoming => "Nothing scheduled".to_owned(),
-        TaskGroup::Inbox => "Inbox is empty".to_owned(),
-        TaskGroup::Completed => "Nothing completed yet".to_owned(),
-        TaskGroup::All => "All done".to_owned(),
-        TaskGroup::Custom(name) => format!("Nothing to do in {name}"),
-    };
+    let title = group.empty_title();
     (title, "Tap + to add a task.")
 }
 

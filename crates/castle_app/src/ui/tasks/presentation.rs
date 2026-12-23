@@ -38,6 +38,17 @@ impl TaskGroup {
         }
     }
 
+    pub(super) fn empty_title(&self) -> String {
+        match self {
+            TaskGroup::Today => "Nothing due today".to_owned(),
+            TaskGroup::Upcoming => "Nothing scheduled".to_owned(),
+            TaskGroup::Inbox => "Inbox is empty".to_owned(),
+            TaskGroup::Completed => "Nothing completed yet".to_owned(),
+            TaskGroup::All => "All done".to_owned(),
+            TaskGroup::Custom(name) => format!("Nothing to do in {name}"),
+        }
+    }
+
     pub(super) fn same_filter(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Custom(left), Self::Custom(right)) => {
