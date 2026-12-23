@@ -35,13 +35,26 @@ impl HttpClientExt for Scripted {
     }
 
     async fn send_streaming(&self, req: Request<Bytes>) -> http_client::Result<StreamingResponse> {
+        if req.uri().host() == Some("api.anthropic.com") {
+            return Ok(self.anthropic(req));
+        }
         assert_eq!(req.uri().host(), Some("api.openai.com"));
+        assert!(!req.headers().contains_key("x-api-key"));
         assert_eq!(req.uri().path(), "/v1/responses");
         let body: Value = serde_json::from_slice(req.body()).unwrap();
         assert_eq!(body["store"], false);
         assert_eq!(body["stream"], true);
         let mut bodies = self.bodies.lock().unwrap();
-        let needs_lookup = body["tools"]
+        let local = body["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["type"] == "additional_tools");
+        if local.is_some() {
+            assert_eq!(req.headers()["authorization"], "Bearer plan-test");
+        }
+        let needs_lookup = local
+            .map_or(&body["tools"], |item| &item["tools"])
             .as_array()
             .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "search_knowledge"))
             && !body["input"].to_string().contains("function_call_output");
@@ -105,9 +118,9 @@ fn rig_respects_consent_and_separates_attachments_library_and_web() {
     let (_folder, session, snapshot) = fixture();
     let client = session.client();
     let http = Scripted::default();
-    let provider = RigProvider {
-        client: OpenAIConfig::new("sk-test").connect(http.clone()),
-    };
+    let provider = RigProvider(Client::OpenAi(
+        OpenAIConfig::new("sk-test").connect(http.clone()),
+    ));
     let audit = ChatAudit::default();
     let begin = || audit.begin(ChatProviderKind::Rig);
     let denied = begin();
@@ -238,12 +251,25 @@ fn rig_respects_consent_and_separates_attachments_library_and_web() {
 
 #[test]
 fn rejects_malformed_keys_and_redacts_provider_failures() {
-    for invalid in ["", "Bearer sk-personal", "sk-new\nheader: value"] {
+    for invalid in [
+        "",
+        "sk-ant-api03-example",
+        "sk-ant-oat01-oauth",
+        "Bearer sk-personal",
+        "sk-new\nheader: value",
+    ] {
         assert!(RigProvider::new(invalid).is_err());
+    }
+    for invalid in [
+        "sk-ant-oat01-oauth",
+        "sk-proj-example",
+        "sk-ant-api03-header\nvalue",
+    ] {
+        assert!(RigProvider::anthropic(invalid).is_err());
     }
     let failure = rig_core::error::ProviderError::from_provider_body("sensitive provider message");
     assert!(
-        !provider_error(PromptError::Provider(failure))
+        !provider_error(PromptError::Provider(failure), ChatProviderKind::Rig)
             .to_string()
             .contains("sensitive")
     );
@@ -257,9 +283,9 @@ fn cancellation_interrupts_a_stalled_provider_stream() {
         cancel_on_dispatch: Some(run.clone()),
         ..Default::default()
     };
-    let provider = RigProvider {
-        client: OpenAIConfig::new("sk-test").connect(http.clone()),
-    };
+    let provider = RigProvider(Client::OpenAi(
+        OpenAIConfig::new("sk-test").connect(http.clone()),
+    ));
     let result = provider.answer(request(&[], false), None, &run, |_| {
         panic!("unexpected update")
     });
@@ -268,4 +294,123 @@ fn cancellation_interrupts_a_stalled_provider_stream() {
     let entry = &audit.entries()[0];
     assert_eq!(entry.outcome, crate::ChatOutcome::Cancelled);
     assert!(entry.external_dispatch);
+}
+
+impl Scripted {
+    fn anthropic(&self, req: Request<Bytes>) -> StreamingResponse {
+        assert_eq!(req.uri().path(), "/v1/messages");
+        assert_eq!(req.headers()["x-api-key"], "sk-ant-api03-example");
+        assert!(!req.headers().contains_key("authorization"));
+        let body: Value = serde_json::from_slice(req.body()).unwrap();
+        assert_eq!(body["model"], CLAUDE_MODEL);
+        assert_eq!(body["stream"], true);
+        let mut bodies = self.bodies.lock().unwrap();
+        let lookup = bodies.is_empty();
+        bodies.push(body);
+        let mut events = vec![
+            json!({"type":"message_start","message":{"id":"msg_test","type":"message","role":"assistant","model":CLAUDE_MODEL,"content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":1}}}),
+        ];
+        if lookup {
+            events.push(json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"search_knowledge","input":{}}}));
+            events.push(json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"query\":\"juniper budget\"}"}}));
+        } else {
+            events.push(json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}));
+            events.push(json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Evidence [C1]."}}));
+            events.push(json!({"type":"content_block_delta","index":0,"delta":{"type":"citations_delta","citation":{"type":"web_search_result_location","url":"https://example.org/a","title":"A","encrypted_index":"idx","cited_text":"Evidence"}}}));
+        }
+        let reason = if lookup { "tool_use" } else { "end_turn" };
+        events.push(json!({"type":"content_block_stop","index":0}));
+        events.push(json!({"type":"message_delta","delta":{"stop_reason":reason,"stop_sequence":null},"usage":{"output_tokens":22}}));
+        events.push(json!({"type":"message_stop"}));
+        let data = events
+            .into_iter()
+            .map(|event| {
+                Bytes::from(format!(
+                    "event: {}\ndata: {event}\n\n",
+                    event["type"].as_str().unwrap()
+                ))
+            })
+            .map(Ok);
+        let stream: http_client::BoxedStream = Box::pin(futures::stream::iter(data));
+        Response::builder()
+            .header("content-type", "text/event-stream")
+            .body(stream)
+            .unwrap()
+    }
+}
+
+#[test]
+fn plan_and_claude_stream_library_tool_results_and_web_citations() {
+    let (_folder, session, snapshot) = fixture();
+    for kind in [ChatProviderKind::ChatGpt, ChatProviderKind::Anthropic] {
+        let http = Scripted::default();
+        let provider = if kind == ChatProviderKind::ChatGpt {
+            let transport =
+                http_client::DynHttpClient::new(http.clone()).with_middleware(plan::PlanRequest);
+            RigProvider(Client::ChatGpt(
+                OpenAIConfig::new("plan-test").connect(transport),
+                "account-model".into(),
+            ))
+        } else {
+            RigProvider(Client::Anthropic(
+                AnthropicConfig::new("sk-ant-api03-example").connect(http.clone()),
+            ))
+        };
+        let audit = ChatAudit::default();
+        let run = audit.begin(kind);
+        let mut question = request(&[], true);
+        question.web_search = true;
+        let mut streamed = String::new();
+        let answer = session
+            .client()
+            .external_chat(
+                &snapshot,
+                question,
+                &provider,
+                ExternalConsent::Granted,
+                &run,
+                |update| {
+                    if let ChatUpdate::Text(text) = update {
+                        streamed.push_str(&text)
+                    }
+                },
+            )
+            .unwrap();
+        assert!(streamed.contains("Evidence"));
+        assert_eq!(answer.web_citations.len(), 1);
+        assert_eq!(answer.citations.len(), 1);
+        let bodies = http.bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 2);
+        let entry = &audit.entries()[0];
+        assert_eq!(entry.search_calls, 1);
+        assert_eq!(entry.provider, kind);
+        if kind == ChatProviderKind::ChatGpt {
+            assert_eq!(entry.model, "account-model");
+            for body in bodies.iter() {
+                assert_eq!(body["model"], "account-model");
+                assert!(body.get("max_output_tokens").is_none());
+                assert!(body.get("previous_response_id").is_none());
+                assert_eq!(body["tools"].as_array().unwrap().len(), 1);
+                assert_eq!(body["tools"][0]["type"], "web_search");
+                let input = body["input"].as_array().unwrap();
+                assert!(!input.iter().any(|item| item["role"] == "system"));
+                assert!(input.iter().any(|item| item["type"] == "additional_tools"
+                    && item["role"] == "developer"
+                    && item["tools"].as_array().unwrap().len() == 10));
+            }
+            assert!(
+                bodies[1]["input"]
+                    .to_string()
+                    .contains("function_call_output")
+            );
+        } else {
+            assert_eq!(entry.model, CLAUDE_MODEL);
+            let tools = bodies[0]["tools"].as_array().unwrap();
+            assert!(tools.iter().any(|t| t["type"] == "web_search_20250305"
+                && t["name"] == "web_search"
+                && t["max_uses"] == 5));
+            assert!(bodies[1]["messages"].to_string().contains("tool_result"));
+        }
+    }
+    session.shutdown();
 }

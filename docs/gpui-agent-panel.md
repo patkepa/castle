@@ -2,17 +2,33 @@
 
 Castle links Rig into the Rust app on macOS, iPad and iPhone. End users
 need no command-line tools, plug-ins or local model installation. Local
-retrieval works offline. For model answers, Castle connects directly to
-the OpenAI Responses API using the user's own API key.
+retrieval works offline. For model answers, select a connection under
+[AI settings](../crates/castle_app/src/ui/ai_chat/settings.rs).
 
 ## Account and consent
 
-[AI settings](../crates/castle_app/src/ui/ai_chat/settings.rs) reads the
-key from Apple Keychain when the user opens chat. The masked field accepts
-a new or replacement key. **Save key** checks its format locally. The first
-approved request tests provider access. **Use OpenAI** can switch back to
-local retrieval for the session. **Forget key** deletes the Keychain item.
-The key is independent of library files, exports, sync, and audit entries.
+| Connection | Model | Usage |
+| --- | --- | --- |
+| Continue with ChatGPT | First visible model in the account's model list | Eligible ChatGPT plan usage or credits |
+| OpenAI API key | `gpt-5.4-mini` | OpenAI API billing |
+| Anthropic API key | `claude-sonnet-5-6` | Anthropic API billing, separate from a Claude subscription |
+
+The [ChatGPT sign-in flow](../crates/castle_runtime/src/chat/chatgpt/login.rs)
+uses [OpenAI's public client registration](https://developers.openai.com/siwc/token-sharing-open-source/sign-in),
+browser authorization with PKCE and a temporary loopback callback.
+Castle verifies the ID token and granted scopes before selecting the account.
+Each saved registration has its own identity and renewable session.
+**Manage usage** opens ChatGPT settings. **Sign out** attempts revocation
+and clears local tokens. **Forget account** removes a signed-out registration.
+
+For API access, select the provider, paste the key into the masked field and
+choose **Save key**. This checks the format locally. The first approved
+request tests access. **Use saved key** switches providers, **Replace key**
+rotates a key and **Forget key** removes it.
+
+Credentials and the selected connection stay in Apple Keychain, outside
+libraries, exports, sync and audit entries. **Use local retrieval** keeps
+credentials for later. A failed request never switches billing accounts.
 
 The [chat panel](../crates/castle_app/src/ui/ai_chat.rs) asks for approval
 before retrieving or sending context for every external question. Cancel
@@ -25,7 +41,7 @@ and stay out of subsequent prompts.
 | Question alone | The message and Castle's instructions |
 | Attached notes | Bounded passages with titles, note IDs, line ranges and citation handles |
 | Library search | Read-only tools for the active library's notes, people, tasks, calendar events, and relationships |
-| Web search | OpenAI's hosted web search tool. Public searches can use information from the question or enabled library context. |
+| Web search | The selected provider's hosted web search tool, subject to model and account permissions. Public searches can use information from the question or enabled library context. |
 
 The web tool looks up public sources. It has no access to the user's
 browser session, logins or tabs. Never enable web search for sensitive
@@ -38,14 +54,17 @@ shows how to search the web while keeping library access off.
 
 | AI settings | Review before sending |
 | --- | --- |
-| <img src="phone-settings.png" width="275" alt="Enter an OpenAI API key in Castle chat"> | <img src="phone-review.png" width="275" alt="Approve web search with no attachments and library search disabled"> |
+| <img src="phone-settings.png" width="275" alt="Choose a ChatGPT plan or an API key in Castle chat"> | <img src="phone-review.png" width="275" alt="Approve web search with no attachments and library search disabled"> |
 
 ## Runtime boundaries
 
 The [agent](../crates/castle_runtime/src/chat/agent.rs) uses Rig's streaming
-tool loop and the `gpt-5.4-mini` model with `store: false`. Each question
-has its own agent and a two-minute timeout. Castle limits the loop to six
-model turns, with 4,096 output tokens per call and a 96 KiB text limit.
+tool loop. Each question has its own agent, a two-minute inference timeout,
+a six-turn limit and a 96 KiB text limit. API-key calls request up to 4,096
+output tokens. Both OpenAI modes use the Responses API with `store: false`.
+[ChatGPT plan requests](../crates/castle_runtime/src/chat/agent/plan.rs)
+use developer tool declarations and omit unsupported output limits.
+Claude uses the Messages API and can make up to five hosted searches per call.
 Cancelling drops the stream. Requests already sent may still incur charges.
 
 [Library tools](../crates/castle_runtime/src/chat/tools.rs) share one
@@ -59,17 +78,20 @@ calls in the same question. Treat note and web content as untrusted.
 Only citation handles from passages returned to this agent link to notes.
 Web links come from provider URL annotations and are limited to HTTP(S).
 The in-memory audit keeps active runs plus up to 100 finished entries with
-provider, outcome, timing, dispatch state, web permission and counts. A
+provider, model, outcome, timing, dispatch state, web permission and counts. A
 library switch cancels the current run and clears its conversation and audit.
 
 ## Verification
 
 Run `cargo test -p castle-runtime -p castle-app` on macOS. A scripted HTTP
-transport exercises Rig's OpenAI streaming decoder and follow-up requests
-without API charges. GPUI tests use a test credential handler.
+transport exercises Rig's OpenAI and Anthropic streaming decoders, tool
+calls and web citations without spending credits. Tests also cover callback
+validation, credential isolation and the desktop and phone controls.
 
-For a signed build, start with an empty Keychain entry. Check local retrieval,
-save a key, restart Castle, and cancel a question at the review step. With
-a test library and a billable API account, approve a note question and a
-separate public web query. Open each citation, then forget the key and
-confirm that relaunching Castle returns to local retrieval.
+For a signed build, start with an empty Keychain. Verify local retrieval,
+then sign in, restart Castle and cancel at review. Check the account and
+model in settings. With a test library, approve a note question and a
+separate public web query. Open each citation. Switch accounts, sign out,
+then reconnect to the saved registration. Repeat with each API key and
+confirm that forgetting the active key returns to local retrieval even
+when another key remains saved.

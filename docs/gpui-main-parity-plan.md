@@ -342,7 +342,7 @@ cross-platform UI verification remain open.
 GPUI Castle chat opens from the navbar and the Castle AI shortcut.
 Local retrieval supports attached notes, library search, clickable source
 citations, cancellation, and in-memory conversation clearing. The
-[embedded Rig agent](gpui-agent-panel.md) streams OpenAI responses and
+[embedded Rig agent](gpui-agent-panel.md) streams OpenAI and Claude answers and
 uses only the capabilities approved for the question. The confirmation
 allows individual attachments, library tools and web search independently.
 The chat sidebar's Audit view records provider,
@@ -352,7 +352,7 @@ requests when clearing finished entries, and resets on library switch.
 The composer supports fuzzy `@` note mentions and the local
 `/attach-current`, `/search`, `/summarize`, and `/clear` commands.
 Picker navigation stays inside chat, and attaching a note leaves
-library-wide search under its separate toggle. Live OpenAI requests and
+library-wide search under its separate toggle. Live provider requests and
 packaged-app comparisons remain open.
 
 Knowledge Insights opens from View settings in GPUI. The Electron tree

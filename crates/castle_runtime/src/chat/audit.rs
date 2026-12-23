@@ -13,13 +13,17 @@ pub const CHAT_AUDIT_RETENTION: usize = 100;
 pub enum ChatProviderKind {
     Local,
     Rig,
+    ChatGpt,
+    Anthropic,
 }
 
 impl ChatProviderKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::Local => "Castle local retrieval",
-            Self::Rig => "OpenAI via Rig",
+            Self::Rig => "OpenAI API",
+            Self::ChatGpt => "ChatGPT",
+            Self::Anthropic => "Anthropic API",
         }
     }
 
@@ -27,6 +31,8 @@ impl ChatProviderKind {
         match self {
             Self::Local => "castle-retrieval-v1",
             Self::Rig => super::agent::MODEL,
+            Self::ChatGpt => "ChatGPT plan",
+            Self::Anthropic => super::agent::CLAUDE_MODEL,
         }
     }
 }
@@ -57,6 +63,7 @@ pub struct ChatAuditEntry {
     pub finished_at: Option<SystemTime>,
     pub duration: Option<Duration>,
     pub provider: ChatProviderKind,
+    pub model: String,
     pub outcome: ChatOutcome,
     pub external_dispatch: bool,
     pub source_count: usize,
@@ -103,6 +110,7 @@ impl ChatAudit {
                     finished_at: None,
                     duration: None,
                     provider,
+                    model: provider.model().into(),
                     outcome: ChatOutcome::Active,
                     external_dispatch: false,
                     source_count: 0,
@@ -194,6 +202,10 @@ impl ChatRun {
         let result = spawn()?;
         entry.external_dispatch = true;
         Ok(result)
+    }
+
+    pub(super) fn record_model(&self, model: &str) {
+        self.update(|entry| entry.model = model.to_owned());
     }
 
     pub(super) fn enable_web(&self) {

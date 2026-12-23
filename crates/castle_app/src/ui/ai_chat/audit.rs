@@ -64,11 +64,9 @@ fn audit_row(entry: ChatAuditEntry) -> impl IntoElement {
     };
     let dispatch = match (entry.provider, entry.external_dispatch) {
         (ChatProviderKind::Local, _) => "Local",
-        (ChatProviderKind::Rig, true) => "Request sent",
-        (ChatProviderKind::Rig, false) if entry.outcome == ChatOutcome::Active => {
-            "Awaiting dispatch"
-        }
-        (ChatProviderKind::Rig, false) => "Dispatch skipped",
+        (_, true) => "Request sent",
+        (_, false) if entry.outcome == ChatOutcome::Active => "Awaiting dispatch",
+        (_, false) => "Dispatch skipped",
     };
     div()
         .id(SharedString::from(format!("ai-audit-{}", entry.id)))
@@ -97,7 +95,7 @@ fn audit_row(entry: ChatAuditEntry) -> impl IntoElement {
         .child(div().text_xs().child(format!(
             "{} · {} · {dispatch}",
             entry.provider.label(),
-            entry.provider.model()
+            entry.model
         )))
         .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
             "{} sources · {} cited · {} unverified · {} response characters",

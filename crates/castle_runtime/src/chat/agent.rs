@@ -14,16 +14,18 @@ use rig_agent::{
 use rig_core::{
     completion::ProviderToolDefinition,
     message::{AssistantContent, SourceLocation},
+    providers::anthropic::{Anthropic, AnthropicConfig},
     providers::openai::{OpenAI, OpenAIConfig, extension::OpenAiOptions},
 };
 use serde_json::json;
 
 use super::{
-    ChatAnswer, ChatRequest, ChatRun, WebCitation, check_cancelled, cite_external_answer,
-    tools::LibraryTools,
+    ChatAnswer, ChatProviderKind, ChatRequest, ChatRun, WebCitation, check_cancelled,
+    cite_external_answer, tools::LibraryTools,
 };
 
 pub(super) const MODEL: &str = "gpt-5.4-mini";
+pub(super) const CLAUDE_MODEL: &str = "claude-sonnet-5-6";
 const MAX_ANSWER_BYTES: usize = 96 * 1024;
 const MAX_TURNS: usize = 6;
 const TIMEOUT: Duration = Duration::from_secs(120);
@@ -35,8 +37,13 @@ pub enum ChatUpdate {
 }
 
 #[derive(Clone)]
-pub struct RigProvider {
-    client: OpenAI,
+pub struct RigProvider(Client);
+
+#[derive(Clone)]
+enum Client {
+    OpenAi(OpenAI),
+    Anthropic(Anthropic),
+    ChatGpt(OpenAI, String),
 }
 
 impl RigProvider {
@@ -44,13 +51,58 @@ impl RigProvider {
         let key = key.trim();
         ensure!(
             key.starts_with("sk-")
+                && !key.starts_with("sk-ant-")
                 && (4..=1024).contains(&key.len())
                 && key.bytes().all(|b| b.is_ascii_graphic()),
             "Enter an OpenAI API key starting with sk-."
         );
-        Ok(Self {
-            client: OpenAIConfig::new(key.to_owned()).connect(rig_reqwest::shared()),
-        })
+        Ok(Self(Client::OpenAi(
+            OpenAIConfig::new(key.to_owned()).connect(rig_reqwest::shared()),
+        )))
+    }
+
+    pub fn anthropic(key: &str) -> Result<Self> {
+        let key = key.trim();
+        ensure!(
+            key.starts_with("sk-ant-api")
+                && (11..=1024).contains(&key.len())
+                && key.bytes().all(|b| b.is_ascii_graphic()),
+            "Enter an Anthropic API key starting with sk-ant-api."
+        );
+        Ok(Self(Client::Anthropic(
+            AnthropicConfig::new(key.to_owned()).connect(rig_reqwest::shared()),
+        )))
+    }
+
+    pub(super) fn chatgpt(token: &str, model: &str) -> Self {
+        Self(Client::ChatGpt(
+            OpenAIConfig::new(token.to_owned())
+                .connect(rig_reqwest::shared().with_middleware(plan::PlanRequest)),
+            model.into(),
+        ))
+    }
+
+    fn builder(&self, run: &ChatRun) -> (AgentBuilder, ChatProviderKind) {
+        match &self.0 {
+            Client::OpenAi(client) => (
+                AgentBuilder::new(client.responses(MODEL))
+                    .provider_option(OpenAiOptions::default().store(false))
+                    .max_tokens(4096),
+                ChatProviderKind::Rig,
+            ),
+            Client::ChatGpt(client, model) => {
+                run.record_model(model);
+                (
+                    AgentBuilder::new(client.responses(model.clone()))
+                        .provider_option(OpenAiOptions::default().store(false)),
+                    ChatProviderKind::ChatGpt,
+                )
+            }
+            Client::Anthropic(client) => (
+                AgentBuilder::new(client.completion(CLAUDE_MODEL)).max_tokens(4096),
+                ChatProviderKind::Anthropic,
+            ),
+        }
     }
 
     pub(super) fn answer(
@@ -72,24 +124,28 @@ impl RigProvider {
             .build()
             .context("Could not start Castle chat.")?;
         let work = async {
-            let mut builder = AgentBuilder::new(self.client.responses(MODEL))
-                .preamble(INSTRUCTIONS)
-                .provider_option(OpenAiOptions::default().store(false))
-                .default_max_turns(MAX_TURNS)
-                .max_tokens(4096);
+            let (builder, kind) = self.builder(run);
+            let mut builder = builder.preamble(INSTRUCTIONS).default_max_turns(MAX_TURNS);
             if request.search_library {
                 builder = builder.dynamic_tools(tools.definitions());
             }
             if request.web_search {
                 run.enable_web();
-                builder = builder.provider_tool(ProviderToolDefinition::new("web_search"));
+                let search = if kind == ChatProviderKind::Anthropic {
+                    ProviderToolDefinition::new("web_search_20250305")
+                        .with_config("name", json!("web_search"))
+                        .with_config("max_uses", json!(5))
+                } else {
+                    ProviderToolDefinition::new("web_search")
+                };
+                builder = builder.provider_tool(search);
             }
             let agent = builder.build();
             let mut stream = run.start_dispatch(|| Ok(agent.prompt(prompt).stream()))?;
             let mut bytes = 0;
             while let Some(item) = stream.next().await {
                 check_cancelled(run)?;
-                match item.map_err(provider_error)? {
+                match item.map_err(|error| provider_error(error, kind))? {
                     MultiTurnStreamItem::StreamAssistantItem(Item::Event(StreamEvent::Text {
                         text,
                         ..
@@ -116,7 +172,7 @@ impl RigProvider {
                     }
                     MultiTurnStreamItem::FinalResponse(response) => {
                         let text = response.output();
-                        ensure!(!text.trim().is_empty(), "OpenAI returned no answer.");
+                        ensure!(!text.trim().is_empty(), "The model returned no answer.");
                         ensure!(
                             text.len() <= MAX_ANSWER_BYTES,
                             "The answer exceeded Castle’s size limit."
@@ -130,13 +186,13 @@ impl RigProvider {
                     _ => {}
                 }
             }
-            bail!("The OpenAI stream ended before the answer was complete.")
+            bail!("The model stream ended before the answer was complete.")
         };
         runtime.block_on(async {
             tokio::select! {
                 biased;
                 _ = run.cancelled() => bail!("Castle chat was cancelled."),
-                result = tokio::time::timeout(TIMEOUT, work) => result.context("The OpenAI request timed out.")?,
+                result = tokio::time::timeout(TIMEOUT, work) => result.context("The model request timed out.")?,
             }
         })
     }
@@ -144,7 +200,7 @@ impl RigProvider {
 
 // Provider errors can contain response bodies, prompts or parts of a key.
 // Only return Castle-owned messages to the UI.
-fn provider_error(error: PromptError) -> anyhow::Error {
+fn provider_error(error: PromptError, kind: ChatProviderKind) -> anyhow::Error {
     let status = match error {
         PromptError::Provider(e) => e.provider_response_status().map(|s| s.as_u16()),
         PromptError::Report(e) => e.http_status,
@@ -153,13 +209,24 @@ fn provider_error(error: PromptError) -> anyhow::Error {
         }
         _ => None,
     };
-    anyhow::anyhow!(match status {
-        Some(401 | 403) =>
-            "OpenAI refused access. Check your API key and model permissions in AI settings.",
-        Some(429) =>
-            "OpenAI’s rate or usage limit was reached. Check your API billing or try again later.",
-        _ => "Couldn’t complete the OpenAI request. Check your connection and try again.",
-    })
+    let name = kind.label();
+    match (kind, status) {
+        (ChatProviderKind::ChatGpt, Some(401 | 403)) => {
+            anyhow::anyhow!("Check ChatGPT plan access and reconnect in AI settings.")
+        }
+        (ChatProviderKind::ChatGpt, Some(429)) => anyhow::anyhow!(
+            "ChatGPT usage limit reached. Manage usage in AI settings or try again later."
+        ),
+        (_, Some(401 | 403)) => anyhow::anyhow!(
+            "{name} refused access. Check your API key and model permissions in AI settings."
+        ),
+        (_, Some(429)) => anyhow::anyhow!(
+            "{name} reached a usage limit. Check your API billing or try again later."
+        ),
+        _ => anyhow::anyhow!(
+            "Couldn’t complete the request with {name}. Check your connection and try again."
+        ),
+    }
 }
 
 fn web_citations(content: &[AssistantContent]) -> Vec<WebCitation> {
@@ -194,6 +261,8 @@ fn web_citations(content: &[AssistantContent]) -> Vec<WebCitation> {
     }
     links
 }
+
+mod plan;
 
 #[cfg(test)]
 mod tests;

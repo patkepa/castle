@@ -1,12 +1,13 @@
 mod audit;
 mod picker;
 mod settings;
+use settings::Connection;
 
 pub(super) use picker::bind_composer_keys;
 
 use castle_runtime::{
     ChatAudit, ChatCitation, ChatProviderKind, ChatRequest, ChatRun, ChatUpdate, ExternalConsent,
-    MAX_CHAT_CONTEXT_BYTES, MAX_CHAT_SOURCES, RigProvider, WebCitation,
+    MAX_CHAT_CONTEXT_BYTES, MAX_CHAT_SOURCES, WebCitation,
 };
 use gpui::{
     Context, Div, Entity, Focusable, FontWeight, ScrollHandle, Stateful, Window, div, prelude::*,
@@ -34,7 +35,7 @@ pub(super) struct AiChat {
     audit: ChatAudit,
     show_audit: bool,
     account: settings::Account,
-    review: Option<(ChatRequest, ChatRun)>,
+    review: Option<(ChatRequest, ChatRun, Connection)>,
     activity: Option<String>,
     web_search: bool,
     scroll: ScrollHandle,
@@ -89,10 +90,10 @@ impl AiChat {
     }
 
     pub(in crate::ui) fn dismiss_chat_panels(&mut self) {
-        if let Some((_, run)) = self.review.take() {
+        if let Some((_, run, _)) = self.review.take() {
             run.cancel();
         }
-        self.account.input = None;
+        self.account.close();
         self.show_audit = false;
     }
 
@@ -231,9 +232,9 @@ impl CastleApp {
             search_library: self.ai_chat.search_library,
             web_search: self.ai_chat.web_search,
         };
-        if self.ai_chat.account.provider().is_some() {
-            let run = self.ai_chat.audit.begin(ChatProviderKind::Rig);
-            self.ai_chat.review = Some((request, run));
+        if let Some(provider) = self.ai_chat.account.provider().cloned() {
+            let run = self.ai_chat.audit.begin(provider.kind());
+            self.ai_chat.review = Some((request, run, provider));
             cx.notify();
         } else {
             let run = self.ai_chat.audit.begin(ChatProviderKind::Local);
@@ -245,7 +246,7 @@ impl CastleApp {
         &mut self,
         request: ChatRequest,
         active: ChatRun,
-        provider: Option<RigProvider>,
+        provider: Option<Connection>,
         cx: &mut Context<Self>,
     ) {
         let (Some(client), Some(snapshot)) =
@@ -269,18 +270,21 @@ impl CastleApp {
         let retrieval = active.clone();
         let epoch = client.epoch();
         let (send, receive) = async_channel::bounded(32);
+        let store = self.chat_store();
         let work = cx.background_executor().spawn(async move {
             match provider {
-                Some(provider) => client.external_chat(
-                    &snapshot,
-                    request,
-                    &provider,
-                    ExternalConsent::Granted,
-                    &retrieval,
-                    move |event| {
-                        let _ = send.send_blocking(event);
-                    },
-                ),
+                Some(choice) => store.provider(&choice).and_then(|provider| {
+                    client.external_chat(
+                        &snapshot,
+                        request,
+                        &provider,
+                        ExternalConsent::Granted,
+                        &retrieval,
+                        move |event| {
+                            let _ = send.send_blocking(event);
+                        },
+                    )
+                }),
                 None => client.local_chat(&snapshot, request, &retrieval),
             }
         });
@@ -355,7 +359,12 @@ impl CastleApp {
         cx.notify();
     }
 
-    fn render_chat_review(&self, request: &ChatRequest, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn render_chat_review(
+        &self,
+        request: &ChatRequest,
+        choice: &Connection,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         div()
             .id("ai-review")
             .flex()
@@ -367,9 +376,20 @@ impl CastleApp {
                 div()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Send this question to OpenAI?"),
+                    .child(match choice.kind() {
+                        ChatProviderKind::ChatGpt => "Use your ChatGPT plan for this question?",
+                        ChatProviderKind::Anthropic => "Ask Claude through the Anthropic API?",
+                        ChatProviderKind::Rig => "Send this question to the OpenAI API?",
+                        ChatProviderKind::Local => {
+                            unreachable!("Only external requests require review")
+                        }
+                    }),
             )
-            .child(div().text_sm().child(external_scope(request)))
+            .child(
+                div()
+                    .text_sm()
+                    .child(external_scope(request, choice.kind())),
+            )
             .child(
                 div()
                     .flex()
@@ -381,15 +401,15 @@ impl CastleApp {
                             cx.notify();
                         },
                     )))
-                    .child(button("ai-approve", "Send to OpenAI").on_click(cx.listener(
+                    .child(button("ai-approve", "Send question").on_click(cx.listener(
                         |this, _, _, cx| {
-                            let Some((request, run)) = this.ai_chat.review.take() else {
+                            let Some((request, run, provider)) = this.ai_chat.review.take() else {
                                 return;
                             };
-                            let Some(provider) = this.ai_chat.account.provider().cloned() else {
+                            if this.ai_chat.account.provider() != Some(&provider) {
                                 run.cancel();
                                 return;
-                            };
+                            }
                             this.dispatch_chat(request, run, Some(provider), cx);
                         },
                     ))),
@@ -553,14 +573,14 @@ impl CastleApp {
             .on_action(cx.listener(|_, _: &OpenSelected, _, cx| cx.stop_propagation()))
             .child(header)
             .child(div().text_xs().text_color(rgb(MUTED)).child(if !available {
-                "Open a library to use Castle chat."
+                "Open a library to use Castle chat.".to_owned()
             } else {
                 self.ai_chat.account.status()
             }));
         if let Some(input) = &self.ai_chat.account.input {
             panel.child(self.render_ai_settings(input, cx))
-        } else if let Some((request, _)) = &self.ai_chat.review {
-            panel.child(self.render_chat_review(request, cx))
+        } else if let Some((request, _, choice)) = &self.ai_chat.review {
+            panel.child(self.render_chat_review(request, choice, cx))
         } else if self.ai_chat.show_audit {
             panel.child(self.render_ai_audit(cx))
         } else {
@@ -624,7 +644,7 @@ impl CastleApp {
             .when(self.ai_chat.messages.is_empty(), |messages| {
                 messages.child(div().text_sm().text_color(rgb(MUTED)).child(
                     if self.ai_chat.account.provider().is_some() {
-                        "Ask OpenAI a question. Attach a note or enable library or web search for this message."
+                        "Ask a question. Attach a note or enable library or web search for this message."
                     } else if self.ai_chat.search_library {
                         "Ask a question about your library."
                     } else {
@@ -768,19 +788,25 @@ impl CastleApp {
     }
 }
 
-fn external_scope(request: &ChatRequest) -> String {
+fn external_scope(request: &ChatRequest, kind: ChatProviderKind) -> String {
+    let billing = match kind {
+        ChatProviderKind::ChatGpt => "Eligible requests use your ChatGPT plan or credits.",
+        ChatProviderKind::Anthropic => "Anthropic API charges apply.",
+        ChatProviderKind::Rig => "OpenAI API charges apply.",
+        ChatProviderKind::Local => unreachable!("local questions stay on this device"),
+    };
     let mut question = request.question.chars();
     let mut preview = question.by_ref().take(419).collect::<String>();
     if question.next().is_some() {
         preview.push('…');
     }
     let search = if request.search_library {
-        "OpenAI may search and read notes, tasks, events, people and relationships in this library."
+        "The provider may search and read notes, tasks, events, people and relationships in this library."
     } else {
         "Library search is off."
     };
     let web = if request.web_search {
-        "Web search is on. OpenAI may use details from this request in search queries."
+        "Web search is on. The provider may use details from this request in search queries."
     } else {
         "Web search is off."
     };
@@ -792,7 +818,7 @@ fn external_scope(request: &ChatRequest) -> String {
         "Castle will send your question without library data.".to_owned()
     };
     format!(
-        "“{preview}”\n\nAttached notes: {}. {search}\n\n{web}\n\n{context} Earlier messages stay on this device. OpenAI API charges apply.",
+        "“{preview}”\n\nAttached notes: {}. {search}\n\n{web}\n\n{context} Earlier messages stay on this device. {billing}",
         request.attached_note_ids.len(),
     )
 }
@@ -856,18 +882,26 @@ mod tests {
             search_library: false,
             web_search: false,
         };
-        let detail = external_scope(&request);
+        let detail = external_scope(&request, ChatProviderKind::Rig);
         assert!(detail.contains("Attached notes: 1."));
+        let plan = external_scope(&request, ChatProviderKind::ChatGpt);
+        assert!(plan.contains("ChatGPT plan") && !plan.contains("API charges"));
+        assert!(
+            external_scope(&request, ChatProviderKind::Anthropic).contains("Anthropic API charges")
+        );
         assert!(detail.contains("Library search is off."));
         assert!(detail.contains("…"));
         assert!(!detail.contains("excluded tail"));
         assert!(!detail.contains("notes/quiet"));
         assert!(detail.contains("Web search is off."));
         request.web_search = true;
-        assert!(external_scope(&request).contains("in search queries"));
+        assert!(external_scope(&request, ChatProviderKind::Rig).contains("in search queries"));
         request.attached_note_ids.clear();
-        assert!(external_scope(&request).contains("without library data"));
+        assert!(external_scope(&request, ChatProviderKind::Rig).contains("without library data"));
         request.search_library = true;
-        assert!(external_scope(&request).contains("up to 8 relevant note excerpts"));
+        assert!(
+            external_scope(&request, ChatProviderKind::Rig)
+                .contains("up to 8 relevant note excerpts")
+        );
     }
 }

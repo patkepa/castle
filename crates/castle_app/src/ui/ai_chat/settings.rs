@@ -1,99 +1,72 @@
-use castle_runtime::RigProvider;
-use gpui::{Context, Div, Entity, Focusable, Stateful, Window, div, prelude::*, rgb};
-use gpui_kit::component::{
-    Sizable,
-    input::{Input, InputState},
-};
+mod store;
+mod view;
 
-use super::{CastleApp, button, switch};
-use crate::theme::*;
+use super::CastleApp;
+use gpui::{Context, Entity, Focusable, Window, prelude::*};
+use gpui_kit::component::input::InputState;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+pub(super) use store::Connection;
+use store::{Key, Operation, Store, Summary};
 
 #[derive(Default)]
 pub(super) struct Account {
     pub(super) input: Option<Entity<InputState>>,
     pub(super) busy: bool,
     loaded: bool,
-    enabled: bool,
-    provider: Option<RigProvider>,
-    message: Option<&'static str>,
+    summary: Summary,
+    key: Key,
+    store: Store,
+    login: Option<Arc<AtomicBool>>,
+    message: Option<String>,
 }
 
 impl Account {
-    pub(super) fn provider(&self) -> Option<&RigProvider> {
-        self.provider.as_ref().filter(|_| self.enabled)
+    pub(super) fn provider(&self) -> Option<&Connection> {
+        self.summary.active.as_ref()
     }
 
-    pub(super) fn status(&self) -> &'static str {
-        if self.busy {
-            "Accessing Keychain…"
-        } else if self.provider().is_some() {
-            "OpenAI via Rig · Confirm before sending"
-        } else if self.message.is_some() && !self.loaded {
-            "Local retrieval · Check AI settings for a Keychain error."
-        } else {
-            "Local retrieval · Sources stay on this device"
-        }
-    }
-}
-
-enum Operation {
-    Load,
-    Save(String),
-    Forget,
-}
-
-type Result = std::result::Result<Option<RigProvider>, &'static str>;
-
-#[cfg(all(target_vendor = "apple", not(test)))]
-fn keychain(operation: Operation) -> Result {
-    use security_framework::passwords::{
-        delete_generic_password, get_generic_password, set_generic_password,
-    };
-    const SERVICE: &str = "Castle AI";
-    const ACCOUNT: &str = "OpenAI";
-    const NOT_FOUND: i32 = -25300; // errSecItemNotFound
-    let invalid = "Enter an OpenAI API key starting with sk-.";
-    match operation {
-        Operation::Load => match get_generic_password(SERVICE, ACCOUNT) {
-            Ok(bytes) => {
-                let key = std::str::from_utf8(&bytes).map_err(|_| invalid)?;
-                RigProvider::new(key).map(Some).map_err(|_| invalid)
+    pub(super) fn status(&self) -> String {
+        if self.login.is_some() {
+            "Waiting for ChatGPT sign-in…".into()
+        } else if self.busy {
+            "Updating AI settings…".into()
+        } else if let Some(choice) = self.provider() {
+            match choice {
+                Connection::ChatGpt(id) => {
+                    format!("Using ChatGPT plan · {}", self.summary.plan_label(id))
+                }
+                _ => format!("{} · Confirm before sending", choice.kind().label()),
             }
-            Err(error) if error.code() == NOT_FOUND => Ok(None),
-            Err(_) => Err("Couldn’t read Keychain. Unlock it and try again."),
-        },
-        Operation::Save(key) => {
-            let provider = RigProvider::new(&key).map_err(|_| invalid)?;
-            set_generic_password(SERVICE, ACCOUNT, key.trim().as_bytes())
-                .map_err(|_| "Couldn’t save the API key to Keychain.")?;
-            Ok(Some(provider))
+        } else if self.message.is_some() && !self.loaded {
+            "Local retrieval · Check AI settings for a Keychain error.".into()
+        } else {
+            "Local retrieval · Sources stay on this device".into()
         }
-        Operation::Forget => match delete_generic_password(SERVICE, ACCOUNT) {
-            Ok(()) => Ok(None),
-            Err(error) if error.code() == NOT_FOUND => Ok(None),
-            Err(_) => Err("Couldn’t remove the saved key from Keychain."),
-        },
+    }
+
+    pub(super) fn close(&mut self) {
+        if let Some(cancelled) = self.login.take() {
+            cancelled.store(true, Ordering::Release);
+            self.busy = false;
+        }
+        self.input = None;
     }
 }
 
-// UI tests must never touch a developer's real credentials.
-#[cfg(test)]
-fn keychain(operation: Operation) -> Result {
-    match operation {
-        Operation::Save(key) => RigProvider::new(&key).map(Some).map_err(|_| "Invalid key."),
-        _ => Ok(None),
-    }
-}
-
-#[cfg(all(not(target_vendor = "apple"), not(test)))]
-fn keychain(operation: Operation) -> Result {
-    match operation {
-        Operation::Save(_) => Err("This build does not support Apple Keychain."),
-        _ => Ok(None),
+impl Drop for Account {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
 impl CastleApp {
+    pub(super) fn chat_store(&self) -> Store {
+        self.ai_chat.account.store.at(self.launcher.cache_root())
+    }
+
     pub(in crate::ui) fn load_chat_key(&mut self, cx: &mut Context<Self>) {
         if !self.ai_chat.account.loaded {
             self.update_chat_key(Operation::Load, cx);
@@ -102,113 +75,135 @@ impl CastleApp {
 
     fn update_chat_key(&mut self, operation: Operation, cx: &mut Context<Self>) {
         let account = &mut self.ai_chat.account;
-        if account.busy || self.ai_chat.active.is_some() {
+        if account.busy || self.ai_chat.active.is_some() || self.ai_chat.review.is_some() {
             return;
         }
         account.busy = true;
         account.message = None;
-        let editing = !matches!(operation, Operation::Load);
+        let close = matches!(
+            operation,
+            Operation::Save(..)
+                | Operation::Forget(_)
+                | Operation::DismissWelcome
+                | Operation::Select(Some(_))
+        );
+        let store = self.chat_store();
         let work = cx
             .background_executor()
-            .spawn(async move { keychain(operation) });
+            .spawn(async move { store.apply(operation) });
         cx.spawn(async move |this, cx| {
             let result = work.await;
-            let _ = this.update(cx, |this, cx| {
-                let account = &mut this.ai_chat.account;
-                account.busy = false;
-                match result {
-                    Ok(provider) => {
-                        account.loaded = true;
-                        account.enabled = provider.is_some();
-                        account.provider = provider;
-                        if editing {
-                            account.input = None;
-                        }
-                        this.ai_chat.reset_scope();
+            let _ = this.update(cx, |this, cx| this.finish_chat_settings(result, close, cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn sign_in_chatgpt(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        let account = &mut self.ai_chat.account;
+        if account.busy || self.ai_chat.active.is_some() || self.ai_chat.review.is_some() {
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        account.busy = true;
+        account.message = None;
+        account.login = Some(cancel.clone());
+        let store = self.chat_store();
+        let executor = cx.background_executor().clone();
+        let task =
+            executor.spawn(async move { store.login(id.as_deref()).map(|login| (store, login)) });
+        cx.spawn(async move |this, cx| {
+            let result = match task.await {
+                Err(error) => Err(error),
+                Ok((store, login)) => {
+                    if cancel.load(Ordering::Acquire) {
+                        return;
                     }
-                    Err(message) => account.message = Some(message),
+                    if this
+                        .update(cx, |_, cx| cx.open_url(login.browser_url()))
+                        .is_err()
+                    {
+                        return;
+                    }
+                    let cancelled = cancel.clone();
+                    executor
+                        .spawn(async move {
+                            let profile = login.finish(&cancelled)?;
+                            anyhow::ensure!(
+                                !cancelled.load(Ordering::Acquire),
+                                "Sign-in cancelled."
+                            );
+                            store.apply(Operation::Connected(Box::new(profile)))
+                        })
+                        .await
                 }
-                cx.notify();
+            };
+            let _ = this.update(cx, |this, cx| {
+                if !cancel.load(Ordering::Acquire) {
+                    this.ai_chat.account.login = None;
+                    this.finish_chat_settings(result, true, cx);
+                }
             });
         })
         .detach();
         cx.notify();
     }
 
+    fn finish_chat_settings(
+        &mut self,
+        result: anyhow::Result<Summary>,
+        close: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let account = &mut self.ai_chat.account;
+        account.busy = false;
+        match result {
+            Ok(summary) => {
+                account.loaded = true;
+                account.message = summary.warning.map(str::to_owned);
+                if close && !summary.welcome && summary.warning.is_none() {
+                    account.close();
+                }
+                let changed = account.summary.active != summary.active;
+                account.summary = summary;
+                if changed {
+                    self.ai_chat.reset_scope();
+                }
+            }
+            Err(error) => account.message = Some(error.to_string()),
+        }
+        cx.notify();
+    }
+
     pub(super) fn toggle_ai_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.ai_chat.account.input.take().is_none() {
-            let input = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("sk-…"));
-            window.focus(&input.focus_handle(cx), cx);
-            self.ai_chat.account.input = Some(input);
+        if self.ai_chat.account.input.is_none() {
+            let key = match self.ai_chat.account.provider() {
+                Some(Connection::Api(key)) => *key,
+                _ => Key::OpenAi,
+            };
+            self.edit_api_key(key, window, cx);
             self.ai_chat.show_audit = false;
+            self.update_chat_key(Operation::Load, cx);
         } else {
+            self.ai_chat.account.close();
             window.focus(&self.ai_chat.draft.focus_handle(cx), cx);
         }
         cx.notify();
     }
 
-    pub(super) fn render_ai_settings(
-        &self,
-        input: &Entity<InputState>,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let account = &self.ai_chat.account;
-        let saved = account.provider.is_some();
-        let panel = div()
-            .id("ai-account")
-            .flex()
-            .flex_col()
-            .gap_3()
-            .min_h_0()
-            .overflow_y_scroll()
-            .child(div().text_sm().child("OpenAI API key"))
-            .child(div().text_xs().text_color(rgb(MUTED)).child(
-                "Castle stores your key in Apple Keychain. OpenAI bills API usage to your account, including web searches. Each question needs your approval."
-            ))
-            .child(div().key_context("CastleTextInput").child(
-                Input::new(input).id("ai-api-key").aria_label("OpenAI API key").small().bg(rgb(PANEL))
-            ))
-            .when_some(account.message, |panel, message| panel.child(div().text_sm().child(message)));
-        if account.busy {
-            return panel;
-        }
-        let save = button(
-            "ai-save-key",
-            if saved { "Replace key" } else { "Save key" },
-        )
-        .on_click(cx.listener(|this, _, _, cx| {
-            if let Some(input) = &this.ai_chat.account.input {
-                let key = input.read(cx).value().to_string();
-                this.update_chat_key(Operation::Save(key), cx);
-            }
+    fn edit_api_key(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = match key {
+            Key::OpenAi => "sk-…",
+            Key::Anthropic => "sk-ant-api…",
+        };
+        self.ai_chat.account.input = Some(cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder(placeholder)
         }));
-        let actions = div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .child(save)
-            .when(saved, |row| {
-                row.child(button("ai-forget-key", "Forget key").on_click(
-                    cx.listener(|this, _, _, cx| this.update_chat_key(Operation::Forget, cx)),
-                ))
-            })
-            .when(!account.loaded, |row| {
-                row.child(
-                    button("ai-reload-key", "Retry Keychain")
-                        .on_click(cx.listener(|this, _, _, cx| this.load_chat_key(cx))),
-                )
-            });
-        panel.child(actions).when(saved, |panel| {
-            panel.child(
-                switch("ai-enabled", "Use OpenAI", account.enabled).on_change(cx.listener(
-                    |this, enabled: &bool, _, cx| {
-                        this.ai_chat.account.enabled = *enabled;
-                        this.ai_chat.reset_scope();
-                        cx.notify();
-                    },
-                )),
-            )
-        })
+        self.ai_chat.account.key = key;
+        self.ai_chat.account.message = None;
+        cx.notify();
     }
 }
 
@@ -301,7 +296,7 @@ mod tests {
             click(cx, "ai-send");
             cx.update(|_, cx| {
                 app.update(cx, |this, _| {
-                    let (request, _) = this.ai_chat.review.as_ref().unwrap();
+                    let (request, _, _) = this.ai_chat.review.as_ref().unwrap();
                     assert!(request.web_search && !request.search_library);
                 })
             });
@@ -317,21 +312,37 @@ mod tests {
                 })
             });
             click(cx, "ai-settings");
-            click(cx, "ai-enabled");
+            click(cx, "ai-local");
             cx.update(|_, cx| {
                 app.update(cx, |this, _| {
                     let chat = &this.ai_chat;
-                    assert!(chat.account.provider().is_none() && chat.account.provider.is_some());
+                    assert!(chat.account.provider().is_none() && chat.account.summary.openai);
                     assert!(!chat.web_search);
                     assert_eq!(chat.search_library, chat.default_library_search);
                 })
             });
-            click(cx, "ai-enabled");
+            click(cx, "ai-anthropic");
+            cx.update(|window, cx| {
+                app.update(cx, |this, cx| {
+                    let account = &this.ai_chat.account;
+                    assert_eq!(account.key, Key::Anthropic);
+                    account.input.as_ref().unwrap().update(cx, |input, cx| {
+                        input.set_value("sk-ant-api03-example", window, cx)
+                    });
+                })
+            });
+            click(cx, "ai-save-key");
+            click(cx, "ai-settings");
             click(cx, "ai-forget-key");
             cx.update(|_, cx| {
                 app.update(cx, |this, _| {
                     let account = &this.ai_chat.account;
-                    assert!(account.provider.is_none() && account.input.is_none());
+                    assert!(
+                        account.summary.openai
+                            && !account.summary.anthropic
+                            && account.provider().is_none()
+                            && account.input.is_none()
+                    );
                 })
             });
             session.shutdown();

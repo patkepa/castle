@@ -1,5 +1,6 @@
 mod agent;
 mod audit;
+pub mod chatgpt;
 mod tools;
 pub use agent::{ChatUpdate, RigProvider};
 pub use audit::{
