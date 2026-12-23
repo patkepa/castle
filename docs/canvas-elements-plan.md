@@ -5,6 +5,12 @@ The board owns geometry, selection, grouping, connectors, color, focus,
 history and persistence. A widget supplies content and may own an interactive
 view. The [app guide](../crates/castle_app/README.md#canvas) covers controls.
 
+Open the [Field visits board](../examples/canvas/field_visits.canvas) to try
+the map and field tally together. Select **Interact** on the tally to count
+conversations while the map shows a preview of the three stops.
+
+![Field visits with an active tally and a map preview](images/canvas-field-visits.png)
+
 ## Choose a representation
 
 | Stored node | Castle presentation |
