@@ -20,6 +20,19 @@ pub(super) enum LibraryEntry {
 }
 
 impl CastleApp {
+    /// A brand-new project only has the empty Notes collection. Keep the
+    /// collection browser for projects that already have a folder structure.
+    pub(super) fn first_note_home(&self, cx: &gpui::App) -> bool {
+        self.policy().library_creation_buttons
+            && self.route == Route::library_root()
+            && self.client.is_some()
+            && self.search_input.read(cx).text().is_empty()
+            && self.library_state.snapshot().is_some_and(|library| {
+                matches!(library.sections.as_slice(), [section] if section.id == "notes" && section.count == 0)
+                    && library.folders.is_empty()
+            })
+    }
+
     fn selectable_library_routes(&self, cx: &gpui::App) -> Vec<Route> {
         let Some(library) = self.library_state.snapshot() else {
             return Vec::new();
@@ -124,9 +137,13 @@ impl CastleApp {
     pub(super) fn open_selected(
         &mut self,
         _: &OpenSelected,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.first_note_home(cx) && self.can_create_library_entry() {
+            self.open_library_creation(super::library_creation::EntryKind::Note, window, cx);
+            return;
+        }
         if let Some(route) = self.selected_library_route(cx) {
             self.navigate(route, cx);
         }

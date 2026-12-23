@@ -118,13 +118,15 @@ impl CastleApp {
                 cx.listener(|this, _, window, cx| this.new_calendar_event_at_anchor(window, cx)),
             )),
             // Folders are pushed screens, so any depth may hold one.
-            PhoneTab::Documents if self.can_create_library_entry() => Some(ActionOrb::add(
-                "phone-new-note",
-                "New note",
-                cx.listener(|this, _, window, cx| {
-                    this.open_library_creation(EntryKind::Note, window, cx);
-                }),
-            )),
+            PhoneTab::Documents if self.route.is_library() && self.can_create_library_entry() => {
+                Some(ActionOrb::add(
+                    "phone-new-note",
+                    "New note",
+                    cx.listener(|this, _, window, cx| {
+                        this.open_library_creation(EntryKind::Note, window, cx);
+                    }),
+                ))
+            }
             PhoneTab::People if root && self.client.is_some() => Some(ActionOrb::add(
                 "phone-new-person",
                 "New person",

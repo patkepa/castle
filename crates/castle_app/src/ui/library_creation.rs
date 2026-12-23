@@ -1,6 +1,7 @@
 use gpui::{Context, Div, Entity, Focusable, FontWeight, Window, div, prelude::*, px, rgb};
 
 use gpui_kit::component::{
+    Disableable, Icon,
     button::Button,
     input::{InputEvent, InputState},
 };
@@ -8,7 +9,8 @@ use gpui_kit::component::{
 use super::{
     CastleApp,
     actions::SubmitLibraryEntry,
-    controls::{button, form_input},
+    controls::{button, form_input, primary_action},
+    library::note_directory,
 };
 use crate::{route::Route, theme::*};
 
@@ -92,13 +94,39 @@ impl CastleApp {
         )
     }
 
-    /// Whether a note or folder can be created in the folder on screen.
+    /// Use the current folder when possible, including the parent of an open
+    /// note. Elsewhere, prefer Notes over a project-specific collection.
+    pub(super) fn new_note_directory(&self) -> Option<String> {
+        if let Route::Library {
+            section: Some(_), ..
+        } = self.route
+        {
+            return self.library_creation_directory(&self.route);
+        }
+        let library = self.library_state.snapshot()?;
+        if let Route::Note(id) = &self.route
+            && let Some(note) = library.note_by_id(id)
+            && let Some(parent) =
+                self.library_creation_directory(&Route::browse(&note.section, note_directory(note)))
+        {
+            return Some(parent);
+        }
+        library
+            .sections
+            .iter()
+            .filter(|section| castle_runtime::is_library_section(&section.id))
+            .min_by_key(|section| section.id != "notes")
+            .map(|section| section.id.clone())
+    }
+
+    /// Whether a note can be created from the current page.
     pub(super) fn can_create_library_entry(&self) -> bool {
         !self.library_chooser_visible
             && self.library_creation.is_none()
             && self.note_placement.is_none()
             && self.client.is_some()
-            && self.library_creation_directory(&self.route).is_some()
+            && !self.switching_library
+            && self.new_note_directory().is_some()
     }
 
     pub(super) fn library_creation_buttons(&self, cx: &mut Context<Self>) -> Vec<Button> {
@@ -107,9 +135,19 @@ impl CastleApp {
         }
         [EntryKind::Note, EntryKind::Folder]
             .into_iter()
+            .filter(|kind| {
+                matches!(kind, EntryKind::Note)
+                    || self.library_creation_directory(&self.route).is_some()
+            })
             .map(|kind| {
                 let label = kind.new_label();
-                button(label, label).on_click(cx.listener(move |this, _, window, cx| {
+                let action = match kind {
+                    EntryKind::Note => {
+                        primary_action(label, label, cx).icon(Icon::default().path("16/small-plus"))
+                    }
+                    EntryKind::Folder => button(label, label),
+                };
+                action.on_click(cx.listener(move |this, _, window, cx| {
                     this.open_library_creation(kind, window, cx);
                 }))
             })
@@ -136,12 +174,17 @@ impl CastleApp {
         {
             return;
         }
-        let Some(directory) = self.library_creation_directory(route) else {
+        let directory = if matches!(kind, EntryKind::Note) && route == &self.route {
+            self.new_note_directory()
+        } else {
+            self.library_creation_directory(route)
+        };
+        let Some(directory) = directory else {
             return;
         };
         let input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(match kind {
-                EntryKind::Note => "Project notes",
+                EntryKind::Note => "Note title",
                 EntryKind::Folder => "project_notes",
             })
         });
@@ -181,7 +224,17 @@ impl CastleApp {
                 div()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(form.kind.new_label()),
+                    .flex()
+                    .items_center()
+                    .child(form.kind.new_label())
+                    .child(
+                        div()
+                            .ml_2()
+                            .text_xs()
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(rgb(MUTED))
+                            .child(format!("in {}", form.directory)),
+                    ),
             )
             .when(form.busy, |form| {
                 form.child(div().text_sm().child("Creating…"))
@@ -200,14 +253,13 @@ impl CastleApp {
                                 },
                             )),
                         )
-                        .when(enabled, |row| {
-                            row.child(
-                                button("submit-library-creation", form.kind.create_label())
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.submit_library_entry(&SubmitLibraryEntry, window, cx);
-                                    })),
-                            )
-                        }),
+                        .child(
+                            primary_action("submit-library-creation", form.kind.create_label(), cx)
+                                .disabled(!enabled)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.submit_library_entry(&SubmitLibraryEntry, window, cx);
+                                })),
+                        ),
                 )
             })
             .when_some(form.error.as_ref(), |panel, error| {

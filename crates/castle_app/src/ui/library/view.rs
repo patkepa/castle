@@ -13,7 +13,7 @@ use super::*;
 use crate::{
     route::Route,
     theme::*,
-    ui::{CastleApp, icons::icon},
+    ui::{CastleApp, controls::button, icons::icon, library_creation::EntryKind},
 };
 
 impl CastleApp {
@@ -99,7 +99,11 @@ impl CastleApp {
                 }
             }
             if folders.is_empty() && notes.is_empty() {
-                page = page.child(self.empty_library());
+                page = if query.is_empty() {
+                    page.child(self.empty_library(cx))
+                } else {
+                    page.child(self.empty_search())
+                };
             } else {
                 page = page
                     .pb_0()
@@ -117,6 +121,39 @@ impl CastleApp {
                 })
                 .cloned()
                 .collect::<Vec<_>>();
+            if self.first_note_home(cx) {
+                return page.when(self.can_create_library_entry(), |page| {
+                    page.child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap_3()
+                            .debug_selector(|| "first-note-home".into())
+                            .child(icon("document", 32, ACCENT_HOVER))
+                            .child(
+                                div()
+                                    .text_2xl()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Write your first note"),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(MUTED))
+                                    .child("Castle saves it in Notes as you type."),
+                            )
+                            .child(
+                                div()
+                                    .mt_2()
+                                    .flex()
+                                    .children(self.library_creation_buttons(cx)),
+                            ),
+                    )
+                });
+            }
             page = if sections.is_empty() {
                 page.child(self.empty_search())
             } else {
@@ -141,8 +178,8 @@ impl CastleApp {
                 div()
                     .child(
                         div()
-                            .text_size(px(46.0))
-                            .line_height(px(46.0))
+                            .text_size(self.metrics().note_title_size)
+                            .line_height(self.metrics().note_title_line_height)
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(TEXT))
                             .child(label.to_owned()),
@@ -264,6 +301,9 @@ impl CastleApp {
             cx,
         )
         .debug_selector(|| format!("section-tile-{}", section.id))
+        .role(gpui::Role::Button)
+        .aria_label(section.label.clone())
+        .aria_description(detail.clone())
         .min_h(px(self.library_row_height(if grid { 3 } else { 1 })))
         .flex()
         .when(grid, |tile| tile.flex_col().items_start().justify_between())
@@ -294,13 +334,7 @@ impl CastleApp {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(section.label.clone()),
                 )
-                .child(
-                    div()
-                        .mt_1()
-                        .text_size(px(10.0))
-                        .text_color(rgb(MUTED))
-                        .child(detail),
-                ),
+                .child(div().mt_1().text_xs().text_color(rgb(MUTED)).child(detail)),
         )
         .child(div().ml_auto().child(icon("chevron-right", 16, MUTED)))
         .into_any_element()
@@ -458,6 +492,9 @@ impl CastleApp {
         let grid = self.view_mode() == ViewMode::Grid;
         self.library_context_target(div().id(id.clone()), destination.clone(), false, cx)
             .debug_selector(|| id.to_string())
+            .role(gpui::Role::Button)
+            .aria_label(title.clone())
+            .aria_description(detail.clone())
             .min_h(px(self.library_row_height(if grid { 3 } else { 1 })))
             .flex()
             .when(grid, |tile| tile.flex_col().items_start())
@@ -490,9 +527,9 @@ impl CastleApp {
                     )
                     .child(
                         div()
-                            .mt_2()
+                            .mt_1()
                             .truncate()
-                            .text_size(px(10.0))
+                            .text_xs()
                             .text_color(rgb(MUTED))
                             .child(detail),
                     ),
@@ -523,7 +560,7 @@ impl CastleApp {
             ))
     }
 
-    pub(in crate::ui) fn empty_library(&self) -> impl IntoElement {
+    fn empty_library(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .h(px(280.0))
             .flex()
@@ -543,11 +580,19 @@ impl CastleApp {
                     .text_color(rgb(TEXT))
                     .child("This folder is empty"),
             )
-            .child(
-                div()
-                    .text_xs()
-                    .child("Markdown files added here will appear automatically."),
+            .when(
+                self.policy().library_creation_buttons && self.can_create_library_entry(),
+                |empty| {
+                    empty.child(button("create-in-empty-folder", "Create a note").on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.open_library_creation(EntryKind::Note, window, cx)
+                        }),
+                    ))
+                },
             )
+            .when(!self.policy().library_creation_buttons, |empty| {
+                empty.child(div().text_sm().child("Tap + to add a note."))
+            })
     }
 
     pub(in crate::ui) fn empty_search(&self) -> impl IntoElement {

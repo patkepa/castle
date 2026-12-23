@@ -764,6 +764,8 @@ impl CastleApp {
             .and_then(|editor| editor.find_input.as_ref())
         {
             window.focus(&find_input.focus_handle(cx), cx);
+        } else if self.first_note_home(cx) {
+            self.toggle_search_palette(&actions::ToggleSearchPalette, window, cx);
         } else if self.route == Route::Canvas {
             self.open_canvas_find(window, cx);
         } else if self.route == Route::RelationshipGraph {
@@ -979,6 +981,9 @@ impl CastleApp {
     /// The folder's actions share the row above the page when they fit, and
     /// otherwise get a row of their own.
     fn render_library_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        if self.first_note_home(cx) {
+            return self.page_toolbar(cx);
+        }
         const ONE_ROW_MIN_WIDTH: f32 = 860.;
         let in_folder = !matches!(self.route, Route::Library { section: None, .. });
         let actions = |row: gpui::Div, cx: &mut Context<Self>| {
@@ -986,7 +991,7 @@ impl CastleApp {
                 .children(self.remove_folder_button(cx))
                 .children(self.pin_folder_button(cx))
         };
-        let two_rows = in_folder && self.page_width(window) < ONE_ROW_MIN_WIDTH;
+        let two_rows = self.page_width(window) < if in_folder { ONE_ROW_MIN_WIDTH } else { 580. };
         let top = self
             .page_toolbar(cx)
             .child(div().flex_1())

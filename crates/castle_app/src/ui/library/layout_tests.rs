@@ -49,6 +49,24 @@ fn open<'a>(
 }
 
 #[gpui::test]
+fn first_note_home_opens_the_title_field_with_return(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    fs::create_dir_all(temp.path().join("library/notes")).unwrap();
+    let (app, cx, session) = open(cx, temp.path());
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.focus_shell(window, cx));
+        window.render_frame(cx);
+        assert!(window.try_find("New note").is_some());
+        assert!(window.try_find("list-view").is_none());
+    });
+    assert!(cx.debug_bounds("first-note-home").is_some());
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(app.read_with(cx, |app, _| app.library_creation.is_some()));
+    session.shutdown();
+}
+
+#[gpui::test]
 fn library_browsing_recents_and_pins_skip_task_sources(cx: &mut gpui::TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let library = temp.path().join("library");
@@ -186,7 +204,10 @@ fn the_new_note_field_cancels_or_creates_and_opens_only_the_new_note(
             window.render_frame(cx);
             window.click("New note", cx);
             window.render_frame(cx);
-            assert!(window.try_find("submit-library-creation").is_none());
+            assert_eq!(
+                window.find("submit-library-creation").disabled(),
+                Some(true)
+            );
         });
         cx.simulate_input("Packing list");
         cx.run_until_parked();

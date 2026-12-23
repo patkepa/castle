@@ -13,7 +13,7 @@ use crate::{
         CastleApp,
         actions::{OpenSearchResult, ToggleSearchPalette},
         controls::{button, form_input},
-        library::{note_directory, title_case},
+        library::title_case,
         phone::PhoneTab,
     },
 };
@@ -35,7 +35,7 @@ impl PaletteAction {
             Self::CreateTask => "Create task",
             Self::CreateEvent => "Create event",
             Self::CreatePerson => "Create person",
-            Self::NewFolderNote { .. } => "New note in current folder",
+            Self::NewFolderNote { .. } => "New note",
             Self::TodayJournal => "Open today’s journal",
             Self::ToggleSidebar if !app.sidebar_visible() => "Show sidebar",
             Self::ToggleSidebar => "Hide sidebar",
@@ -103,8 +103,8 @@ impl PaletteAction {
                 })
             }
             Self::NewFolderNote { parent, .. } => {
-                client.create_titled_note(parent, value)?;
-                Ok(Outcome::Stay)
+                let note = client.create_titled_note(parent, value)?;
+                Ok(Outcome::CreatedNote(note.note_id))
             }
             Self::TodayJournal => {
                 let result = client.run_creation_action(CastleCreation::OpenTodayJournal)?;
@@ -119,7 +119,7 @@ impl PaletteAction {
 
 /// Where a finished action leaves the user.
 enum Outcome {
-    Stay,
+    CreatedNote(String),
     Open(Route),
     /// A new person record, whose id is also its note's.
     Person {
@@ -190,24 +190,11 @@ impl CastleApp {
     }
 
     fn current_folder_action(&self, library: &AppSnapshot) -> Option<PaletteAction> {
-        let (section, directory) = match &self.route {
-            Route::Library {
-                section: Some(section),
-                directory,
-            } => (section, directory.clone()),
-            Route::Note(id) => {
-                let note = library.note_by_id(id)?;
-                (&note.section, note_directory(note))
-            }
-            _ => return None,
-        };
-        let section_label = &library.section(section)?.label;
-        let parent = std::iter::once(section.as_str())
-            .chain(directory.iter().map(String::as_str))
-            .collect::<Vec<_>>()
-            .join("/");
-        let label = std::iter::once(section_label.clone())
-            .chain(directory.iter().map(|name| title_case(name)))
+        let parent = self.new_note_directory()?;
+        let mut path = parent.split('/');
+        let section = library.section(path.next()?)?;
+        let label = std::iter::once(section.label.clone())
+            .chain(path.map(title_case))
             .collect::<Vec<_>>()
             .join(" / ");
         Some(PaletteAction::NewFolderNote { parent, label })
@@ -320,7 +307,10 @@ impl CastleApp {
                     Ok(outcome) => {
                         this.close_search_palette(window, cx);
                         let route = match outcome {
-                            Outcome::Stay => None,
+                            Outcome::CreatedNote(id) => {
+                                this.open_created_note(id, cx);
+                                None
+                            }
                             Outcome::Open(route) => Some(route),
                             // The iPhone stays in People, filling in the
                             // new profile.
