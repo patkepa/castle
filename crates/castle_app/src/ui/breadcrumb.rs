@@ -4,13 +4,14 @@ use std::time::Duration;
 
 use castle_runtime::{AppSnapshot, locale_compare};
 use gpui::{
-    ClickEvent, Context, DismissEvent, Entity, FocusHandle, Focusable, FontWeight, MouseButton,
-    Role, ScrollHandle, Subscription, Task, Window, div, prelude::*, px, rgb,
+    ClickEvent, Context, DismissEvent, ElementId, Entity, FocusHandle, Focusable, FontWeight,
+    MouseButton, Role, ScrollHandle, Subscription, Task, Window, div, prelude::*, px, rgb,
 };
 use gpui_kit::{
     base::Popup,
     component::{
         Icon, Selectable, Side,
+        button::{Button, ButtonVariants},
         menu::{PopupMenu, PopupMenuItem},
     },
 };
@@ -143,7 +144,7 @@ impl CastleApp {
             .whitespace_nowrap()
             .flex()
             .items_center()
-            .gap_2()
+            .gap(px(4.))
             .text_sm()
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(TEXT));
@@ -161,10 +162,8 @@ impl CastleApp {
             let parent = app.route.clone();
             return row
                 .child(
-                    toolbar_button("breadcrumb-app")
-                        .h(px(26.))
-                        .px(px(5.))
-                        .label(app.label.clone())
+                    path_button("breadcrumb-app", app.label.clone(), false)
+                        .accessibility_label(app.label.clone())
                         .text_color(rgb(MUTED))
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.navigate(parent.clone(), cx)),
@@ -205,19 +204,15 @@ impl CastleApp {
         let open = menu.is_some();
         let current = crumb.route == self.route;
         let long_label = crumb.label.chars().count() > 14;
-        let button = toolbar_button(("breadcrumb", level))
+        let button = path_button(("breadcrumb", level), crumb.label.clone(), open)
             .debug_selector(move || format!("breadcrumb-{level}"))
-            .h(px(26.))
-            .px(px(if current { 0. } else { 5. }))
             .flex_grow(1.)
             .min_w_0()
             .flex_shrink(1.)
-            .label(crumb.label.clone())
             .accessibility_label(format!("Browse {}", crumb.label))
             .aria_expanded(open)
             .open(open)
             .text_color(rgb(if current || open { TEXT } else { MUTED }))
-            .when(open, |button| button.bg(rgb(ACTIVE)))
             .when(self.breadcrumb_menu.is_none(), |button| {
                 if current {
                     button.tooltip(crumb.label)
@@ -384,6 +379,29 @@ impl CastleApp {
         focus.focus(window, cx);
         cx.notify();
     }
+}
+
+/// Keep the full hit area while fitting the highlight closely around the text.
+fn path_button(id: impl Into<ElementId>, label: String, open: bool) -> Button {
+    toolbar_button(id)
+        .text()
+        .group("breadcrumb")
+        .h(px(26.))
+        .px_0()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .min_w_0()
+                .h(px(22.))
+                .px(px(8.))
+                .rounded(px(5.))
+                .when(open, |label| label.bg(rgb(ACTIVE)))
+                .when(!open, |label| {
+                    label.group_hover("breadcrumb", |style| style.bg(rgb(HOVER)))
+                })
+                .child(div().truncate().child(label)),
+        )
 }
 
 fn separator() -> impl IntoElement {

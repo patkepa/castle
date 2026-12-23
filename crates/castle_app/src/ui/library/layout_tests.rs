@@ -162,6 +162,41 @@ fn breadcrumbs_browse_the_level_of_each_folder_and_note(cx: &mut gpui::TestAppCo
 }
 
 #[gpui::test]
+fn breadcrumb_hover_fits_the_same_label_at_every_level(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("library/notes/trips");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("overview.md"), "# Trips\n").unwrap();
+    let (app, cx, session) = open(cx, temp.path());
+    app.update(cx, |app, cx| {
+        app.navigate(Route::Note("notes/trips/overview".into()), cx)
+    });
+    cx.update(|window, cx| {
+        // The folder and the current note are both called Trips.
+        let mut highlight = |level: usize| {
+            let id = ("breadcrumb", level);
+            window.hover(id, cx);
+            let hit = window.find(id).bounds().scale(window.scale_factor());
+            let background = window
+                .painted_quads()
+                .into_iter()
+                .find(|quad| {
+                    quad.background == gpui::rgb(crate::theme::HOVER).into()
+                        && quad.bounds.left() == hit.left()
+                        && quad.bounds.right() == hit.right()
+                })
+                .expect("hover highlight spans the padded label")
+                .bounds;
+            assert!(background.top() > hit.top());
+            assert!(background.bottom() < hit.bottom());
+            background.size
+        };
+        assert_eq!(highlight(2), highlight(3));
+    });
+    session.shutdown();
+}
+
+#[gpui::test]
 fn long_breadcrumbs_keep_the_note_and_its_dropdown_in_reach(cx: &mut gpui::TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let folder = "notes/travel/europe/france/paris/museums/exhibitions/portraits";
