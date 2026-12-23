@@ -16,6 +16,7 @@ static BOOL isWebURL(NSURL *url) {
 @property(nonatomic) void *context;
 @property(nonatomic) BOOL capturing;
 @property(nonatomic) BOOL svgImage;
+@property(nonatomic) BOOL borrowed;
 @property(nonatomic) NSUInteger generation;
 - (void)captureFrame;
 - (void)finishWithImage:(NSData *)png;
@@ -231,6 +232,13 @@ void *castle_svg_image_preview_start(
     return (__bridge_retained void *)preview;
 }
 
+void *castle_canvas_web_preview_borrow(void *view) {
+    CastleCanvasWebPreview *preview = [CastleCanvasWebPreview new];
+    preview.borrowed = YES;
+    preview.view = (__bridge WKWebView *)view;
+    return (__bridge_retained void *)preview;
+}
+
 void castle_canvas_web_preview_frame(void *job, void *context, CastlePreviewCallback callback) {
     CastleCanvasWebPreview *preview = (__bridge CastleCanvasWebPreview *)job;
     if (!preview || preview.callback) {
@@ -240,12 +248,16 @@ void castle_canvas_web_preview_frame(void *job, void *context, CastlePreviewCall
     preview.context = context;
     preview.callback = callback;
     [preview captureFrame];
-    if (preview.svgImage) expireCapture(preview, 2);
+    if (preview.svgImage || preview.borrowed) expireCapture(preview, 2);
 }
 
 void castle_canvas_web_preview_stop(void *job) {
     if (job != NULL) {
         CastleCanvasWebPreview *preview = (__bridge_transfer CastleCanvasWebPreview *)job;
+        if (preview.borrowed) {
+            [preview finishWithImage:nil];
+            return;
+        }
         preview.view.navigationDelegate = nil;
         preview.view.UIDelegate = nil;
         [preview.view stopLoading];

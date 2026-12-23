@@ -26,6 +26,8 @@ impl CastleApp {
         let data = &active.document.data;
         let mut spatial = active.spatial.borrow_mut();
         let (nodes, edge_indices) = spatial.candidates(active);
+        #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+        self.prepare_browsers(active, &nodes);
         let room = active.scroll.bounds().size;
         let connections = edge_indices
             .into_iter()
@@ -74,6 +76,7 @@ impl CastleApp {
         let initial_fit = active.initial_fit;
         let board = active.focus.clone();
         let previews_changed = active.previews_changed(&nodes);
+        let start_previews = active.web_previews.available_slots() > 0;
         let weak = cx.entity().downgrade();
         let pointer_owner = weak.clone();
         let zoom_owner = weak.clone();
@@ -81,7 +84,7 @@ impl CastleApp {
             move |bounds, window, _cx| {
                 #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
                 super::magnify::listen(weak.clone(), window, _cx);
-                if initial_fit || previews_changed {
+                if initial_fit || previews_changed || start_previews {
                     window.on_next_frame(move |window, cx| {
                         let _ = weak.update(cx, |this, cx| {
                             if let Some(active) = &mut this.canvas.active
@@ -110,6 +113,9 @@ impl CastleApp {
                             }
                             if previews_changed {
                                 this.refresh_canvas_web_previews(cx);
+                            }
+                            if previews_changed || start_previews {
+                                this.load_canvas_web_previews(window, cx);
                             }
                         });
                     });

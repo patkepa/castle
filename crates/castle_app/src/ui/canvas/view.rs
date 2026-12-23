@@ -681,7 +681,7 @@ impl gpui::Render for CanvasTooltip {
 }
 
 pub(super) fn control(
-    id: &'static str,
+    id: impl Into<gpui::ElementId>,
     label: &'static str,
     selected: bool,
     size: f32,

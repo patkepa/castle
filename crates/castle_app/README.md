@@ -22,6 +22,18 @@ placement or reverts an unapplied inspector edit.
   ten units. Dragging a group moves cards fully inside its frame when the
   drag begins. Resizing the frame leaves its contents in place.
 
+On desktop, press **L** to place a web link. Double-click a link card or
+choose **Browse in Canvas** in its inspector to interact with the page.
+Up to four cards can browse independently. Use the header to move a card
+and the arrows to navigate. **Close** returns to the saved preview.
+Navigation is temporary. To change the saved link, edit its URL in the
+inspector and click **Apply**. Changing the link or leaving the board ends
+the session. **Open link** still opens the saved URL externally.
+
+The browser uses Wry with the system WebView. The desktop backends target
+macOS WebKit, Windows WebView2, and Linux X11 with GTK 3 and WebKitGTK 4.1.
+The iOS app keeps opening web links externally.
+
 Switching boards saves changes to a library canvas and remembers the view
 for this library session. Export or discard changes to a standalone
 `.canvas` file before leaving it.

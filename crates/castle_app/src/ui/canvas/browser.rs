@@ -1,0 +1,509 @@
+use super::{
+    CastleApp, OpenCanvas,
+    geometry::Rect,
+    web_preview::{HEADER_HEIGHT, PreviewKey, page_size},
+};
+use crate::theme::*;
+use castle_runtime::CanvasNodeKind;
+use gpui::{
+    Bounds, Context, Div, MouseButton, Pixels, SharedString, Window, canvas, div, prelude::*, px,
+    rgb,
+};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+use wry::{WebView, WebViewBuilder};
+
+const LIMIT: usize = 4;
+
+#[derive(Clone, Copy, PartialEq)]
+struct Placement {
+    full: Bounds<Pixels>,
+    visible: Bounds<Pixels>,
+    viewport: gpui::Size<Pixels>,
+}
+
+pub(super) struct Browser {
+    pub(super) source: String,
+    location: Rc<RefCell<String>>,
+    #[cfg(target_os = "macos")]
+    pub(super) committed: Rc<Cell<bool>>,
+    pub(super) view: WebView,
+    frame: Cell<Option<Placement>>,
+    blocked: Cell<bool>,
+    _events: gpui::Task<()>,
+}
+
+fn allowed(address: &str) -> bool {
+    url::Url::parse(address)
+        .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
+}
+
+impl CastleApp {
+    pub(super) fn toggle_browser(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(active) = &mut self.canvas.active else {
+            return;
+        };
+        if let Some(page) = active.browsers.remove(id) {
+            let _ = page.view.focus_parent();
+            active.focus.focus(window, cx);
+        } else {
+            let Some(key) = active
+                .document
+                .data
+                .nodes
+                .iter()
+                .find(|n| n.id == id && n.kind == CanvasNodeKind::Link)
+                .and_then(PreviewKey::for_card)
+            else {
+                return;
+            };
+            if active.browsers.len() >= LIMIT {
+                self.canvas.error = Some("Close a browser before opening a fifth page.".into());
+                cx.notify();
+                return;
+            }
+            #[cfg(target_os = "macos")]
+            let warm = active.web_previews.take_browser(&key);
+            #[cfg(not(target_os = "macos"))]
+            let warm: Option<Rc<Browser>> = None;
+            match warm.map_or_else(|| Browser::open(&key, window, cx).map(Rc::new), Ok) {
+                Ok(page) => {
+                    active.browsers.insert(id.to_owned(), page);
+                    active.details_open = false;
+                }
+                Err(error) => {
+                    self.canvas.error = Some(format!("Could not open browser: {error}"));
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        self.canvas.error = None;
+        self.refresh_canvas_web_previews(cx);
+        cx.notify();
+    }
+
+    // Child windows composite above GPUI. Yield to dialogs, gestures and cards
+    // drawn later in the board's paint order, keeping the page alive.
+    pub(super) fn prepare_browsers(&self, active: &OpenCanvas, nodes: &[usize]) {
+        if active.browsers.is_empty() {
+            return;
+        }
+        let blocked = self.search_palette.is_some()
+            || self.view_settings.open
+            || self.chat_visible()
+            || self.editor.is_some()
+            || self.library_chooser_visible
+            || self.library_context.is_some()
+            || self.canvas.creating
+            || active.document_menu
+            || active.find.is_some()
+            || active.card_dialog.is_some()
+            || active.tool.is_some()
+            || active.space_pan
+            || active.connection.picking()
+            || active.connection.drop_menu().is_some();
+        let data = &active.document.data.nodes;
+        for (id, page) in &active.browsers {
+            let visible = !blocked
+                && nodes
+                    .iter()
+                    .position(|&i| data[i].id == *id)
+                    .is_some_and(|index| {
+                        let r = active.rect_for(&data[nodes[index]]);
+                        active.visible_rect(r)
+                            && !nodes[index + 1..].iter().any(|&i| {
+                                let other = active.rect_for(&data[i]);
+                                data[i].kind != CanvasNodeKind::Group
+                                    && r.x < other.x + other.width
+                                    && other.x < r.x + r.width
+                                    && r.y < other.y + other.height
+                                    && other.y < r.y + r.height
+                            })
+                    });
+            page.blocked.set(!visible);
+            if !visible {
+                page.hide();
+            }
+        }
+    }
+}
+
+// These insets correspond to the floating tools, inspector and selection bar.
+fn page_area(mut area: Bounds<Pixels>, details: bool, selected: bool) -> Bounds<Pixels> {
+    area.size.height -= if area.size.width < px(440.) {
+        px(112.)
+    } else {
+        px(64.)
+    };
+    if details {
+        area.size.width -= px(244.);
+    }
+    if selected {
+        area.origin.y += px(48.);
+        area.size.height -= px(48.);
+    }
+    area
+}
+
+impl Browser {
+    pub(super) fn open(
+        key: &PreviewKey,
+        window: &Window,
+        cx: &mut Context<CastleApp>,
+    ) -> anyhow::Result<Self> {
+        let url = &key.url;
+        #[cfg(target_os = "linux")]
+        {
+            // Wry embeds child windows using Xlib. Avoid a Wayland GDK display
+            // when Castle is running under XWayland.
+            if !gtk::is_initialized() {
+                unsafe extern "C" {
+                    fn gdk_set_allowed_backends(backends: *const std::ffi::c_char);
+                }
+                unsafe {
+                    gdk_set_allowed_backends(c"x11".as_ptr());
+                }
+            }
+            gtk::init()?;
+        }
+        let location = Rc::new(RefCell::new(url.to_string()));
+        let current = location.clone();
+        let (tx, rx) = async_channel::bounded(1);
+        #[cfg(target_os = "macos")]
+        let committed = Rc::new(Cell::new(false));
+        #[cfg(target_os = "macos")]
+        let loaded = committed.clone();
+        let view = WebViewBuilder::new()
+            .with_bounds(wry::Rect {
+                position: wry::dpi::LogicalPosition::new(0, 0).into(),
+                size: wry::dpi::LogicalSize::new(key.width, key.height).into(),
+            })
+            .with_visible(false)
+            .with_focused(false)
+            .with_incognito(true)
+            .with_autoplay(false)
+            .with_url(url.as_str())
+            .with_navigation_handler(|s| allowed(&s) || s == "about:blank")
+            .with_permission_handler(|_| wry::PermissionResponse::Deny)
+            .with_download_started_handler(|_, _| false)
+            .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
+            .with_on_page_load_handler(move |_, address| {
+                #[cfg(target_os = "macos")]
+                loaded.set(true);
+                *current.borrow_mut() = address;
+                let _ = tx.try_send(());
+            })
+            .build_as_child(window)?;
+        let events = cx.spawn(async move |this, cx| {
+            loop {
+                #[cfg(target_os = "linux")]
+                {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(16))
+                        .await;
+                    for _ in 0..16 {
+                        if !gtk::events_pending() {
+                            break;
+                        }
+                        gtk::main_iteration_do(false);
+                    }
+                    if rx.try_recv().is_err() {
+                        continue;
+                    }
+                }
+                #[cfg(not(target_os = "linux"))]
+                if rx.recv().await.is_err() {
+                    break;
+                }
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Self {
+            source: url.clone(),
+            #[cfg(target_os = "macos")]
+            committed,
+            location,
+            view,
+            frame: Cell::new(None),
+            blocked: Cell::new(false),
+            _events: events,
+        })
+    }
+
+    pub(super) fn location(&self) -> String {
+        self.location.borrow().clone()
+    }
+
+    fn hide(&self) {
+        if self.frame.take().is_some() {
+            #[cfg(target_os = "macos")]
+            mac::release_focus(&self.view);
+            let _ = self.view.set_visible(false);
+        }
+    }
+
+    fn place(&self, full: Bounds<Pixels>, mask: Bounds<Pixels>, viewport: gpui::Size<Pixels>) {
+        let visible = full.intersect(&mask);
+        if self.blocked.get()
+            || visible.is_empty()
+            || full.size.width <= px(0.)
+            || full.size.height <= px(0.)
+        {
+            self.hide();
+            return;
+        }
+        let next = Placement {
+            full,
+            visible,
+            viewport,
+        };
+        let last = self.frame.get();
+        if last == Some(next) {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        mac::place(&self.view, next);
+        #[cfg(not(target_os = "macos"))]
+        if self
+            .view
+            .set_bounds(wry::Rect {
+                position: wry::dpi::LogicalPosition::new(
+                    f32::from(visible.origin.x),
+                    f32::from(visible.origin.y),
+                )
+                .into(),
+                size: wry::dpi::LogicalSize::new(
+                    f32::from(visible.size.width),
+                    f32::from(visible.size.height),
+                )
+                .into(),
+            })
+            .is_err()
+        {
+            self.hide();
+            return;
+        }
+        if last.is_none() {
+            let _ = self.view.set_visible(true);
+        }
+        self.frame.set(Some(next));
+    }
+
+    pub(super) fn render(
+        self: &Rc<Self>,
+        id: &str,
+        active: &OpenCanvas,
+        rect: Rect,
+        mut bar: Div,
+        cx: &mut Context<CastleApp>,
+    ) -> Div {
+        let zoom = active.viewport.zoom as f32;
+        let viewport = page_size(rect);
+        for (glyph, label, action) in [
+            (
+                "chevron-left",
+                "Back",
+                Some(WebView::go_back as fn(&WebView) -> wry::Result<()>),
+            ),
+            ("chevron-right", "Forward", Some(WebView::go_forward)),
+            ("refresh", "Reload", Some(WebView::reload)),
+            ("cross", "Close browser", None),
+        ] {
+            let id = id.to_owned();
+            bar = bar.child(
+                super::view::control(
+                    SharedString::from(format!("browser-{id}-{glyph}")),
+                    label,
+                    false,
+                    HEADER_HEIGHT as f32 * zoom,
+                )
+                .child(crate::ui::icons::icon(glyph, 10, MUTED).size(px(10. * zoom)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    if let Some(action) = action {
+                        if let Some(page) = this
+                            .canvas
+                            .active
+                            .as_ref()
+                            .and_then(|a| a.browsers.get(&id))
+                        {
+                            let _ = action(&page.view);
+                        }
+                    } else {
+                        this.toggle_browser(&id, window, cx);
+                    }
+                })),
+            );
+        }
+        let page = Rc::downgrade(self);
+        let scroll = active.scroll.clone();
+        let details = active.details_open;
+        let selected = !active.selected.is_empty() || active.selected_edge.is_some();
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(bar)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .justify_center()
+                            .items_center()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child(if self.blocked.get() {
+                                "Page hidden while covered"
+                            } else {
+                                "Resize or zoom in to view page"
+                            }),
+                    )
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, (), window, _| {
+                                let Some(page) = page.upgrade() else { return };
+                                let area = page_area(scroll.bounds(), details, selected);
+                                page.place(
+                                    bounds,
+                                    area.intersect(&window.content_mask().bounds),
+                                    viewport,
+                                );
+                            },
+                        )
+                        .size_full(),
+                    ),
+            )
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::*;
+    use std::ffi::c_void;
+    use wry::WebViewExtMacOS;
+
+    unsafe extern "C" {
+        fn castle_browser_place(
+            view: *mut c_void,
+            x: f64,
+            y: f64,
+            w: f64,
+            h: f64,
+            cx: f64,
+            cy: f64,
+            cw: f64,
+            ch: f64,
+            width: f64,
+            height: f64,
+        );
+        fn castle_browser_release_focus(view: *mut c_void);
+        fn castle_browser_detach(view: *mut c_void);
+    }
+
+    pub(super) fn place(view: &WebView, placement: Placement) {
+        let Placement {
+            full,
+            visible: clip,
+            viewport,
+        } = placement;
+        let p = |v: Pixels| f32::from(v) as f64;
+        let native = view.webview();
+        // GPUI paint and Drop run on the main thread. The retained WKWebView
+        // outlives each synchronous AppKit call.
+        unsafe {
+            castle_browser_place(
+                &*native as *const _ as *mut c_void,
+                p(full.origin.x),
+                p(full.origin.y),
+                p(full.size.width),
+                p(full.size.height),
+                p(clip.origin.x),
+                p(clip.origin.y),
+                p(clip.size.width),
+                p(clip.size.height),
+                p(viewport.width),
+                p(viewport.height),
+            );
+        }
+    }
+
+    pub(super) fn release_focus(view: &WebView) {
+        let native = view.webview();
+        unsafe {
+            castle_browser_release_focus(&*native as *const _ as *mut c_void);
+        }
+    }
+
+    impl Drop for Browser {
+        fn drop(&mut self) {
+            release_focus(&self.view);
+            let native = self.view.webview();
+            unsafe {
+                castle_browser_detach(&*native as *const _ as *mut c_void);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{point, size};
+
+    #[test]
+    fn page_navigation_requires_an_absolute_web_url() {
+        for address in ["https://kepa.pm", "http://localhost:8000/a?q=b"] {
+            assert!(allowed(address));
+        }
+        for address in [
+            "file:///etc/hosts",
+            "javascript:alert(1)",
+            "data:text/html,test",
+            "castle://open",
+            "example.com",
+            "https://",
+        ] {
+            assert!(!allowed(address));
+        }
+    }
+
+    #[test]
+    fn live_page_clip_reserves_canvas_controls_and_inspector() {
+        let board = Bounds::new(point(px(120.), px(80.)), size(px(960.), px(690.)));
+        let clip = page_area(board, true, true);
+        assert_eq!(clip.origin, point(px(120.), px(128.)));
+        assert_eq!(clip.size, size(px(716.), px(578.)));
+        let page = Bounds::new(point(px(70.), px(140.)), size(px(900.), px(250.)));
+        let visible = page.intersect(&clip);
+        assert_eq!(visible.origin, point(px(120.), px(140.)));
+        assert_eq!(visible.size, size(px(716.), px(250.)));
+        assert_eq!(
+            page_area(board, false, false).size,
+            size(px(960.), px(626.))
+        );
+    }
+
+    #[test]
+    fn compact_board_keeps_both_tool_rows_accessible() {
+        let board = Bounds::new(point(px(0.), px(0.)), size(px(400.), px(520.)));
+        assert_eq!(page_area(board, false, false).size.height, px(408.));
+        let tiny = Bounds::new(point(px(0.), px(0.)), size(px(200.), px(80.)));
+        assert!(page_area(tiny, true, true).is_empty());
+    }
+}
