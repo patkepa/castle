@@ -577,11 +577,19 @@ impl CastleApp {
     ) -> Stateful<Div> {
         let compact = form.mode == FormMode::QuickAdd;
         let desktop = layout == super::PanelLayout::Sidebar;
+        let today = Local::now().date_naive();
+        let parsed = compact.then(|| parse::parse_quick(form.inputs[0].read(cx).text(), today));
+        let schedule = parsed
+            .as_ref()
+            .and_then(|typed| quick::suggested_schedule(form, typed, today, cx));
+        let show_time = schedule.is_none() && !form.inputs[3].read(cx).text().is_empty();
         let fields = form
             .inputs
             .iter()
             .enumerate()
-            .filter(|(index, _)| !compact || matches!(index, 0 | 2 | 7))
+            .filter(|(index, _)| {
+                !compact || matches!(index, 0 | 2 | 7) || (*index == 3 && show_time)
+            })
             .map(|(index, input)| {
                 let mut field = div()
                     .flex_none()
@@ -595,32 +603,50 @@ impl CastleApp {
                             .child(FIELDS[index].1),
                     )
                     .child(
-                        div()
-                            .h(px(if index == 1 { 95. } else { 28. }))
-                            .child(form.input(index, cx)),
+                        if index == 2
+                            && let Some(label) = &schedule
+                        {
+                            Button::new("edit-parsed-date")
+                                .small()
+                                .w_full()
+                                .label(label.clone())
+                                .accessibility_label(format!("Edit due date, {label}"))
+                                .tooltip("Edit due date")
+                                .disabled(form.busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if let Some(form) = this.editable_task_form() {
+                                        quick::apply_typed_details(form, cx);
+                                        form.inputs[2].focus_handle(cx).focus(window, cx);
+                                    }
+                                }))
+                                .into_any_element()
+                        } else {
+                            div()
+                                .h(px(if index == 1 { 95. } else { 28. }))
+                                .child(form.input(index, cx))
+                                .into_any_element()
+                        },
                     );
-                if compact && index == 0 {
-                    let typed =
-                        parse::parse_quick(input.read(cx).text(), Local::now().date_naive());
-                    let found = typed.found();
-                    let hint = if found {
-                        typed
-                            .date
-                            .map(|d| d.to_string())
-                            .into_iter()
-                            .chain(typed.time)
-                            .chain(typed.tags.iter().map(|t| format!("#{t}")))
-                            .collect::<Vec<_>>()
-                            .join(" · ")
-                    } else {
-                        "Try “Book venue tomorrow 9am #event”".to_owned()
-                    };
-                    field = field.child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(if found { ACCENT_HOVER } else { MUTED }))
-                            .child(hint),
-                    );
+                if index == 0
+                    && let Some(typed) = &parsed
+                {
+                    let tags = quick::tag_preview(typed, form, cx);
+                    if !tags.is_empty() {
+                        field = field.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(ACCENT_HOVER))
+                                .debug_selector(|| "task-tag-preview".into())
+                                .child(tags),
+                        );
+                    } else if input.read(cx).text().is_empty() {
+                        field = field.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .child("Try “Book venue tomorrow 9am #event”"),
+                        );
+                    }
                 }
                 if compact && index == 2 {
                     field = field.child(self.task_date_choices(cx));
@@ -723,6 +749,7 @@ impl CastleApp {
                     .label(label)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(form) = this.editable_task_form() {
+                            quick::apply_typed_details(form, cx);
                             form.inputs[2].update(cx, |field, cx| {
                                 field.set_text(date.map(|d| d.to_string()).unwrap_or_default(), cx)
                             });

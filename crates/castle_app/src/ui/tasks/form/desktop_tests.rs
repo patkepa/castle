@@ -278,6 +278,51 @@ fn quick_add_saves_on_return_and_more_keeps_the_draft(cx: &mut gpui::TestAppCont
 }
 
 #[gpui::test]
+fn explicit_date_wins_over_the_quick_entry_title(cx: &mut gpui::TestAppContext) {
+    let saved = exercise_tasks(cx, |_app, cx, _| {
+        cx.update(|window, cx| {
+            window.click("new-task", cx);
+            window.input("Print agenda tomorrow 9am #event", cx);
+            assert!(window.try_find("edit-parsed-date").is_some());
+            window.click("Today", cx);
+            assert!(window.try_find("edit-parsed-date").is_none());
+            window.render_frame(cx);
+        });
+        assert!(cx.debug_bounds("task-tag-preview").is_some());
+        cx.update(|window, cx| window.click("submit-task-form", cx));
+        cx.run_until_parked();
+    });
+    let task = saved
+        .tasks
+        .iter()
+        .find(|t| t.title == "Print agenda")
+        .unwrap();
+    assert_eq!(task.target_date, Local::now().date_naive().to_string());
+    assert_eq!(task.target_time, "09:00");
+    assert_eq!(task.tags, ["event"]);
+}
+
+#[gpui::test]
+fn no_date_clears_the_parsed_day_and_time(cx: &mut gpui::TestAppContext) {
+    let saved = exercise_tasks(cx, |_, cx, _| {
+        cx.update(|window, cx| {
+            window.click("new-task", cx);
+            window.input("Print agenda tomorrow 9am", cx);
+            window.click("No date", cx);
+            window.click("submit-task-form", cx);
+        });
+        cx.run_until_parked();
+    });
+    let task = saved
+        .tasks
+        .iter()
+        .find(|t| t.title == "Print agenda")
+        .unwrap();
+    assert!(task.target_date.is_empty());
+    assert!(task.target_time.is_empty());
+}
+
+#[gpui::test]
 fn narrow_list_waits_for_selection_and_inline_edit_only_changes_its_field(
     cx: &mut gpui::TestAppContext,
 ) {

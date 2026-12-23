@@ -110,6 +110,7 @@ impl CastleApp {
         let Some(form) = self.quick_task_form() else {
             return;
         };
+        apply_typed_details(form, cx);
         form.mode = super::FormMode::Full;
         form.picker = None;
         for index in PLAIN {
@@ -149,6 +150,9 @@ impl CastleApp {
         let Some(form) = self.quick_task_form() else {
             return;
         };
+        // Consume any suggestion before applying the user's explicit choice.
+        // Otherwise parsing the title again on Save would undo the choice.
+        apply_typed_details(form, cx);
         let date_empty = form.inputs[DATE].read(cx).text().trim().is_empty();
         if let Some((other, text)) =
             paired_value(index, &value, date_empty, Local::now().date_naive())
@@ -166,6 +170,7 @@ impl CastleApp {
         let Some(form) = self.quick_task_form() else {
             return;
         };
+        apply_typed_details(form, cx);
         let text = toggle_tag(form.inputs[TAGS].read(cx).text(), tag);
         form.inputs[TAGS].update(cx, |input, cx| input.set_text_at_end(text, cx));
         cx.notify();
@@ -663,7 +668,27 @@ fn choice_button(
         .flex_none()
 }
 
-/// Choices in one row that scrolls sideways when they overflow.
+/// Show the same effective date and time that Save will use, in place of
+/// a second, conflicting date field while the title contains a schedule.
+pub(super) fn suggested_schedule(
+    form: &super::TaskForm,
+    typed: &Parsed,
+    today: NaiveDate,
+    cx: &gpui::App,
+) -> Option<String> {
+    if typed.date.is_none() && typed.time.is_none() {
+        return None;
+    }
+    let value = |i: usize| form.inputs[i].read(cx).text().trim().to_owned();
+    let (date, time) = typed_when(typed, value(DATE), value(TIME), today);
+    let date = date_label(&date, today);
+    Some(if time.is_empty() {
+        date
+    } else {
+        format!("{date} · {time}")
+    })
+}
+
 /// The date and time a task gets, with what the title names taking the
 /// place of the chips'. A time names today when no date is set.
 fn typed_when(typed: &Parsed, date: String, time: String, today: NaiveDate) -> (String, String) {
@@ -674,6 +699,14 @@ fn typed_when(typed: &Parsed, date: String, time: String, today: NaiveDate) -> (
         None => date,
     };
     (date, time)
+}
+
+pub(super) fn tag_preview(typed: &Parsed, form: &super::TaskForm, cx: &gpui::App) -> String {
+    let tags = typed_tags(typed, form.inputs[TAGS].read(cx).text());
+    split_tags(&tags)
+        .map(|name| format!("#{name}"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The tags field with the title's tags added.
