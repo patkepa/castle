@@ -1527,7 +1527,10 @@ mod tests {
             let saved = service.save_copy(&original.source_file, &mine).unwrap();
             assert_eq!(saved.note_id, format!("task_dependent_{suffix}"));
             let copy = service.read_source(&saved.note_id).unwrap();
-            assert_eq!(copy.markdown, mine.replace("task_dependent", &saved.note_id));
+            assert_eq!(
+                copy.markdown,
+                mine.replace("task_dependent", &saved.note_id)
+            );
         }
         assert_eq!(
             service.read_source("task_dependent").unwrap().markdown,
