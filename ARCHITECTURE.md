@@ -34,6 +34,9 @@ castle_app (GPUI) ──► castle_runtime ──► castle_core
   under its cache directory and sends changes to clients over stdout.
   `crates/castle_mcp` exposes local knowledge tools.
 
+The [Canvas elements guide](docs/canvas-elements-plan.md) explains how to
+register a widget, route input and store portable state in a JSON Canvas file.
+
 ## Portable storage
 
 `crates/castle_project` owns the versioned Turso database, incremental writes,

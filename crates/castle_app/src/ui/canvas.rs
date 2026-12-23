@@ -1,3 +1,5 @@
+mod elements;
+mod frame;
 mod structured;
 mod structured_ink;
 mod task_cards;
@@ -102,6 +104,10 @@ struct OpenCanvas {
     tool: Option<PlacementTool>,
     connection: connections::Connection,
     card_dialog: Option<cards::CardDialog>,
+    picker: Option<elements::Picker>,
+    live: Option<elements::Live>,
+    form: Option<elements::Form>,
+    widget_cache: std::cell::RefCell<HashMap<String, elements::Resolved<'static>>>,
     document_menu: bool,
     details_open: bool,
     inline_text: bool,
@@ -201,6 +207,10 @@ impl OpenCanvas {
             tool: None,
             connection: Default::default(),
             card_dialog: None,
+            picker: None,
+            form: None,
+            live: None,
+            widget_cache: Default::default(),
             document_menu: false,
             details_open: false,
             inline_text: false,
@@ -217,13 +227,28 @@ impl OpenCanvas {
     }
 
     fn remember(&mut self) {
+        self.remember_version(self.document.data.clone());
+    }
+
+    /// Validate the complete candidate, including size and references, before
+    /// publishing one history step. Rejection keeps both history stacks intact.
+    fn validate_edit(&mut self, previous: JsonCanvas) -> anyhow::Result<()> {
+        if let Err(error) = self.document.data.serialize() {
+            self.document.data = previous;
+            return Err(error);
+        }
+        self.remember_version(previous);
+        Ok(())
+    }
+
+    fn remember_version(&mut self, version: JsonCanvas) {
         self.typing_batch = None;
         let capacity = ((32 * 1024 * 1024) / self.document.file.size.max(1)).clamp(1, 50) as usize;
         while self.undo.len() >= capacity {
             self.undo.pop_front();
         }
         self.redo.clear();
-        self.undo.push_back(self.document.data.clone());
+        self.undo.push_back(version);
     }
 
     fn step_history(&mut self, redo: bool) -> bool {
@@ -285,10 +310,12 @@ impl OpenCanvas {
     }
 
     fn has_draft(&self, cx: &App) -> bool {
-        self.value
-            .as_ref()
-            .zip(self.selected_text())
-            .is_some_and(|(buffer, original)| buffer.read(cx).text() != original)
+        self.form.is_some()
+            || self
+                .value
+                .as_ref()
+                .zip(self.selected_text())
+                .is_some_and(|(buffer, original)| buffer.read(cx).text() != original)
     }
 
     fn dirty(&self, cx: &App) -> bool {
@@ -535,6 +562,8 @@ impl CastleApp {
                 active.after_save = None;
                 active.focus.focus(window, cx);
             }
+        } else if self.cancel_widget_action(window, cx) {
+            return true;
         } else {
             if self
                 .canvas
@@ -580,6 +609,7 @@ impl CastleApp {
         let Some(active) = &mut self.canvas.active else {
             return;
         };
+        active.widget_cache.get_mut().clear();
         active.change = active.change.wrapping_add(1);
         self.schedule_canvas_save(cx);
         self.refresh_canvas_web_previews(cx);
@@ -694,9 +724,18 @@ impl CastleApp {
         let Some(node) = active.document.data.nodes.iter().find(|node| node.id == id) else {
             return;
         };
-        let (key, label) = field_for(node.kind);
+        let editor = if node.has_element() {
+            Some(elements::resolve(node, None))
+        } else {
+            None
+        };
+        let (key, label) = if editor.is_some() {
+            ("text", "Caption")
+        } else {
+            field_for(node.kind)
+        };
         let value = node.text(key).unwrap_or_default().to_owned();
-        let kind = if node.kind == CanvasNodeKind::Text {
+        let kind = if node.kind == CanvasNodeKind::Text && !node.has_element() {
             TextInputKind::Editor
         } else {
             TextInputKind::FormField("canvas-card-value")
@@ -722,7 +761,9 @@ impl CastleApp {
         active.inline_text = false;
         active.selected = HashSet::from([id.to_owned()]);
         active.selected_edge = None;
-        active.value = Some(input);
+        active.live = None;
+        active.value =
+            (!matches!(editor, Some(elements::Resolved::Unavailable(_)))).then_some(input);
         cx.notify();
     }
 
@@ -730,6 +771,9 @@ impl CastleApp {
         let Some(active) = self.canvas.active.as_mut() else {
             return false;
         };
+        if active.form.is_some() {
+            return self.submit_widget_form(cx);
+        }
         if !active.has_draft(cx) {
             return true;
         }
@@ -763,13 +807,20 @@ impl CastleApp {
             cx.notify();
             return false;
         }
-        let batch = active.inline_text.then(|| value.read(cx).typing_batch());
-        let history = active
-            .inline_text
-            .then(|| value.read(cx).typing_history_step())
-            .flatten();
+        if !active.inline_text {
+            let mut node = active.document.data.nodes[index].clone();
+            node.set_text(key, text);
+            if let Err(error) = self.commit_card(node, cx) {
+                self.canvas.error = Some(error.to_string());
+                cx.notify();
+                return false;
+            }
+            return true;
+        }
+        let batch = Some(value.read(cx).typing_batch());
+        let history = value.read(cx).typing_history_step();
         if !history.is_some_and(|redo| active.sync_typing_history(index, &text, redo)) {
-            if history.is_some() || batch.is_none() || active.typing_batch != batch {
+            if history.is_some() || active.typing_batch != batch {
                 active.remember();
                 active.typing_batch = batch;
             }
@@ -902,6 +953,9 @@ impl OpenCanvas {
         self.connection = Default::default();
         self.tool = None;
         self.card_dialog = None;
+        self.picker = None;
+        self.form = None;
+        self.live = None;
         self.document_menu = false;
         self.details_open = false;
         self.inline_text = false;
@@ -909,7 +963,13 @@ impl OpenCanvas {
         self.find = None;
         self.space_pan = false;
     }
+
+    /// Whether a menu or editor over the board has the keyboard.
+    fn menu_open(&self) -> bool {
+        self.picker.is_some() || self.form.is_some()
+    }
 }
+
 impl CastleApp {
     pub(in crate::ui) fn leave_canvas_surface(&mut self) {
         if let Some(active) = &mut self.canvas.active {

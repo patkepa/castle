@@ -45,6 +45,7 @@ impl CastleApp {
         cx.observe(&input, |_, _, cx| cx.notify()).detach();
         active.details_open = false;
         active.inline_text = false;
+        active.live = None;
         active.selected.clear();
         active.selected_edge = Some(id.to_owned());
         active.value = Some(input);

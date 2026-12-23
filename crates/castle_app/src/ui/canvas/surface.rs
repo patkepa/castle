@@ -2,7 +2,7 @@ use super::{
     CastleApp, OpenCanvas, PlacementTool, canvas_button,
     edge_path::{EdgeCurve, edge_arrow},
     edges::canvas_color,
-    geometry::{Rect, display},
+    geometry::display,
 };
 use crate::theme::*;
 use castle_runtime::{AppSnapshot, CanvasNodeKind};
@@ -20,6 +20,7 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         active.markdown.borrow_mut().begin_frame();
+        active.suspend_offscreen_widget(window, cx);
         let viewport = active.viewport;
 
         let placing = active.tool.is_some();
@@ -101,6 +102,7 @@ impl CastleApp {
                                         if !window.is_window_active()
                                             && let Some(active) = &mut this.canvas.active
                                         {
+                                            active.cancel_widget_gesture(cx);
                                             active.space_pan = false;
                                             active.drag = None;
                                             active.gesture = None;
@@ -147,7 +149,7 @@ impl CastleApp {
                         },
                     );
                 }
-                // Wheel zoom owns this gesture, including over scrollable card content.
+                // Only an active widget may claim wheel input before the board.
                 window.on_mouse_event(move |event: &gpui::ScrollEvent, phase, window, cx| {
                     if phase != gpui::DispatchPhase::Capture || !hitbox.should_handle_scroll(window)
                     {
@@ -161,6 +163,9 @@ impl CastleApp {
                             #[cfg(target_os = "ios")]
                             if event.source == gpui::ScrollSource::Touch {
                                 cx.stop_propagation();
+                                return;
+                            }
+                            if active.widget_at(event.position, cx) {
                                 return;
                             }
                             let delta = f64::from(f32::from(event.delta.pixel_delta(px(16.)).y));
@@ -365,7 +370,7 @@ impl CastleApp {
                     .max(px(0.));
                 position.y = position
                     .y
-                    .min((room.height - px(150.)).max(px(0.)))
+                    .min((room.height - px(224.)).max(px(0.)))
                     .max(px(0.));
                 let source_task = (active.local_path.is_none())
                     .then(|| {
@@ -374,16 +379,8 @@ impl CastleApp {
                     })
                     .flatten()
                     .map(|task| task.id.clone());
-                let task_bounds = Rect {
-                    x: super::geometry::snap(
-                        x as f64 - super::task_cards::TASK_CARD_SIZE.0 as f64 / 2.,
-                    ),
-                    y: super::geometry::snap(
-                        y as f64 - super::task_cards::TASK_CARD_SIZE.1 as f64 / 2.,
-                    ),
-                    width: super::task_cards::TASK_CARD_SIZE.0,
-                    height: super::task_cards::TASK_CARD_SIZE.1,
-                };
+                let point = (x as f64, y as f64);
+                let task_bounds = PlacementTool::Task.bounds(point, point);
                 let task_choices = active
                     .local_path
                     .is_none()
@@ -442,18 +439,12 @@ impl CastleApp {
                         .flex_col()
                         .gap_1()
                         .children(
-                            [
-                                ("New card", CanvasNodeKind::Text),
-                                ("From library", CanvasNodeKind::File),
-                            ]
-                            .map(|(label, kind)| {
+                            super::elements::tools(active.local_path.is_none())
+                            .filter(|s| matches!(s.tool, PlacementTool::Card(CanvasNodeKind::Text | CanvasNodeKind::File)))
+                            .filter_map(|s| Some((s.wire?, s.tool)))
+                            .map(|(label, tool)| {
                                 let source = source.clone();
-                                let bounds = Rect {
-                                    x: super::geometry::snap(x as f64 - 140.),
-                                    y: super::geometry::snap(y as f64 - 90.),
-                                    width: 280,
-                                    height: 180,
-                                };
+                                let bounds = tool.bounds(point, point);
                                 canvas_button(label, label, false)
                                     .debug_selector(move || format!("canvas-connected-{label}"))
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -464,8 +455,8 @@ impl CastleApp {
                                         if let Some(active) = &mut this.canvas.active {
                                             active.connection = Default::default();
                                         }
-                                        this.request_card(
-                                            kind,
+                                        this.place_element(
+                                            tool,
                                             bounds,
                                             Some(source.clone()),
                                             window,
@@ -474,7 +465,16 @@ impl CastleApp {
                                     }))
                             }),
                         )
-                        .children(task_choices),
+                        .children(task_choices)
+                        .child({
+                            let source = source.clone();
+                            div()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(super::elements::action("canvas-connected-element", "Add element…")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.open_element_picker(Some((source.clone(), point)), window, cx)
+                                    })))
+                        }),
                 )
             })
             .when_some(active.gesture.and_then(|g| g.bounds()), |stage, bounds| {

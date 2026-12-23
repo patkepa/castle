@@ -244,14 +244,9 @@ impl CastleApp {
             properties: Default::default(),
         };
         node.set_text(field_for(kind).0, value);
-        active.remember();
-        active.document.data.nodes.push(node);
-        if let Some(source) = source {
-            active.append_connection(source, &id, None);
+        if !self.commit_insert(node, source, cx) {
+            return;
         }
-        self.canvas.error = None;
-        self.change_canvas(cx);
-        self.select_canvas_node(&id, cx);
         if kind == CanvasNodeKind::Text {
             self.edit_canvas_text(window, cx);
         } else if let Some(active) = &self.canvas.active {
@@ -261,6 +256,9 @@ impl CastleApp {
 
     pub(super) fn edit_canvas_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(active) = &mut self.canvas.active
+            && active
+                .selected_node()
+                .is_some_and(|node| node.kind == CanvasNodeKind::Text && !node.has_element())
             && let Some(input) = &active.value
         {
             active.inline_text = true;

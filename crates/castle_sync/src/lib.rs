@@ -126,6 +126,29 @@ fn merge_lines(base: &str, local: &str, remote: &str, prefer_local: bool) -> Opt
     Some(output)
 }
 
+// A line merge can splice coordinates (or any other structured value)
+// from two independently valid documents. Inspect all three revisions,
+// including before a rename or removal of the last widget.
+fn has_canvas_elements(entries: [&Entry; 3]) -> bool {
+    entries.iter().any(|entry| {
+        entry
+            .path
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("canvas"))
+    }) && entries.iter().any(|entry| {
+        let Content::Text { source } = &entry.content else {
+            return false;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(source) else {
+            // Be conservative for malformed or unusually deeply nested data.
+            return true;
+        };
+        value["nodes"]
+            .as_array()
+            .is_some_and(|nodes| nodes.iter().any(|node| node.get("castleElement").is_some()))
+    })
+}
+
 /// Outer None indicates an unresolved conflict. Inner None is an agreed deletion.
 pub fn reconcile(
     base: &Option<Entry>,
@@ -139,6 +162,8 @@ pub fn reconcile(
     let path = field(&b.path, &l.path, &r.path)?;
     let content = if let Some(value) = field(&b.content, &l.content, &r.content) {
         value
+    } else if has_canvas_elements([b, l, r]) {
+        return None;
     } else if let (
         Content::Text { source: b },
         Content::Text { source: l },
@@ -166,6 +191,9 @@ pub fn resolve_overlap(
     let (Some(b), Some(p), Some(o)) = (base, preferred.as_ref(), other.as_ref()) else {
         return preferred;
     };
+    if has_canvas_elements([b, p, o]) {
+        return preferred;
+    }
     if let (
         Content::Text { source: btext },
         Content::Text { source: ptext },
@@ -202,6 +230,43 @@ mod tests {
             base
         );
     }
+    #[test]
+    fn structured_canvas_conflicts_keep_the_selected_coordinates_together() {
+        let source = serde_json::to_string_pretty(&serde_json::json!({
+            "nodes":[{"id":"a","type":"text","text":"Locations","castleElement":{"kind":"castle.map","version":1,"data":{"pins":[{"latitude":52.23,"longitude":21.01}]}}}]
+        })).unwrap();
+        let entry = |source: String| {
+            Some(Entry {
+                path: "canvas/sites.CANVAS".into(),
+                content: Content::Text { source },
+            })
+        };
+        let base = entry(source.clone());
+        let local = entry(source.replace("52.23", "52.25"));
+        let remote = entry(source.replace("21.01", "21.07"));
+        assert_eq!(reconcile(&base, &local, &remote), None);
+        assert_eq!(resolve_overlap(&base, local.clone(), remote.clone()), local);
+        assert_eq!(
+            resolve_overlap(&base, remote.clone(), local.clone()),
+            remote
+        );
+        assert_eq!(reconcile(&base, &local, &base), Some(local.clone()));
+        assert_eq!(reconcile(&base, &remote, &remote), Some(remote.clone()));
+        let mut renamed = remote.clone().unwrap();
+        renamed.path = "notes/old.txt".into();
+        assert_eq!(reconcile(&base, &local, &Some(renamed)), None);
+        let plain = source.replace("castleElement", "other");
+        let left = entry(plain.replace("52.23", "52.25"));
+        let right = entry(plain.replace("21.01", "21.07"));
+        assert_eq!(reconcile(&base, &left, &right), None);
+        assert_eq!(
+            reconcile(&entry(plain.clone()), &left, &right),
+            Some(entry(
+                plain.replace("52.23", "52.25").replace("21.01", "21.07")
+            ))
+        );
+    }
+
     #[test]
     fn oversized_merge_requires_review_and_resolution_keeps_the_chosen_version() {
         let doc = |source: String| {

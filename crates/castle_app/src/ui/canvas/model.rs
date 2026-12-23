@@ -4,9 +4,7 @@ use crate::{
     ui::model_preview::{self, Request},
 };
 use castle_3d::Orbit;
-use castle_runtime::{
-    AppSnapshot, CanvasMediaKind, CanvasNode, CanvasNodeKind, resolve_canvas_media,
-};
+use castle_runtime::{AppSnapshot, CanvasNode, resolve_canvas_media};
 use gpui::{
     Context, Div, MouseButton, Pixels, Point, SharedString, Window, div, prelude::*, px, rgb,
 };
@@ -34,21 +32,44 @@ fn view(node: &CanvasNode) -> Orbit {
     }
 }
 
+struct OrbitDrag {
+    initial: Orbit,
+    current: Orbit,
+}
+impl super::elements::BodyDrag for OrbitDrag {
+    fn update(&mut self, dx: f32, dy: f32) {
+        self.current = if dx.hypot(dy) < 3. {
+            self.initial
+        } else {
+            self.initial.adjusted(dx * 0.012, dy * 0.012, 1.)
+        };
+    }
+    fn finish(self: Box<Self>, app: &mut CastleApp, id: &str, cx: &mut Context<CastleApp>) {
+        if self.current != self.initial {
+            app.save_model_view(id, self.current, cx);
+        }
+    }
+}
+
 pub(super) fn orbit_start(
     active: &OpenCanvas,
     node: &CanvasNode,
     start: Point<Pixels>,
-) -> Option<Orbit> {
-    if node.kind != CanvasNodeKind::File
-        || CanvasMediaKind::from_path(Path::new(node.text("file")?)) != Some(CanvasMediaKind::Model)
-        || active.selected.len() != 1
-    {
+) -> Option<Box<dyn super::elements::BodyDrag>> {
+    if active.selected.len() != 1 {
         return None;
     }
     let (_, y) = active.canvas_world_point(Some(start));
     let bottom = (node.y as f64 + node.height as f64 - y) * active.viewport.zoom;
     let footer = f64::from(FOOTER).min(node.height as f64 * active.viewport.zoom * 0.4);
-    (bottom > footer).then(|| view(node))
+    if bottom <= footer {
+        return None;
+    }
+    let initial = view(node);
+    Some(Box::new(OrbitDrag {
+        initial,
+        current: initial,
+    }))
 }
 
 impl CastleApp {
@@ -72,8 +93,8 @@ impl CastleApp {
         if view(&active.document.data.nodes[index]) == camera {
             return;
         }
-        active.remember();
-        let data = &mut active.document.data.nodes[index].properties;
+        let mut node = active.document.data.nodes[index].clone();
+        let data = &mut node.properties;
         if camera == Orbit::default() {
             data.remove(CAMERA);
         } else {
@@ -82,7 +103,10 @@ impl CastleApp {
                 serde_json::json!({"yaw":camera.yaw,"pitch":camera.pitch,"zoom":camera.zoom}),
             );
         }
-        self.change_canvas(cx);
+        if let Err(e) = self.commit_card(node, cx) {
+            self.canvas.error = Some(e.to_string());
+            cx.notify();
+        }
     }
 }
 
@@ -100,7 +124,7 @@ pub(super) fn card(
     let camera = active
         .drag
         .as_ref()
-        .and_then(|drag| drag.orbit_for(&node.id))
+        .and_then(|drag| drag.content_for::<OrbitDrag>(&node.id).map(|d| d.current))
         .unwrap_or_else(|| view(node));
     let footer = FOOTER.min(height * 0.4);
     let scale = window.scale_factor().min(1024. / width.max(height));
