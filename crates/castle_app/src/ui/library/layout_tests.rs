@@ -115,6 +115,78 @@ fn library_browsing_recents_and_pins_skip_task_sources(cx: &mut gpui::TestAppCon
 }
 
 #[gpui::test]
+fn sidebar_notes_keep_their_place_at_the_bottom(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let library = temp.path().join("library");
+    fs::create_dir_all(library.join("notes")).unwrap();
+    for index in 0..8 {
+        fs::write(
+            library.join(format!("notes/note_{index}.md")),
+            format!("# Note {index}\n"),
+        )
+        .unwrap();
+    }
+    let (app, cx, session) = open(cx, temp.path());
+    let all_notes: Vec<_> = (0..8).map(|index| format!("notes/note_{index}")).collect();
+    let folder = vec!["/browse/notes".to_owned()];
+    let mut places = Vec::new();
+    for (view, notes, folders) in [
+        (SidebarNoteView::Recent, vec![], vec![]),
+        (SidebarNoteView::Recent, vec![], folder.clone()),
+        (SidebarNoteView::Pinned, vec![], folder),
+        (SidebarNoteView::Pinned, all_notes, vec![]),
+    ] {
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                let mut preferences = app.library_state.preferences().clone();
+                preferences.sidebar_note_view = view;
+                preferences.pinned_note_ids = notes;
+                preferences.pinned_folder_routes = folders;
+                app.library_state
+                    .apply(RuntimeEvent::ViewPreferencesChanged {
+                        epoch: session.epoch(),
+                        preferences: Ok(preferences),
+                    });
+                cx.notify();
+            });
+            window.render_frame(cx);
+        });
+        places.push((
+            cx.debug_bounds("Recent").unwrap(),
+            cx.debug_bounds("sidebar-notes").unwrap(),
+        ));
+    }
+    assert_eq!(places[0].1.bottom(), px(1000.));
+    assert!(places.iter().all(|place| *place == places[0]), "{places:?}");
+
+    // F6 scrolls the list itself to an open note further down.
+    app.update(cx, |app, cx| {
+        app.navigate(Route::Note("notes/note_7".into()), cx)
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.focus_shell(window, cx));
+        window.render_frame(cx);
+    });
+    let list = cx.debug_bounds("sidebar-notes").unwrap();
+    let collection = cx.debug_bounds("sidebar-section-notes").unwrap();
+    let row = cx.debug_bounds("sidebar-note-notes/note_7").unwrap();
+    assert!(row.top() >= list.bottom());
+    cx.simulate_keystrokes("f6");
+    cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+        window.render_frame(cx);
+    });
+    let row = cx.debug_bounds("sidebar-note-notes/note_7").unwrap();
+    assert!(row.top() >= list.top() && row.bottom() <= list.bottom());
+    assert_eq!(
+        cx.debug_bounds("sidebar-section-notes").unwrap(),
+        collection
+    );
+    session.shutdown();
+}
+
+#[gpui::test]
 fn library_tiles_match_their_row_height(cx: &mut gpui::TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let library = temp.path().join("library");

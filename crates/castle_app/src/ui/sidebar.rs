@@ -5,8 +5,8 @@ mod motion;
 
 use castle_runtime::UpdateViewPreference;
 use gpui::{
-    AnyElement, Context, Div, FontWeight, Role, SharedString, Stateful, Window, div, prelude::*,
-    px, rgb, rgba,
+    AnyElement, Context, Div, FontWeight, Pixels, Role, SharedString, Stateful, Window, div,
+    prelude::*, px, rgb, rgba,
 };
 use gpui_kit::component::{
     Disableable,
@@ -19,6 +19,7 @@ use super::{CastleApp, actions, icons::motion as glyph, top_bar::TOP_BAR_HEIGHT}
 use crate::{route::Route, theme::*};
 
 const SIDEBAR_WIDTH: f32 = 240.;
+pub(super) const SIDEBAR_ROW_HEIGHT: Pixels = px(30.);
 /// Below this width the sidebar opens over the page instead of beside it.
 const BESIDE_MIN_WIDTH: f32 = 800.;
 /// How dark the page gets under an open sidebar, out of 255.
@@ -305,6 +306,8 @@ impl CastleApp {
                 self.canvas_sidebar(cx),
             ),
         };
+        let notes =
+            (sidebar == SidebarApp::Library).then(|| self.library_sidebar_notes(library, cx));
         Some(
             div()
                 .id("castle-sidebar")
@@ -335,6 +338,7 @@ impl CastleApp {
                         .pb_4()
                         .child(body),
                 )
+                .children(notes.map(|notes| notes.flex_none()))
                 .into_any_element(),
         )
     }
@@ -360,7 +364,7 @@ impl CastleApp {
             .flex()
             .items_center()
             .gap_2()
-            .min_h(px(30.))
+            .min_h(SIDEBAR_ROW_HEIGHT)
             .px_2()
             .rounded_md()
             .cursor_pointer()
