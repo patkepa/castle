@@ -52,12 +52,17 @@ impl PlacementTool {
     }
 }
 
-#[derive(Clone, Copy)]
+/// What a press on the board does if it is let go before the board moves.
+pub(super) enum Click {
+    Deselect,
+    Select(String),
+}
+
 pub(super) enum SurfaceGesture {
     Pan {
         previous: Point<Pixels>,
-        from_image: bool,
         button: MouseButton,
+        click: Option<Click>,
     },
     Box {
         start: WorldPoint,
@@ -67,8 +72,8 @@ pub(super) enum SurfaceGesture {
 }
 
 impl SurfaceGesture {
-    pub fn bounds(self) -> Option<Rect> {
-        let Self::Box { start, end, kind } = self else {
+    pub fn bounds(&self) -> Option<Rect> {
+        let &Self::Box { start, end, kind } = self else {
             return None;
         };
         let w = (end.0 - start.0).abs();
@@ -86,6 +91,21 @@ impl SurfaceGesture {
 }
 
 impl OpenCanvas {
+    /// Sets what the press that began a pan does as a click. A drag moves the
+    /// board and leaves the selection as it was.
+    pub(super) fn set_pan_click(&mut self, on_click: Click) -> bool {
+        let Some(SurfaceGesture::Pan {
+            button: MouseButton::Left,
+            click,
+            ..
+        }) = &mut self.gesture
+        else {
+            return false;
+        };
+        *click = Some(on_click);
+        true
+    }
+
     pub(super) fn zoom_canvas(&mut self, pointer: Option<Point<Pixels>>, zoom: f64) -> bool {
         let zoom = zoom.clamp(self.min_zoom, 2.);
         if zoom == self.viewport.zoom {
@@ -243,11 +263,6 @@ impl CastleApp {
             return;
         }
         self.begin_canvas_surface(event, window, cx);
-        if let Some(SurfaceGesture::Pan { from_image, .. }) =
-            self.canvas.active.as_mut().and_then(|a| a.gesture.as_mut())
-        {
-            *from_image = true;
-        }
     }
     pub(super) fn begin_canvas_surface(
         &mut self,
@@ -277,7 +292,7 @@ impl CastleApp {
                 SurfaceGesture::Pan {
                     previous: event.position,
                     button: event.button,
-                    from_image: false,
+                    click: None,
                 }
             },
         );
@@ -292,7 +307,7 @@ impl CastleApp {
         let Some(active) = &mut self.canvas.active else {
             return;
         };
-        let Some(gesture) = active.gesture else {
+        let Some(gesture) = active.gesture.take() else {
             return;
         };
         let end = active.canvas_world_point(Some(event.position));
@@ -300,22 +315,23 @@ impl CastleApp {
             SurfaceGesture::Pan {
                 previous,
                 button,
-                from_image,
+                click,
             } if event.pressed_button == Some(button) => {
                 let delta = event.position - previous;
-                if from_image {
-                    if f32::from(delta.x).hypot(f32::from(delta.y)) < 3. {
-                        return;
-                    }
-                    active.selected.clear();
-                    active.value = None;
+                if click.is_some() && f32::from(delta.x).hypot(f32::from(delta.y)) < 3. {
+                    active.gesture = Some(SurfaceGesture::Pan {
+                        previous,
+                        button,
+                        click,
+                    });
+                    return;
                 }
                 active.viewport.x -= f32::from(delta.x) as f64 / active.viewport.zoom;
                 active.viewport.y -= f32::from(delta.y) as f64 / active.viewport.zoom;
                 Some(SurfaceGesture::Pan {
                     previous: event.position,
-                    from_image: false,
                     button,
+                    click: None,
                 })
             }
             SurfaceGesture::Box { start, kind, .. }
@@ -339,7 +355,18 @@ impl CastleApp {
         let Some(gesture) = active.gesture.take() else {
             return;
         };
-        if let SurfaceGesture::Box { start, kind, .. } = gesture {
+        if let SurfaceGesture::Pan {
+            button,
+            click: Some(click),
+            ..
+        } = &gesture
+            && event.button == *button
+        {
+            match click {
+                Click::Deselect => self.set_canvas_selection(Default::default(), cx),
+                Click::Select(id) => self.select_canvas_node(id, cx),
+            }
+        } else if let SurfaceGesture::Box { start, kind, .. } = gesture {
             let end = active.canvas_world_point(Some(event.position));
             let bounds = SurfaceGesture::Box { start, end, kind }.bounds().unwrap();
             if let Some(tool) = kind {

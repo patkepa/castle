@@ -4,6 +4,7 @@ use super::{
     canvas_button,
     edge_path::EdgeCurve,
     geometry::{Rect, display},
+    gestures::Click,
     task_cards::task_for_node,
     task_relations::arrow_inks,
 };
@@ -421,7 +422,7 @@ impl CastleApp {
                         .children(task_choices),
                 )
             })
-            .when_some(active.gesture.and_then(|g| g.bounds()), |stage, bounds| {
+            .when_some(active.gesture.as_ref().and_then(|g| g.bounds()), |stage, bounds| {
                 let origin = viewport.position(bounds.x, bounds.y);
                 stage.child(
                     div()
@@ -474,8 +475,10 @@ impl CastleApp {
                             PlacementTool::Card(CanvasNodeKind::Text).bounds(center, center);
                         this.request_card(CanvasNodeKind::Text, bounds, None, window, cx);
                     } else {
-                        this.set_canvas_selection(Default::default(), cx);
                         this.begin_canvas_surface(event, window, cx);
+                        if let Some(active) = &mut this.canvas.active {
+                            active.set_pan_click(Click::Deselect);
+                        }
                     }
                 }),
             )

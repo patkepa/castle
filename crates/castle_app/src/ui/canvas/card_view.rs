@@ -4,6 +4,7 @@ use super::{
     edges::canvas_color,
     field_for,
     geometry::display,
+    gestures::Click,
     web_preview::PreviewKey,
 };
 use crate::{route::Route, theme::*};
@@ -154,20 +155,14 @@ impl CastleApp {
                             if this.canvas.active.as_ref().is_some_and(|a| a.space_pan) {
                                 return;
                             }
-                            if let Some(active) = &this.canvas.active {
+                            if let Some(active) = &mut this.canvas.active {
                                 if active.inline_text && active.selected.contains(&drag_id) {
                                     cx.stop_propagation();
                                     return;
                                 }
                                 active.focus.focus(window, cx);
-                                if matches!(
-                                    active.gesture,
-                                    Some(super::gestures::SurfaceGesture::Pan {
-                                        from_image: true,
-                                        ..
-                                    })
-                                ) {
-                                    this.select_canvas_node(&drag_id, cx);
+                                // An image under the pointer has begun a pan.
+                                if active.set_pan_click(Click::Select(drag_id.clone())) {
                                     cx.stop_propagation();
                                     return;
                                 }
