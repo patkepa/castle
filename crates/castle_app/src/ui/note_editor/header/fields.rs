@@ -245,6 +245,7 @@ impl Fields {
                 "Expand properties"
             },
         )
+        .aria_expanded(self.expanded)
         .on_click(cx.listener(|view, _, _, cx| {
             if let Some(header) = &mut view.header {
                 header.fields.expanded = !header.fields.expanded;
@@ -288,6 +289,20 @@ impl Fields {
         }
         if !self.expanded {
             return panel;
+        }
+        if let Some(note) = host
+            .snapshot
+            .as_ref()
+            .and_then(|library| library.note_by_id(&host.note_id))
+        {
+            panel = panel.child(
+                div()
+                    .debug_selector(|| "note-file-path".into())
+                    .mt_2()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .child(format!("File · {}", note.relative_path)),
+            );
         }
         let Some(properties) = self.values.clone() else {
             return panel

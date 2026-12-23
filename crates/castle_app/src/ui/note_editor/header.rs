@@ -272,19 +272,19 @@ impl NoteEditor {
             .when_some(note, |row, note| {
                 row.child(
                     div()
-                        .text_size(gpui::px(9.))
-                        .font_weight(FontWeight::BOLD)
+                        .text_size(gpui::px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(ACCENT_HOVER))
                         .child(note.section_label.to_uppercase()),
                 )
             })
             .child(title_input)
-            .when_some(note, |row, note| {
-                row.child(div().mt_3().text_xs().text_color(rgb(MUTED)).child(format!(
-                    "{} words  ·  {} min read  ·  {}",
-                    note.word_count, note.reading_minutes, note.relative_path
-                )))
-            })
+            .when_some(
+                note.and_then(crate::ui::notes::note_summary),
+                |row, summary| {
+                    row.child(div().mt_3().text_xs().text_color(rgb(MUTED)).child(summary))
+                },
+            )
             .child(header.fields.render(&self.state, &self.host, window, cx))
             .when_some(header.problem.clone(), |row, problem| {
                 row.child(

@@ -21,6 +21,22 @@ use super::{
 };
 use crate::{route::Route, theme::*};
 
+pub(super) fn note_summary(note: &CatalogNote) -> Option<String> {
+    let count = note.word_count;
+    if count == 0 {
+        return None;
+    }
+    let mut label = if count == 1 {
+        "1 word".to_owned()
+    } else {
+        format!("{count} words")
+    };
+    if note.reading_minutes > 1 {
+        label.push_str(&format!("  ·  {} min read", note.reading_minutes));
+    }
+    Some(label)
+}
+
 impl TableAlignment {
     pub(super) fn layout_cell(self, content: gpui::Div) -> gpui::Div {
         match self {
@@ -78,11 +94,13 @@ impl CastleApp {
                 .child("Note content is unavailable")
                 .into_any_element();
         };
+        let outline =
+            self.library_state.preferences().table_of_contents && !content.headings.is_empty();
+        let has_aside = outline || !content.backlinks.is_empty();
         let beside =
             !self.on_phone() && window.viewport_size().width >= px(760. + self.sidebar_width());
         if let Some(editor) = self.render_open_note(library, note, heading, beside, cx) {
-            let outline = self.library_state.preferences().table_of_contents;
-            if !beside || (!outline && content.backlinks.is_empty()) {
+            if !beside || !has_aside {
                 return editor;
             }
             let aside = div()
@@ -194,7 +212,8 @@ impl CastleApp {
 
         // Without room beside the note, its connections go below it. The phone
         // shows neither.
-        let outline_beside = !self.on_phone() && self.page_width(window) >= OUTLINE_MIN_WIDTH;
+        let outline_beside =
+            has_aside && !self.on_phone() && self.page_width(window) >= OUTLINE_MIN_WIDTH;
         let outline_below = !self.on_phone() && !outline_beside && !content.backlinks.is_empty();
         let reader = div()
             .id(SharedString::from(format!("note-reader-{note_id}")))
@@ -206,7 +225,7 @@ impl CastleApp {
             .pb(self.scroll_clearance())
             .child(
                 div()
-                    .max_w(px(1120.0))
+                    .max_w(px(if outline_beside { 1120. } else { 780. }))
                     .mx_auto()
                     .flex()
                     .map(|layout| {
@@ -270,8 +289,8 @@ impl CastleApp {
             .border_color(rgb(LINE))
             .child(
                 div()
-                    .text_size(px(9.0))
-                    .font_weight(FontWeight::BOLD)
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(ACCENT_HOVER))
                     .child(note.section_label.to_uppercase()),
             )
@@ -284,10 +303,9 @@ impl CastleApp {
                     .text_color(rgb(TEXT))
                     .child(note.title.clone()),
             )
-            .child(div().mt_4().text_xs().text_color(rgb(MUTED)).child(format!(
-                "{} words  ·  {} min read  ·  {}",
-                note.word_count, note.reading_minutes, note.relative_path
-            )))
+            .when_some(note_summary(note), |header, summary| {
+                header.child(div().mt_3().text_xs().text_color(rgb(MUTED)).child(summary))
+            })
     }
 
     pub(super) fn render_markdown_block(
@@ -1000,7 +1018,9 @@ impl CastleApp {
                 }
             });
 
-        let show_outline = beside && self.library_state.preferences().table_of_contents;
+        let show_outline = beside
+            && self.library_state.preferences().table_of_contents
+            && !content.headings.is_empty();
         self.outline_items(aside, library, note_id, content, show_outline, cx)
     }
 
