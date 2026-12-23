@@ -538,7 +538,9 @@ impl CastleApp {
         } else if self.library_context.is_some() {
             self.close_library_context(window, cx);
         } else if self.search_palette.is_some() {
-            self.close_search_palette(window, cx);
+            if !self.leave_project_step(window, cx) {
+                self.close_search_palette(window, cx);
+            }
         } else if self.view_settings.open {
             self.close_view_settings(window, cx);
         } else if self.chat_visible() {

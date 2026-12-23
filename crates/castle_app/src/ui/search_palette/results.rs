@@ -1,6 +1,10 @@
+use std::path::PathBuf;
+
 use castle_runtime::{
     AppSnapshot, CatalogNote, LibraryClient, SearchRequest, locale_compare, normalize_search_text,
 };
+
+use gpui::SharedString;
 
 use super::super::library::{recent_notes, title_case};
 use super::commands::PaletteAction;
@@ -9,48 +13,56 @@ use crate::route::{Route, folder_path};
 
 const CONTENT_LIMIT: usize = 12;
 
-const PAGES: [(&str, &str, &str, &str); 6] = [
+/// Label, description, aliases, path and icon.
+const PAGES: [(&str, &str, &str, &str, &str); 6] = [
     (
         "Library",
         "Browse collections, notes and folders",
         "notes folders browse",
         "/library",
+        "folder-open",
     ),
     (
         "People",
         "Relationships and contacts",
         "relationships contacts graph",
         "/relationship-graph",
+        "graph",
     ),
     (
         "Tasks",
         "Task list and board",
         "todos to do actions",
         "/tasks",
+        "tick-circle",
     ),
     (
         "Calendar",
         "Schedule and events",
         "schedule events dates",
         "/calendar",
+        "calendar",
     ),
     (
         "Sheets",
         "Browse OpenDocument spreadsheets in the library",
         "spreadsheet ods open document table",
         "/browse/sheets",
+        "th",
     ),
     (
         "Canvas",
         "Create visual maps in JSON Canvas",
         "whiteboard mind map obsidian json canvas",
         "/canvas",
+        "grid-view",
     ),
 ];
 
 pub(super) struct ResultRow {
     pub(super) label: String,
     pub(super) detail: String,
+    pub(super) icon: SharedString,
     pub(super) target: PaletteTarget,
 }
 
@@ -59,24 +71,35 @@ pub(super) enum PaletteTarget {
     Route(Route),
     Task(String),
     Person(String),
+    Project { path: PathBuf, current: bool },
     Action(PaletteAction),
 }
 
 impl ResultRow {
+    pub(super) fn is_action(&self) -> bool {
+        matches!(self.target, PaletteTarget::Action(_))
+    }
+
     fn note(library: &AppSnapshot, note: &CatalogNote, excerpt: &str) -> Self {
         // The global index includes the Markdown behind each app's records.
-        let target = match note.section.as_str() {
-            "tasks" => PaletteTarget::Task(note.id.clone()),
-            "people" => PaletteTarget::Person(note.id.clone()),
-            "events" => PaletteTarget::Route(Route::Calendar {
-                date: library
-                    .calendar_events
-                    .iter()
-                    .find(|event| event.note_id == note.id)
-                    .and_then(|event| event.date.parse().ok()),
-                event: Some(note.id.clone()),
-            }),
-            _ => PaletteTarget::Route(Route::Note(note.id.clone())),
+        let (icon, target) = match note.section.as_str() {
+            "tasks" => ("tick-circle", PaletteTarget::Task(note.id.clone())),
+            "people" => ("person", PaletteTarget::Person(note.id.clone())),
+            "events" => (
+                "calendar",
+                PaletteTarget::Route(Route::Calendar {
+                    date: library
+                        .calendar_events
+                        .iter()
+                        .find(|event| event.note_id == note.id)
+                        .and_then(|event| event.date.parse().ok()),
+                    event: Some(note.id.clone()),
+                }),
+            ),
+            _ => (
+                "document",
+                PaletteTarget::Route(Route::Note(note.id.clone())),
+            ),
         };
         Self {
             label: note.title.clone(),
@@ -87,6 +110,7 @@ impl ResultRow {
             } else {
                 format!("{} · {excerpt}", note.section_label)
             },
+            icon: icon.into(),
             target,
         }
     }
@@ -122,7 +146,7 @@ pub(super) fn find(client: &LibraryClient, library: &AppSnapshot, query: &str) -
     }
     let mut pages = PAGES
         .into_iter()
-        .filter_map(|(label, description, aliases, path)| {
+        .filter_map(|(label, description, aliases, path, icon)| {
             let searchable = normalize_search_text(&format!("{label} {description} {aliases}"));
             matches(&searchable, &tokens).then(|| {
                 (
@@ -130,6 +154,7 @@ pub(super) fn find(client: &LibraryClient, library: &AppSnapshot, query: &str) -
                     ResultRow {
                         label: label.to_owned(),
                         detail: description.to_owned(),
+                        icon: icon.into(),
                         target: PaletteTarget::Route(Route::from_path(path, |_| None)),
                     },
                 )
@@ -209,6 +234,7 @@ fn folder_rows(library: &AppSnapshot, search: Option<(&str, &[&str])>) -> Vec<Re
         (
             section.id.as_str(),
             section.label.as_str(),
+            section.icon.as_str(),
             &[][..],
             section.count,
         )
@@ -222,13 +248,14 @@ fn folder_rows(library: &AppSnapshot, search: Option<(&str, &[&str])>) -> Vec<Re
             Some((
                 folder.section_id.as_str(),
                 label,
+                "folder-close",
                 folder.directory.as_slice(),
                 folder.note_count,
             ))
         });
     let mut results = sections
         .chain(folders)
-        .filter_map(|(section, section_label, directory, count)| {
+        .filter_map(|(section, section_label, icon, directory, count)| {
             let label = directory
                 .last()
                 .map_or_else(|| section_label.to_owned(), |segment| title_case(segment));
@@ -254,6 +281,7 @@ fn folder_rows(library: &AppSnapshot, search: Option<(&str, &[&str])>) -> Vec<Re
                         "{trail} · {count} {}",
                         if count == 1 { "note" } else { "notes" }
                     ),
+                    icon: icon.to_owned().into(),
                     target: PaletteTarget::Route(route),
                 },
             ))

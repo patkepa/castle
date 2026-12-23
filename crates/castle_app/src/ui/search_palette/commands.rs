@@ -13,6 +13,7 @@ use crate::{
         CastleApp,
         actions::{OpenSearchResult, ToggleSearchPalette},
         controls::{button, form_input},
+        file_dialog::ProjectSave,
         library::title_case,
         phone::PhoneTab,
     },
@@ -25,11 +26,31 @@ pub(super) enum PaletteAction {
     CreatePerson,
     NewFolderNote { parent: String, label: String },
     TodayJournal,
+    SwitchProject,
+    OpenProject,
+    NewProject,
+    ProjectOptions,
     ToggleSidebar,
     ToggleOutline,
 }
 
 impl PaletteAction {
+    fn icon(&self) -> &'static str {
+        match self {
+            Self::CreateTask => "tick-circle",
+            Self::CreateEvent => "calendar",
+            Self::CreatePerson => "person",
+            Self::NewFolderNote { .. } => "edit",
+            Self::TodayJournal => "book",
+            Self::SwitchProject => "exchange",
+            Self::OpenProject => "folder-open",
+            Self::NewProject => "plus",
+            Self::ProjectOptions => "cog",
+            Self::ToggleSidebar => "panel-stats",
+            Self::ToggleOutline => "list",
+        }
+    }
+
     fn label(&self, app: &CastleApp) -> &'static str {
         match self {
             Self::CreateTask => "Create task",
@@ -37,6 +58,10 @@ impl PaletteAction {
             Self::CreatePerson => "Create person",
             Self::NewFolderNote { .. } => "New note",
             Self::TodayJournal => "Open today’s journal",
+            Self::SwitchProject => "Switch project…",
+            Self::OpenProject => "Open project…",
+            Self::NewProject => "New project…",
+            Self::ProjectOptions => "All project options…",
             Self::ToggleSidebar if !app.sidebar_visible() => "Show sidebar",
             Self::ToggleSidebar => "Hide sidebar",
             Self::ToggleOutline if app.library_state.preferences().table_of_contents => {
@@ -53,6 +78,10 @@ impl PaletteAction {
             Self::CreatePerson => "Create a minimal person record in People.",
             Self::NewFolderNote { label, .. } => return format!("Create Markdown in {label}."),
             Self::TodayJournal => "Open or create the journal entry for today.",
+            Self::SwitchProject => "Go to a recent project, or open or create one.",
+            Self::OpenProject => "Choose a .castle file.",
+            Self::NewProject => "Create an empty .castle file.",
+            Self::ProjectOptions => "Cloud projects, recovery and copies.",
             Self::ToggleSidebar => "Toggle the sidebar in this app.",
             Self::ToggleOutline => "Toggle the note outline panel.",
         }
@@ -66,6 +95,10 @@ impl PaletteAction {
             Self::CreatePerson => "new person people contact relationship",
             Self::NewFolderNote { .. } => "create note markdown current folder library",
             Self::TodayJournal => "today journal diary daily note",
+            Self::SwitchProject => "switch project workspace library folder new file",
+            Self::OpenProject => "browse find folder file finder workspace library",
+            Self::NewProject => "add workspace library",
+            Self::ProjectOptions => "settings import archive media sync workspace library",
             Self::ToggleSidebar => "toggle panel sidebar interface",
             Self::ToggleOutline => "toggle panel outline contents interface",
         }
@@ -77,7 +110,13 @@ impl PaletteAction {
             Self::CreateEvent => Some(("Event title", "Create event")),
             Self::CreatePerson => Some(("Person name", "Create person")),
             Self::NewFolderNote { .. } => Some(("Note title", "Create note")),
-            Self::TodayJournal | Self::ToggleSidebar | Self::ToggleOutline => None,
+            Self::TodayJournal
+            | Self::SwitchProject
+            | Self::OpenProject
+            | Self::NewProject
+            | Self::ProjectOptions
+            | Self::ToggleSidebar
+            | Self::ToggleOutline => None,
         }
     }
 
@@ -110,8 +149,13 @@ impl PaletteAction {
                 let result = client.run_creation_action(CastleCreation::OpenTodayJournal)?;
                 Ok(Outcome::Open(Route::Note(result.note_id)))
             }
-            Self::ToggleSidebar | Self::ToggleOutline => {
-                unreachable!("view settings run on the UI thread")
+            Self::SwitchProject
+            | Self::OpenProject
+            | Self::NewProject
+            | Self::ProjectOptions
+            | Self::ToggleSidebar
+            | Self::ToggleOutline => {
+                unreachable!("project and view actions run on the UI thread")
             }
         }
     }
@@ -156,10 +200,21 @@ impl CastleApp {
             actions.push(action);
         }
         actions.push(PaletteAction::TodayJournal);
+        actions.push(PaletteAction::SwitchProject);
         if self.sidebar_app().is_some() {
             actions.push(PaletteAction::ToggleSidebar);
         }
         actions.push(PaletteAction::ToggleOutline);
+        self.matching_action_rows(actions, query)
+    }
+
+    /// Rows for the actions that match, best first. An empty query keeps all
+    /// of them in order.
+    pub(super) fn matching_action_rows(
+        &self,
+        actions: Vec<PaletteAction>,
+        query: &str,
+    ) -> Vec<ResultRow> {
         let normalized = query.to_lowercase();
         let mut rows = actions
             .into_iter()
@@ -174,6 +229,7 @@ impl CastleApp {
                     ResultRow {
                         label: label.to_owned(),
                         detail,
+                        icon: action.icon().into(),
                         target: PaletteTarget::Action(action),
                     },
                 ))
@@ -220,6 +276,10 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) {
         match action {
+            PaletteAction::SwitchProject => return self.open_project_step(window, cx),
+            PaletteAction::OpenProject => self.choose_library(false, cx),
+            PaletteAction::NewProject => self.save_project_as(ProjectSave::Create, cx),
+            PaletteAction::ProjectOptions => self.show_library_chooser(cx),
             PaletteAction::ToggleSidebar => self.toggle_sidebar(cx),
             PaletteAction::ToggleOutline => {
                 self.update_preference(UpdateViewPreference::ToggleTableOfContents, cx);
