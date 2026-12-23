@@ -3,7 +3,7 @@ use std::{fs, path::Path, time::Duration};
 use castle_app::SessionLauncher;
 use castle_runtime::{LibrarySession, LibrarySessionOptions, RuntimeEvent, SidebarNoteView};
 use gpui::{AppContext, Entity, VisualTestContext, px};
-use gpui_kit::test::TestWindowExt;
+use gpui_kit::test::{TestQueryExt, TestWindowExt};
 
 use super::ViewMode;
 use crate::{route::Route, ui::CastleApp};
@@ -46,6 +46,175 @@ fn open<'a>(
     });
     cx.simulate_resize(gpui::size(px(1240.), px(1000.)));
     (content.unwrap(), cx, session)
+}
+
+#[gpui::test]
+fn breadcrumbs_browse_the_level_of_each_folder_and_note(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let library = temp.path().join("library");
+    for (file, title) in [
+        ("notes/trips/paris/arrival", "Train"),
+        ("notes/trips/paris/food", "Bistros"),
+        ("notes/trips/paris/maps/city", "City map"),
+        ("notes/trips/london/train", "Tickets"),
+        ("notes/trips/packing", "Packing"),
+        ("wiki/intro", "Intro"),
+    ] {
+        let file = library.join(file).with_extension("md");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, format!("# {title}\n")).unwrap();
+    }
+    let (app, cx, session) = open(cx, temp.path());
+    let train = Route::Note("notes/trips/paris/arrival".into());
+    let items = |window: &gpui::Window| {
+        window
+            .find_all_by_role(gpui::Role::MenuItem)
+            .into_iter()
+            .map(|row| row.label().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.focus_shell(window, cx);
+            app.navigate(train.clone(), cx);
+        });
+        window.render_frame(cx);
+        for (level, name) in ["Library", "Notes", "Trips", "Paris", "Train"]
+            .into_iter()
+            .enumerate()
+        {
+            let button = window.find(("breadcrumb", level));
+            assert_eq!(button.label(), Some(format!("Browse {name}").as_str()));
+            assert!(button.visible());
+        }
+        window.click(("breadcrumb", 4usize), cx);
+        window.render_frame(cx);
+        assert_eq!(items(window), ["Bistros", "Train"]);
+        assert_eq!(
+            window.within("popup-menu").find_by_label("Train").checked(),
+            Some(true)
+        );
+        window.hover(("breadcrumb", 3usize), cx);
+    });
+    cx.executor().advance_clock(Duration::from_millis(180));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(items(window), ["Open Paris", "London", "Paris", "Packing"]);
+        assert_eq!(window.find(("breadcrumb", 3usize)).expanded(), Some(true));
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(app.read(cx).shell_focus.is_focused(window));
+        assert!(items(window).is_empty());
+        window.click(("breadcrumb", 4usize), cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+        assert_eq!(
+            app.read(cx).route,
+            Route::Note("notes/trips/paris/food".into())
+        );
+        window.click("chrome-Back", cx);
+        assert_eq!(app.read(cx).route, train);
+        window.click(("breadcrumb", 3usize), cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+        assert_eq!(
+            app.read(cx).route,
+            Route::browse("notes", vec!["trips".into(), "paris".into()])
+        );
+        window.click(("breadcrumb", 3usize), cx);
+        assert_eq!(items(window), ["London", "Paris", "Packing"]);
+        window.press("down", cx);
+        window.press("enter", cx);
+        assert_eq!(
+            app.read(cx).route,
+            Route::browse("notes", vec!["trips".into(), "london".into()])
+        );
+        window.click_with_modifiers(
+            ("breadcrumb", 2usize),
+            gpui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+            cx,
+        );
+        assert_eq!(
+            app.read(cx).route,
+            Route::browse("notes", vec!["trips".into()])
+        );
+        assert!(items(window).is_empty());
+        window.click(("breadcrumb", 0usize), cx);
+        assert_eq!(items(window), ["Open Library", "Notes", "Wiki"]);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.click(("breadcrumb", 0usize), cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(items(window).is_empty());
+    });
+    session.shutdown();
+}
+
+#[gpui::test]
+fn long_breadcrumbs_keep_the_note_and_its_dropdown_in_reach(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = "notes/travel/europe/france/paris/museums/exhibitions/portraits";
+    let dir = temp.path().join("library").join(folder);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("artist.md"),
+        "# A very long title for a portrait study\n",
+    )
+    .unwrap();
+    fs::write(dir.join("dates.md"), "# Exhibition dates\n").unwrap();
+    let (app, cx, session) = open(cx, temp.path());
+    let level = folder.split('/').count() + 1;
+    let note = ("breadcrumb", level);
+    let dates = |window: &mut gpui::Window| {
+        window
+            .within("popup-menu")
+            .find_by_label("Exhibition dates")
+            .bounds()
+    };
+    app.update(cx, |app, cx| {
+        app.navigate(Route::Note(format!("{folder}/artist")), cx)
+    });
+    cx.simulate_resize(gpui::size(px(820.), px(600.)));
+    let entering = cx.update(|window, cx| {
+        cx.set_reduce_motion(false);
+        window.render_frame(cx);
+        let button = window.find(note);
+        assert!(button.visible());
+        assert!(button.bounds().right() <= window.viewport_size().width);
+        window.click(note, cx);
+        let entering = dates(window).top();
+        // Briefly crossing the parent on the way to the menu keeps the note open.
+        window.hover(("breadcrumb", level - 1), cx);
+        window.hover(note, cx);
+        entering
+    });
+    crate::ui::motion::advance_frame(cx, 200);
+    let target = cx.update(|window, cx| {
+        window.render_frame(cx);
+        let bounds = dates(window);
+        assert!(bounds.top() > entering);
+        assert!(bounds.right() <= window.viewport_size().width);
+        bounds.center()
+    });
+    cx.simulate_mouse_move(target, None, Default::default());
+    cx.simulate_click(target, Default::default());
+    cx.run_until_parked();
+    assert_eq!(
+        app.read_with(cx, |app, _| app.route.clone()),
+        Route::Note(format!("{folder}/dates"))
+    );
+    session.shutdown();
 }
 
 #[gpui::test]

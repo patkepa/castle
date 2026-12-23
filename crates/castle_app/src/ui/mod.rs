@@ -1,6 +1,7 @@
 mod actions;
 mod ai_chat;
 pub(crate) mod app_menu;
+mod breadcrumb;
 mod calendar;
 mod canvas;
 pub(crate) use canvas::CanvasTextRaster;
@@ -67,7 +68,7 @@ use gpui_kit::component::{
 
 use crate::{library_state::LibraryState, route::Route, theme::*};
 use actions::FocusSearch;
-use controls::{icon_button, toolbar_button};
+use controls::icon_button;
 use file_dialog::ProjectSave;
 use icons::icon;
 use library::*;
@@ -109,6 +110,7 @@ pub struct CastleApp {
     switching_library: bool,
     route: Route,
     desktop_history: RouteHistory,
+    breadcrumb_menu: Option<breadcrumb::BreadcrumbMenu>,
     phone: Option<phone::PhoneNavigation>,
     note_history: note_navigation::NoteHistory,
     note_history_open: bool,
@@ -255,6 +257,7 @@ impl CastleApp {
             switching_library: false,
             route,
             desktop_history,
+            breadcrumb_menu: None,
             phone,
             note_history: note_navigation::NoteHistory::default(),
             note_history_open: false,
@@ -536,6 +539,7 @@ impl CastleApp {
         self.library_state.begin_switch(&path.to_string_lossy());
         self.library_motion = LibraryMotion::default();
         self.desktop_history = RouteHistory::default();
+        self.breadcrumb_menu = None;
         // A new library starts afresh, but keeps the tabs where they were.
         self.phone = self
             .phone
@@ -693,6 +697,7 @@ impl CastleApp {
             self.open_note = None;
         }
         self.library_context = None;
+        self.breadcrumb_menu = None;
         if self.route == route {
             if heading.is_none() {
                 self.note_scroll.set_offset(gpui::point(px(0.), px(0.)));
@@ -851,10 +856,10 @@ impl CastleApp {
                         self.route,
                         Route::Sheet(_) | Route::SheetLibrary(_) | Route::KnowledgeInsights
                     ),
-                |main| main.child(self.page_toolbar(cx)),
+                |main| main.child(self.page_toolbar(window, cx)),
             )
             .when(show_project && self.route.is_note(), |main| {
-                main.child(self.render_note_toolbar(cx))
+                main.child(self.render_note_toolbar(window, cx))
                     .when(self.note_history_open && self.editor.is_none(), |main| {
                         main.child(self.render_note_history(cx))
                     })
@@ -879,7 +884,7 @@ impl CastleApp {
     }
 
     /// A row above the page: history and breadcrumbs, with room for the page's own controls.
-    fn page_toolbar(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn page_toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         div()
             .h(px(44.0))
             .w_full()
@@ -892,121 +897,15 @@ impl CastleApp {
             .border_color(rgb(LINE_SOFT))
             .bg(rgb(NAV))
             .child(self.render_route_history_buttons(cx).flex_none())
-            .child(self.render_breadcrumb(cx))
-    }
-
-    fn render_breadcrumb(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut breadcrumb = div()
-            .min_w_0()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .flex()
-            .items_center()
-            .gap_2()
-            .text_sm()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb(TEXT));
-
-        match &self.route {
-            Route::Library { section, directory } => {
-                if section.is_some() {
-                    breadcrumb = breadcrumb.child(self.breadcrumb_link(
-                        "Library",
-                        Route::library_root(),
-                        cx,
-                    ));
-                } else {
-                    breadcrumb = breadcrumb.child("Library");
-                }
-                if let Some(section_id) = section {
-                    let section_label = self
-                        .library_state
-                        .snapshot()
-                        .and_then(|library| library.section(section_id))
-                        .map(|section| section.label.clone())
-                        .unwrap_or_else(|| title_case(section_id));
-                    breadcrumb = breadcrumb.child(self.breadcrumb_separator());
-                    if directory.is_empty() {
-                        breadcrumb = breadcrumb.child(section_label);
-                    } else {
-                        breadcrumb = breadcrumb.child(self.breadcrumb_link(
-                            section_label,
-                            Route::Library {
-                                section: Some(section_id.clone()),
-                                directory: Vec::new(),
-                            },
-                            cx,
-                        ));
-                    }
-                    for (index, part) in directory.iter().enumerate() {
-                        breadcrumb = breadcrumb.child(self.breadcrumb_separator());
-                        if index + 1 == directory.len() {
-                            breadcrumb = breadcrumb.child(title_case(part));
-                        } else {
-                            breadcrumb = breadcrumb.child(self.breadcrumb_link(
-                                title_case(part),
-                                Route::Library {
-                                    section: Some(section_id.clone()),
-                                    directory: directory[..=index].to_vec(),
-                                },
-                                cx,
-                            ));
-                        }
-                    }
-                }
-            }
-            Route::Note(note_id) => {
-                if let Some(library) = self.library_state.snapshot()
-                    && let Some(note) = notes::reader_note(library, note_id)
-                {
-                    let parent = Route::browse(&note.section, note_directory(note));
-                    let label = if parent.is_library() {
-                        breadcrumb = breadcrumb
-                            .child(self.breadcrumb_link("Library", Route::library_root(), cx))
-                            .child(self.breadcrumb_separator());
-                        note.section_label.clone()
-                    } else {
-                        parent.label().to_owned()
-                    };
-                    breadcrumb = breadcrumb
-                        .child(self.breadcrumb_link(label, parent, cx))
-                        .child(self.breadcrumb_separator())
-                        .child(div().truncate().child(note.title.clone()));
-                }
-            }
-            route => {
-                breadcrumb = breadcrumb.child(route.label());
-            }
-        }
-        breadcrumb
-    }
-
-    fn breadcrumb_link(
-        &self,
-        label: impl Into<SharedString>,
-        route: Route,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        toolbar_button(SharedString::from(format!("breadcrumb-{route:?}")))
-            .h(px(26.))
-            .px(px(5.))
-            .label(label)
-            .text_color(rgb(MUTED))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.navigate(route.clone(), cx);
-            }))
-    }
-
-    fn breadcrumb_separator(&self) -> impl IntoElement {
-        div().text_color(rgb(LINE)).child("/")
+            .child(self.render_breadcrumb(window, cx))
     }
 
     /// The folder's actions share the row above the page when they fit, and
     /// otherwise get a row of their own.
-    fn render_library_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_library_toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         if self.first_note_home(cx) {
             return self
-                .page_toolbar(cx)
+                .page_toolbar(window, cx)
                 .child(div().flex_1())
                 .children(self.library_add_menu(cx));
         }
@@ -1019,7 +918,7 @@ impl CastleApp {
         };
         let two_rows = self.page_width(window) < if in_folder { ONE_ROW_MIN_WIDTH } else { 580. };
         let top = self
-            .page_toolbar(cx)
+            .page_toolbar(window, cx)
             .child(div().flex_1())
             .when(!two_rows, |row| actions(row, cx))
             .child(self.search_input.clone())
@@ -1069,11 +968,11 @@ impl CastleApp {
             }))
     }
 
-    fn render_note_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_note_toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let editing = self.editor.is_some();
         let bundled_help = self.showing_bundled_help();
         let dirty = self.has_dirty_editor(cx);
-        self.page_toolbar(cx)
+        self.page_toolbar(window, cx)
             .child(div().flex_1())
             .when(!editing, |toolbar| {
                 toolbar.child(self.render_note_navigation(cx))

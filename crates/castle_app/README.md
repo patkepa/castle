@@ -8,6 +8,11 @@ Browse notes and folders in **Library** (**Documents** on iPhone). Open
 The former Shortcuts collection is ignored. Its files remain in existing
 projects and can be retrieved with `castle project export`.
 
+On Mac and iPad, click or tap a name in the path above a folder or note
+to browse other items at that level. With a menu open, hover over another
+name to switch levels. Choose **Open** to go up to that folder, or
+**Shift-click** its name to go there directly. **Esc** closes the menu.
+
 ## Canvas
 
 Double-click empty space and start typing, or right-click to place a card.
