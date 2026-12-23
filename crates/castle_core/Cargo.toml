@@ -1,0 +1,37 @@
+[package]
+name = "castle-core"
+description = "Native content engine for Castle"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+castle-project = { path = "../castle_project" }
+anyhow.workspace = true
+castle-contracts = { path = "../castle_contracts" }
+chrono.workspace = true
+crc32fast = "1"
+flate2 = "1"
+jsonschema.workspace = true
+icu_collator.workspace = true
+icu_locale.workspace = true
+image.workspace = true
+markdown.workspace = true
+regex.workspace = true
+roxmltree = "0.20"
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+unicode-normalization.workspace = true
+unicode-segmentation.workspace = true
+walkdir.workspace = true
+
+[dev-dependencies]
+proptest = "1.12"
+
+[target.'cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android", target_os = "redox"))'.dependencies]
+rustix = { version = "1.1.4", features = ["fs"] }

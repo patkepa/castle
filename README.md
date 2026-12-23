@@ -1,57 +1,63 @@
 # Castle
 
-A local-first Markdown knowledge system with two application targets:
-
-- `apps/web`: a read-only Astro site generated from an immutable Castle snapshot.
-- `apps/desktop`: the Electron application for full local authoring, indexing,
-  and file management.
-
-Both targets use the Rust content engine as the canonical parser and validator.
-The deployed Astro site is static HTML, CSS, JavaScript, and assets; Rust is only
-needed while producing its build input. Generated application DTOs and their
-runtime validators are shared through `@castle/contracts`; runtime-neutral
-Markdown and route semantics are shared through `@castle/content`.
-
-Application code, tests, configuration, and application-specific scripts are
-colocated under `apps/desktop` and `apps/web`. Shared packages own their tests
-and generators, while the repository root only orchestrates the workspaces.
-
-[Explore the live demo](https://patkepa.github.io/castle/)
+Castle is a local-first Markdown workspace for macOS, iPad and iPhone. The GPUI app
+opens portable `.castle` files. Notes, tasks, calendars, canvases, spreadsheets
+and attachments work locally. Castle Server provides optional multi-device sync.
 
 ## Getting started
 
-Castle requires Node.js, npm, and Rust 1.90 or newer.
+Install Xcode and rustup on macOS. Run these commands from the repository root.
+Rustup selects the toolchain pinned in `rust-toolchain.toml`.
 
 ```sh
-npm install
 cargo xtask dev
+cargo xtask dev -- --library /path/to/Journal.castle
 ```
 
-`cargo xtask dev` generates a web snapshot and starts Astro. Use
-`cargo xtask dev desktop` for Electron or `cargo xtask dev viewer` for a browser
-preview of the desktop renderer.
+By default, the development app opens `examples/Library.castle`. Use **Save a copy**
+before experimenting if you want to keep the sample unchanged. Set a different
+default in `CONFIGURATION.local.md` following the [configuration guide](CONFIGURATION.md).
 
-Production builds follow the same two-stage pipeline:
+| Command | Purpose |
+| --- | --- |
+| `cargo xtask build` | Build Castle without launching it |
+| `cargo xtask check` | Check formatting, lint, test the workspace and build the app |
+| `cargo xtask test` | Run all Rust tests, including GPUI |
+| `cargo xtask validate-library` | Check cached coordinates offline and validate the configured project |
+| `cargo xtask package --make` | Sign the macOS app and create a zip in `target/castle-package/` |
+| `cargo xtask build cli` | Build the `target/release/castle` command |
+| `cargo xtask build server` | Build the optional sync server |
+
+See the [app guide](crates/castle_app/README.md) for signing, simulators and
+iPhone and iPad installation. The [architecture](ARCHITECTURE.md) and
+[CLI guide](crates/README.md) describe the Rust workspace.
+
+## Tasks
+
+See [Scheduling and recovering tasks](docs/tasks.md) for Today, final deadlines, Calendar, repeats, reminders and draft recovery.
+
+## Portable project files
+
+A `.castle` file is Castle's only project format. It contains Markdown, canvases, settings, sheets, and original attachments in a local Turso database. In GPUI, choose **New project**, **Open project**, or **Save a copy**. Use **Add media** to embed an audio or video file and reference its returned path in Markdown. GPUI streams supported media from the open database.
+
+On macOS, you can also double-click a project in Finder after installing the packaged app. On iPhone and iPad, **Open a copy from Files** imports an editable copy into Castle’s Documents folder. Use **Save a copy** to export it to another location in Files.
+
+To delete a note, right-click it or use **Note actions** in the reader, then choose **Move to Trash**. To review deleted notes, tasks, events, and folders, open **Trash** in settings: click the Castle icon, or use the **Settings** tab on iPhone. **Restore** returns an item to its original location. If that path is already in use, move or rename the current item first.
+
+Build the CLI with `cargo xtask build cli` and add `target/release` to your path. To convert a Markdown folder, use `castle project import` once. Each command below is an independent example.
 
 ```sh
-cargo xtask generate content web
-cargo xtask build web
+castle project create Journal.castle
+castle project import path/to/markdown-folder Atlas.castle
+castle validate --library Atlas.castle
+castle project copy Atlas.castle Backup.castle
+castle project export Atlas.castle restored-library
 ```
 
-The first command writes an ignored, deny-by-default public snapshot under
-`apps/web/public`. Its catalog omits desktop-only metadata and it includes only
-referenced raster image assets with approved extensions. Astro consumes that
-snapshot and writes the deployable site to `apps/web/dist`.
+Choose a new destination for each command. Import and export are data-transfer operations. Castle opens and edits `.castle` files only. A closed project or a successful **Save a copy** can be moved by itself. Use the application's copy action while editing. Castle allows one active owner per project and uses a private temporary directory for existing file-based editors. Search indexes and machine-local preferences can be rebuilt or recreated on another machine.
 
-Run `cargo xtask --help` to see all repository tasks. Application-specific npm
-commands remain in their owning workspace. The root `build:cloudflare` npm hook
-is intentionally Node-first so it can bootstrap Rust in the build environment.
-Use `cargo xtask clean` to remove generated application output, caches, and the
-Rust target directory.
-
-See [ARCHITECTURE.md](ARCHITECTURE.md) for package boundaries and the migration
-plan.
+For private multi-device projects, see [Host a Castle workspace](docs/cloud-sync.md).
 
 ## License
 
-Castle is available under the MIT License. See `LICENSE`.
+Castle is available under the [MIT License](LICENSE).

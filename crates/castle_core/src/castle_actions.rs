@@ -1,0 +1,250 @@
+use std::fs;
+
+use anyhow::{Context, Result, ensure};
+use castle_contracts::{CreateSourceInput, CreateTaskInput, TaskFields, TaskStatus};
+use chrono::{DateTime, Local, TimeDelta};
+use unicode_normalization::UnicodeNormalization;
+
+use crate::{
+    CastleService,
+    library_creation::{note_stem, snake_case},
+    source_storage::{prepare_parent, validate_new_source_file},
+};
+
+#[derive(Debug)]
+pub enum CastleCreation {
+    CreateTask(String),
+    CreateEvent(String),
+    CreatePerson(String),
+    OpenTodayJournal,
+}
+
+#[derive(Debug)]
+pub struct CastleCreationResult {
+    pub note_id: String,
+    pub created: bool,
+    pub event_date: Option<chrono::NaiveDate>,
+}
+
+#[derive(Clone, Copy)]
+enum SeedKind {
+    Event,
+    Person,
+}
+
+impl CastleService {
+    pub fn run_creation_action(&mut self, action: CastleCreation) -> Result<CastleCreationResult> {
+        self.run_creation_at(action, Local::now())
+    }
+
+    fn run_creation_at(
+        &mut self,
+        action: CastleCreation,
+        now: DateTime<Local>,
+    ) -> Result<CastleCreationResult> {
+        self.refresh_if_changed()?;
+        let compilation = self.publication_compilation();
+        let root = &compilation.library_root;
+        if let CastleCreation::CreateTask(title) = action {
+            let title = title_for_action(&title)?;
+            let result = self.create_task(CreateTaskInput {
+                fields: TaskFields {
+                    title,
+                    description: String::new(),
+                    status: TaskStatus::Todo,
+                    target_date: String::new(),
+                    target_time: String::new(),
+                    recurrence: None,
+                    reminder_minutes: None,
+                    estimate_minutes: 0,
+                    people_ids: Vec::new(),
+                    tags: Vec::new(),
+                },
+            })?;
+            return Ok(CastleCreationResult {
+                note_id: result.source.note_id,
+                created: true,
+                event_date: None,
+            });
+        }
+
+        if matches!(action, CastleCreation::OpenTodayJournal) {
+            let source_file = journal_source(&now).source_file;
+            if let Some(note) = compilation
+                .knowledge_base
+                .notes
+                .iter()
+                .find(|note| note.source_file == source_file)
+            {
+                return Ok(CastleCreationResult {
+                    note_id: note.id.clone(),
+                    created: false,
+                    event_date: None,
+                });
+            }
+        }
+        let event_date = matches!(action, CastleCreation::CreateEvent(_)).then(|| now.date_naive());
+        let input = action_input(action, now, |id, source| {
+            if compilation.source_files_by_note_id.contains_key(id) {
+                return Ok(true);
+            }
+            match fs::symlink_metadata(root.join(source)) {
+                Ok(_) => Ok(true),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                Err(error) => Err(error).context("could not check the action destination"),
+            }
+        })?;
+        let parents = prepare_parent(root, &input.source_file)?;
+        let result = self.create_source(input)?;
+        self.keep_parents(parents);
+        Ok(CastleCreationResult {
+            note_id: result.note_id,
+            created: true,
+            event_date,
+        })
+    }
+}
+
+fn action_input(
+    action: CastleCreation,
+    now: DateTime<Local>,
+    mut occupied: impl FnMut(&str, &str) -> Result<bool>,
+) -> Result<CreateSourceInput> {
+    let date = now.date_naive();
+    let (base, kind, value) = match action {
+        CastleCreation::OpenTodayJournal => return Ok(journal_source(&now)),
+        CastleCreation::CreateEvent(title) => {
+            let title = title.trim().replace(['\r', '\n'], " ");
+            ensure!(!title.is_empty(), "Add a title for this event.");
+            let slug = snake_case(&title.nfkc().collect::<String>());
+            (
+                format!(
+                    "{}_{}",
+                    date.format("%Y_%m_%d"),
+                    if slug.is_empty() { "event" } else { &slug }
+                ),
+                SeedKind::Event,
+                title,
+            )
+        }
+        CastleCreation::CreatePerson(name) => {
+            let name = title_for_action(&name)?;
+            let slug = note_stem(&name, 80);
+            (
+                if slug.is_empty() {
+                    "new_person".into()
+                } else {
+                    slug
+                },
+                SeedKind::Person,
+                name,
+            )
+        }
+        CastleCreation::CreateTask(_) => unreachable!("tasks use the task mutation service"),
+    };
+
+    let mut index = 1;
+    let (id, source_file) = loop {
+        let stem = if index == 1 {
+            base.clone()
+        } else {
+            format!("{base}_{index}")
+        };
+        let (id, path) = match kind {
+            SeedKind::Event => (
+                format!("event_{stem}"),
+                format!("events/{}/{stem}.md", date.format("%Y")),
+            ),
+            SeedKind::Person => (format!("person_{stem}"), format!("people/{stem}.md")),
+        };
+        validate_new_source_file(&path)?;
+        if !occupied(&id, &path)? {
+            break (id, path);
+        }
+        index += 1;
+    };
+    let quoted = serde_json::to_string(&value)?;
+    let markdown = match kind {
+        SeedKind::Event => {
+            let (end, seconds) = now.time().overflowing_add_signed(TimeDelta::hours(1));
+            let end_date = if seconds > 0 {
+                format!(
+                    "end_date: \"{}\"\n",
+                    date.succ_opt().context("event end date is out of range")?
+                )
+            } else {
+                String::new()
+            };
+            format!(
+                "---\ntype: calendar_event\nschema_version: 1\nid: {id}\ntitle: {quoted}\ndate: \"{date}\"\nstart: \"{}\"\nend: \"{}\"\n{end_date}kind: work\n---\n\n# {value}\n",
+                now.format("%H:%M"),
+                end.format("%H:%M")
+            )
+        }
+        SeedKind::Person => format!(
+            "---\ntype: person\nschema_version: 1\nid: {id}\nalignment:\n  - unknown\nrelation: neutral\nknown_from:\n  - \"unknown\"\nname: {quoted}\nlocation: \"unknown\"\ntags:\n  - relationship\n---\n\n# {value}\n"
+        ),
+    };
+    Ok(CreateSourceInput {
+        note_id: id,
+        source_file,
+        markdown,
+    })
+}
+
+fn title_for_action(value: &str) -> Result<String> {
+    let title = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    ensure!(!title.is_empty(), "Add a title before creating this item.");
+    Ok(title)
+}
+
+fn journal_source(now: &DateTime<Local>) -> CreateSourceInput {
+    let date = now.date_naive();
+    let id = format!("journal/{}/{date}", date.format("%Y"));
+    CreateSourceInput {
+        source_file: format!("{id}.md"),
+        note_id: id,
+        markdown: format!("# {date}\n\n"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    #[test]
+    fn event_seed_preserves_local_dates_across_midnight_and_avoids_collisions() {
+        let now = Local
+            .with_ymd_and_hms(2026, 12, 31, 23, 45, 0)
+            .single()
+            .unwrap();
+        let input = action_input(
+            CastleCreation::CreateEvent("Night  meeting".into()),
+            now,
+            |id, _| Ok(id == "event_2026_12_31_night_meeting"),
+        )
+        .unwrap();
+        assert_eq!(
+            input.source_file,
+            "events/2026/2026_12_31_night_meeting_2.md"
+        );
+        assert!(input.markdown.contains("title: \"Night  meeting\"\n"));
+        assert!(
+            input
+                .markdown
+                .contains("start: \"23:45\"\nend: \"00:45\"\nend_date: \"2027-01-01\"\n")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn actions_cannot_create_folders_through_a_library_symlink() {
+        let library = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let root = library.path().canonicalize().unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), root.join("projects")).unwrap();
+        assert!(prepare_parent(&root, "projects/a/a.md").is_err());
+        assert!(!elsewhere.path().join("a").exists());
+    }
+}

@@ -4,7 +4,7 @@ application:
   name: Castle
   bundle_id: app.castle.desktop
 library:
-  path: examples/library
+  path: examples/Library.castle
   repository_path: .
 owner:
   note_id: people/alex_morgan
@@ -24,17 +24,16 @@ without changing application source code.
 - `application.bundle_id` must be a reverse-DNS identifier unique to your
   packaged desktop application.
 
-## Library
+## Project file
 
-- `library.path` points to the Markdown library Castle should compile into the
-  immutable snapshot consumed by Astro and the desktop browser preview.
-- `library.repository_path` points to the repository containing that library.
-  Castle uses it only for repository-aware metadata such as original stash
-  creation dates.
+- `library.path` selects the default `.castle` project for GPUI development,
+  the CLI and project validation.
+- `library.repository_path` points to the repository containing the project.
 
-The defaults use the synthetic `examples/library/` included in this repository.
-Point a local override at your own library; absolute paths and paths relative
-to this file are both accepted.
+The default uses `examples/Library.castle`, the bundled sample project. Point a
+local override at another `.castle` file; absolute paths and paths relative to
+this file are both accepted. Use `castle project import` to convert a folder
+once before opening it in Castle.
 
 ## Owner
 
@@ -49,3 +48,11 @@ For machine-specific paths or private identity values, copy this file to
 `CONFIGURATION.local.md`. That file is ignored by Git and overrides matching
 frontmatter values from this file. Never put secrets in either configuration;
 API keys belong in the ignored `.env` file.
+
+## Person coordinates
+
+`cargo xtask sync-person-locations --check` checks the saved coordinates without
+contacting a geocoding service. To refresh missing or stale coordinates, close
+the project and run `cargo xtask sync-person-locations`. This sends the affected
+addresses to Google Geocoding and saves the results in the project. Set
+`GOOGLE_MAPS_API_KEY` in the environment or the ignored `.env` file for that step.

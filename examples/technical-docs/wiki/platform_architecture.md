@@ -29,4 +29,4 @@ Changes to routing and policy use monotonic configuration versions. A runtime ac
 - **Service isolation:** bulkheads and timeouts protect upstream callers.
 - **Control-plane safety:** changes are validated and rolled out progressively.
 
-See [deployments](../stash/deployments.md) for the release sequence and [incident response](../stash/incident_response.md) for degraded-mode procedures.
+See [deployments](../notes/deployments.md) for the release sequence and [incident response](../notes/incident_response.md) for degraded-mode procedures.

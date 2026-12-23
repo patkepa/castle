@@ -3,7 +3,7 @@ type: task
 schema_version: 1
 id: task_explore_castle
 title: Explore Castle
-status: in_progress
+status: todo
 due_date: "2026-09-02"
 due_time: "17:00"
 estimate_minutes: 30
@@ -22,6 +22,6 @@ pinned: true
 
 - [x] Open the Library
 - [x] Search for a note
-- [ ] Try the relationship views
+- [x] Try the relationship views
 - [ ] Open the project board
 - [ ] Inspect the example Canvas

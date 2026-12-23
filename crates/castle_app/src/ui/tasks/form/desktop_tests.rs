@@ -1,0 +1,444 @@
+use super::*;
+use castle_app::SessionLauncher;
+use castle_runtime::{LibrarySession, LibrarySessionOptions, RuntimeEvent, TaskViewMode};
+use gpui_kit::test::TestWindowExt;
+use std::{fs, path::Path, time::Duration};
+
+// Exercise a real project in a temporary directory, then check what persisted on disk.
+fn exercise_tasks(
+    cx: &mut gpui::TestAppContext,
+    exercise: impl FnOnce(Entity<CastleApp>, &mut gpui::VisualTestContext, &LibrarySession),
+) -> std::sync::Arc<AppSnapshot> {
+    let temp = tempfile::tempdir().unwrap();
+    let library = temp.path().join("library");
+    let cache = temp.path().join("cache");
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    fs::create_dir_all(library.join("tasks")).unwrap();
+    let path = library.join("tasks/explore_castle.md");
+    fs::write(
+            &path,
+            "---\ntype: task\nschema_version: 1\nid: task_explore_castle\ntitle: Explore Castle\nstatus: todo\nsort_order: 10\n---\n\n# Explore Castle\n\n- [ ] Read the guide\n- [x] Open a note\n",
+        )
+        .unwrap();
+    fs::write(library.join("tasks/next.md"),
+          "---\ntype: task\nschema_version: 1\nid: task_next\ntitle: Next task\nstatus: todo\nsort_order: 20\n---\n\n# Next task\n",
+        ).unwrap();
+    let project = crate::ui::import_test_project(&library);
+    let open = || {
+        let (session, events) =
+            LibrarySession::spawn(LibrarySessionOptions::new(&project, &repo, &cache));
+        loop {
+            let event = events.recv_timeout(Duration::from_secs(30)).unwrap();
+            match &event {
+                RuntimeEvent::LibraryReady { .. } => break (session, event, events),
+                RuntimeEvent::ServiceStatus { status, .. } => assert_ne!(
+                    status.kind,
+                    castle_runtime::ServiceStatusKind::Unavailable,
+                    "{}",
+                    status.message
+                ),
+                _ => {}
+            }
+        }
+    };
+    let (session, ready, _events) = open();
+    cx.update(crate::theme::init_kit);
+    cx.update(crate::ui::bind_keys);
+    let mut content = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            let mut app = CastleApp::new(
+                SessionLauncher::new(&repo, &cache),
+                Ok(vec![]),
+                Ok(None),
+                cx,
+            );
+            app.library_chooser_visible = false;
+            app.route = Route::Tasks;
+            app.library_state.activate(session.epoch());
+            app.library_state.apply(ready);
+            app.client = Some(session.client());
+            app.select_task("task_explore_castle", window, cx);
+            app.task_list_focus.focus(window, cx);
+            app
+        });
+        content = Some(app.clone());
+        gpui_kit::base::Root::new(app, window, cx)
+    });
+    let app = content.unwrap();
+    cx.simulate_resize(gpui::size(px(1240.), px(1000.)));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+    });
+
+    exercise(app, cx, &session);
+    session.shutdown();
+    let (reopened, ready, _reopened_events) = open();
+    let RuntimeEvent::LibraryReady { snapshot, .. } = ready else {
+        unreachable!()
+    };
+
+    reopened.shutdown();
+    snapshot
+}
+
+#[gpui::test]
+fn status_picker_cancels_confirms_and_saves_on_reopen(cx: &mut gpui::TestAppContext) {
+    let snapshot = exercise_tasks(cx, |app, cx, session| {
+        cx.simulate_keystrokes("shift-f10");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.simulate_keystrokes("down down down down enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some("task_explore_castle".to_owned())
+            );
+            assert!(app.read(cx).task_list_focus.is_focused(window));
+            app.update(cx, |app, cx| {
+                let mut preferences = app.library_state.preferences().clone();
+                preferences.task_view_mode = TaskViewMode::Kanban;
+                app.library_state
+                    .apply(RuntimeEvent::ViewPreferencesChanged {
+                        epoch: session.epoch(),
+                        preferences: Ok(preferences),
+                    });
+                cx.notify();
+            });
+            window.render_frame(cx);
+        });
+        let card = cx
+            .debug_bounds("task-card-task_explore_castle")
+            .unwrap()
+            .center();
+        cx.simulate_mouse_down(card, gpui::MouseButton::Right, Default::default());
+        cx.simulate_mouse_up(card, gpui::MouseButton::Right, Default::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.simulate_keystrokes("down down enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some("castle://app/note/tasks/explore_castle".to_owned())
+            );
+            app.update(cx, |app, cx| {
+                let mut preferences = app.library_state.preferences().clone();
+                preferences.task_view_mode = TaskViewMode::List;
+                app.library_state
+                    .apply(RuntimeEvent::ViewPreferencesChanged {
+                        epoch: session.epoch(),
+                        preferences: Ok(preferences),
+                    });
+                app.task_list_focus.focus(window, cx);
+                cx.notify();
+            });
+            window.render_frame(cx);
+        });
+        cx.simulate_keystrokes("shift-f10");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.simulate_keystrokes("down down down down down enter");
+        cx.run_until_parked();
+        let picker = app.read_with(cx, |app, _| {
+            app.tasks.form.as_ref().unwrap().status_picker.clone()
+        });
+        let trigger = cx.update(|_, cx| picker.focus_handle(cx));
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let combo = window.find("task-status");
+            assert_eq!(combo.role(), Some(gpui::Role::ComboBox));
+            assert_eq!(combo.label(), Some("Task status"));
+            assert_eq!(combo.value(), Some("To do"));
+            window.click("input", cx);
+            let opened = window.find("task-status");
+            assert_eq!(
+                opened.expanded(),
+                Some(true),
+                "{opened:?}, input={:?}",
+                window.find("input")
+            );
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("task-status").expanded(), Some(true));
+        });
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| {
+            assert!(
+                trigger.is_focused(window),
+                "focus={:?}, combo={:?}",
+                window.focused(cx),
+                window.try_find("task-status")
+            );
+            assert_eq!(picker.read(cx).selected_value(), Some(&TaskStatus::Todo));
+            let form = app.read(cx).tasks.form.as_ref().unwrap();
+            assert!(!form.dirty(cx));
+            form.inputs
+                .last()
+                .unwrap()
+                .focus_handle(cx)
+                .focus(window, cx);
+        });
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, _| assert!(trigger.is_focused(window)));
+        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("down");
+        cx.simulate_keystrokes("enter");
+        cx.update(|window, cx| {
+            assert!(
+                trigger.is_focused(window),
+                "focus={:?}, combo={:?}",
+                window.focused(cx),
+                window.try_find("task-status")
+            );
+            assert_eq!(
+                app.read(cx).tasks.form.as_ref().unwrap().status,
+                TaskStatus::InProgress
+            );
+            app.update(cx, |app, cx| app.submit_task_form(window, cx));
+        });
+        cx.run_until_parked();
+        assert!(app.read_with(cx, |app, _| app.tasks.form.is_none()));
+    });
+    assert_eq!(
+        snapshot
+            .tasks
+            .iter()
+            .find(|t| t.id == "task_explore_castle")
+            .unwrap()
+            .status,
+        TaskStatus::InProgress
+    );
+}
+
+#[gpui::test]
+fn completing_another_row_keeps_the_inspector_on_its_task(cx: &mut gpui::TestAppContext) {
+    let saved = exercise_tasks(cx, |app, cx, _| {
+        let first = cx.debug_bounds("task-list-task_explore_castle").unwrap();
+        let second = cx.debug_bounds("task-list-task_next").unwrap();
+        assert!(first.bottom() <= second.top());
+        cx.update(|window, cx| {
+            assert_eq!(
+                window.find("complete-task_next").role(),
+                Some(gpui::Role::CheckBox)
+            );
+            window.click("complete-task_next", cx);
+        });
+        cx.run_until_parked();
+        app.read_with(cx, |app, _| {
+            assert_eq!(
+                app.tasks.selected.as_ref().unwrap().id,
+                "task_explore_castle"
+            );
+            assert!(app.tasks.notice.is_none(), "{:?}", app.tasks.notice);
+        });
+    });
+    let task = saved.tasks.iter().find(|t| t.id == "task_next").unwrap();
+    assert_eq!(task.status, TaskStatus::Done);
+}
+
+#[gpui::test]
+fn quick_add_saves_on_return_and_more_keeps_the_draft(cx: &mut gpui::TestAppContext) {
+    let saved = exercise_tasks(cx, |app, cx, _| {
+        cx.simulate_resize(gpui::size(px(1120.), px(640.)));
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("new-task", cx);
+            assert!(window.try_find("task-status").is_none());
+            assert!(
+                window.find("submit-task-form").bounds().bottom() <= window.viewport_size().height
+            );
+            window.input("Plan a trip tomorrow 9am #travel", cx);
+            window.click("expand-task-form", cx);
+            assert!(window.try_find("task-status").is_some());
+            let form = app.read(cx).tasks.form.as_ref().unwrap();
+            let fields = form.fields(cx).unwrap();
+            assert_eq!(fields.title, "Plan a trip");
+            assert_eq!(fields.target_time, "09:00");
+            assert_eq!(fields.tags, ["travel"]);
+            window.click("cancel-task-form", cx);
+            window.click("new-task", cx);
+            window.input("Call Alex #work", cx);
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(app.read_with(cx, |app, _| app.tasks.form.is_none()));
+    });
+    let created = saved
+        .tasks
+        .iter()
+        .find(|task| task.title == "Call Alex")
+        .unwrap();
+    assert_eq!(created.tags, ["work"]);
+    assert_eq!(saved.tasks.len(), 3);
+}
+
+#[gpui::test]
+fn narrow_list_waits_for_selection_and_inline_edit_only_changes_its_field(
+    cx: &mut gpui::TestAppContext,
+) {
+    let saved = exercise_tasks(cx, |app, cx, _| {
+        cx.simulate_resize(gpui::size(px(840.), px(720.)));
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| app.reset_task_selection(cx));
+            window.render_frame(cx);
+            assert!(window.try_find("close-task-inspector").is_none());
+        });
+        let title = cx
+            .debug_bounds("task-list-task_explore_castle")
+            .unwrap()
+            .center();
+        cx.simulate_click(title, Default::default());
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("close-task-inspector").is_some());
+        });
+        let estimate = cx.debug_bounds("task-edit-estimate").unwrap().center();
+        cx.simulate_click(estimate, Default::default());
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.input("45", cx);
+            let form = app.read(cx).tasks.form.as_ref().unwrap();
+            let mut expected = form.original_fields.clone();
+            expected.estimate_minutes = 45;
+            assert_eq!(form.fields(cx).unwrap(), expected);
+            window.click("submit-task-form", cx);
+        });
+        cx.run_until_parked();
+    });
+    let task = saved
+        .tasks
+        .iter()
+        .find(|task| task.id == "task_explore_castle")
+        .unwrap();
+    assert_eq!(task.estimate_minutes, 45);
+    assert_eq!(task.subtasks.len(), 2);
+}
+
+#[gpui::test]
+fn a_dragged_task_keeps_its_look_and_shows_where_it_lands(cx: &mut gpui::TestAppContext) {
+    let saved = exercise_tasks(cx, |app, cx, session| {
+        for (mode, prefix) in [
+            (TaskViewMode::List, "task-list"),
+            (TaskViewMode::Kanban, "task-card"),
+        ] {
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    let mut preferences = app.library_state.preferences().clone();
+                    preferences.task_view_mode = mode;
+                    app.library_state
+                        .apply(RuntimeEvent::ViewPreferencesChanged {
+                            epoch: session.epoch(),
+                            preferences: Ok(preferences),
+                        });
+                    cx.notify();
+                });
+                window.render_frame(cx);
+            });
+            let bounds = |cx: &mut gpui::VisualTestContext, id: &str| {
+                cx.debug_bounds(Box::leak(format!("{prefix}-{id}").into_boxed_str()))
+                    .unwrap()
+            };
+            let source = bounds(cx, "task_explore_castle");
+            let target = bounds(cx, "task_next");
+            let button = gpui::MouseButton::Left;
+            let start = source.center();
+            // The lower half of the next task, so the drop lands after it.
+            let end = target.center() + gpui::point(px(0.), px(8.));
+            cx.simulate_mouse_down(start, button, Default::default());
+            cx.simulate_mouse_move(
+                start + gpui::point(px(0.), px(6.)),
+                button,
+                Default::default(),
+            );
+            cx.simulate_mouse_move(end, button, Default::default());
+            cx.update(|window, cx| window.render_frame(cx));
+
+            let preview = cx.debug_bounds("task-drag-preview").unwrap();
+            assert_eq!(preview.size, source.size);
+            let line = cx.debug_bounds("task-drop-line").unwrap();
+            assert!(line.top() > target.center().y && line.bottom() <= target.bottom());
+
+            if mode == TaskViewMode::List {
+                // Let go where nothing accepts the task.
+                cx.simulate_mouse_move(gpui::point(px(2.), px(2.)), button, Default::default());
+                cx.simulate_mouse_up(gpui::point(px(2.), px(2.)), button, Default::default());
+            } else {
+                cx.simulate_mouse_up(end, button, Default::default());
+            }
+            cx.run_until_parked();
+            cx.update(|window, cx| window.render_frame(cx));
+            assert!(cx.debug_bounds("task-drag-preview").is_none());
+        }
+    });
+    let order = |id: &str| {
+        saved
+            .tasks
+            .iter()
+            .find(|task| task.id == id)
+            .unwrap()
+            .sort_order
+    };
+    assert!(order("task_explore_castle") > order("task_next"));
+}
+
+#[gpui::test]
+fn task_form_recovers_partial_input_and_repeat_settings_before_save(cx: &mut gpui::TestAppContext) {
+    let saved = exercise_tasks(cx, |app, cx, _| {
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.start_task_form(None, FormMode::Full, window, cx);
+                let form = app.editable_task_form().unwrap();
+                form.inputs[0].update(cx, |field, cx| field.set_text("Water plants", cx));
+                form.inputs[2].update(cx, |field, cx| field.set_text("2027-01-", cx));
+                form.recurrence = Some(TaskRecurrence::Weekly);
+                form.reminder_minutes = Some(15);
+                app.journal_task_form(cx);
+                let project = app.library_state.snapshot().unwrap().project_path.clone();
+                app.tasks.form = None;
+                app.tasks.forms = Default::default();
+                app.load_task_forms(&project);
+                assert!(app.has_task_form_to_resume());
+                app.resume_task_form(window, cx);
+                let form = app.editable_task_form().unwrap();
+                assert_eq!(form.inputs[2].read(cx).text(), "2027-01-");
+                form.inputs[2].update(cx, |field, cx| field.set_text("2027-01-20", cx));
+                app.submit_task_form(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        app.read_with(cx, |app, _| assert!(app.tasks.form.is_none()));
+    });
+    let matching = saved
+        .tasks
+        .iter()
+        .filter(|task| task.title == "Water plants")
+        .collect::<Vec<_>>();
+    assert_eq!(matching.len(), 1);
+    assert_eq!(matching[0].recurrence, Some(TaskRecurrence::Weekly));
+    assert_eq!(matching[0].reminder_minutes, Some(15));
+}
+
+#[gpui::test]
+fn return_in_a_group_name_submits_the_group_and_keeps_the_task_list_open(
+    cx: &mut gpui::TestAppContext,
+) {
+    exercise_tasks(cx, |app, cx, _| {
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| app.start_task_group(window, cx));
+            window.render_frame(cx);
+        });
+        cx.simulate_input("Trips");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        app.read_with(cx, |app, _| {
+            assert!(app.tasks.group_draft.is_none());
+            assert_eq!(app.tasks.group.label(), "Trips");
+            assert!(app.tasks.form.is_none());
+        });
+    });
+}

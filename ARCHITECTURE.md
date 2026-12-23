@@ -1,92 +1,64 @@
 # Castle architecture
 
-Castle is organized around one content engine and two application targets.
+Castle has one GPUI application for macOS, iPad and iPhone. It opens a
+portable project locally and can synchronize changes with Castle Server.
 
 ```text
-Markdown library
-       |
-       v
-castle-core (compile, validate, normalize, project)
-       |
-       +-- immutable snapshot --> apps/web (Astro, static/read-only)
-       |
-       +-- live service --------> desktop (Electron, local read/write)
+castle_app (GPUI) ──► castle_runtime ──► castle_core
+                            │                │
+                            ├─► castle_index │
+                            │                ▼
+                            └─────────► castle_project ──► .castle file
+                                              │
+                                        castle_sync
+                                              │
+                                        castle_server
 ```
 
-## Application boundaries
+## Workspace boundaries
 
-`apps/web` is a publication target. It may read only the versioned snapshot
-produced by `castle-snapshot`. It must not import Electron, access the desktop
-preload bridge, or receive a content-mutation implementation. Its deployed
-artifact must not require Rust or Node.js.
+- `crates/castle_app` owns navigation, views and platform integration. Mac and
+  iPad use the desktop layout. iPhone uses the phone shell. The macOS WebKit
+  adapters provide Canvas previews and embedded video playback.
+- `crates/castle_runtime` serializes edits in a live session. The app reads
+  immutable snapshots in memory and rejects updates from retired sessions.
+- `crates/castle_core` parses Markdown, normalizes links, validates records,
+  applies mutations and generates local snapshots. It owns the record schemas.
+- `crates/castle_contracts` owns Rust transport and domain types. Run
+  `cargo xtask generate contracts` after changing them. A Rust test compares
+  the checked-in JSON schema with the exported definitions.
+- `crates/castle_index` owns rebuildable search data. The iOS app uses
+  lexical search. Desktop can also use local embeddings.
+- `crates/castle_cli` provides project import and export, validation, migration,
+  inspection, local snapshots and a daemon. The daemon publishes a catalog
+  under its cache directory and sends changes to clients over stdout.
+  `crates/castle_mcp` exposes local knowledge tools.
 
-The desktop application owns filesystem access, source mutations, file
-watching, local indexes, native integrations, and the Electron main/preload
-boundary. Its renderer should obtain those operations through `CastlePlatform`
-instead of reading `window.castleDesktop` directly. Only the renderer composition
-root and the runtime adapter may access the raw preload bridge; architecture
-checks enforce that feature code uses the platform's scoped desktop services.
+## Portable storage
 
-Rust remains the canonical implementation of Castle Markdown semantics. Astro
-renders the normalized snapshot and must not independently compile the source
-library.
+`crates/castle_project` owns the versioned Turso database, incremental writes,
+attachments, and import and export. Each writable project has a single owner.
+The owner exposes a private working directory to file-based editors and the
+compiler. It commits edits and checkpoints the database before acknowledging
+a save. Media can be streamed through a session-scoped loopback endpoint.
 
-Generated transport and domain DTOs live in `packages/contracts`. Rust exports
-the JSON schema into that package, the TypeScript generator builds its runtime
-validator, and both application targets import `@castle/contracts` instead of
-reaching into another application's source tree.
+A closed project or a successful **Save a copy** contains the original data.
+Search indexes and machine-local preferences can be recreated.
 
-Runtime-neutral Markdown source, link, asset, and deployment-route helpers live
-in `packages/content`. Both renderers own their presentation components, but
-they resolve Castle content paths through `@castle/content` so static and
-desktop navigation cannot drift.
+## Optional synchronization
 
-## Repository automation
+`crates/castle_sync` defines the wire protocol, device credentials and merge
+rules. On opt-in, the project owner journals edits and outgoing operations in
+the same database transaction. A device advances its cursor when it applies a
+server page. `crates/castle_server` authorizes operations, orders revisions,
+stores chunks and provides authenticated exports. It runs as a headless service.
+See [hosting and recovery](docs/cloud-sync.md) for upgrade instructions.
 
-Cross-workspace automation lives in the `xtask` crate and is exposed through
-`cargo xtask`. Each application and shared package continues to own its
-low-level npm commands. The only root build script is the Node-first Cloudflare
-hook that bootstraps Rust when necessary. This keeps CI, local development,
-generation, validation, and release workflows on the same typed command surface.
+## Development
 
-## Snapshot builds
-
-The xtask snapshot commands pass an explicit profile to `castle-snapshot`:
-`cargo xtask generate content web` writes the public projection to
-`apps/web/public`, while `cargo xtask generate content desktop` writes the full
-desktop-viewer snapshot to `apps/desktop/public`. Astro uses the ignored generated subdirectories
-alongside its tracked deployment metadata as `publicDir` and reads its catalog
-during prerendering. Each Castle note gets a real static
-`/note/.../index.html` route.
-
-The snapshot is a build dependency, not a runtime service. The Astro build
-selects the explicit `Public` profile; desktop and the general-purpose CLI
-select `Desktop`. The public profile projects the catalog and note resources through
-dedicated deny-unknown-field contracts, copies only referenced raster images
-with allowlisted extensions, and removes richer desktop resources from its
-output root. Its machine-readable policy is emitted as
-`generated/public-profile.json` for deployment audits.
-
-The resulting deployment pipeline is:
-
-```text
-Rust in CI -> JSON/assets snapshot -> Astro build -> static deployment
-```
-
-Snapshot production can later move to a separate CI job without changing the
-Astro application, provided it supplies the same content contract.
-
-## Workspace ownership
-
-`apps/desktop` owns the React renderer, Electron main/preload processes, and its
-Vite and Forge configuration, tests, and application-specific scripts.
-`apps/web` owns Astro, its deployment configuration and scripts, and web tests.
-Shared packages own their generators and tests. Record schemas live beside
-`castle-core`, which is their only consumer.
-
-The repository root contains workspace manifests, documentation, shared
-configuration, and scripts that coordinate more than one workspace. It does
-not act as another application target or own application dependencies.
-
-Architecture checks enforce that `apps/web` cannot reach into the desktop
-renderer or Electron process code.
+The root Cargo workspace pins a single toolchain. The `xtask` crate runs the
+developer commands listed in the [README](README.md). Platform-specific
+packaging lives alongside the app and in `xtask/src/gpui_bundle.rs`. Castle
+and GPUI Kit use the same official `gpui` crate. In `vendor/gpui_platform_ios`,
+Castle patches the matching iOS backend for native Files dialogs, file
+export and adaptive ProMotion refresh rates.

@@ -1,0 +1,222 @@
+use std::{fs, path::Path, time::Duration};
+
+use castle_app::SessionLauncher;
+use castle_runtime::{LibrarySession, LibrarySessionOptions, RuntimeEvent, SidebarNoteView};
+use gpui::{AppContext, Entity, VisualTestContext, px};
+use gpui_kit::test::TestWindowExt;
+
+use super::ViewMode;
+use crate::{route::Route, ui::CastleApp};
+
+fn open<'a>(
+    cx: &'a mut gpui::TestAppContext,
+    temp: &Path,
+) -> (Entity<CastleApp>, &'a mut VisualTestContext, LibrarySession) {
+    let library = temp.join("library");
+    let cache = temp.join("cache");
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let project = crate::ui::import_test_project(&library);
+    let (session, events) =
+        LibrarySession::spawn(LibrarySessionOptions::new(&project, &repo, &cache));
+    let ready = loop {
+        let event = events.recv_timeout(Duration::from_secs(30)).unwrap();
+        if matches!(event, RuntimeEvent::LibraryReady { .. }) {
+            break event;
+        }
+    };
+    cx.update(crate::theme::init_kit);
+    cx.update(crate::ui::bind_keys);
+    let mut content = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            let mut app = CastleApp::new(
+                SessionLauncher::new(&repo, &cache),
+                Ok(vec![]),
+                Ok(None),
+                cx,
+            );
+            app.library_chooser_visible = false;
+            app.library_state.activate(session.epoch());
+            app.library_state.apply(ready);
+            app.client = Some(session.client());
+            app
+        });
+        content = Some(app.clone());
+        gpui_kit::base::Root::new(app, window, cx)
+    });
+    cx.simulate_resize(gpui::size(px(1240.), px(1000.)));
+    (content.unwrap(), cx, session)
+}
+
+#[gpui::test]
+fn library_browsing_recents_and_pins_skip_task_sources(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let library = temp.path().join("library");
+    fs::create_dir_all(library.join("notes")).unwrap();
+    fs::write(library.join("notes/trip.md"), "# Trip\n").unwrap();
+    fs::create_dir_all(library.join("tasks")).unwrap();
+    fs::write(
+        library.join("tasks/pack.md"),
+        "---\ntype: task\nschema_version: 1\nid: task_pack\ntitle: Pack\nstatus: todo\n---\n# Pack\n",
+    )
+    .unwrap();
+    let (app, cx, session) = open(cx, temp.path());
+    for view in [SidebarNoteView::Recent, SidebarNoteView::Pinned] {
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                let mut preferences = app.library_state.preferences().clone();
+                preferences.sidebar_note_view = view;
+                preferences.pinned_note_ids = vec!["task_pack".into(), "notes/trip".into()];
+                preferences.pinned_folder_routes =
+                    vec!["/browse/tasks".into(), "/browse/notes".into()];
+                app.library_state
+                    .apply(RuntimeEvent::ViewPreferencesChanged {
+                        epoch: session.epoch(),
+                        preferences: Ok(preferences),
+                    });
+                let library = app.library_state.snapshot().unwrap();
+                assert!(library.notes_in_directory("tasks", &[]).is_empty());
+                assert_eq!(library.tasks[0].id, "task_pack");
+                assert_eq!(
+                    app.selectable_library_routes(cx),
+                    [Route::browse("notes", vec![])]
+                );
+                cx.notify();
+            });
+            window.render_frame(cx);
+        });
+        assert!(cx.debug_bounds("section-tile-notes").is_some());
+        assert!(cx.debug_bounds("section-tile-tasks").is_none());
+        assert!(cx.debug_bounds("sidebar-note-notes/trip").is_some());
+        assert!(cx.debug_bounds("sidebar-note-task_pack").is_none());
+        assert!(cx.debug_bounds("pinned-folder-/browse/notes").is_some());
+        assert!(cx.debug_bounds("pinned-folder-/browse/tasks").is_none());
+    }
+    assert!(session.client().read_source("task_pack").is_ok());
+    session.shutdown();
+}
+
+#[gpui::test]
+fn library_tiles_match_their_row_height(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let library = temp.path().join("library");
+    fs::create_dir_all(library.join("notes")).unwrap();
+    for index in 0..7 {
+        fs::write(
+            library.join(format!("notes/note_{index}.md")),
+            format!("# Note {index}\n\nSome words.\n"),
+        )
+        .unwrap();
+    }
+    let (app, cx, session) = open(cx, temp.path());
+
+    for (mode, section) in [
+        (ViewMode::Grid, None),
+        (ViewMode::Grid, Some("notes".to_owned())),
+        (ViewMode::List, None),
+        (ViewMode::List, Some("notes".to_owned())),
+    ] {
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                let mut preferences = app.library_state.preferences().clone();
+                preferences.library_view_mode = mode;
+                app.library_state
+                    .apply(RuntimeEvent::ViewPreferencesChanged {
+                        epoch: session.epoch(),
+                        preferences: Ok(preferences),
+                    });
+                app.route = Route::Library {
+                    section: section.clone(),
+                    directory: Vec::new(),
+                };
+                cx.notify();
+            });
+            window.render_frame(cx);
+        });
+        let ids = app.read_with(cx, |app, _| {
+            let library = app.library_state.snapshot().unwrap();
+            if section.is_some() {
+                let notes = library.notes.iter();
+                notes.map(|note| format!("note-tile-{}", note.id)).collect()
+            } else {
+                let sections = library.sections.iter();
+                sections
+                    .map(|section| format!("section-tile-{}", section.id))
+                    .collect::<Vec<_>>()
+            }
+        });
+        let tiles = ids
+            .into_iter()
+            .map(|id| cx.debug_bounds(Box::leak(id.into_boxed_str())).unwrap())
+            .collect::<Vec<_>>();
+        assert!(!tiles.is_empty());
+        let columns = if mode == ViewMode::Grid { 3 } else { 1 };
+        let row_height = app.read_with(cx, |app, _| px(app.library_row_height(columns)));
+        for (index, tile) in tiles.iter().enumerate() {
+            assert_eq!(
+                tile.size.height, row_height,
+                "{mode:?} {section:?} tile {index} must fill its row exactly"
+            );
+        }
+    }
+
+    // Lists scroll all the way to the bottom of the window.
+    cx.simulate_resize(gpui::size(px(1240.), px(400.)));
+    cx.run_until_parked();
+    let list = app.read_with(cx, |app, _| {
+        app.library_scroll.0.borrow().base_handle.bounds()
+    });
+    assert_eq!(list.bottom(), px(400.));
+    session.shutdown();
+}
+
+#[gpui::test]
+fn the_new_note_field_cancels_or_creates_and_opens_only_the_new_note(
+    cx: &mut gpui::TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let notes = temp.path().join("library/notes");
+    fs::create_dir_all(&notes).unwrap();
+    fs::write(notes.join("trip.md"), "# Trip\n").unwrap();
+    let (app, cx, session) = open(cx, temp.path());
+    let folder = Route::browse("notes", vec![]);
+    app.update(cx, |app, cx| app.navigate(folder.clone(), cx));
+    for key in ["escape", "enter"] {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("New note", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("submit-library-creation").is_none());
+        });
+        cx.simulate_input("Packing list");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("submit-library-creation").label(),
+                Some("Create note")
+            );
+        });
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        app.read_with(cx, |app, _| {
+            assert!(app.library_creation.is_none());
+            if key == "enter" {
+                assert_eq!(app.route, Route::Note("notes/packing_list".into()));
+            } else {
+                assert_eq!(app.route, folder);
+            }
+        });
+        assert_eq!(
+            session.client().read_source("notes/packing_list").is_ok(),
+            key == "enter"
+        );
+    }
+    assert!(
+        session
+            .client()
+            .read_source("notes/packing_list_2")
+            .is_err()
+    );
+    session.shutdown();
+}

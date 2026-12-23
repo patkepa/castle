@@ -1,0 +1,515 @@
+//! The bar across the top of the window. It switches between Castle's apps
+//! and doubles as the window's title bar on macOS.
+
+use gpui::{Context, Div, FontWeight, MouseButton, Window, div, prelude::*, px, rgb};
+use gpui_kit::component::{
+    Disableable, Selectable,
+    button::{Button, ButtonVariants},
+};
+
+use super::{
+    CastleApp, actions::ToggleSearchPalette, icons::icon, route_history::Navigation,
+    sidebar::SidebarApp,
+};
+use crate::theme::*;
+
+pub(crate) const TOP_BAR_HEIGHT: f32 = 48.;
+/// Below this width app names give way to icons, as in iPad Split View.
+const NAMES_MIN_WIDTH: f32 = 640.;
+/// Room for the macOS window buttons.
+const WINDOW_BUTTONS_WIDTH: f32 = 82.;
+
+impl CastleApp {
+    pub(super) fn render_top_bar(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let names = f32::from(window.viewport_size().width) >= NAMES_MIN_WIDTH;
+        div()
+            .id("top-bar")
+            .h(px(TOP_BAR_HEIGHT))
+            .w_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_1()
+            .pr_3()
+            .bg(rgb(NAV))
+            .border_b_1()
+            .border_color(rgb(LINE_SOFT))
+            .child(window_drag_area().flex_none().w(px(top_bar_inset(window))))
+            .child(self.settings_popover(self.castle_button(), window, cx))
+            .child(div().w_1().flex_none())
+            .children(SidebarApp::ALL.map(|app| self.app_button(app, names, cx)))
+            .child(window_drag_area().flex_1())
+            .child(self.chat_button(cx))
+            .child(self.search_button(cx))
+    }
+
+    /// Castle's mark, which opens settings.
+    fn castle_button(&self) -> Button {
+        let open = self.view_settings.open;
+        Button::new("castle-settings")
+            .debug_selector(|| "castle-settings".into())
+            .track_focus(self.view_settings.trigger())
+            .ghost()
+            .flex_none()
+            .size(px(26.))
+            .p_0()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(rgb(if open { MUTED } else { LINE }))
+            .accessibility_label("Castle settings")
+            .aria_expanded(open)
+            .tooltip("Settings")
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(TEXT))
+                    .child("TC"),
+            )
+    }
+
+    fn app_button(&self, app: SidebarApp, names: bool, cx: &mut Context<Self>) -> Button {
+        let available = self.library_state.snapshot().is_some() && !self.switching_library;
+        let current =
+            !self.library_chooser_visible && SidebarApp::for_route(&self.route) == Some(app);
+        let color = if current { TEXT } else { MUTED };
+        Button::new(app.id())
+            .debug_selector(move || format!("app-{}", app.id()))
+            .ghost()
+            .flex_none()
+            .h(px(28.))
+            .px_3()
+            .rounded(px(6.))
+            .accessibility_label(app.label())
+            .selected(current)
+            .disabled(!available)
+            .when(current, |button| button.bg(rgb(ACTIVE)))
+            .when(names, |button| {
+                button.child(
+                    div()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(color))
+                        .child(app.label()),
+                )
+            })
+            .when(!names, |button| {
+                button
+                    .px_2()
+                    .tooltip(app.label())
+                    .child(icon(app.icon(), 16, color))
+            })
+            .on_click(cx.listener(move |this, _, window, cx| this.open_app(app, window, cx)))
+    }
+
+    fn open_app(&mut self, app: SidebarApp, window: &mut Window, cx: &mut Context<Self>) {
+        if self.library_chooser_visible {
+            self.hide_library_chooser(cx);
+        }
+        if self.navigate_with_history(Navigation::push(app.start_page(), None), cx) {
+            self.focus_shell(window, cx);
+        }
+    }
+
+    fn chat_button(&self, cx: &mut Context<Self>) -> Button {
+        let open = self.chat_visible();
+        self.top_bar_icon("top-bar-chat", "chat", "Castle chat", open)
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_ai_chat(window, cx)))
+    }
+
+    fn search_button(&self, cx: &mut Context<Self>) -> Button {
+        let open = self.search_palette.is_some();
+        self.top_bar_icon("top-bar-search", "search", "Search", open)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.toggle_search_palette(&ToggleSearchPalette, window, cx);
+            }))
+    }
+
+    fn top_bar_icon(
+        &self,
+        id: &'static str,
+        icon_name: &'static str,
+        label: &'static str,
+        selected: bool,
+    ) -> Button {
+        Button::new(id)
+            .debug_selector(move || id.into())
+            .ghost()
+            .flex_none()
+            .size(px(30.))
+            .p_0()
+            .rounded(px(6.))
+            .accessibility_label(label)
+            .tooltip(label)
+            .selected(selected)
+            .disabled(self.library_state.snapshot().is_none() || self.library_chooser_visible)
+            .child(icon(icon_name, 16, if selected { TEXT } else { MUTED }))
+    }
+}
+
+/// Where the Castle button starts: past the window buttons, when shown.
+fn top_bar_inset(window: &Window) -> f32 {
+    if cfg!(target_os = "macos") && !window.is_fullscreen() {
+        WINDOW_BUTTONS_WIDTH
+    } else {
+        10.
+    }
+}
+
+/// Empty space in the bar. It moves the window, and a double-click does what
+/// macOS is set to do for title bars.
+fn window_drag_area() -> Div {
+    div()
+        .h_full()
+        .on_mouse_down(MouseButton::Left, |event, window, _| {
+            if event.click_count == 2 {
+                window.titlebar_double_click();
+            } else {
+                window.start_window_move();
+            }
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, path::Path, time::Duration};
+
+    use castle_app::SessionLauncher;
+    use castle_runtime::{LibrarySession, LibrarySessionOptions, RuntimeEvent};
+    use gpui::{Entity, Focusable, Modifiers, TestAppContext, VisualTestContext, size};
+    use gpui_kit::test::TestWindowExt;
+
+    use super::*;
+    use crate::{route::Route, ui::form_factor::FormFactor};
+
+    struct Fixture {
+        session: LibrarySession,
+        events: std::sync::mpsc::Receiver<RuntimeEvent>,
+        _folder: tempfile::TempDir,
+    }
+
+    impl Fixture {
+        /// Hands the app the settings the library saved.
+        fn receive_settings(&self, app: &Entity<CastleApp>, cx: &mut VisualTestContext) {
+            loop {
+                let event = self.events.recv_timeout(Duration::from_secs(30)).unwrap();
+                if matches!(event, RuntimeEvent::ViewPreferencesChanged { .. }) {
+                    app.update(cx, |app, cx| {
+                        app.library_state.apply(event);
+                        cx.notify();
+                    });
+                    cx.run_until_parked();
+                    return;
+                }
+            }
+        }
+    }
+
+    fn open(cx: &mut TestAppContext) -> (Entity<CastleApp>, &mut VisualTestContext, Fixture) {
+        let folder = tempfile::tempdir().unwrap();
+        let library = folder.path().join("library");
+        let cache = folder.path().join("cache");
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        fs::create_dir_all(library.join("notes")).unwrap();
+        fs::write(library.join("notes/trip.md"), "# Trip\n").unwrap();
+        let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
+            crate::ui::import_test_project(&library),
+            &repo,
+            &cache,
+        ));
+        let ready = loop {
+            let event = events.recv_timeout(Duration::from_secs(30)).unwrap();
+            if matches!(event, RuntimeEvent::LibraryReady { .. }) {
+                break event;
+            }
+        };
+        cx.update(crate::theme::init_kit);
+        cx.update(crate::ui::bind_keys);
+        let mut content = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut app = CastleApp::with_layout(
+                    SessionLauncher::new(&repo, &cache),
+                    Ok(vec![]),
+                    Ok(None),
+                    FormFactor::Desktop,
+                    cx,
+                );
+                app.library_chooser_visible = false;
+                app.library_state.activate(session.epoch());
+                app.library_state.apply(ready);
+                app.client = Some(session.client());
+                app.focus_shell(window, cx);
+                app
+            });
+            content = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        cx.simulate_resize(size(px(1240.), px(800.)));
+        let fixture = Fixture {
+            session,
+            events,
+            _folder: folder,
+        };
+        (content.unwrap(), cx, fixture)
+    }
+
+    fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        cx.run_until_parked();
+        let target = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is not on screen"))
+            .center();
+        cx.simulate_click(target, Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn app_names_switch_apps_at_every_width(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open(cx);
+        for width in [1240., 500.] {
+            cx.simulate_resize(size(px(width), px(800.)));
+            for (selector, expected) in [
+                ("app-people", SidebarApp::People),
+                ("app-tasks", SidebarApp::Tasks),
+                ("app-calendar", SidebarApp::Calendar),
+                ("app-canvas", SidebarApp::Canvas),
+                ("app-library", SidebarApp::Library),
+            ] {
+                click(cx, selector);
+                let route = cx.read(|cx| app.read(cx).route.clone());
+                assert_eq!(SidebarApp::for_route(&route), Some(expected));
+                let sidebar = cx.debug_bounds("castle-sidebar").is_some();
+                assert_eq!(sidebar, width == 1240., "{selector}");
+            }
+            assert!(cx.debug_bounds("top-bar-search").unwrap().right() <= px(width));
+        }
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn hiding_one_sidebar_keeps_the_others_and_a_button_to_bring_it_back(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open(cx);
+        click(cx, "app-tasks");
+        click(cx, "sidebar-toggle");
+        fixture.receive_settings(&app, cx);
+        assert!(cx.debug_bounds("castle-sidebar").is_none());
+        click(cx, "app-calendar");
+        assert!(cx.debug_bounds("castle-sidebar").is_some());
+        click(cx, "app-tasks");
+        assert!(cx.debug_bounds("castle-sidebar").is_none());
+        click(cx, "sidebar-toggle");
+        fixture.receive_settings(&app, cx);
+        assert!(cx.debug_bounds("castle-sidebar").is_some());
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn a_narrow_window_opens_the_sidebar_over_the_page(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open(cx);
+        cx.simulate_resize(size(px(700.), px(800.)));
+        click(cx, "app-tasks");
+        assert!(cx.debug_bounds("castle-sidebar").is_none());
+
+        // The page keeps its width, and a click outside closes the sidebar.
+        click(cx, "sidebar-toggle");
+        assert!(cx.debug_bounds("castle-sidebar").is_some());
+        cx.read(|cx| assert_eq!(app.read(cx).sidebar_width(), 0.));
+        cx.simulate_click(gpui::point(px(600.), px(500.)), Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("castle-sidebar").is_none());
+
+        // So does Escape.
+        click(cx, "sidebar-toggle");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("castle-sidebar").is_none());
+
+        // So does opening another page.
+        click(cx, "sidebar-toggle");
+        click(cx, "app-calendar");
+        assert!(cx.debug_bounds("castle-sidebar").is_none());
+
+        // The saved setting is untouched.
+        cx.simulate_resize(size(px(1240.), px(800.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("castle-sidebar").is_some());
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn an_app_name_closes_the_library_chooser(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open(cx);
+        app.update(cx, |app, cx| app.show_library_chooser(cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("castle-sidebar").is_none());
+        click(cx, "app-library");
+        cx.read(|cx| {
+            let app = app.read(cx);
+            assert!(!app.library_chooser_visible);
+            assert_eq!(app.route, Route::library_root());
+        });
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn finding_people_shows_a_hidden_sidebar_first(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open(cx);
+        click(cx, "app-people");
+        click(cx, "sidebar-toggle");
+        fixture.receive_settings(&app, cx);
+        cx.simulate_keystrokes("cmd-f");
+        fixture.receive_settings(&app, cx);
+        assert!(cx.debug_bounds("castle-sidebar").is_some());
+        cx.update(|window, cx| {
+            assert!(
+                app.read(cx)
+                    .people
+                    .search
+                    .focus_handle(cx)
+                    .is_focused(window)
+            );
+        });
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn f6_moves_into_each_sidebar_and_shift_right_leaves_it(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open(cx);
+        for selector in ["app-library", "app-tasks", "app-calendar", "app-canvas"] {
+            click(cx, selector);
+            cx.simulate_keystrokes("f6");
+            cx.run_until_parked();
+            let inside = |cx: &mut VisualTestContext| {
+                cx.update(|window, cx| {
+                    let regions = &app.read(cx).focus_regions;
+                    regions.sidebar.contains_focused(window, cx)
+                })
+            };
+            assert!(inside(cx), "{selector}");
+            cx.simulate_keystrokes("shift-right");
+            cx.run_until_parked();
+            assert!(!inside(cx), "{selector}");
+        }
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn settings_switch_saves_and_escape_returns_focus_to_the_trigger(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open(cx);
+        let before = app.read_with(cx, |app, _| {
+            app.library_state.preferences().reading_progress
+        });
+        click(cx, "castle-settings");
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let toggle = window.find("view-reading-progress");
+            assert_eq!(toggle.role(), Some(gpui::Role::Switch));
+            assert_eq!(toggle.label(), Some("Reading progress"));
+            assert_eq!(toggle.checked(), Some(before));
+            window.click("view-reading-progress", cx);
+        });
+        fixture.receive_settings(&app, cx);
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("view-reading-progress").checked(),
+                Some(!before)
+            );
+        });
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| {
+            let settings = &app.read(cx).view_settings;
+            assert!(!settings.open);
+            assert!(settings.trigger().is_focused(window));
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(app.read_with(cx, |app, _| app.view_settings.open));
+        // The first click outside closes Settings without changing apps.
+        click(cx, "app-calendar");
+        app.read_with(cx, |app, _| {
+            assert!(!app.view_settings.open);
+            assert_eq!(app.route, Route::library_root());
+        });
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn toolbar_buttons_expose_view_and_history_state(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open(cx);
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let back = window.find("chrome-Back");
+            assert_eq!(back.role(), Some(gpui::Role::Button));
+            assert_eq!(back.label(), Some("Back"));
+            assert_eq!(back.disabled(), Some(true));
+            window.click("grid-view", cx);
+        });
+        fixture.receive_settings(&app, cx);
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("grid-view").checked(), Some(true));
+            assert_eq!(window.find("list-view").checked(), Some(false));
+        });
+        click(cx, "section-tile-notes");
+        click(cx, "chrome-Back");
+        assert_eq!(
+            app.read_with(cx, |app, _| app.route.clone()),
+            Route::library_root()
+        );
+        click(cx, "chrome-Forward");
+        assert_eq!(
+            app.read_with(cx, |app, _| app.route.clone()),
+            Route::browse("notes", vec![])
+        );
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn calendar_buttons_keep_grid_and_form_interactions(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open(cx);
+        click(cx, "app-calendar");
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("Year", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("Year").checked(), Some(true));
+            let year = chrono::Local::now().format("%Y").to_string();
+            let month = gpui::SharedString::from(format!("year-month-{year}-01-01"));
+            assert!(window.find(month.clone()).bounds().size.height > px(90.));
+            window.click(month, cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("Month").checked(), Some(true));
+            window.click("calendar-create-event", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("Work").checked(), Some(true));
+            window.click("Every week", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("Every week").checked(), Some(true));
+        });
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("calendar-save-event").is_none());
+            window.click("calendar-keep-editing", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("Every week").checked(), Some(true));
+            assert!(window.try_find("calendar-save-event").is_some());
+        });
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("calendar-discard", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("calendar-discard").is_none());
+            assert!(window.try_find("calendar-save-event").is_none());
+            assert!(app.read(cx).shell_focus.is_focused(window));
+        });
+        fixture.session.shutdown();
+    }
+}

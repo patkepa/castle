@@ -1,0 +1,14 @@
+{
+  "nodes": [
+    {
+      "id": "node-1",
+      "type": "text",
+      "x": 790,
+      "y": 440,
+      "width": 240,
+      "height": 150,
+      "text": "dawdawdaw"
+    }
+  ],
+  "edges": []
+}

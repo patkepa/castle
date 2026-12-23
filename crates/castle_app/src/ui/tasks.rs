@@ -1,0 +1,506 @@
+mod board;
+mod browser;
+mod context_menu;
+mod form;
+mod ordering;
+mod phone;
+mod presentation;
+mod recovery;
+mod reminders;
+pub(crate) use reminders::install_task_notifications;
+pub(super) mod relations;
+mod sidebar;
+mod toolbar;
+
+use std::collections::{HashMap, HashSet};
+
+use castle_runtime::{
+    DeleteTaskInput, DeleteTaskResult, MutateTaskInput, RestoreTaskInput, TaskCommand,
+    TaskMoveTarget, TaskStatus, TaskViewMode,
+};
+use chrono::Local;
+use gpui::{
+    AnyElement, Context, Entity, FontWeight, ScrollHandle, WeakEntity, Window, div, prelude::*, px,
+    rgb,
+};
+
+use gpui_kit::component::input::InputState;
+
+use super::{CastleApp, form_factor::Policy, icons::icon};
+use crate::theme::*;
+use presentation::TaskGroup;
+pub(super) use presentation::deadline_date;
+
+#[derive(Default)]
+pub(super) struct TasksState {
+    filter: Option<TaskStatus>,
+    /// Tasks just completed on the phone, kept crossed out in the section
+    /// they were in until they settle into Completed.
+    lingering: HashMap<String, presentation::DateGroup>,
+    /// Whether the phone list shows its completed tasks, or only a row
+    /// counting them.
+    completed_open: bool,
+    /// Whether the phone list shows its search field.
+    phone_search_open: bool,
+    toast: Option<phone::TaskToast>,
+    toast_serial: u64,
+    /// A task just added on the phone, which its list scrolls to and lights.
+    fresh: Option<phone::FreshTask>,
+    fresh_serial: u64,
+    /// The phone's task screen, edited in place.
+    detail: Option<phone::TaskDetail>,
+    drafts: HashMap<String, phone::TaskDraft>,
+    /// A mutation reply can arrive before its ContentChanged event.
+    acknowledged: HashMap<String, castle_runtime::TaskMutationResult>,
+    /// The phone row being swiped, or the last one, while it settles.
+    swipe: Option<phone::RowSwipe>,
+    swipe_serial: u64,
+    form: Option<form::TaskForm>,
+    forms: form::FormRecovery,
+    selected: Option<form::SelectedTask>,
+    notice: Option<String>,
+    reminders: reminders::ReminderState,
+    pending_delete: Option<String>,
+    last_deleted: Option<DeleteTaskResult>,
+    busy: HashSet<String>,
+    group: TaskGroup,
+    group_draft: Option<Entity<InputState>>,
+    hide_completed: bool,
+    list_scroll: ScrollHandle,
+    /// The preview of the task being dragged, gone once the drag ends.
+    drag: Option<WeakEntity<ordering::TaskDragPreview>>,
+    drop_line: ordering::DropLine,
+    phone_list: phone::PhoneList,
+    /// The picker adding a relation to a task, while it is open.
+    relation_picker: Option<relations::RelationPicker>,
+}
+
+impl TasksState {
+    /// A fresh state, open on Today or on all tasks.
+    pub(super) fn new(policy: &Policy) -> Self {
+        Self {
+            group: if policy.starts_on_today {
+                TaskGroup::Today
+            } else {
+                TaskGroup::All
+            },
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PanelLayout {
+    Sidebar,
+    FullScreen,
+}
+
+enum TaskEdit {
+    Command(TaskCommand),
+    Move {
+        target: TaskMoveTarget,
+        revision: String,
+    },
+}
+
+impl CastleApp {
+    pub(super) fn render_tasks(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(library) = self.library_state.snapshot() else {
+            return div().p_8().child("Tasks are loading…").into_any_element();
+        };
+        let today = Local::now().date_naive();
+        let visible = self.visible_tasks(library, today, cx);
+        let mode = self.library_state.preferences().task_view_mode;
+        let browser = match mode {
+            TaskViewMode::List => self.render_task_list(visible, today, cx),
+            TaskViewMode::Kanban => self.render_task_board(&visible, today, cx),
+        };
+        let compact = self.task_content_width(window) < 680.;
+        let panel = if compact
+            && self.tasks.form.is_none()
+            && self.tasks.selected.as_ref().is_some_and(|s| s.automatic)
+        {
+            None
+        } else {
+            self.render_task_panel(library, cx)
+        };
+        div()
+            .id("tasks-page")
+            .min_h_0()
+            .min_w_0()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .bg(rgb(CANVAS))
+            .when_some(self.tasks.group_draft.as_ref(), |page, input| {
+                page.child(self.task_group_entry(input, cx))
+            })
+            .children(self.task_form_recovery(cx))
+            .children(self.task_reminder_notice(cx))
+            .when_some(self.tasks.notice.clone(), |page, notice| {
+                page.child(
+                    div()
+                        .flex_none()
+                        .p_3()
+                        .border_1()
+                        .border_color(rgb(LINE))
+                        .bg(rgb(PANEL))
+                        .text_xs()
+                        .text_color(rgb(TEXT_SECONDARY))
+                        .child(notice)
+                        .when(self.tasks.last_deleted.is_some(), |notice| {
+                            notice.child(
+                                div()
+                                    .id("undo-delete-task")
+                                    .mt_2()
+                                    .cursor_pointer()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(ACCENT_HOVER))
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.restore_last_task(cx)),
+                                    )
+                                    .child("UNDO DELETE"),
+                            )
+                        }),
+                )
+            })
+            .child(
+                div()
+                    .min_h_0()
+                    .flex_1()
+                    .flex()
+                    .min_w_0()
+                    .relative()
+                    .child(browser)
+                    .when_some(panel, |row, panel| {
+                        if compact {
+                            row.child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .flex()
+                                    .justify_end()
+                                    .child(panel.w_full().max_w_full().occlude()),
+                            )
+                        } else {
+                            row.child(panel)
+                        }
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn change_task_status(&mut self, task_id: String, status: TaskStatus, cx: &mut Context<Self>) {
+        self.mutate_task(task_id, TaskCommand::ChangeStatus { status }, cx);
+    }
+
+    fn toggle_subtask(&mut self, task_id: String, subtask_id: String, cx: &mut Context<Self>) {
+        self.mutate_task(task_id, TaskCommand::ToggleSubtask { subtask_id }, cx);
+    }
+
+    /// Whether an edit to the task is on its way to the library.
+    pub(super) fn tasks_busy(&self, task_id: &str) -> bool {
+        self.tasks.busy.contains(task_id)
+    }
+
+    /// Whether the picker adding a relation is open.
+    pub(super) fn tasks_relation_picker_open(&self) -> bool {
+        self.tasks.relation_picker.is_some()
+    }
+
+    pub(super) fn mutate_task(
+        &mut self,
+        task_id: String,
+        command: TaskCommand,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_task_edit(task_id, TaskEdit::Command(command), cx);
+    }
+
+    fn run_task_edit(&mut self, task_id: String, edit: TaskEdit, cx: &mut Context<Self>) {
+        let revision = self.library_state.snapshot().and_then(|library| {
+            let task = library.tasks.iter().find(|task| task.id == task_id)?;
+            library
+                .task_source_revision(&task.note_id)
+                .map(str::to_owned)
+        });
+        self.run_task_edit_at(task_id, edit, revision, cx);
+    }
+
+    fn run_task_edit_at(
+        &mut self,
+        task_id: String,
+        edit: TaskEdit,
+        revision: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.task_form_edits(&task_id) {
+            return;
+        }
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        if !self.tasks.busy.insert(task_id.clone()) {
+            return;
+        }
+        let added_title = match &edit {
+            TaskEdit::Command(TaskCommand::AddSubtask { title }) => Some(title.clone()),
+            _ => None,
+        };
+        let edited_task = task_id.clone();
+        let epoch = client.epoch();
+        let background = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let result = background
+                .spawn(async move {
+                    match edit {
+                        TaskEdit::Command(command) => client
+                            .mutate_task_at_revision(
+                                MutateTaskInput {
+                                    task_id: edited_task,
+                                    command,
+                                },
+                                revision,
+                            )
+                            .map(Some),
+                        TaskEdit::Move { target, revision } => {
+                            client.move_task(edited_task, target, revision)
+                        }
+                    }
+                })
+                .await;
+            let _ = this.update(&mut *cx, |this, cx| {
+                if this.library_state.active_epoch() != Some(epoch) {
+                    return;
+                }
+                this.tasks.busy.remove(&task_id);
+                if result.is_ok()
+                    && let Some(title) = &added_title
+                    && let Some(selection) = this
+                        .tasks
+                        .selected
+                        .as_ref()
+                        .filter(|selection| selection.id == task_id)
+                {
+                    selection.clear_checklist_title(title, cx);
+                }
+                let error = result
+                    .as_ref()
+                    .err()
+                    .map(|reason| format!("Task update failed: {reason:#}"));
+                if this.tasks.drafts.contains_key(&task_id) {
+                    this.finish_task_draft(
+                        &task_id,
+                        result.ok().flatten().as_ref(),
+                        error.as_deref(),
+                        cx,
+                    );
+                } else {
+                    this.tasks.notice = error;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn request_delete_task(&mut self, task_id: String, cx: &mut Context<Self>) {
+        if self.tasks.drafts.contains_key(&task_id) {
+            self.tasks.notice =
+                Some("Finish saving or discard your edits before deleting this task.".into());
+            cx.notify();
+            return;
+        }
+        if self.task_form_edits(&task_id) {
+            return;
+        }
+        if !self.policy().confirms_task_delete
+            || self.tasks.pending_delete.as_deref() == Some(&task_id)
+        {
+            self.delete_task(task_id, cx);
+        } else {
+            self.tasks.pending_delete = Some(task_id);
+            self.tasks.notice = Some("Choose Confirm move to Trash to remove this task.".into());
+            cx.notify();
+        }
+    }
+
+    fn delete_task(&mut self, task_id: String, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        if !self.tasks.busy.insert(task_id.clone()) {
+            return;
+        }
+        self.tasks.pending_delete = None;
+        let epoch = client.epoch();
+        let background = cx.background_executor().clone();
+        let deleting_task_id = task_id.clone();
+        cx.spawn(async move |this, cx| {
+            let result = background
+                .spawn(async move {
+                    client.delete_task(DeleteTaskInput {
+                        task_id: deleting_task_id,
+                    })
+                })
+                .await;
+            let _ = this.update(&mut *cx, |this, cx| {
+                if this.library_state.active_epoch() != Some(epoch) {
+                    return;
+                }
+                this.tasks.busy.remove(&task_id);
+                match result {
+                    Ok(deleted) => {
+                        if this
+                            .tasks
+                            .selected
+                            .as_ref()
+                            .is_some_and(|selection| selection.id == task_id)
+                        {
+                            this.tasks.selected = None;
+                        }
+                        if this.policy().task_toasts {
+                            this.tasks.notice = None;
+                            this.show_task_toast(
+                                format!("Moved ‘{}’ to Trash", deleted.task.title),
+                                Some(phone::TaskUndo::Restore),
+                                cx,
+                            );
+                        } else {
+                            this.tasks.notice = Some(format!(
+                                "Deleted ‘{}’. The source can be restored.",
+                                deleted.task.title
+                            ));
+                        }
+                        this.tasks.last_deleted = Some(deleted);
+                    }
+                    Err(reason) => {
+                        this.tasks.notice = Some(format!("Could not delete task: {reason:#}"))
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn restore_last_task(&mut self, cx: &mut Context<Self>) {
+        let Some(deleted) = self.tasks.last_deleted.take() else {
+            return;
+        };
+        let Some(client) = self.client.clone() else {
+            self.tasks.last_deleted = Some(deleted);
+            return;
+        };
+        let input = RestoreTaskInput {
+            task_id: deleted.task.id.clone(),
+            note_id: deleted.source.note_id.clone(),
+            source_file: deleted.source.source_file.clone(),
+            trash_id: deleted.source.trash_id.clone(),
+        };
+        let retry = deleted.clone();
+        let epoch = client.epoch();
+        let background = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let result = background
+                .spawn(async move { client.restore_task(input) })
+                .await;
+            let _ = this.update(&mut *cx, |this, cx| {
+                if this.library_state.active_epoch() != Some(epoch) {
+                    return;
+                }
+                match result {
+                    Ok(restored) if this.policy().task_toasts => this.show_task_toast(
+                        format!("Restored ‘{}’", restored.task.title),
+                        None,
+                        cx,
+                    ),
+                    Ok(restored) => {
+                        this.tasks.notice = Some(format!("Restored ‘{}’.", restored.task.title))
+                    }
+                    Err(reason) => {
+                        this.tasks.last_deleted = Some(retry);
+                        this.tasks.notice = Some(format!("Could not restore task: {reason:#}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Opens the Tasks page on `id`, as from a task card elsewhere.
+    pub(super) fn show_task_in_tasks(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.navigate(crate::route::Route::Tasks, cx);
+        if self.route.is_tasks() {
+            self.select_task(id, window, cx);
+        }
+    }
+
+    pub(super) fn close_task_overlays(&mut self, cx: &mut Context<Self>) {
+        if self.tasks.relation_picker.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.tasks.group_draft.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.tasks.form.as_ref().is_some_and(|form| form.busy) {
+            return;
+        }
+        if self.tasks.form.take().is_none() {
+            self.close_phone_task_detail(cx);
+            self.tasks.selected = None;
+        }
+        self.tasks.pending_delete = None;
+        cx.notify();
+    }
+}
+
+pub(super) const TASK_STATUSES: [TaskStatus; 4] = [
+    TaskStatus::Todo,
+    TaskStatus::InProgress,
+    TaskStatus::Blocked,
+    TaskStatus::Done,
+];
+
+fn status_label(status: TaskStatus) -> &'static str {
+    match status {
+        TaskStatus::Todo => "TO DO",
+        TaskStatus::InProgress => "IN PROGRESS",
+        TaskStatus::Blocked => "BLOCKED",
+        TaskStatus::Done => "DONE",
+    }
+}
+
+pub(super) fn status_color(status: TaskStatus) -> u32 {
+    match status {
+        TaskStatus::Todo => TEXT_SECONDARY,
+        TaskStatus::InProgress => ACCENT_HOVER,
+        TaskStatus::Blocked => 0xd28c55,
+        TaskStatus::Done => 0x6faa87,
+    }
+}
+
+impl CastleApp {
+    pub(super) fn clear_restored_task(&mut self, id: &str) {
+        if self
+            .tasks
+            .last_deleted
+            .as_ref()
+            .is_some_and(|item| item.source.trash_id == id)
+        {
+            self.tasks.last_deleted = None;
+            self.tasks.notice = None;
+            self.tasks.toast = None;
+        }
+    }
+}
