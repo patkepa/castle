@@ -105,6 +105,7 @@ impl Drop for Owner {
 }
 
 pub struct Project {
+    uploaded: sync::Uploaded,
     db: Connection,
     rt: Runtime,
     database: turso::Database,
@@ -187,6 +188,7 @@ impl Project {
             db,
             rt,
             database,
+            uploaded: Default::default(),
             _owner: owner,
             path: path.to_owned(),
             marker: None,
@@ -225,13 +227,6 @@ impl Project {
     }
 
     pub fn import(root: &Path, dest: &Path) -> Result<()> {
-        Self::import_with_dates(root, dest, &HashMap::new())
-    }
-    pub fn import_with_dates(
-        root: &Path,
-        dest: &Path,
-        dates: &HashMap<String, String>,
-    ) -> Result<()> {
         ensure!(root.is_dir(), "Choose a library directory");
         let root = root.canonicalize()?;
         let parent = destination_parent(dest)?;
@@ -249,18 +244,6 @@ impl Project {
             before == scan(&root)?,
             "Source library changed during import"
         );
-        project.rt.block_on(async {
-            for (name, date) in dates {
-                project
-                    .db
-                    .execute(
-                        "INSERT OR REPLACE INTO stash_date VALUES(?,?)",
-                        params![name.as_str(), date.as_str()],
-                    )
-                    .await?;
-            }
-            Ok::<_, anyhow::Error>(())
-        })?;
         project.reclaim()?;
         project.checkpoint()?;
         drop(project);
@@ -397,7 +380,6 @@ impl Project {
         new: &BTreeMap<String, Stamp>,
     ) -> Result<bool> {
         if old == new {
-            self.checkpoint()?;
             return Ok(false);
         }
         self.rt.block_on(async {
@@ -508,19 +490,6 @@ impl Project {
                     } else {
                         None
                     };
-                    if kind == "text" && name.starts_with("stash/") {
-                        let time = fs::metadata(root.join(name))?;
-                        let date = chrono::DateTime::<chrono::Utc>::from(
-                            time.created().or_else(|_| time.modified())?,
-                        )
-                        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-                        self.db
-                            .execute(
-                                "INSERT OR IGNORE INTO stash_date VALUES(?,?)",
-                                params![name.as_str(), date],
-                            )
-                            .await?;
-                    }
                     self.db
                         .execute(
                             "INSERT OR REPLACE INTO entry VALUES(?,?,?,?,?,?)",
@@ -538,12 +507,6 @@ impl Project {
                         .await?;
                 }
                 self.db
-                    .execute(
-                        "DELETE FROM stash_date WHERE path NOT IN (SELECT path FROM entry)",
-                        (),
-                    )
-                    .await?;
-                self.db
                     .execute("UPDATE project SET revision=revision+1", ())
                     .await?;
                 self.db.execute("COMMIT", ()).await?;
@@ -555,7 +518,6 @@ impl Project {
             }
             result
         })?;
-        self.checkpoint()?;
         Ok(true)
     }
 
@@ -804,20 +766,6 @@ impl Library {
             known,
         })
     }
-    pub fn stash_dates(&self) -> Result<HashMap<String, String>> {
-        let project = &self.project;
-        project.rt.block_on(async {
-            let mut dates = HashMap::new();
-            let mut rows = project
-                .db
-                .query("SELECT path,created_at FROM stash_date", ())
-                .await?;
-            while let Some(row) = rows.next().await? {
-                dates.insert(row.get(0)?, row.get(1)?);
-            }
-            Ok(dates)
-        })
-    }
     /// Stage an original media file and publish a project-relative link in one edit.
     pub fn add_media(&mut self, source: &Path) -> Result<String> {
         let name = source
@@ -825,9 +773,18 @@ impl Library {
             .and_then(|s| s.to_str())
             .context("Choose a media file")?;
         validate_path(name)?;
+        let image = source
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "png" | "apng" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "avif"
+                )
+            });
         ensure!(
-            media::mime(name).is_some(),
-            "Unsupported audio or video format"
+            image || media::mime(name).is_some(),
+            "Unsupported image, audio or video format"
         );
         let project = &self.project;
         let size = source.metadata()?.len();
@@ -841,6 +798,19 @@ impl Library {
             .marker
             .as_deref()
             .context("Open a live project to add media")?;
+        // The image renderer reads a local file, while playback uses the
+        // streaming server. Keep images materialized just as extract() does.
+        if image {
+            let mut file = tempfile::NamedTempFile::new_in(&directory)?;
+            std::io::copy(&mut fs::File::open(source)?, &mut file)?;
+            file.persist_noclobber(&dest)?;
+            if let Err(error) = self.commit_changes() {
+                fs::remove_file(dest)?;
+                return Err(error);
+            }
+            self.checkpoint()?;
+            return Ok(relative);
+        }
         project
             .rt
             .block_on(project.db.execute("UPDATE cleanup SET pending=1", ()))?;
@@ -866,12 +836,23 @@ impl Library {
         &self.project.path
     }
     pub fn commit(&mut self) -> Result<()> {
+        self.commit_changes()?;
+        self.checkpoint()
+    }
+
+    /// Commit the database transaction before checkpointing. Callers that
+    /// roll back working files must distinguish these two failure points.
+    pub fn commit_changes(&mut self) -> Result<()> {
         let current = scan(&self.root)?;
         if self.project.apply(&self.root, &self.known, &current)? && self.project.sync_enabled {
             self.upload_requested = true;
         }
         self.known = current;
         Ok(())
+    }
+
+    pub fn checkpoint(&self) -> Result<()> {
+        self.project.checkpoint()
     }
 }
 async fn copy_bytes(

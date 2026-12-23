@@ -12,7 +12,9 @@ use super::{
     CastleApp,
     form::SelectedTask,
     ordering::TaskFace,
-    presentation::{DateGroup, PERSONAL, TaskGroup, default_task, due_label, task_matches},
+    presentation::{
+        DateGroup, PERSONAL, TaskGroup, default_task, due_label, task_date, task_matches,
+    },
     relations::{parent_title, waiting_label},
     status_color,
 };
@@ -88,6 +90,13 @@ impl CastleApp {
         // The phone's task screen stays on its task whatever list it leaves,
         // until the task itself is gone.
         if self.on_phone() {
+            if let Some(library) = self.library_state.snapshot() {
+                self.tasks.acknowledged.retain(|_, saved| {
+                    library
+                        .task_source_revision(&saved.task.note_id)
+                        .is_some_and(|revision| revision != saved.source.revision)
+                });
+            }
             let gone = self.tasks.selected.as_ref().is_some_and(|selection| {
                 self.library_state.snapshot().is_some_and(|library| {
                     !library.tasks.iter().any(|task| task.id == selection.id)
@@ -97,7 +106,6 @@ impl CastleApp {
                 self.tasks.selected = None;
                 self.tasks.detail = None;
             }
-            self.flush_phone_detail(cx);
             return;
         }
         if !self.route.is_tasks() {
@@ -317,7 +325,7 @@ impl CastleApp {
                     )
                     .child(task_row_labels(all, task)),
             )
-            .when(!task.target_date.is_empty(), |row| {
+            .when(task_date(task).is_some(), |row| {
                 row.child(
                     div()
                         .flex_none()

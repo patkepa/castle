@@ -47,6 +47,7 @@ pub(super) enum Phase {
 }
 
 /// One save on its way.
+#[derive(Clone)]
 pub(super) struct Ticket {
     /// How many edits it contains.
     edits: u64,
@@ -56,7 +57,7 @@ pub(super) struct Ticket {
     pub(super) is_forced: bool,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum SaveError {
     /// The file is not the version that the note was read from.
     Conflict,
@@ -118,6 +119,10 @@ impl Saving {
         &self.source_file
     }
 
+    pub(super) fn revision(&self) -> &str {
+        &self.revision
+    }
+
     /// Counts up with every edit.
     pub(super) fn edits(&self) -> u64 {
         self.edits
@@ -155,7 +160,7 @@ impl Saving {
             edits: self.edits,
             revision: self.revision.clone(),
             source_file: self.source_file.clone(),
-            is_forced: self.is_forced,
+            is_forced: std::mem::take(&mut self.is_forced),
         })
     }
 
@@ -235,8 +240,11 @@ impl Saving {
         Some(theirs)
     }
 
-    /// From now on this note is written even if it would not look the same.
+    /// Only the save the user approved can bypass the read-back check.
     pub(super) fn save_anyway(&mut self) {
+        if self.phase != Phase::Unfaithful {
+            return;
+        }
         self.is_forced = true;
         self.phase = Phase::Quiet;
     }
@@ -446,7 +454,11 @@ mod tests {
         assert_eq!(saving.phase(), &Phase::Unfaithful);
         assert_eq!(saving.due(), None);
         saving.save_anyway();
-        assert!(saving.begin(now).unwrap().is_forced);
+        let forced = saving.begin(now).unwrap();
+        assert!(forced.is_forced);
+        saving.edited(now);
+        saving.finish(forced, Ok("2".into()));
+        assert!(!saving.begin(now).unwrap().is_forced);
     }
 
     #[test]

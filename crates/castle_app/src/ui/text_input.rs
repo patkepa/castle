@@ -72,6 +72,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TextInputKind {
     Search,
+    Palette,
     Find,
     TaskSearch,
     PeopleSearch,
@@ -88,6 +89,15 @@ struct EditRecord {
     selection_before_reversed: bool,
     selection_after: Range<usize>,
     selection_after_reversed: bool,
+}
+
+/// Canvas shares a typing operation between the field and the board's history.
+/// Other editors retain their own undo behavior.
+#[derive(Default)]
+struct Typing {
+    batch: u64,
+    last_insert: Option<std::time::Instant>,
+    history_step: Option<bool>,
 }
 
 struct CachedLine {
@@ -110,11 +120,13 @@ pub(crate) struct TextInput {
     is_selecting: bool,
     undo_stack: Vec<EditRecord>,
     redo_stack: Vec<EditRecord>,
+    typing: Option<Typing>,
     find_query: String,
     find_matches: Vec<Range<usize>>,
     active_match: Option<usize>,
     /// Stretches a fixed-width input across its container, as on iPhone.
     fill_width: bool,
+    code: bool,
     /// Draws a single-line input as bare text, without a field's frame.
     plain: bool,
 }
@@ -132,6 +144,7 @@ impl TextInput {
             selected_range: 0..0,
             selection_reversed: false,
             fill_width: false,
+            code: false,
             plain: false,
             marked_range: None,
             kind,
@@ -141,6 +154,7 @@ impl TextInput {
             is_selecting: false,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
+            typing: None,
             find_query: String::new(),
             find_matches: Vec::new(),
             active_match: None,
@@ -151,8 +165,32 @@ impl TextInput {
         &self.content
     }
 
+    pub(super) fn group_typing(&mut self) {
+        self.typing = Some(Typing::default());
+    }
+
+    pub(super) fn typing_batch(&self) -> u64 {
+        self.typing.as_ref().map_or(0, |t| t.batch)
+    }
+
+    pub(super) fn typing_history_step(&self) -> Option<bool> {
+        self.typing.as_ref()?.history_step
+    }
+
+    pub(super) fn end_typing(&mut self) {
+        if let Some(typing) = &mut self.typing {
+            typing.last_insert = None;
+        }
+    }
+
     pub(crate) fn fill_width(mut self) -> Self {
         self.fill_width = true;
+        self
+    }
+
+    /// Uses the code font, for editing a note's source.
+    pub(crate) fn code(mut self) -> Self {
+        self.code = true;
         self
     }
 
@@ -163,6 +201,7 @@ impl TextInput {
     }
 
     pub(crate) fn set_text(&mut self, content: impl Into<String>, cx: &mut Context<Self>) {
+        self.end_typing();
         self.content = content.into();
         let cursor = if self.kind == TextInputKind::Editor {
             0
@@ -246,12 +285,20 @@ impl TextInput {
         self.move_to(offset, cx);
     }
 
-    fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_vertical(-1, false, cx);
+    fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
+        if self.kind == TextInputKind::Palette {
+            window.dispatch_action(Box::new(super::actions::SearchPrevious), cx);
+        } else {
+            self.move_vertical(-1, false, cx);
+        }
     }
 
-    fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_vertical(1, false, cx);
+    fn down(&mut self, _: &Down, window: &mut Window, cx: &mut Context<Self>) {
+        if self.kind == TextInputKind::Palette {
+            window.dispatch_action(Box::new(super::actions::SearchNext), cx);
+        } else {
+            self.move_vertical(1, false, cx);
+        }
     }
 
     fn page_up(&mut self, _: &PageUp, _: &mut Window, cx: &mut Context<Self>) {
@@ -310,6 +357,8 @@ impl TextInput {
     fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
         if self.kind == TextInputKind::Editor {
             self.replace_text_in_range(None, "\n", window, cx);
+        } else if self.kind == TextInputKind::Palette {
+            window.dispatch_action(Box::new(super::actions::OpenSearchResult), cx);
         } else if self.kind == TextInputKind::PeopleSearch {
             window.dispatch_action(Box::new(super::actions::OpenSelected), cx);
         } else if self.kind == TextInputKind::SheetCell {
@@ -355,7 +404,7 @@ impl TextInput {
         self.selected_range = edit.selection_before.clone();
         self.selection_reversed = edit.selection_before_reversed;
         self.redo_stack.push(edit);
-        self.after_edit(cx);
+        self.after_history_step(false, cx);
     }
 
     fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
@@ -368,7 +417,7 @@ impl TextInput {
         self.selected_range = edit.selection_after.clone();
         self.selection_reversed = edit.selection_after_reversed;
         self.undo_stack.push(edit);
-        self.after_edit(cx);
+        self.after_history_step(true, cx);
     }
 
     fn mouse_down_line(
@@ -408,6 +457,7 @@ impl TextInput {
     }
 
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.end_typing();
         let offset = offset.min(self.content.len());
         self.selected_range = offset..offset;
         self.selection_reversed = false;
@@ -417,6 +467,7 @@ impl TextInput {
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.end_typing();
         let offset = offset.min(self.content.len());
         if self.selection_reversed {
             self.selected_range.start = offset;
@@ -553,15 +604,41 @@ impl TextInput {
         }
     }
 
-    fn record_edit(&mut self, edit: EditRecord) {
+    fn record_edit(&mut self, edit: EditRecord, cx: &App) {
+        self.redo_stack.clear();
+        if let Some(typing) = &mut self.typing {
+            typing.history_step = None;
+            let now = cx.background_executor().now();
+            let previous = typing.last_insert.take();
+            if edit.removed.is_empty()
+                && edit.inserted.chars().count() == 1
+                && edit.inserted != "\n"
+                && self.marked_range.is_none()
+            {
+                typing.last_insert = Some(now);
+                if previous.is_some_and(|time| {
+                    now.duration_since(time) < std::time::Duration::from_millis(750)
+                }) && let Some(last) = self.undo_stack.last_mut()
+                    && last.start + last.inserted.len() == edit.start
+                {
+                    last.inserted.push_str(&edit.inserted);
+                    last.selection_after = edit.selection_after;
+                    return;
+                }
+            }
+            typing.batch = typing.batch.wrapping_add(1);
+        }
         if self.undo_stack.len() == HISTORY_LIMIT {
             self.undo_stack.remove(0);
         }
         self.undo_stack.push(edit);
-        self.redo_stack.clear();
     }
 
-    fn after_edit(&mut self, cx: &mut Context<Self>) {
+    fn after_history_step(&mut self, redo: bool, cx: &mut Context<Self>) {
+        self.end_typing();
+        if let Some(typing) = &mut self.typing {
+            typing.history_step = Some(redo);
+        }
         self.marked_range = None;
         self.rebuild_lines();
         self.refresh_find_matches();
@@ -684,15 +761,18 @@ impl EntityInputHandler for TextInput {
         let cursor = range.start + new_text.len();
         self.selected_range = cursor..cursor;
         self.selection_reversed = false;
-        self.record_edit(EditRecord {
-            start: range.start,
-            removed,
-            inserted: new_text,
-            selection_before,
-            selection_before_reversed,
-            selection_after: self.selected_range.clone(),
-            selection_after_reversed: self.selection_reversed,
-        });
+        self.record_edit(
+            EditRecord {
+                start: range.start,
+                removed,
+                inserted: new_text,
+                selection_before,
+                selection_before_reversed,
+                selection_after: self.selected_range.clone(),
+                selection_after_reversed: self.selection_reversed,
+            },
+            cx,
+        );
         self.marked_range = None;
         self.rebuild_lines();
         self.refresh_find_matches();
@@ -731,15 +811,18 @@ impl EntityInputHandler for TextInput {
                 cursor..cursor
             });
         self.selection_reversed = false;
-        self.record_edit(EditRecord {
-            start: range.start,
-            removed,
-            inserted: new_text.to_owned(),
-            selection_before,
-            selection_before_reversed,
-            selection_after: self.selected_range.clone(),
-            selection_after_reversed: self.selection_reversed,
-        });
+        self.record_edit(
+            EditRecord {
+                start: range.start,
+                removed,
+                inserted: new_text.to_owned(),
+                selection_before,
+                selection_before_reversed,
+                selection_after: self.selected_range.clone(),
+                selection_after_reversed: self.selection_reversed,
+            },
+            cx,
+        );
         self.rebuild_lines();
         self.refresh_find_matches();
         self.scroll_to_cursor();
@@ -802,6 +885,7 @@ impl gpui::Render for TextInput {
         let base = div()
             .id(match self.kind {
                 TextInputKind::Search => "library-search-input",
+                TextInputKind::Palette => "search-palette-input",
                 TextInputKind::Find => "editor-find-input",
                 TextInputKind::TaskSearch => "task-search-input",
                 TextInputKind::PeopleSearch => "people-search-input",
@@ -836,18 +920,44 @@ impl gpui::Render for TextInput {
 
         match self.kind {
             TextInputKind::Search
+            | TextInputKind::Palette
             | TextInputKind::Find
             | TextInputKind::PeopleSearch
             | TextInputKind::TaskSearch
             | TextInputKind::SheetCell
             | TextInputKind::FormField(_) => {
-                base.h(px(28.))
-                    .map(|field| match self.kind {
-                        TextInputKind::SheetCell | TextInputKind::FormField(_) => field.w_full(),
-                        _ if self.fill_width => field.w_full(),
-                        TextInputKind::Find => field.w(px(260.)),
-                        _ => field.w(px(220.)),
-                    })
+                base.flex()
+                    .items_center()
+                    .h(px(if self.kind == TextInputKind::Palette {
+                        40.0
+                    } else {
+                        28.0
+                    }))
+                    .when(
+                        self.fill_width
+                            || matches!(
+                                self.kind,
+                                TextInputKind::Palette
+                                    | TextInputKind::SheetCell
+                                    | TextInputKind::FormField(_)
+                            ),
+                        |element| element.w_full(),
+                    )
+                    .when(
+                        !self.fill_width
+                            && !matches!(
+                                self.kind,
+                                TextInputKind::Palette
+                                    | TextInputKind::SheetCell
+                                    | TextInputKind::FormField(_)
+                            ),
+                        |element| {
+                            element.w(px(match self.kind {
+                                TextInputKind::Find => 260.0,
+                                _ => 220.0,
+                            }))
+                        },
+                    )
                     .when(!self.plain, |element| {
                         element
                             .px_3()
@@ -881,7 +991,9 @@ impl gpui::Render for TextInput {
                     .border_1()
                     .border_color(rgb(if focused { ACTIVE } else { LINE }))
                     .bg(rgb(PANEL))
-                    .font_family(crate::theme::CODE_FONT)
+                    .when(self.code, |editor| {
+                        editor.font_family(crate::theme::CODE_FONT)
+                    })
                     .text_sm()
                     .line_height(px(EDITOR_LINE_HEIGHT))
                     .text_color(rgb(TEXT))

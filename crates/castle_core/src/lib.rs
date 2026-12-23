@@ -14,6 +14,7 @@ mod normalization;
 mod note_document;
 mod note_links;
 mod obsidian;
+mod properties;
 mod records;
 mod references;
 mod relationships;
@@ -33,8 +34,8 @@ pub use canvas::{
 pub use canvas_media::{CanvasMediaKind, import_canvas_media, resolve_canvas_media};
 pub use castle_actions::{CastleCreation, CastleCreationResult};
 pub use compiler::{
-    CompileOptions, compile_changed_sources, compile_library, compile_source_overrides,
-    is_library_section, load_stash_created_at,
+    CompileOptions, TitleSource, compile_changed_sources, compile_library,
+    compile_source_overrides, is_library_section,
 };
 pub use configuration::{CastleConfiguration, load_castle_configuration};
 pub use index_projection::{
@@ -55,6 +56,8 @@ pub use note_document::{
     MarkKind, Marker, NoteDocument, Position, Selection, Table, TableRow, Text, Unit,
 };
 pub use note_links::{NoteLinkIndex, ResolvedNoteLink};
+pub use properties::{Property, PropertyValue, read_properties, set_property};
+pub use records::NoteForm;
 pub use service::{
     CastleService, CompilationDelta, CreateFolderInput, CreateFolderResult, CreateSourceInput,
     DeleteFolderInput, DeleteFolderResult, DeleteSourceInput, DeleteSourceResult, MoveSourceInput,

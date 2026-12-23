@@ -288,7 +288,6 @@ castle_app/src/
     tasks/
     calendar/
     people/
-    stash/
     canvas/
     sheets/
     playlists/
@@ -503,14 +502,14 @@ interruption points without data loss.
 - Castle Actions.
 - Tasks including list, groups, kanban, inspector, checklist, delete, and undo.
 - Calendar month/week/year/timetable and event editing.
-- Stash, People, relationship hierarchy, graph, and person editing.
+- People, relationship hierarchy, graph, and person editing.
 
 Move deterministic Markdown builders and presentation selectors into Rust when
 they express shared domain behavior. Keep GPUI-only selection and layout logic
 inside each feature.
 
 Exit gate: native and Electron golden fixtures produce equivalent record writes
-and projections for tasks, events, people, and stash entries.
+and projections for tasks, events, and people.
 
 The first native Tasks slice is now end-to-end: the typed route and Castle shell
 open a searchable/filterable kanban, cards navigate to their source note, and

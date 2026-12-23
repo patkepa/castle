@@ -119,7 +119,7 @@ impl CastleApp {
         };
         let link = match &dialog.purpose {
             CardPurpose::Task(link) => link.clone(),
-            CardPurpose::Card => {
+            CardPurpose::Card | CardPurpose::Note(_) => {
                 active.card_dialog = Some(dialog);
                 return;
             }

@@ -2,7 +2,6 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
-    process::Command,
     sync::LazyLock,
     time::{Instant, SystemTime},
 };
@@ -35,7 +34,6 @@ use crate::{
     tasks::build_tasks,
 };
 
-const STASH_PREVIEW_LIMIT: usize = 600;
 static EXCERPT_SKIP: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(#{1,6}\s|[-*+]\s|\d+\.\s|>|---+$|\|)").unwrap());
 static HEADING_PATTERN: LazyLock<Regex> =
@@ -54,7 +52,7 @@ enum SectionKind {
     Records,
 }
 
-const SECTIONS: [SectionDefinition; 10] = [
+const SECTIONS: [SectionDefinition; 9] = [
     SectionDefinition {
         id: "personal",
         label: "Personal",
@@ -84,11 +82,6 @@ const SECTIONS: [SectionDefinition; 10] = [
         id: "notes",
         label: "Notes",
         kind: SectionKind::Collection("document"),
-    },
-    SectionDefinition {
-        id: "stash",
-        label: "Stash",
-        kind: SectionKind::Collection("inbox"),
     },
     SectionDefinition {
         id: "playlists",
@@ -125,7 +118,6 @@ pub struct CompileOptions {
     pub library_root: PathBuf,
     pub repository_root: PathBuf,
     pub source_overrides: BTreeMap<PathBuf, String>,
-    cached_stash_created_at: Option<HashMap<String, String>>,
 }
 
 impl CompileOptions {
@@ -134,22 +126,11 @@ impl CompileOptions {
             library_root: library_root.into(),
             repository_root: repository_root.into(),
             source_overrides: BTreeMap::new(),
-            cached_stash_created_at: None,
         }
     }
 
-    pub fn for_library(library: &castle_project::Library, repository: &Path) -> Result<Self> {
-        let mut options = Self::new(library.root(), repository);
-        options.cached_stash_created_at = Some(library.stash_dates()?);
-        Ok(options)
-    }
-
-    pub(crate) fn with_cached_stash_created_at(
-        mut self,
-        stash_created_at: &HashMap<String, String>,
-    ) -> Self {
-        self.cached_stash_created_at = Some(stash_created_at.clone());
-        self
+    pub fn for_library(library: &castle_project::Library, repository: &Path) -> Self {
+        Self::new(library.root(), repository)
     }
 }
 
@@ -164,10 +145,6 @@ pub fn compile_library(options: &CompileOptions) -> Result<CastleCompilation> {
         .repository_root
         .canonicalize()
         .unwrap_or_else(|_| options.repository_root.clone());
-    let stash_created_at = options
-        .cached_stash_created_at
-        .clone()
-        .unwrap_or_else(|| load_stash_created_at(&library_root, &repository_root));
     let mut notes = Vec::new();
 
     for section in &SECTIONS {
@@ -181,13 +158,12 @@ pub fn compile_library(options: &CompileOptions) -> Result<CastleCompilation> {
                 &section_root,
                 &source_path,
                 &library_root,
-                &stash_created_at,
                 &options.source_overrides,
             )?);
         }
     }
 
-    compile_notes(library_root, repository_root, stash_created_at, notes)
+    compile_notes(library_root, repository_root, notes)
 }
 
 pub(crate) fn compile_source_override(
@@ -225,7 +201,6 @@ pub fn compile_source_overrides(
             &section_root,
             source_path,
             &previous.library_root,
-            &previous.stash_created_at,
             source_overrides,
         )?;
         let index = source_notes
@@ -244,7 +219,6 @@ pub fn compile_source_overrides(
         return compile_notes(
             previous.library_root.clone(),
             previous.repository_root.clone(),
-            previous.stash_created_at.clone(),
             source_notes,
         );
     }
@@ -288,7 +262,6 @@ pub fn compile_source_overrides(
     let compilation = finalize_compilation(
         previous.library_root.clone(),
         previous.repository_root.clone(),
-        previous.stash_created_at.clone(),
         source_notes,
         compiled_notes,
         previous.asset_files.clone(),
@@ -319,7 +292,6 @@ pub fn compile_changed_sources(
 fn compile_notes(
     library_root: PathBuf,
     repository_root: PathBuf,
-    stash_created_at: HashMap<String, String>,
     mut notes: Vec<SourceNote>,
 ) -> Result<CastleCompilation> {
     let compile_started = Instant::now();
@@ -376,7 +348,6 @@ fn compile_notes(
     let compilation = finalize_compilation(
         library_root,
         repository_root,
-        stash_created_at,
         source_notes,
         notes,
         asset_files,
@@ -393,7 +364,6 @@ fn compile_notes(
 fn finalize_compilation(
     library_root: PathBuf,
     repository_root: PathBuf,
-    stash_created_at: HashMap<String, String>,
     source_notes: Vec<SourceNote>,
     mut notes: Vec<SourceNote>,
     asset_files: Vec<PathBuf>,
@@ -450,7 +420,7 @@ fn finalize_compilation(
                 .iter()
                 .filter(|note| note.section == section.id)
                 .count();
-            (count > 0 || section.id == "stash").then(|| SectionSummary {
+            (count > 0).then(|| SectionSummary {
                 id: section.id.to_owned(),
                 label: section.label.to_owned(),
                 icon: icon.to_owned(),
@@ -510,7 +480,6 @@ fn finalize_compilation(
         stats,
         compiled_notes: notes.clone(),
         source_notes,
-        stash_created_at,
     };
     log_compile_phase("resources_and_catalog", resources_started);
     Ok(compilation)
@@ -600,7 +569,6 @@ fn obsidian_identity(note: &SourceNote) -> (&str, &str, &str, &str, &str, &[Stri
 fn derive_note_fields(note: &mut SourceNote) {
     note.headings = extract_headings(&note.content);
     note.excerpt = create_excerpt(&note.content);
-    note.preview = (note.section == "stash").then(|| create_stash_preview(&note.content));
     note.word_count = count_words(&note.content);
     note.reading_minutes = usize::max(1, note.word_count.div_ceil(220));
     note.search_text = create_search_text(note);
@@ -637,7 +605,6 @@ fn read_note(
     section_root: &Path,
     source_path: &Path,
     library_root: &Path,
-    stash_created_at: &HashMap<String, String>,
     source_overrides: &BTreeMap<PathBuf, String>,
 ) -> Result<SourceNote> {
     let absolute_path = source_path.canonicalize()?;
@@ -669,22 +636,7 @@ fn read_note(
         .strip_suffix(".mdx")
         .or_else(|| relative_path.strip_suffix(".md"))
         .unwrap_or(&relative_path);
-    let basename = relative_without_extension
-        .rsplit('/')
-        .next()
-        .unwrap_or(relative_without_extension);
-    let fallback_title = if section.id == "journal" {
-        basename.to_owned()
-    } else {
-        humanize(basename)
-    };
-    let heading_title = first_heading(&parsed.content);
-    let title = ["name", "title"]
-        .iter()
-        .map(|key| first_string(parsed.frontmatter.get(*key)))
-        .find(|value| !value.is_empty())
-        .or_else(|| (!heading_title.is_empty()).then_some(heading_title))
-        .unwrap_or(fallback_title);
+    let (title, _) = note_title(&parsed.frontmatter, &parsed.content, &source_file);
     let id = first_string(parsed.frontmatter.get("id"));
     let id = if id.is_empty() {
         format!("{}/{}", section.id, relative_without_extension)
@@ -712,18 +664,6 @@ fn read_note(
     let avatar_url = resolve_asset_url(parsed.frontmatter.get("avatar"), &source_file);
     let modified_at = note_modified_at(&parsed.frontmatter, &metadata)?;
     let content = parsed.content;
-    let created_at = (section.id == "stash").then(|| {
-        stash_created_at
-            .get(&source_file)
-            .cloned()
-            .unwrap_or_else(|| {
-                system_time_iso(
-                    metadata
-                        .created()
-                        .unwrap_or_else(|_| metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH)),
-                )
-            })
-    });
 
     Ok(SourceNote {
         task_source_revision: (section.id == "tasks")
@@ -736,13 +676,11 @@ fn read_note(
         route,
         title,
         excerpt: String::new(),
-        preview: None,
         headings: Vec::new(),
         tags,
         aliases,
         status,
         avatar_url,
-        created_at,
         modified_at,
         word_count: 0,
         reading_minutes: 0,
@@ -767,7 +705,7 @@ fn read_note(
     })
 }
 
-fn normalize_aliases(value: Option<&Value>) -> Vec<String> {
+pub(crate) fn normalize_aliases(value: Option<&Value>) -> Vec<String> {
     match value {
         Some(Value::Array(values)) => values
             .iter()
@@ -795,7 +733,38 @@ fn normalize_person_status(section: &str, status: String) -> String {
     }
 }
 
-fn first_heading(content: &str) -> String {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TitleSource {
+    Property(&'static str),
+    Heading,
+    FileName,
+}
+
+pub(crate) fn note_title(frontmatter: &Value, content: &str, file: &str) -> (String, TitleSource) {
+    for key in ["name", "title"] {
+        let value = first_string(frontmatter.get(key));
+        if !value.is_empty() {
+            return (value, TitleSource::Property(key));
+        }
+    }
+    let heading = first_heading(content);
+    if !heading.is_empty() {
+        return (heading, TitleSource::Heading);
+    }
+    let name = file.rsplit('/').next().unwrap_or(file);
+    let stem = name
+        .strip_suffix(".md")
+        .or_else(|| name.strip_suffix(".mdx"))
+        .unwrap_or(name);
+    let title = if file.starts_with("journal/") {
+        stem.to_owned()
+    } else {
+        humanize(stem)
+    };
+    (title, TitleSource::FileName)
+}
+
+pub(crate) fn first_heading(content: &str) -> String {
     content
         .split('\n')
         .map(|line| line.trim_end_matches('\r'))
@@ -805,6 +774,11 @@ fn first_heading(content: &str) -> String {
         .unwrap_or_default()
 }
 
+pub(crate) fn repeats_title(heading: &str, title: &str) -> bool {
+    heading.trim() == title
+        || normalize_lookup(&clean_inline_markdown(heading)) == normalize_lookup(title)
+}
+
 fn remove_duplicate_title(content: &str, title: &str) -> String {
     let mut lines = content
         .split('\n')
@@ -812,7 +786,7 @@ fn remove_duplicate_title(content: &str, title: &str) -> String {
         .collect::<Vec<_>>();
     if let Some(index) = lines.iter().position(|line| !line.trim().is_empty())
         && let Some(heading) = lines[index].strip_prefix("# ")
-        && normalize_lookup(&clean_inline_markdown(heading)) == normalize_lookup(title)
+        && repeats_title(heading, title)
     {
         lines.remove(index);
     }
@@ -895,21 +869,6 @@ fn create_excerpt(content: &str) -> String {
         return plain;
     }
     "Open this note to read more.".to_owned()
-}
-
-fn create_stash_preview(content: &str) -> String {
-    let normalized = content.trim();
-    if normalized.chars().count() <= STASH_PREVIEW_LIMIT {
-        return normalized.to_owned();
-    }
-    format!(
-        "{}…",
-        normalized
-            .chars()
-            .take(STASH_PREVIEW_LIMIT - 1)
-            .collect::<String>()
-            .trim_end()
-    )
 }
 
 fn resolve_asset_url(value: Option<&Value>, source_file: &str) -> String {
@@ -1326,74 +1285,6 @@ fn js_string(value: &Value) -> String {
     }
 }
 
-pub fn load_stash_created_at(
-    library_root: &Path,
-    repository_root: &Path,
-) -> HashMap<String, String> {
-    let Ok(relative_library_root) = library_root.strip_prefix(repository_root) else {
-        return HashMap::new();
-    };
-    let relative_library_root = slash_path(relative_library_root);
-    let stash_path = if relative_library_root.is_empty() {
-        "stash".to_owned()
-    } else {
-        format!("{relative_library_root}/stash")
-    };
-    let Ok(output) = Command::new("git")
-        .args([
-            "-c",
-            "core.quotePath=false",
-            "log",
-            "--diff-filter=A",
-            "--format=%x1e%aI",
-            "--name-only",
-            "--",
-            &stash_path,
-        ])
-        .current_dir(repository_root)
-        .output()
-    else {
-        return HashMap::new();
-    };
-    if !output.status.success() {
-        return HashMap::new();
-    }
-    let history = String::from_utf8_lossy(&output.stdout);
-    parse_stash_git_history(&history, &relative_library_root)
-}
-
-fn parse_stash_git_history(history: &str, relative_library_root: &str) -> HashMap<String, String> {
-    let source_prefix = if relative_library_root.is_empty() {
-        String::new()
-    } else {
-        format!("{relative_library_root}/")
-    };
-    let stash_prefix = format!("{source_prefix}stash/");
-    let mut created_at = HashMap::new();
-    for record in history.split('\u{1e}') {
-        let mut lines = record.lines();
-        let Some(raw_date) = lines.next() else {
-            continue;
-        };
-        let Ok(date) = DateTime::parse_from_rfc3339(raw_date.trim()) else {
-            continue;
-        };
-        let timestamp = date
-            .with_timezone(&Utc)
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        for raw_path in lines {
-            let path = raw_path.trim().replace('\\', "/");
-            if !path.starts_with(&stash_prefix)
-                || !(path.ends_with(".md") || path.ends_with(".mdx"))
-            {
-                continue;
-            }
-            created_at.insert(path[source_prefix.len()..].to_owned(), timestamp.clone());
-        }
-    }
-    created_at
-}
-
 fn create_note_resource(note: &mut SourceNote) -> Result<NoteResource> {
     let content = NoteContent {
         id: note.id.clone(),
@@ -1424,12 +1315,10 @@ fn to_catalog_note(note: &SourceNote) -> CatalogNote {
         route: note.route.clone(),
         title: note.title.clone(),
         excerpt: note.excerpt.clone(),
-        preview: note.preview.clone().filter(|value| !value.is_empty()),
         tags: note.tags.clone(),
         aliases: note.aliases.clone(),
         status: note.status.clone(),
         avatar_url: note.avatar_url.clone(),
-        created_at: note.created_at.clone().filter(|value| !value.is_empty()),
         modified_at: note.modified_at.clone(),
         content_path: note.content_path.clone(),
         word_count: note.word_count,
@@ -1470,15 +1359,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn preserves_short_stash_content_and_bounds_long_previews() {
-        let short = "First line\n\nhttps://example.com/something-useful";
-        assert_eq!(create_stash_preview(short), short);
-        let preview = create_stash_preview(&"a".repeat(STASH_PREVIEW_LIMIT + 20));
-        assert_eq!(preview.chars().count(), STASH_PREVIEW_LIMIT);
-        assert!(preview.ends_with('…'));
-    }
-
-    #[test]
     fn preserves_url_punctuation_in_excerpts() {
         let url = "https://www.youtube.com/watch?v=Fw8JQ5Q-ZwU";
         assert_eq!(create_excerpt(&format!("# Video\n\n{url}\n")), url);
@@ -1491,8 +1371,7 @@ mod tests {
         fs::create_dir_all(&library).unwrap();
         let options = CompileOptions::new(&library, root.path());
         let empty = compile_library(&options).unwrap();
-        assert_eq!(empty.knowledge_base.sections.len(), 1);
-        assert_eq!(empty.knowledge_base.sections[0].id, "stash");
+        assert!(empty.knowledge_base.sections.is_empty());
 
         for (file, markdown) in [
             ("notes/tasks/plan.md", "# Plan\n\n[[tasks/check]]"),
@@ -1526,7 +1405,7 @@ mod tests {
                 .iter()
                 .map(|section| section.id.as_str())
                 .collect::<Vec<_>>(),
-            ["notes", "stash"]
+            ["notes"]
         );
         assert_eq!(catalog.folders.len(), 1);
         assert_eq!(catalog.folders[0].section_id, "notes");
@@ -1569,31 +1448,6 @@ mod tests {
                 && note.relative_path == "visual_math/linear_algebra.md"
                 && note.excerpt == "https://www.youtube.com/watch?v=Fw8JQ5Q-ZwU"
         }));
-    }
-
-    #[test]
-    fn parses_oldest_stash_addition_from_batched_git_history() {
-        let history = [
-            "\u{1e}2026-08-02T12:00:00+02:00",
-            "",
-            "library/stash/first.md",
-            "library/stash/zażółć.md",
-            "library/notes/not-stash.md",
-            "\u{1e}2026-08-01T09:30:00+02:00",
-            "",
-            "library/stash/first.md",
-            "library/stash/.gitkeep",
-        ]
-        .join("\n");
-        let created = parse_stash_git_history(&history, "library");
-        assert_eq!(
-            created.get("stash/first.md").map(String::as_str),
-            Some("2026-08-01T07:30:00.000Z")
-        );
-        assert_eq!(
-            created.get("stash/zażółć.md").map(String::as_str),
-            Some("2026-08-02T10:00:00.000Z")
-        );
     }
 
     #[test]

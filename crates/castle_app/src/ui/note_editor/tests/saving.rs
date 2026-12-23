@@ -42,7 +42,7 @@ fn wait(library: &Library, milliseconds: u64, cx: &mut VisualTestContext) {
 
 #[gpui::test]
 fn typing_is_saved_after_a_pause(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app(WALK, true, cx);
+    let (library, cx) = open_in_app(WALK, cx);
     type_at(&library, "harbor|", "!", cx);
     wait(&library, 900, cx);
     assert_eq!(library.read("notes/walk.md", cx), WALK);
@@ -58,7 +58,7 @@ fn typing_is_saved_after_a_pause(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn opening_a_note_writes_nothing(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app(WALK, true, cx);
+    let (library, cx) = open_in_app(WALK, cx);
     let path = library.path("notes/walk.md", cx);
     let before = path.metadata().unwrap().modified().unwrap();
     let editor = library.editor(cx);
@@ -72,7 +72,7 @@ fn opening_a_note_writes_nothing(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn cmd_s_saves_at_once(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app(WALK, true, cx);
+    let (library, cx) = open_in_app(WALK, cx);
     type_at(&library, "harbor|", "!", cx);
     cx.simulate_keystrokes("cmd-s");
     library.settle(cx);
@@ -81,7 +81,7 @@ fn cmd_s_saves_at_once(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn losing_focus_saves_at_once(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app(WALK, true, cx);
+    let (library, cx) = open_in_app(WALK, cx);
     type_at(&library, "harbor|", "!", cx);
     cx.deactivate_window();
     library.settle(cx);
@@ -90,7 +90,7 @@ fn losing_focus_saves_at_once(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn typing_goes_on_during_a_save(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app(WALK, true, cx);
+    let (library, cx) = open_in_app(WALK, cx);
     let editor = library.editor(cx);
     type_at(&library, "harbor|", " a", cx);
     // The save is on its way, and its result has not arrived.
@@ -111,7 +111,7 @@ fn typing_goes_on_during_a_save(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_note_that_would_read_back_differently_is_not_saved(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app(WALK, true, cx);
+    let (library, cx) = open_in_app(WALK, cx);
     let client = library.session.client();
     let source: SourceDocument = client.read_source("notes/walk").unwrap();
     let mut document = NoteDocument::read(&source.markdown);
@@ -173,7 +173,7 @@ fn route(library: &Library, cx: &mut VisualTestContext) -> Route {
 #[gpui::test]
 fn leaving_a_note_saves_it_first(cx: &mut TestAppContext) {
     let source = "# Walk\n\nTo the [[harbor]] and on\n";
-    let (library, cx) = open_in_app(source, true, cx);
+    let (library, cx) = open_in_app(source, cx);
     type_at(&library, "and on|", "!", cx);
     let editor = library.editor(cx);
     let link = point_at(&editor, "\u{fffc}", cx);
@@ -193,7 +193,7 @@ fn leaving_a_note_saves_it_first(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn leaving_during_a_save_saves_the_rest_too_and_the_last_destination_wins(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app(WALK, true, cx);
+    let (library, cx) = open_in_app(WALK, cx);
     type_at(&library, "harbor|", " a", cx);
     library.app.update(cx, |app, cx| {
         app.save_open_note(cx);
@@ -216,7 +216,7 @@ fn leaving_during_a_save_saves_the_rest_too_and_the_last_destination_wins(cx: &m
 
 #[gpui::test]
 fn a_failed_save_keeps_the_note_open(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app(WALK, true, cx);
+    let (library, cx) = open_in_app(WALK, cx);
     let locked = Locked::new(&library, cx);
     type_at(&library, "harbor|", "!", cx);
     go_to(&library, "notes/harbor", cx);
@@ -244,7 +244,7 @@ fn close(library: &Library, cx: &mut VisualTestContext) -> bool {
 
 #[gpui::test]
 fn closing_the_window_saves_first(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app(WALK, true, cx);
+    let (library, cx) = open_in_app(WALK, cx);
     assert!(close(&library, cx));
     type_at(&library, "harbor|", "!", cx);
     let path = library.path("notes/walk.md", cx);
@@ -255,7 +255,7 @@ fn closing_the_window_saves_first(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn closing_after_a_failed_save_asks(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app(WALK, true, cx);
+    let (library, cx) = open_in_app(WALK, cx);
     let _locked = Locked::new(&library, cx);
     type_at(&library, "harbor|", "!", cx);
     assert!(!close(&library, cx));
@@ -272,7 +272,7 @@ fn closing_after_a_failed_save_asks(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn switching_libraries_saves_first(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app(WALK, true, cx);
+    let (library, cx) = open_in_app(WALK, cx);
     type_at(&library, "harbor|", "!", cx);
     let path = library.path("notes/walk.md", cx);
     library.app.update(cx, |app, cx| {
@@ -289,7 +289,7 @@ fn switching_libraries_saves_first(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn moving_a_note_saves_it_first(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app(WALK, true, cx);
+    let (library, cx) = open_in_app(WALK, cx);
     type_at(&library, "harbor|", "!", cx);
     cx.update(|window, cx| {
         library.app.update(cx, |app, cx| {
@@ -318,7 +318,7 @@ fn moving_a_note_saves_it_first(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn deleting_a_note_saves_it_first(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app(WALK, true, cx);
+    let (library, cx) = open_in_app(WALK, cx);
     type_at(&library, "harbor|", "!", cx);
     let path = library.path("notes/walk.md", cx);
     cx.update(|window, cx| {
@@ -340,7 +340,7 @@ fn deleting_a_note_saves_it_first(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn quick_switching_never_mixes_notes(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app("# Walk\n\nwalk\n", true, cx);
+    let (library, cx) = open_in_app("# Walk\n\nwalk\n", cx);
     std::fs::write(library.path("notes/harbor.md", cx), "# Harbor\n\nharbor\n").unwrap();
     for round in 0..30 {
         let (note, end) = if round % 2 == 0 {
@@ -365,13 +365,57 @@ fn quick_switching_never_mixes_notes(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn quitting_saves_what_is_left(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app(WALK, true, cx);
+    let (library, cx) = open_in_app(WALK, cx);
     type_at(&library, "harbor|", "!", cx);
     let path = library.path("notes/walk.md", cx);
     library
         .app
         .update(cx, |app, cx| app.save_before_quitting(cx));
     assert!(std::fs::read_to_string(path).unwrap().contains("harbor!\n"));
+}
+
+#[gpui::test]
+fn quitting_during_a_save_includes_later_typing(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(WALK, cx);
+    type_at(&library, "harbor|", " a", cx);
+    let editor = library.editor(cx);
+    cx.update(|window, cx| {
+        library.app.update(cx, |app, cx| app.save_open_note(cx));
+        editor.update(cx, |editor, cx| {
+            editor.replace_text_in_range(None, "b", window, cx)
+        });
+    });
+    library
+        .app
+        .update(cx, |app, cx| app.save_before_quitting(cx));
+    assert_eq!(
+        library.read("notes/walk.md", cx),
+        WALK.replace("harbor", "harbor ab")
+    );
+    library.settle(cx);
+    assert_eq!(offered(cx), [""; 0]);
+}
+
+#[gpui::test]
+fn quitting_after_discard_does_not_retry_the_save(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(WALK, cx);
+    type_at(&library, "harbor|", "!", cx);
+    library.app.update(cx, |app, cx| {
+        app.allow_close();
+        app.save_before_quitting(cx);
+    });
+    assert_eq!(library.read("notes/walk.md", cx), WALK);
+}
+
+#[gpui::test]
+fn a_missing_file_offers_recovery_before_the_catalog_changes(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(WALK, cx);
+    type_at(&library, "harbor|", "!", cx);
+    std::fs::remove_file(library.path("notes/walk.md", cx)).unwrap();
+    library.app.update(cx, |app, cx| app.check_open_note(cx));
+    library.settle(cx);
+    assert_eq!(offered(cx), ["Save as a new note", "Discard"]);
+    assert_eq!(shown(&library.editor(cx), cx), "To   the harbor!|");
 }
 
 const THEIRS: &str = "---\ntags: [b]\n---\n# Walk\n\nNew\n\nTo   the harbor\n\n*  one\n*  two\n";
@@ -407,7 +451,7 @@ fn offered(cx: &mut VisualTestContext) -> Vec<&'static str> {
 
 #[gpui::test]
 fn another_version_appears_in_place(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app(WALK, true, cx);
+    let (library, cx) = open_in_app(WALK, cx);
     type_at(&library, "the harb|or", "x", cx);
     cx.simulate_keystrokes("cmd-z cmd-s");
     library.settle(cx);
@@ -426,7 +470,7 @@ fn another_version_appears_in_place(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_change_by_another_program_shows_when_castle_is_used_again(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app(WALK, true, cx);
+    let (library, cx) = open_in_app(WALK, cx);
     cx.update(|window, _| window.activate_window());
     cx.deactivate_window();
     std::fs::write(library.path("notes/walk.md", cx), THEIRS).unwrap();
@@ -440,7 +484,7 @@ fn a_change_by_another_program_shows_when_castle_is_used_again(cx: &mut TestAppC
 
 #[gpui::test]
 fn a_change_that_nobody_noticed_is_not_overwritten(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app(WALK, true, cx);
+    let (library, cx) = open_in_app(WALK, cx);
     std::fs::write(library.path("notes/walk.md", cx), THEIRS).unwrap();
     type_at(&library, "harbor|", "!", cx);
     wait(&library, 1_100, cx);
@@ -455,7 +499,7 @@ fn another_version_does_not_move_the_page(cx: &mut TestAppContext) {
             .map(|n| format!("Line {n}\n\n"))
             .collect::<String>()
     };
-    let (library, cx) = open_in_app(&lines(0), true, cx);
+    let (library, cx) = open_in_app(&lines(0), cx);
     type_at(&library, "Line 0|", "", cx);
     let editor = library.editor(cx);
     editor.update(cx, |editor, cx| editor.show_row(101, cx));
@@ -471,7 +515,7 @@ fn another_version_does_not_move_the_page(cx: &mut TestAppContext) {
 
 /// Unsaved text here, and another version in the file.
 fn open_with_conflict(cx: &mut TestAppContext) -> (Library, &mut VisualTestContext) {
-    let (library, cx) = open_in_app(WALK, true, cx);
+    let (library, cx) = open_in_app(WALK, cx);
     type_at(&library, "harbor|", "!", cx);
     change_elsewhere(&library, THEIRS, cx);
     assert_eq!(
@@ -554,7 +598,7 @@ fn both_versions_can_be_kept(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_note_deleted_elsewhere_offers_to_save_it_as_new(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app(WALK, true, cx);
+    let (library, cx) = open_in_app(WALK, cx);
     type_at(&library, "harbor|", "!", cx);
     let client = library.session.client();
     let source = client.read_source("notes/walk").unwrap();
@@ -578,7 +622,7 @@ fn a_note_deleted_elsewhere_offers_to_save_it_as_new(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_failed_save_offers_to_try_again(cx: &mut TestAppContext) {
-    let (library, cx) = open_in_app(WALK, true, cx);
+    let (library, cx) = open_in_app(WALK, cx);
     let locked = Locked::new(&library, cx);
     type_at(&library, "harbor|", "!", cx);
     wait(&library, 1_100, cx);

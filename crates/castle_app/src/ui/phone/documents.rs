@@ -32,27 +32,29 @@ impl CastleApp {
             .map(|previous| phone_documents_title(library, &previous.route))
             .filter(|label| !label.is_empty())
             .unwrap_or_else(|| "Back".to_owned());
-        let bar =
-            TopBar::new()
-                .when(
-                    self.history().step(HistoryDirection::Back).is_some(),
-                    |bar| {
-                        bar.back(
-                            back,
-                            cx.listener(|this, _, window, cx| this.phone_pop(window, cx)),
-                        )
-                    },
-                )
-                .when(self.route.is_note() && self.editor.is_none(), |bar| {
-                    bar.action(text_action("phone-edit", "Edit").on_click(
+        let bar = TopBar::new()
+            .when(
+                self.history().step(HistoryDirection::Back).is_some(),
+                |bar| {
+                    bar.back(
+                        back,
+                        cx.listener(|this, _, window, cx| this.phone_pop(window, cx)),
+                    )
+                },
+            )
+            .when(self.route.is_note() && self.editor.is_none(), |bar| {
+                if self.showing_bundled_help() {
+                    bar.action(text_action("phone-customize-help", "Customize").on_click(
                         cx.listener(|this, _, window, cx| this.start_editing(window, cx)),
                     ))
-                    .action(
+                } else {
+                    bar.action(
                         icon_action("phone-note-actions", "more", "Note actions").on_click(
                             cx.listener(|this, _, window, cx| this.show_note_actions(window, cx)),
                         ),
                     )
-                });
+                }
+            });
         div()
             .min_h_0()
             .flex_1()

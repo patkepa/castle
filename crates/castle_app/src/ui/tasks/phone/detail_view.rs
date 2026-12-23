@@ -61,7 +61,7 @@ impl CastleApp {
         library: &AppSnapshot,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let fields = detail.fields(task);
+        let fields = self.phone_task_fields(task);
         div()
             .id("phone-task-detail")
             .min_h_0()
@@ -212,7 +212,14 @@ impl CastleApp {
         };
         let deadline = match deadline(fields) {
             "" => none(),
-            date => (date_label(date, today), ACCENT_HOVER),
+            date => {
+                let late = fields.status != TaskStatus::Done
+                    && date.parse::<chrono::NaiveDate>().is_ok_and(|d| d < today);
+                (
+                    date_label(date, today),
+                    if late { DANGER } else { ACCENT_HOVER },
+                )
+            }
         };
         let group = match group(fields) {
             "" => ("Inbox".to_owned(), MUTED),
@@ -251,6 +258,32 @@ impl CastleApp {
                 "warning-sign",
                 "Final deadline",
                 deadline,
+            ),
+            (
+                DetailRow::Repeat,
+                "repeat",
+                "Repeat",
+                (
+                    super::super::form::repeat_label(fields.recurrence).into(),
+                    if fields.recurrence.is_some() {
+                        ACCENT_HOVER
+                    } else {
+                        MUTED
+                    },
+                ),
+            ),
+            (
+                DetailRow::Reminder,
+                "stopwatch",
+                "Reminder",
+                (
+                    super::super::form::reminder_label(fields.reminder_minutes),
+                    if fields.reminder_minutes.is_some() {
+                        ACCENT_HOVER
+                    } else {
+                        MUTED
+                    },
+                ),
             ),
             (DetailRow::Group, "folder-close", "Group", group),
             (DetailRow::Tags, "tag", "Tags", tags),
@@ -511,13 +544,17 @@ impl CastleApp {
     }
 
     /// Leaves the screen and deletes the task, which a toast can restore.
-    /// Unsaved edits go with it.
     fn delete_from_phone_detail(
         &mut self,
         id: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.save_phone_detail_text(cx);
+        if self.tasks.busy.contains(&id) || self.tasks.drafts.contains_key(&id) {
+            self.tasks.notice = Some("Finish saving this task before deleting it.".into());
+            return;
+        }
         self.tasks.detail = None;
         self.phone_pop(window, cx);
         self.request_delete_task(id, cx);

@@ -8,12 +8,15 @@ use super::{
     actions::OpenSelected,
     controls::{switch, toolbar_button},
     markdown_help,
+    sidebar::sidebar_overlaps,
 };
 use crate::{route::Route, theme::*};
 
 pub(super) struct ViewSettings {
     pub(super) open: bool,
     pub(super) sidebar_revealed: bool,
+    /// The window has no room for a sidebar beside the page.
+    pub(super) narrow: bool,
     trigger: FocusHandle,
 }
 
@@ -22,6 +25,7 @@ impl ViewSettings {
         Self {
             open: false,
             sidebar_revealed: false,
+            narrow: false,
             trigger: cx.focus_handle(),
         }
     }
@@ -36,10 +40,11 @@ impl CastleApp {
         if self.search_palette.is_some() || self.library_chooser_visible {
             self.view_settings.open = false;
         }
-        if !self.library_state.preferences().auto_hide_sidebar
-            || self.library_chooser_visible
-            || !window.is_window_active()
-        {
+        let narrow = !self.on_phone() && sidebar_overlaps(window.viewport_size().width.into());
+        let resized = std::mem::replace(&mut self.view_settings.narrow, narrow) != narrow;
+        let auto_hidden =
+            self.library_state.preferences().auto_hide_sidebar && window.is_window_active();
+        if resized || self.library_chooser_visible || !(narrow || auto_hidden) {
             self.view_settings.sidebar_revealed = false;
         }
     }

@@ -1,0 +1,16 @@
+[package]
+name = "castle-3d"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+bytemuck = { version = "1", features = ["derive"] }
+image.workspace = true
+pollster = "0.4"
+wgpu = { version = "31", default-features = false, features = ["std", "metal", "wgsl"] }
+serde_json.workspace = true
+euclid = "0.22"

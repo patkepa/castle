@@ -283,7 +283,8 @@ mod tests {
                 click(cx, selector);
                 let route = cx.read(|cx| app.read(cx).route.clone());
                 assert_eq!(SidebarApp::for_route(&route), Some(expected));
-                assert!(cx.debug_bounds("castle-sidebar").is_some(), "{selector}");
+                let sidebar = cx.debug_bounds("castle-sidebar").is_some();
+                assert_eq!(sidebar, width == 1240., "{selector}");
             }
             assert!(cx.debug_bounds("top-bar-search").unwrap().right() <= px(width));
         }
@@ -303,6 +304,39 @@ mod tests {
         assert!(cx.debug_bounds("castle-sidebar").is_none());
         click(cx, "sidebar-toggle");
         fixture.receive_settings(&app, cx);
+        assert!(cx.debug_bounds("castle-sidebar").is_some());
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn a_narrow_window_opens_the_sidebar_over_the_page(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open(cx);
+        cx.simulate_resize(size(px(700.), px(800.)));
+        click(cx, "app-tasks");
+        assert!(cx.debug_bounds("castle-sidebar").is_none());
+
+        // The page keeps its width, and a click outside closes the sidebar.
+        click(cx, "sidebar-toggle");
+        assert!(cx.debug_bounds("castle-sidebar").is_some());
+        cx.read(|cx| assert_eq!(app.read(cx).sidebar_width(), 0.));
+        cx.simulate_click(gpui::point(px(600.), px(500.)), Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("castle-sidebar").is_none());
+
+        // So does Escape.
+        click(cx, "sidebar-toggle");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("castle-sidebar").is_none());
+
+        // So does opening another page.
+        click(cx, "sidebar-toggle");
+        click(cx, "app-calendar");
+        assert!(cx.debug_bounds("castle-sidebar").is_none());
+
+        // The saved setting is untouched.
+        cx.simulate_resize(size(px(1240.), px(800.)));
+        cx.run_until_parked();
         assert!(cx.debug_bounds("castle-sidebar").is_some());
         fixture.session.shutdown();
     }

@@ -2,7 +2,10 @@ use super::{
     CastleApp, TextInput, TextInputKind, canvas_button, connections::Source, field_for,
     geometry::Rect,
 };
-use crate::theme::*;
+use crate::{
+    theme::*,
+    ui::actions::{OpenSearchResult, SearchNext, SearchPrevious},
+};
 use castle_runtime::{AppSnapshot, CanvasNode, CanvasNodeKind};
 use gpui::{Context, Div, Entity, Focusable, SharedString, Window, div, prelude::*, px, rgb};
 use percent_encoding::percent_decode_str;
@@ -19,11 +22,84 @@ pub(super) struct CardDialog {
 /// What the dialog adds: a card for a note, file or link, or a task.
 pub(super) enum CardPurpose {
     Card,
+    Note(NotePicker),
     /// A task, related as given to the task card a wire came from.
     Task(Option<super::task_cards::TaskLink>),
 }
 
+#[derive(Default)]
+pub(super) struct NotePicker {
+    query: String,
+    selection: usize,
+    scroll: gpui::ScrollHandle,
+}
+
+impl NotePicker {
+    /// Resolve keyboard and pointer choices from the same ordered set. A literal
+    /// file path is an explicit choice, never an implicit fallback for a title.
+    fn options<'a>(&'a self, library: &'a AppSnapshot) -> Vec<(&'a str, &'a str)> {
+        let raw = self.query.trim();
+        let query = raw.to_lowercase();
+        let mut rows = Vec::new();
+        let exact = library.note_by_source(raw.trim_start_matches('/'));
+        if let Some(note) = exact {
+            rows.push((note.title.as_str(), note.source_file.as_str()));
+        }
+        for note in &library.notes {
+            if rows.len() == 80 {
+                break;
+            }
+            if exact.is_some_and(|n| n.source_file == note.source_file) {
+                continue;
+            }
+            if query.is_empty()
+                || note.title.to_lowercase().contains(&query)
+                || note.source_file.to_lowercase().contains(&query)
+            {
+                rows.push((note.title.as_str(), note.source_file.as_str()));
+            }
+        }
+        if exact.is_none()
+            && !query.is_empty()
+            && let Some(index) = rows
+                .iter()
+                .position(|(title, _)| title.to_lowercase() == query)
+        {
+            rows[..=index].rotate_right(1);
+        }
+        if exact.is_none() && (raw.contains('/') || std::path::Path::new(raw).extension().is_some())
+        {
+            rows.push(("Use file path", raw));
+        }
+        rows
+    }
+}
+
 impl CastleApp {
+    fn step_canvas_note(&mut self, step: isize, cx: &mut Context<Self>) {
+        let Some(dialog) = self
+            .canvas
+            .active
+            .as_mut()
+            .and_then(|a| a.card_dialog.as_mut())
+        else {
+            return;
+        };
+        let CardPurpose::Note(picker) = &mut dialog.purpose else {
+            return;
+        };
+        let Some(library) = self.library_state.snapshot() else {
+            return;
+        };
+        let count = picker.options(library).len();
+        if count > 0 {
+            picker.selection =
+                (picker.selection as isize + step).rem_euclid(count as isize) as usize;
+            picker.scroll.scroll_to_item(picker.selection);
+            cx.notify();
+        }
+    }
+
     pub(super) fn request_card(
         &mut self,
         kind: CanvasNodeKind,
@@ -39,7 +115,11 @@ impl CastleApp {
             let input = cx.new(|cx| {
                 TextInput::new(
                     cx,
-                    TextInputKind::FormField("canvas-new-card"),
+                    if kind == CanvasNodeKind::File {
+                        TextInputKind::Palette
+                    } else {
+                        TextInputKind::FormField("canvas-new-card")
+                    },
                     if kind == CanvasNodeKind::File {
                         "Search notes or enter a library path"
                     } else {
@@ -47,7 +127,23 @@ impl CastleApp {
                     },
                 )
             });
-            cx.observe(&input, |_, _, cx| cx.notify()).detach();
+            cx.observe(&input, |this, input, cx| {
+                if let Some(dialog) = this
+                    .canvas
+                    .active
+                    .as_mut()
+                    .and_then(|a| a.card_dialog.as_mut())
+                    && input == dialog.input
+                    && let CardPurpose::Note(picker) = &mut dialog.purpose
+                    && picker.query != input.read(cx).text()
+                {
+                    picker.query = input.read(cx).text().to_owned();
+                    picker.selection = 0;
+                    picker.scroll.scroll_to_item(0);
+                }
+                cx.notify();
+            })
+            .detach();
             input.focus_handle(cx).focus(window, cx);
             if let Some(active) = &mut self.canvas.active {
                 active.card_dialog = Some(CardDialog {
@@ -55,7 +151,11 @@ impl CastleApp {
                     bounds,
                     source,
                     input,
-                    purpose: CardPurpose::Card,
+                    purpose: if kind == CanvasNodeKind::File {
+                        CardPurpose::Note(NotePicker::default())
+                    } else {
+                        CardPurpose::Card
+                    },
                 });
             }
             cx.notify();
@@ -92,7 +192,19 @@ impl CastleApp {
             self.submit_task_card(chosen, cx);
             return;
         }
-        let value = chosen.unwrap_or_else(|| dialog.input.read(cx).text().trim().to_owned());
+        let value = match (chosen, &dialog.purpose) {
+            (Some(path), _) => path,
+            (None, CardPurpose::Note(picker)) => {
+                let Some(library) = self.library_state.snapshot() else {
+                    return;
+                };
+                let Some(&(_, path)) = picker.options(library).get(picker.selection) else {
+                    return;
+                };
+                path.to_owned()
+            }
+            _ => dialog.input.read(cx).text().trim().to_owned(),
+        };
         let value = match dialog.kind {
             CanvasNodeKind::Link => match canvas_web_url(&value) {
                 Some(url) => url.to_string(),
@@ -152,6 +264,8 @@ impl CastleApp {
             && let Some(input) = &active.value
         {
             active.inline_text = true;
+            active.typing_batch = None;
+            input.update(cx, |input, _| input.end_typing());
             let handle = input.focus_handle(cx);
             handle.focus(window, cx);
             active.blur = Some(cx.on_blur(&handle, window, |this, _, cx| {
@@ -173,8 +287,19 @@ impl CastleApp {
         if matches!(dialog.purpose, CardPurpose::Task(_)) {
             return self.render_task_card_dialog(dialog, library, cx);
         }
-        let query = dialog.input.read(cx).text().to_lowercase();
+        let picker = match &dialog.purpose {
+            CardPurpose::Note(picker) => Some((picker, picker.options(library))),
+            _ => None,
+        };
+        let can_add = picker
+            .as_ref()
+            .is_none_or(|(picker, rows)| picker.selection < rows.len());
         div()
+            .on_action(cx.listener(|this, _: &SearchPrevious, _, cx| this.step_canvas_note(-1, cx)))
+            .on_action(cx.listener(|this, _: &SearchNext, _, cx| this.step_canvas_note(1, cx)))
+            .on_action(cx.listener(|this, _: &OpenSearchResult, window, cx| {
+                this.submit_card(None, window, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &crate::ui::actions::SaveNote, window, cx| {
                     this.submit_card(None, window, cx)
@@ -190,36 +315,39 @@ impl CastleApp {
             } else {
                 "Add web link"
             })
-            .child(div().h(px(32.)).child(dialog.input.clone()))
-            .when(dialog.kind == CanvasNodeKind::File, |form| {
+            .child(dialog.input.clone())
+            .when_some(picker, |form, (picker, rows)| {
+                if rows.is_empty() {
+                    return form.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child("No matching notes. Try another title or enter a file path."),
+                    );
+                }
                 form.child(
                     div()
                         .id("canvas-note-matches")
-                        .max_h(px(144.))
+                        .max_h(px(180.))
                         .overflow_y_scroll()
-                        .children(
-                            library
-                                .notes
-                                .iter()
-                                .filter(|n| {
-                                    n.title.to_lowercase().contains(&query)
-                                        || n.source_file.to_lowercase().contains(&query)
-                                })
-                                .take(80)
-                                .map(|n| {
-                                    let path = n.source_file.clone();
-                                    canvas_button(
-                                        SharedString::from(format!("choose-{path}")),
-                                        format!("{} · {path}", n.title),
-                                        false,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, window, cx| {
-                                            this.submit_card(Some(path.clone()), window, cx)
-                                        },
-                                    ))
-                                }),
-                        ),
+                        .track_scroll(&picker.scroll)
+                        .children(rows.into_iter().enumerate().map(|(index, (title, path))| {
+                            let path = path.to_owned();
+                            canvas_button(
+                                SharedString::from(format!("choose-{path}")),
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .truncate()
+                                    .child(format!("{title} · {path}")),
+                                index == picker.selection,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.submit_card(Some(path.clone()), window, cx)
+                                },
+                            ))
+                        })),
                 )
             })
             .child(
@@ -227,9 +355,13 @@ impl CastleApp {
                     .flex()
                     .gap_2()
                     .child(
-                        canvas_button("confirm-new-card", "Add card", true).on_click(
-                            cx.listener(|this, _, window, cx| this.submit_card(None, window, cx)),
-                        ),
+                        canvas_button("confirm-new-card", "Add card", can_add)
+                            .when(can_add, |button| {
+                                button.on_click(cx.listener(|this, _, window, cx| {
+                                    this.submit_card(None, window, cx)
+                                }))
+                            })
+                            .when(!can_add, |button| button.opacity(0.5).cursor_default()),
                     )
                     .child(canvas_button("cancel-new-card", "Cancel", false).on_click(
                         cx.listener(|this, _, window, cx| {

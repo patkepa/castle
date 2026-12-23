@@ -36,6 +36,7 @@ impl CastleApp {
         let drag_id = id.clone();
         let resize_id = id.clone();
         let group = node.kind == CanvasNodeKind::Group;
+        let web = node.kind == CanvasNodeKind::Link;
         let file = (node.kind == CanvasNodeKind::File)
             .then(|| node.text("file"))
             .flatten();
@@ -53,9 +54,11 @@ impl CastleApp {
             .filter(|_| media.is_none())
             .and_then(|path| library.note_by_source(path.trim_start_matches('/')));
         let task = super::task_cards::task_for_node(library, node);
-        let link = (node.kind == CanvasNodeKind::Link)
-            .then(|| node.text("url"))
-            .flatten();
+        let link = web.then(|| node.text("url")).flatten();
+        #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+        let current = active.browsers.get(&node.id).map(|page| page.location());
+        #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+        let link = current.as_deref().or(link);
         let link_host = link.and_then(canvas_web_url).and_then(|url| {
             url.host_str()
                 .map(|host| host.trim_start_matches("www.").to_owned())
@@ -106,7 +109,11 @@ impl CastleApp {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .border(scale(if selected || connect_target { 2. } else { 1. }))
+            .border(scale(if !web && (selected || connect_target) {
+                2.
+            } else {
+                1.
+            }))
             .border_color(if selected || connect_target {
                 rgb(ACCENT_HOVER)
             } else if let Some(color) = accent {
@@ -180,7 +187,8 @@ impl CastleApp {
                 card.child(self.render_canvas_task_body(library, active, node, task, cx))
             })
             .when(
-                task.is_none() && (node.kind != CanvasNodeKind::Text && media.is_none() || group),
+                !web && task.is_none()
+                    && (node.kind != CanvasNodeKind::Text && media.is_none() || group),
                 |card| {
                     card.child(
                         div()
@@ -192,16 +200,7 @@ impl CastleApp {
                             .flex_none()
                             .when(!group, |header| {
                                 header.child(
-                                    crate::ui::icons::icon(
-                                        if link.is_some() {
-                                            "globe-network"
-                                        } else {
-                                            "document"
-                                        },
-                                        16,
-                                        TEXT,
-                                    )
-                                    .size(scale(16.)),
+                                    crate::ui::icons::icon("document", 16, TEXT).size(scale(16.)),
                                 )
                             })
                             .child(
@@ -228,31 +227,52 @@ impl CastleApp {
                                                 viewport.zoom,
                                             )),
                                     )
-                                    .when_some(
-                                        note_path.or_else(|| link.map(str::to_owned)),
-                                        |header, detail| {
-                                            header.child(
-                                                div()
-                                                    .truncate()
-                                                    .text_size(super::viewport::zoomed_font_size(
-                                                        9.,
-                                                        viewport.zoom,
-                                                    ))
-                                                    .line_height(scale(13.))
-                                                    .text_color(rgb(MUTED))
-                                                    .child(super::CanvasText::new(
-                                                        detail,
-                                                        viewport.zoom,
-                                                    )),
-                                            )
-                                        },
-                                    ),
+                                    .when_some(note_path, |header, detail| {
+                                        header.child(
+                                            div()
+                                                .truncate()
+                                                .text_size(super::viewport::zoomed_font_size(
+                                                    9.,
+                                                    viewport.zoom,
+                                                ))
+                                                .line_height(scale(13.))
+                                                .text_color(rgb(MUTED))
+                                                .child(super::CanvasText::new(
+                                                    detail,
+                                                    viewport.zoom,
+                                                )),
+                                        )
+                                    }),
                             ),
                     )
                 },
             )
-            .when(node.kind == CanvasNodeKind::Link, |card| {
-                card.child(
+            .when(web, |card| {
+                let header = div()
+                    .flex()
+                    .items_center()
+                    .flex_none()
+                    .h(scale(super::web_preview::HEADER_HEIGHT as f64))
+                    .pl(scale(7.))
+                    .pr(scale(2.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(scale(9.))
+                            .line_height(scale(12.))
+                            .text_color(gpui::rgba(0xffffff52))
+                            .group_hover("canvas-card", |style| {
+                                style.text_color(rgb(TEXT_SECONDARY))
+                            })
+                            .child(super::CanvasText::new(preview.clone(), viewport.zoom)),
+                    );
+                #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+                if let Some(page) = active.browsers.get(&node.id) {
+                    return card.child(page.render(&node.id, active, rect, header, cx));
+                }
+                card.child(header).child(
                     active
                         .web_previews
                         .render(PreviewKey::for_card(node).as_ref(), viewport.zoom),
@@ -337,6 +357,12 @@ impl CastleApp {
                     )
                 },
             )
+            .when_some(
+                file.filter(|_| media == Some(CanvasMediaKind::Model)),
+                |card, path| {
+                    card.child(super::model::card(library, active, node, path, window, cx))
+                },
+            )
             .when(!group && media == Some(CanvasMediaKind::Pdf), |card| {
                 card.child(
                     div()
@@ -359,24 +385,27 @@ impl CastleApp {
                         ))),
                 )
             })
-            .when(!group && media.is_some(), |card| {
-                card.child(
-                    div()
-                        .absolute()
-                        .bottom_0()
-                        .left_0()
-                        .right_0()
-                        .px(scale(9.))
-                        .py(scale(7.))
-                        .bg(gpui::rgba(0x000000c0))
-                        .text_size(super::viewport::zoomed_font_size(10., viewport.zoom))
-                        .truncate()
-                        .opacity(0.)
-                        .group_hover("canvas-card", |s| s.opacity(1.))
-                        .when(selected, |s| s.opacity(1.))
-                        .child(super::CanvasText::new(preview, viewport.zoom)),
-                )
-            })
+            .when(
+                !group && media.is_some() && media != Some(CanvasMediaKind::Model),
+                |card| {
+                    card.child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .left_0()
+                            .right_0()
+                            .px(scale(9.))
+                            .py(scale(7.))
+                            .bg(gpui::rgba(0x000000c0))
+                            .text_size(super::viewport::zoomed_font_size(10., viewport.zoom))
+                            .truncate()
+                            .opacity(0.)
+                            .group_hover("canvas-card", |s| s.opacity(1.))
+                            .when(selected, |s| s.opacity(1.))
+                            .child(super::CanvasText::new(preview, viewport.zoom)),
+                    )
+                },
+            )
             .when(
                 !group && active.tool.is_none() && !active.inline_text,
                 |card| {
@@ -592,10 +621,10 @@ impl CastleApp {
                 pane.child(
                     canvas_button(
                         "canvas-open-media",
-                        if kind == CanvasMediaKind::Pdf {
-                            "Open PDF"
-                        } else {
-                            "Open image"
+                        match kind {
+                            CanvasMediaKind::Pdf => "Open PDF",
+                            CanvasMediaKind::Image => "Open image",
+                            CanvasMediaKind::Model => "Open 3D model",
                         },
                         false,
                     )
@@ -603,12 +632,30 @@ impl CastleApp {
                 )
             })
             .when_some(link, |pane, url| {
+                #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+                let pane = {
+                    let id = node.id.clone();
+                    pane.child(
+                        canvas_button(
+                            "canvas-browse",
+                            if active.browsers.contains_key(&id) {
+                                "Close browser"
+                            } else {
+                                "Browse in Canvas"
+                            },
+                            false,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| this.toggle_browser(&id, window, cx),
+                        )),
+                    )
+                };
                 pane.child(
                     canvas_button("canvas-open-link", "Open link", false)
                         .on_click(cx.listener(move |_, _, _, cx| cx.open_url(url.as_str()))),
                 )
             })
-            .child(self.canvas_color_controls(node.text("color"), 1., cx))
+            .child(self.canvas_color_controls(node.text("color"), cx))
             .child(
                 canvas_button("duplicate-selection", "Duplicate card", false)
                     .on_click(cx.listener(|this, _, _, cx| this.duplicate_canvas_selection(cx))),
@@ -666,7 +713,9 @@ impl CastleApp {
                 let Some(file) = node.text("file") else {
                     return;
                 };
-                if CanvasMediaKind::from_path(Path::new(file)).is_some() {
+                if CanvasMediaKind::from_path(Path::new(file)) == Some(CanvasMediaKind::Model) {
+                    self.reset_model_view(id, cx);
+                } else if CanvasMediaKind::from_path(Path::new(file)).is_some() {
                     let file = file.to_owned();
                     self.open_canvas_asset(&file, cx);
                 } else if self.library_state.snapshot().is_some_and(|library| {
@@ -689,6 +738,9 @@ impl CastleApp {
                 }
             }
             CanvasNodeKind::Link => {
+                #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+                self.toggle_browser(id, window, cx);
+                #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
                 if let Some(url) = node.text("url").and_then(canvas_web_url) {
                     cx.open_url(url.as_str());
                 }

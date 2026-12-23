@@ -5,3 +5,5 @@
 !.env.example
 CONFIGURATION.local.md
 examples/library/.castle/
+/examples/*.castle-shm
+/examples/*.castle-wal

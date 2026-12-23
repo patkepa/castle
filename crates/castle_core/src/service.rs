@@ -1,3 +1,4 @@
+mod task_writes;
 mod trash;
 pub use trash::TrashItem;
 
@@ -66,6 +67,7 @@ pub struct CastleService {
     publication_base: Option<Arc<CastleCompilation>>,
     source_files_by_note_id: BTreeMap<String, String>,
     fingerprint: Vec<u8>,
+    task_writes: Option<Vec<task_writes::TaskWrite>>,
 }
 
 impl CastleService {
@@ -85,7 +87,7 @@ impl CastleService {
         let compilation = compile_library(&CompileOptions::for_library(
             &project_library,
             &repository_root,
-        )?)?;
+        ))?;
         let snapshots = if let Some(cache) = options.daemon_cache {
             fs::create_dir_all(&cache)?;
             let snapshots = SnapshotOptions {
@@ -108,6 +110,7 @@ impl CastleService {
             publication_base: None,
             source_files_by_note_id,
             fingerprint,
+            task_writes: None,
         })
     }
 
@@ -147,7 +150,6 @@ impl CastleService {
 
     pub fn compile_options(&self) -> CompileOptions {
         CompileOptions::new(&self.library_root, &self.repository_root)
-            .with_cached_stash_created_at(&self.compilation.stash_created_at)
     }
 
     pub fn adopt_publication(&mut self, compilation: CastleCompilation) -> Result<ServiceState> {
@@ -210,7 +212,7 @@ impl CastleService {
         let compilation = compile_library(&CompileOptions::for_library(
             &self.project_library,
             &self.repository_root,
-        )?)?;
+        ))?;
         self.install(compilation)
     }
 
@@ -263,6 +265,13 @@ impl CastleService {
         assert_revision(&fs::read_to_string(&source_path)?, &input.expected_revision)?;
         let replace_started = Instant::now();
         atomic_replace(&source_path, input.markdown.as_bytes())?;
+        if let Some(writes) = &mut self.task_writes {
+            writes.push(task_writes::TaskWrite {
+                path: source_path,
+                original: Some(current),
+                written: source_revision(&input.markdown),
+            });
+        }
         log_mutation_phase("atomic_replace", replace_started);
         let install_started = Instant::now();
         self.install(compilation)?;
@@ -381,7 +390,7 @@ impl CastleService {
                 let compilation = compile_library(&CompileOptions::for_library(
                     &self.project_library,
                     &self.repository_root,
-                )?)?;
+                ))?;
                 if compilation.source_files_by_note_id.get(&input.note_id)
                     != Some(&destination_source_file)
                 {
@@ -592,6 +601,13 @@ impl CastleService {
             sync_directory(source_path.parent().unwrap_or(&self.library_root));
             return Err(reason);
         }
+        if let Some(writes) = &mut self.task_writes {
+            writes.push(task_writes::TaskWrite {
+                path: source_path,
+                original: None,
+                written: revision.clone(),
+            });
+        }
         Ok(SaveSourceResult {
             note_id: input.note_id,
             source_file,
@@ -611,7 +627,7 @@ impl CastleService {
         let compilation = match compile_library(&CompileOptions::for_library(
             &self.project_library,
             &self.repository_root,
-        )?) {
+        )) {
             Ok(compilation) => compilation,
             Err(reason) => {
                 let _ = fs::remove_dir(&folder_path);
@@ -642,20 +658,34 @@ impl CastleService {
     pub fn save_copy(&mut self, source_file: &str, markdown: &str) -> Result<SaveSourceResult> {
         validate_new_source_file(source_file)?;
         validate_markdown(markdown)?;
+        self.refresh_if_changed()?;
+        let id = first_string(parse_markdown(markdown)?.frontmatter.get("id"));
         let name = source_file
             .rsplit_once('.')
             .map_or(source_file, |(name, _)| name);
-        let is_free = |name: &String| !self.library_root.join(format!("{name}.md")).exists();
+        let is_free = |name: &String| {
+            !self.library_root.join(format!("{name}.md")).exists()
+                && !self.source_files_by_note_id.contains_key(name)
+        };
         let name = std::iter::once(name.to_owned())
             .chain(std::iter::once(format!("{name} (my version)")))
             .chain((2..1_000).map(|number| format!("{name} (my version {number})")))
             .find(is_free)
             .context("There are too many versions of this note already.")?;
-        let id = first_string(parse_markdown(markdown)?.frontmatter.get("id"));
         let (note_id, markdown) = if id.is_empty() {
             (name.clone(), markdown.to_owned())
         } else if self.source_files_by_note_id.contains_key(&id) {
-            (name.clone(), replace_note_id(markdown, &name)?)
+            // A record's id must keep its type prefix and snake case.
+            let new_id = if crate::records::required_record_type(source_file).is_some() {
+                std::iter::once(format!("{id}_my_version"))
+                    .chain((2..1_000).map(|n| format!("{id}_my_version_{n}")))
+                    .find(|candidate| !self.source_files_by_note_id.contains_key(candidate))
+                    .context("There are too many versions of this record already.")?
+            } else {
+                name.clone()
+            };
+            let changed = replace_note_id(markdown, &new_id)?;
+            (new_id, changed)
         } else {
             (id, markdown.to_owned())
         };
@@ -910,8 +940,20 @@ impl CastleService {
             assert_revision(&source.markdown, expected_revision)?;
         }
         let today = Local::now().date_naive().format("%Y-%m-%d").to_string();
+        let next =
+            crate::structured_mutations::reschedule_completion(&current, &input.command, &today)?;
         let markdown = match input.command {
-            TaskCommand::Update { fields } => {
+            TaskCommand::Update { mut fields } => {
+                // A task without explicit notes displays its Markdown excerpt.
+                // Saving another field must not turn that preview into notes.
+                if fields.description == current.description
+                    && parse_markdown(&source.markdown)?
+                        .frontmatter
+                        .get("description")
+                        .is_none()
+                {
+                    fields.description.clear();
+                }
                 let people_links = self.resolve_task_links(&fields)?;
                 update_task_markdown(
                     &source.markdown,
@@ -963,6 +1005,10 @@ impl CastleService {
                 target_task_id,
             } => return self.change_task_relation(&current, relation, &target_task_id, false),
         };
+        let markdown = match next {
+            Some(next) => next.apply(&markdown)?,
+            None => markdown,
+        };
         let result = self.save_source(SaveSourceInput {
             note_id: source.note_id,
             source_file: source.source_file,
@@ -1000,11 +1046,14 @@ impl CastleService {
         let sort_order = self.next_task_sort_order(&fields);
         let people_links = self.resolve_task_links(&fields)?;
         let markdown = create_task_markdown(&id, &fields, sort_order, &people_links, &today)?;
+        let source_file = format!("tasks/{slug}.md");
+        let parents = prepare_parent(&self.library_root, &source_file)?;
         let result = self.create_source(CreateSourceInput {
             note_id: id.clone(),
-            source_file: format!("tasks/{slug}.md"),
+            source_file,
             markdown,
         })?;
+        parents.keep();
         let task = self.current_task(&id)?;
         Ok(TaskMutationResult {
             source: result,
@@ -1462,9 +1511,31 @@ mod tests {
         assert_eq!(saved.note_id, "notes/own (my version)");
         assert_eq!(
             service.read_source(&saved.note_id).unwrap().markdown,
-            named.replace("\"own\" # mine", "\"notes/own (my version)\"")
+            named.replace("\"own\"", "\"notes/own (my version)\"")
         );
         assert!(service.save_copy("../own.md", plain).is_err());
+    }
+
+    #[test]
+    fn keeping_both_versions_of_a_record_preserves_the_original_and_its_comments() {
+        let (_root, mut service) = service_fixture();
+        let original = service.read_source("task_dependent").unwrap();
+        let mine = original
+            .markdown
+            .replace("id: task_dependent", "'id': task_dependent # mine");
+        for suffix in ["my_version", "my_version_2"] {
+            let saved = service.save_copy(&original.source_file, &mine).unwrap();
+            assert_eq!(saved.note_id, format!("task_dependent_{suffix}"));
+            let copy = service.read_source(&saved.note_id).unwrap();
+            assert_eq!(
+                copy.markdown,
+                mine.replace("task_dependent", &saved.note_id)
+            );
+        }
+        assert_eq!(
+            service.read_source("task_dependent").unwrap().markdown,
+            original.markdown
+        );
     }
 
     #[test]
@@ -1604,6 +1675,8 @@ mod tests {
             status: castle_contracts::TaskStatus::Todo,
             target_date: String::new(),
             target_time: String::new(),
+            recurrence: None,
+            reminder_minutes: None,
             estimate_minutes: 0,
             people_ids: Vec::new(),
             tags: Vec::new(),

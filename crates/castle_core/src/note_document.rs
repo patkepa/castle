@@ -27,12 +27,23 @@ pub struct NoteDocument {
 struct Frame {
     /// The byte order mark and frontmatter, as they stand in the file.
     head: String,
+    /// Only present when editing a whole note. A repeated heading lives in
+    /// the original bytes of `head`, including the gap after it.
+    title: Option<NoteTitle>,
     /// Whatever follows the last block's lines.
     tail: String,
     /// How the file's first line ends.
     ending: &'static str,
     /// The file does not end with a line ending.
     ends_open: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NoteTitle {
+    text: String,
+    source: crate::TitleSource,
+    file: String,
+    has_heading: bool,
 }
 
 impl NoteDocument {

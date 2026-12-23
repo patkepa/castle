@@ -77,6 +77,7 @@ enum Beside {
     Row(usize),
 }
 
+#[derive(Clone)]
 pub(super) enum Link {
     Address(String),
     Note { target: String, embed: bool },
@@ -155,7 +156,7 @@ impl NoteEditor {
     }
 
     /// The character drawn under a point.
-    fn character_at(&self, at: Point<Pixels>) -> Option<Position> {
+    pub(super) fn character_at(&self, at: Point<Pixels>) -> Option<Position> {
         let (start, geometry) = self.leaf_near(at)?;
         if !geometry.bounds().contains(&at) {
             return None;
@@ -186,7 +187,10 @@ impl NoteEditor {
     }
 
     pub(super) fn link_at(&self, at: Point<Pixels>) -> Option<Link> {
-        let at = self.character_at(at)?;
+        self.link_at_position(self.character_at(at)?)
+    }
+
+    pub(super) fn link_at_position(&self, at: Position) -> Option<Link> {
         let document = self.state.document();
         let block = &document.blocks()[document.index_of(at.block)?];
         let text = block.text_at(at.cell)?;
@@ -284,6 +288,14 @@ impl NoteEditor {
         let head = self.state.selection().head;
         let unit = match step {
             Step::Line { .. } => {
+                if !select
+                    && !forward
+                    && self.line_edge(false).position
+                        == self.state.next(head, Unit::Document, false)
+                    && self.enter_title(window, cx)
+                {
+                    return;
+                }
                 return self.move_lines(
                     PendingLines {
                         forward,

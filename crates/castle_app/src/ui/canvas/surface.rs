@@ -26,6 +26,8 @@ impl CastleApp {
         let data = &active.document.data;
         let mut spatial = active.spatial.borrow_mut();
         let (nodes, edge_indices) = spatial.candidates(active);
+        #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+        self.prepare_browsers(active, &nodes);
         let room = active.scroll.bounds().size;
         let connections = edge_indices
             .into_iter()
@@ -72,7 +74,9 @@ impl CastleApp {
             lines.push((curve, ACCENT, true, false, true, None));
         }
         let initial_fit = active.initial_fit;
+        let board = active.focus.clone();
         let previews_changed = active.previews_changed(&nodes);
+        let start_previews = active.web_previews.available_slots() > 0;
         let weak = cx.entity().downgrade();
         let pointer_owner = weak.clone();
         let zoom_owner = weak.clone();
@@ -80,13 +84,13 @@ impl CastleApp {
             move |bounds, window, _cx| {
                 #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
                 super::magnify::listen(weak.clone(), window, _cx);
-                if initial_fit || previews_changed {
+                if initial_fit || previews_changed || start_previews {
                     window.on_next_frame(move |window, cx| {
                         let _ = weak.update(cx, |this, cx| {
                             if let Some(active) = &mut this.canvas.active
+                                && active.focus == board
                                 && active.initial_fit
                             {
-                                active.initial_fit = false;
                                 // Opened from the sidebar: hand the board its shortcuts.
                                 if this.focus_regions.sidebar.contains_focused(window, cx) {
                                     active.focus.focus(window, cx);
@@ -105,10 +109,13 @@ impl CastleApp {
                                         }
                                     },
                                 ));
-                                this.fit_canvas(false, cx);
+                                this.restore_canvas_view(cx);
                             }
                             if previews_changed {
                                 this.refresh_canvas_web_previews(cx);
+                            }
+                            if previews_changed || start_previews {
+                                this.load_canvas_web_previews(window, cx);
                             }
                         });
                     });
@@ -269,7 +276,7 @@ impl CastleApp {
                                 )
                                 .text_size(px(10.))
                                 .child(if active.local_path.is_none() {
-                                    "Double-click, choose a tool, or drop an image or PDF."
+                                    "Double-click, choose a tool, or drop an image, PDF, or 3D model."
                                 } else {
                                     "Double-click the canvas or choose a tool."
                                 }),
@@ -345,6 +352,7 @@ impl CastleApp {
                         )
                     }),
             )
+            .children(active.drag_guides(&nodes))
             .when_some(self.render_relate_menu(active, cx), |stage, menu| {
                 stage.child(menu)
             })
@@ -517,11 +525,15 @@ impl CastleApp {
                             && let Some(active) = &mut this.canvas.active
                             && let Some(input) = &active.value
                         {
+                            window.prevent_default();
                             active.details_open = true;
                             cx.notify();
                             gpui::Focusable::focus_handle(input, cx).focus(window, cx);
                         }
                     } else if event.click_count == 2 {
+                        // The surface's default mouse-down focus would steal
+                        // the first keystrokes from the new inline editor.
+                        window.prevent_default();
                         let center = active.canvas_world_point(Some(event.position));
                         let bounds =
                             PlacementTool::Card(CanvasNodeKind::Text).bounds(center, center);
@@ -547,6 +559,7 @@ impl CastleApp {
                 surface.on_mouse_down(MouseButton::Middle, cx.listener(Self::begin_canvas_surface))
             })
             .child(stage)
+            .map(|surface| self.canvas_context_menu(surface, cx))
             .into_any_element()
     }
 }

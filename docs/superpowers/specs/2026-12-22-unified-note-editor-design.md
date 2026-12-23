@@ -1,6 +1,6 @@
 # Unified note editor
 
-Status: approved on 2026-12-22. Stages 1 to 3 and saving are built, behind `CASTLE_NOTE_EDITOR=1`. The iPhone part of stage 1 is still open.
+Approved on 2026-12-22. Project Markdown notes now open in the unified editor by default on Mac, iPhone and iPad. Built-in Markdown help and MDX files open in the reader.
 
 Items marked **(call)** are choices made while writing this document, not something Patryk asked for.
 
@@ -169,7 +169,7 @@ Sync, agents, other editors and Castle's own forms can change an open note.
 - Edits are operations on the document that can be reversed, which gives undo and redo. **(call)** Undo history is kept until you leave the note.
 - Blocks are drawn with the Kit's `gpui_kit::base::text::editor_host`. It draws blocks and reports character positions only. Focus, input, moving between lines, drawing only the visible blocks, and Unicode offset conversion are Castle's.
 - Heading and link positions from the compiled copy, used by the outline, backlinks and search, are matched to the editor's by order: the nth heading and the nth link.
-- Deleted when the new view takes over: `ui/editor.rs` as it stands, the code that only the source editor used in `text_input.rs`, the Read and Source controls, `ToggleEdit`, and the `editor_*` metrics. `TextInputKind::Editor` stays, because chat, forms and the stash use it. The reader's block renderer stays for the embedded places listed under Non-goals.
+- Deleted when the new view takes over: `ui/editor.rs` as it stands, the code that only the source editor used in `text_input.rs`, the Read and Source controls, `ToggleEdit`, and the `editor_*` metrics. `TextInputKind::Editor` stays, because chat and forms use it. The reader's block renderer stays for the embedded places listed under Non-goals.
 
 ## Order of work
 
@@ -203,7 +203,7 @@ Nothing measured so far speaks against GPUI Kit. The numbers leave out the time 
 
 ## Stage 3 result
 
-Checked on a Mac on 2026-12-22. Start Castle with `CASTLE_NOTE_EDITOR=1` to open notes in the new view.
+Checked on a Mac on 2026-12-22 during the editor preview.
 
 Times are from the key press to the end of layout and drawing commands, in a release build and a note of 10,004 lines. They leave out the GPU and the time macOS takes to deliver a key.
 
@@ -235,6 +235,54 @@ Built on 2026-12-22, the first half of stage 4. Times are from a release build w
 
 Castle does not watch its files. It hears about sync and its own forms, and the open note is also read again whenever Castle's window becomes active. A change by another program that nobody noticed is found by the next save, which then asks instead of overwriting it.
 
+## Title and properties result
+
+The second half of stage 4 added title and property editing. Use a copy of a project when testing. Castle writes changes to the open project.
+
+- A matching first heading appears once. Editing the title updates its original source and any matching heading. Castle adds a title property when the name came from the file or Markdown formatting would change the name on reopening. An incoming wiki link by title keeps working through an alias.
+- The title, tags, properties and body share one undo history. Enter moves from the title into the body. A new note starts there. Tab visits the header controls. A number or date that is still incomplete leaves the last valid value in the document.
+- Properties start collapsed. The note can edit text, dates, numbers, switches and individual list items. Nested values, record identity and fields managed by a form are read only. When the YAML cannot be read, the editor shows its source. Library validation can still prevent a save until the source is repaired.
+- Edit person, Edit task and Edit event save the note before opening the corresponding form. A conflict keeps the note open. A task form waits for the saved revision. Calendar edits retain a separate note body when the event description is stored as a property.
+
+The saving review covered overlapping reads and writes, quitting during a save, retries, deletion, and keeping a second copy of a record. The editor tests use temporary projects. The three release checks for document structure, taking in another version and undo each passed 60,000 randomized cases.
+
+The plain note, expanded properties, person and filename title were compared with the reader at widths of 960 and 390 pixels. The offscreen check used GPUI layout, Apple text and a temporary software renderer. It covered wrapping and alignment. The layout at 390 pixels was the desktop view in a narrow window. Device layouts, the macOS accent popup, Japanese input and VoiceOver still need hands-on checks.
+
+## Menus, links and find result
+
+The desktop changes landed on 2026-12-23. The editor still saves to the open project. Use a copy when trying it.
+
+- Type `/` at the start of a line or after a space to insert a block, image or note link. Type `[[` to look up a note by name, alias or path. The arrow keys move through choices. Enter or Tab accepts one. Escape keeps the text you typed.
+- Select text to format it. Use ⌘K on a selection or in a link to edit the label and destination. Hovering over a link also offers Edit. Outside a selection or link, ⌘K still opens the palette.
+- With the cursor in the body, ⌘F searches the body, including code, table cells, note link labels and image captions. ⌘G and ⇧⌘G move between matches. The title and properties stay outside this search.
+- The table menu adds and removes rows and columns and changes alignment. Tab scrolls a wide table to the active cell. Click a code block's language to change it.
+- Insert, paste or drop an image to store it in the project. If you type while an image is being imported, Castle offers to insert it at the cursor and keeps the new text.
+
+The 18 new GPUI scenarios cover keyboard and pointer commands, link previews, heading and backlink jumps, search, tables, code languages and image imports. The structure and undo test passed 60,000 randomized cases with the new commands. The menus, selection toolbar, link form, table and find bar were checked offscreen at desktop widths of 820 and 390 pixels. The narrow check used desktop input.
+
+## Touch result
+
+The shared note view now handles taps, double taps, selection handles and long presses. Hold text to move the cursor, or hold a link to preview or edit it. A pan scrolls the page. The phone keeps its note actions and drops Edit for notes that open in the new view.
+
+The bar above the software keyboard scrolls sideways. Tap Aa for formatting and links, or + to insert something. Type to filter the insert menu. The down arrow stays in reach when the bar scrolls. A short strip of keyboard shortcuts alone leaves the bar hidden. The editor uses the visible height reported by the window to make that decision.
+
+GPUI tests drive the touch events, keyboard controls, viewport changes and UTF-16 input calls. They include composing Japanese text after an emoji and deleting a selection across paragraphs. Offscreen layouts cover phone widths of 320 and 390 points and the tablet layout at 820 points.
+
+## Accessibility result
+
+The accessibility tree keeps the note's headings, paragraphs, code and tables. Its labels include note link names, image descriptions and footnote numbers. While editing, the active paragraph or table cell exposes its text, caret and selection to AccessKit. A selection that spans several paragraphs reports the part in the active one.
+
+GPUI tests check the focused field, link and image labels, combined characters, reversed selections, long lines and changing table cells. VoiceOver itself still needs a hands-on check.
+
+## Device checks
+
+Run these checks on iPhone and iPad with a copy of a project.
+
+- Scroll a long note, tap near the bottom and type. Check that the cursor stays above the keyboard after rotation. Try a hardware keyboard too.
+- Enter accents and Japanese text with the system keyboard. Move the cursor while composing, accept a candidate and press Backspace at a paragraph boundary. Undo and reopen the saved note.
+- Double-tap a word, drag a handle across paragraphs and use Cut, Copy and Paste. Tap a link and hold a link while the keyboard is down.
+- Check the reading order, body text and button names with VoiceOver.
+
 ## Checks
 
 - **Files:** for every note in `examples/library` and `fixtures/markdown`, opening and writing without edits gives identical bytes. Randomized edits show that reading back a written file gives the same document, and that untouched units keep their bytes.
@@ -245,7 +293,7 @@ Castle does not watch its files. It hears about sync and its own forms, and the 
 - **Speed:** typing in a 10,000-line note never drops below 60 frames per second on a Mac in a release build.
 - **Accessibility:** every control can be reached by keyboard and has a label, and VoiceOver reads the note's text.
 - `cargo xtask check`, then screenshots of the same notes before and after on Mac, iPad and iPhone.
-- Update `docs/gpui-desktop-architecture.md` and the Markdown help page. The READMEs do not describe the note editor.
+- Keep the app guide and the Markdown help page in sync with the editor.
 
 ## Left to the builder
 

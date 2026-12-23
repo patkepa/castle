@@ -28,9 +28,6 @@ impl CastleApp {
         let Route::Library { section, directory } = &self.route else {
             return Vec::new();
         };
-        if self.route.is_stash() {
-            return Vec::new();
-        }
         if let Some(section_id) = section {
             let folders = library
                 .folders_in_directory(section_id, directory)
@@ -185,7 +182,6 @@ pub(super) fn note_search_text(note: &CatalogNote) -> String {
         &note.aliases.join(" "),
         &note.status,
         &note.excerpt,
-        note.preview.as_deref().unwrap_or_default(),
     ]
     .join(" ")
     .to_lowercase()

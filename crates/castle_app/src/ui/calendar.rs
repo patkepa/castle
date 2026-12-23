@@ -398,15 +398,22 @@ impl CastleApp {
                     .flex()
                     .flex_col()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(200.))
                     .gap_1()
                     .child(
                         div()
+                            .truncate()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(view.period_label(self.calendar.anchor)),
                     )
-                    .child(div().text_xs().text_color(rgb(MUTED)).child(detail)),
+                    .child(
+                        div()
+                            .truncate()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child(detail),
+                    ),
             )
             .child(
                 div()
@@ -537,6 +544,46 @@ impl CastleApp {
                     }))
                     .child(day.date.format("%a %-d").to_string())
             }));
+        let all_day = days
+            .iter()
+            .any(|day| day.items.iter().any(Item::all_day))
+            .then(|| {
+                div()
+                    .id("calendar-all-day")
+                    .flex()
+                    .flex_none()
+                    .max_h(px(112.))
+                    .overflow_y_scroll()
+                    .border_b_1()
+                    .border_color(rgb(LINE))
+                    .bg(rgb(NAV))
+                    .child(
+                        div()
+                            .w(px(TIME_LABEL_WIDTH))
+                            .flex_none()
+                            .p_1()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child("All day"),
+                    )
+                    .children(days.iter().map(|day| {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .p_1()
+                            .gap_1()
+                            .border_l_1()
+                            .border_color(rgb(LINE))
+                            .children(
+                                day.items
+                                    .iter()
+                                    .filter(|item| item.all_day())
+                                    .map(|item| self.calendar_note(*item, day.date, None, cx)),
+                            )
+                    }))
+            });
         let tracks = div()
             .flex()
             .child(labels)
@@ -621,7 +668,12 @@ impl CastleApp {
                                 },
                             ))
                     }));
-                for placed in place(day.items) {
+                for placed in place(
+                    day.items
+                        .into_iter()
+                        .filter(|item| !item.all_day())
+                        .collect(),
+                ) {
                     let width = 1.0 / placed.lanes as f32;
                     let offset = placed.lane as f32 * width;
                     let height = (placed.item.end - placed.item.start) as f32 * HOUR_HEIGHT / 60.0;
@@ -666,6 +718,7 @@ impl CastleApp {
                     .h_full()
                     .min_w(px(if wide { 712.0 } else { 300.0 }))
                     .child(headings)
+                    .children(all_day)
                     .child(
                         div()
                             .id("calendar-hours")
@@ -899,8 +952,7 @@ impl CastleApp {
                     if is_event {
                         this.edit_calendar_event(note_id.clone(), window, cx);
                     } else {
-                        this.navigate(Route::Note(note_id.clone()), cx);
-                        this.focus_shell(window, cx);
+                        this.show_task_in_tasks(&note_id, window, cx);
                     }
                 }
             }))
@@ -909,7 +961,11 @@ impl CastleApp {
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .truncate()
-                    .child(item.title.to_owned()),
+                    .child(if item.kind == ItemKind::Deadline {
+                        format!("Deadline · {}", item.title)
+                    } else {
+                        item.title.to_owned()
+                    }),
             )
             .when(height.is_some(), |entry| {
                 entry.child(
@@ -1024,9 +1080,10 @@ fn period_detail(
             .tasks
             .iter()
             .filter(|task| {
-                !task.target_time.is_empty()
-                    && task.estimate_minutes > 0
-                    && in_month(&task.target_date)
+                in_month(&task.target_date)
+                    || super::tasks::deadline_date(task).is_some_and(|date| {
+                        date.year() == anchor.year() && date.month() == anchor.month()
+                    })
             })
             .count();
         return format_counts(events, tasks);
@@ -1039,7 +1096,10 @@ fn period_detail(
                 ItemKind::Event => {
                     events.insert(item.note_id);
                 }
-                ItemKind::Task => {
+                ItemKind::Task
+                | ItemKind::TaskStart
+                | ItemKind::AllDayTask
+                | ItemKind::Deadline => {
                     tasks.insert(item.note_id);
                 }
             }

@@ -32,6 +32,10 @@ See the [app guide](crates/castle_app/README.md) for signing, simulators and
 iPhone and iPad installation. The [architecture](ARCHITECTURE.md) and
 [CLI guide](crates/README.md) describe the Rust workspace.
 
+## Tasks
+
+See [Scheduling and recovering tasks](docs/tasks.md) for Today, final deadlines, Calendar, repeats, reminders and draft recovery.
+
 ## Portable project files
 
 A `.castle` file is Castle's only project format. It contains Markdown, canvases, settings, sheets, and original attachments in a local Turso database. In GPUI, choose **New project**, **Open project**, or **Save a copy**. Use **Add media** to embed an audio or video file and reference its returned path in Markdown. GPUI streams supported media from the open database.

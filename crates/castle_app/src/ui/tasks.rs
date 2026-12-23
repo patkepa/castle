@@ -5,6 +5,9 @@ mod form;
 mod ordering;
 mod phone;
 mod presentation;
+mod recovery;
+mod reminders;
+pub(crate) use reminders::install_task_notifications;
 pub(super) mod relations;
 mod sidebar;
 mod toolbar;
@@ -26,6 +29,7 @@ use gpui_kit::component::input::InputState;
 use super::{CastleApp, form_factor::Policy, icons::icon};
 use crate::theme::*;
 use presentation::TaskGroup;
+pub(super) use presentation::deadline_date;
 
 #[derive(Default)]
 pub(super) struct TasksState {
@@ -45,12 +49,17 @@ pub(super) struct TasksState {
     fresh_serial: u64,
     /// The phone's task screen, edited in place.
     detail: Option<phone::TaskDetail>,
+    drafts: HashMap<String, phone::TaskDraft>,
+    /// A mutation reply can arrive before its ContentChanged event.
+    acknowledged: HashMap<String, castle_runtime::TaskMutationResult>,
     /// The phone row being swiped, or the last one, while it settles.
     swipe: Option<phone::RowSwipe>,
     swipe_serial: u64,
     form: Option<form::TaskForm>,
+    forms: form::FormRecovery,
     selected: Option<form::SelectedTask>,
     notice: Option<String>,
+    reminders: reminders::ReminderState,
     pending_delete: Option<String>,
     last_deleted: Option<DeleteTaskResult>,
     busy: HashSet<String>,
@@ -126,6 +135,8 @@ impl CastleApp {
             .when_some(self.tasks.group_draft.as_ref(), |page, input| {
                 page.child(self.task_group_entry(input, cx))
             })
+            .children(self.task_form_recovery(cx))
+            .children(self.task_reminder_notice(cx))
             .when_some(self.tasks.notice.clone(), |page, notice| {
                 page.child(
                     div()
@@ -207,6 +218,22 @@ impl CastleApp {
     }
 
     fn run_task_edit(&mut self, task_id: String, edit: TaskEdit, cx: &mut Context<Self>) {
+        let revision = self.library_state.snapshot().and_then(|library| {
+            let task = library.tasks.iter().find(|task| task.id == task_id)?;
+            library
+                .task_source_revision(&task.note_id)
+                .map(str::to_owned)
+        });
+        self.run_task_edit_at(task_id, edit, revision, cx);
+    }
+
+    fn run_task_edit_at(
+        &mut self,
+        task_id: String,
+        edit: TaskEdit,
+        revision: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         if self.task_form_edits(&task_id) {
             return;
         }
@@ -216,12 +243,6 @@ impl CastleApp {
         if !self.tasks.busy.insert(task_id.clone()) {
             return;
         }
-        let revision = self.library_state.snapshot().and_then(|library| {
-            let task = library.tasks.iter().find(|task| task.id == task_id)?;
-            library
-                .task_source_revision(&task.note_id)
-                .map(str::to_owned)
-        });
         let added_title = match &edit {
             TaskEdit::Command(TaskCommand::AddSubtask { title }) => Some(title.clone()),
             _ => None,
@@ -241,9 +262,9 @@ impl CastleApp {
                                 },
                                 revision,
                             )
-                            .map(|_| ()),
+                            .map(Some),
                         TaskEdit::Move { target, revision } => {
-                            client.move_task(edited_task, target, revision).map(|_| ())
+                            client.move_task(edited_task, target, revision)
                         }
                     }
                 })
@@ -263,13 +284,20 @@ impl CastleApp {
                 {
                     selection.clear_checklist_title(title, cx);
                 }
-                if result.is_err() {
-                    this.drop_phone_detail_edits(&task_id);
-                }
-                this.tasks.notice = result
+                let error = result
+                    .as_ref()
                     .err()
                     .map(|reason| format!("Task update failed: {reason:#}"));
-                this.flush_phone_detail(cx);
+                if this.tasks.drafts.contains_key(&task_id) {
+                    this.finish_task_draft(
+                        &task_id,
+                        result.ok().flatten().as_ref(),
+                        error.as_deref(),
+                        cx,
+                    );
+                } else {
+                    this.tasks.notice = error;
+                }
                 cx.notify();
             });
         })
@@ -278,6 +306,12 @@ impl CastleApp {
     }
 
     fn request_delete_task(&mut self, task_id: String, cx: &mut Context<Self>) {
+        if self.tasks.drafts.contains_key(&task_id) {
+            self.tasks.notice =
+                Some("Finish saving or discard your edits before deleting this task.".into());
+            cx.notify();
+            return;
+        }
         if self.task_form_edits(&task_id) {
             return;
         }

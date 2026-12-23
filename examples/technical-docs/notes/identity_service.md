@@ -17,4 +17,4 @@ Regional runtimes validate existing credentials without a synchronous call to th
 
 ## Operational signals
 
-Alert on issuance error ratio, signing-key age, regional cache freshness, and authorization latency. During an incident, follow [incident response](../stash/incident_response.md).
+Alert on issuance error ratio, signing-key age, regional cache freshness, and authorization latency. During an incident, follow [incident response](../notes/incident_response.md).

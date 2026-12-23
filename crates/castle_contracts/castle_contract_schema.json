@@ -619,12 +619,6 @@
         "excerpt": {
           "type": "string"
         },
-        "preview": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "tags": {
           "type": "array",
           "items": {
@@ -642,12 +636,6 @@
         },
         "avatarUrl": {
           "type": "string"
-        },
-        "createdAt": {
-          "type": [
-            "string",
-            "null"
-          ]
         },
         "modifiedAt": {
           "type": "string"
@@ -924,6 +912,25 @@
         "targetTime": {
           "type": "string"
         },
+        "recurrence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskRecurrence"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reminderMinutes": {
+          "description": "Minutes before the scheduled local time (09:00 for date-only tasks).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
         "estimateMinutes": {
           "type": "integer",
           "format": "int64"
@@ -1029,6 +1036,14 @@
         "in_progress",
         "blocked",
         "done"
+      ]
+    },
+    "TaskRecurrence": {
+      "type": "string",
+      "enum": [
+        "daily",
+        "weekly",
+        "monthly"
       ]
     },
     "TaskPerson": {
@@ -1507,6 +1522,25 @@
         },
         "targetTime": {
           "type": "string"
+        },
+        "recurrence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskRecurrence"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reminderMinutes": {
+          "description": "Minutes before the scheduled local time (09:00 for date-only tasks).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
         },
         "estimateMinutes": {
           "type": "integer",

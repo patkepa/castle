@@ -1,4 +1,4 @@
-pub const INDEX_SCHEMA_VERSION: u32 = 3;
+pub const INDEX_SCHEMA_VERSION: u32 = 4;
 
 pub const SCHEMA_V2: &str = r#"
 PRAGMA foreign_keys = ON;
@@ -24,7 +24,6 @@ CREATE TABLE notes (
   normalized_search_text TEXT NOT NULL,
   source_revision TEXT NOT NULL,
   source_line_offset INTEGER NOT NULL,
-  created_at TEXT,
   modified_at TEXT NOT NULL,
   word_count INTEGER NOT NULL,
   reading_minutes INTEGER NOT NULL,

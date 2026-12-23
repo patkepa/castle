@@ -1,9 +1,13 @@
 //! The open note: reading it, saving it, and following its file.
 
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use castle_runtime::{
-    AppSnapshot, CatalogNote, LibraryClient, NoteDocument, SaveSourceInput, SessionEpoch,
+    AppSnapshot, CatalogNote, LibraryClient, NoteDocument, NoteForm, SaveSourceInput, SessionEpoch,
     SourceConflict, SourceDocument,
 };
 use gpui::{
@@ -11,7 +15,7 @@ use gpui::{
 };
 
 use super::{
-    Host, NoteEditor, NoteEvent, PAGE_WIDTH, UnifiedNotes,
+    Host, NoteEditor, NoteEvent, PAGE_WIDTH,
     bar::Choice,
     saving::{Phase, SaveError, Saving, Seen, Ticket},
 };
@@ -30,6 +34,7 @@ pub(in crate::ui) struct OpenNote {
 /// What waits for the open note to be saved.
 pub(in crate::ui) enum Leave {
     Navigate(Navigation),
+    Form(NoteForm),
     Library(PathBuf),
     Close { quit: bool },
     Place(PlacementKind, String),
@@ -46,6 +51,8 @@ enum State {
 struct Ready {
     editor: Entity<NoteEditor>,
     saving: Saving,
+    writing: Option<Arc<Write>>,
+    checking: Option<Task<()>>,
     /// Waits for the next save that is due by itself.
     timer: Option<Task<()>>,
     then: Option<Leave>,
@@ -54,6 +61,22 @@ struct Ready {
     /// A copy of the note is on its way.
     is_copying: bool,
     _events: Subscription,
+}
+
+/// Quitting can run before the background task even starts. Either caller
+/// can finish the write, but the revision is only committed once.
+struct Write {
+    ticket: Ticket,
+    document: NoteDocument,
+    result: OnceLock<Result<String, SaveError>>,
+}
+
+impl Write {
+    fn finish(&self, client: &LibraryClient, id: String) -> Result<String, SaveError> {
+        self.result
+            .get_or_init(|| write_note(client, id, &self.ticket, &self.document))
+            .clone()
+    }
 }
 
 impl Ready {
@@ -91,11 +114,9 @@ impl OpenNote {
     }
 }
 
-/// Whether a note opens in the new view.
-pub(in crate::ui) fn opens_unified(note: &CatalogNote, cx: &App) -> bool {
-    cx.has_global::<UnifiedNotes>()
-        && note.content_path != markdown_help::CONTENT_PATH
-        && note.source_file.ends_with(".md")
+/// Only Markdown files in the project can be edited in place.
+pub(in crate::ui) fn editable_in_place(note: &CatalogNote) -> bool {
+    note.content_path != markdown_help::CONTENT_PATH && note.source_file.ends_with(".md")
 }
 
 /// Writes a note, off the main thread. Returns the new revision.
@@ -130,14 +151,16 @@ pub(super) fn write_note(
 }
 
 impl CastleApp {
-    /// The note in the new view, if it opens in that.
+    /// Leave built-in documents and unsupported formats to the reader.
     pub(in crate::ui) fn render_open_note(
         &self,
         library: &AppSnapshot,
         note: &CatalogNote,
+        heading: Option<&str>,
+        beside: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !opens_unified(note, cx) {
+        if !editable_in_place(note) {
             return None;
         }
         let open = self.open_note.as_ref();
@@ -161,7 +184,23 @@ impl CastleApp {
                 .into_any_element()
         };
         Some(match open.map(|open| &open.state) {
-            Some(State::Ready(ready)) => self.render_ready_note(ready, cx),
+            Some(State::Ready(ready)) => {
+                ready.editor.update(cx, |editor, cx| {
+                    let below = !beside && !self.on_phone();
+                    let progress = self.library_state.preferences().reading_progress;
+                    if editor.connections_below != below || editor.reading_progress != progress {
+                        editor.connections_below = below;
+                        editor.reading_progress = progress;
+                        let footer = editor.list.item_count() - 1;
+                        editor.list.remeasure_items(footer..footer + 1);
+                        cx.notify();
+                    }
+                    if let Some(anchor) = heading {
+                        editor.jump_to(anchor, cx);
+                    }
+                });
+                self.render_ready_note(ready, cx)
+            }
             Some(State::Unreadable(reason)) => page(
                 div()
                     .mt_5()
@@ -175,7 +214,7 @@ impl CastleApp {
                 let app = cx.weak_entity();
                 let id = note.id.clone();
                 cx.defer(move |cx| {
-                    let _ = app.update(cx, |app, cx| app.open_note(id, cx));
+                    let _ = app.update(cx, |app, cx| app.open_note(id, false, cx));
                 });
                 page(div().into_any_element())
             }
@@ -283,7 +322,12 @@ impl CastleApp {
         let background = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             let copy = background
-                .spawn(async move { client.save_copy(source_file, document.write()) })
+                .spawn(async move {
+                    let markdown = document.try_write().map_err(|_| anyhow::anyhow!(
+                        "A copy would reopen with different formatting. Your edits are still here."
+                    ))?;
+                    client.save_copy(source_file, markdown)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 let ready = this.open_note.as_mut().and_then(OpenNote::ready);
@@ -316,7 +360,12 @@ impl CastleApp {
         .detach();
     }
 
-    fn open_note(&mut self, note_id: String, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn open_created_note(&mut self, note_id: String, cx: &mut Context<Self>) {
+        self.navigate(Route::Note(note_id.clone()), cx);
+        self.open_note(note_id, true, cx);
+    }
+
+    fn open_note(&mut self, note_id: String, created: bool, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else {
             return;
         };
@@ -359,7 +408,7 @@ impl CastleApp {
                 });
                 if is_waiting {
                     let state = match source {
-                        Ok(source) => this.show_note(&source, cx),
+                        Ok(source) => this.show_note(&source, created, cx),
                         Err(reason) => State::Unreadable(format!("{reason:#}")),
                     };
                     this.open_note = Some(OpenNote {
@@ -374,14 +423,31 @@ impl CastleApp {
         .detach();
     }
 
-    fn show_note(&mut self, source: &SourceDocument, cx: &mut Context<Self>) -> State {
+    fn show_note(
+        &mut self,
+        source: &SourceDocument,
+        created: bool,
+        cx: &mut Context<Self>,
+    ) -> State {
         let host = Host::new(
             cx.weak_entity(),
             source.note_id.clone(),
             source.source_file.clone(),
             self.library_state.snapshot().cloned(),
         );
-        let editor = cx.new(|cx| NoteEditor::new(&source.markdown, host, cx));
+        let editor = cx.new(|cx| {
+            let mut editor = NoteEditor::new(&source.markdown, host, cx);
+            editor.focus_new_body = created;
+            // Rendering consumes pending_heading before the async read
+            // finishes. The committed destination still has the anchor.
+            let destination = self.history().current();
+            if destination.route == self.route
+                && let Some(anchor) = &destination.heading
+            {
+                editor.jump_to(anchor, cx);
+            }
+            editor
+        });
         let events = cx.subscribe(&editor, |this, _, event, cx| match event {
             NoteEvent::Edited => {
                 let now = cx.background_executor().now();
@@ -397,6 +463,8 @@ impl CastleApp {
         State::Ready(Box::new(Ready {
             editor,
             saving: Saving::new(source),
+            writing: None,
+            checking: None,
             timer: None,
             then: None,
             problem: None,
@@ -456,16 +524,18 @@ impl CastleApp {
         };
         ready.timer = None;
         let editor = ready.editor.entity_id();
-        let document = ready.editor.read(cx).document().clone();
+        let write = Arc::new(Write {
+            ticket,
+            document: ready.editor.read(cx).document().clone(),
+            result: OnceLock::new(),
+        });
+        ready.writing = Some(write.clone());
         let background = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
-            let (ticket, result) = background
-                .spawn(async move {
-                    let result = write_note(&client, note_id, &ticket, &document);
-                    (ticket, result)
-                })
+            let result = background
+                .spawn(async move { write.finish(&client, note_id) })
                 .await;
-            let _ = this.update(cx, |this, cx| this.note_saved(editor, ticket, result, cx));
+            let _ = this.update(cx, |this, cx| this.note_saved(editor, result, cx));
         })
         .detach();
         // Shows that it is slow, if it is.
@@ -480,7 +550,6 @@ impl CastleApp {
     fn note_saved(
         &mut self,
         editor: EntityId,
-        ticket: Ticket,
         result: Result<String, SaveError>,
         cx: &mut Context<Self>,
     ) {
@@ -488,18 +557,91 @@ impl CastleApp {
         let Some(ready) = ready.filter(|ready| ready.editor.entity_id() == editor) else {
             return;
         };
+        let Some(write) = ready.writing.take() else {
+            return;
+        };
+        // A read already in flight may have observed the previous revision.
+        // Cancel its callback and ask again after the write.
+        let check_again =
+            ready.checking.take().is_some() || matches!(result, Err(SaveError::Failed(_)));
         let revision = result.as_ref().ok().cloned();
-        let seen = ready.saving.finish(ticket, result);
+        let seen = ready.saving.finish(write.ticket.clone(), result);
         if let (Some(revision), Some(open)) = (revision, &self.open_note) {
             let note_id = open.note_id.clone();
             self.update_note_placement(&note_id, &revision);
         }
-        if seen == Seen::Look {
+        if check_again || seen == Seen::Look {
             self.check_open_note(cx);
         }
         self.go_on(cx);
         self.schedule_save(cx);
         cx.notify();
+    }
+
+    pub(super) fn open_note_form(
+        &mut self,
+        form: NoteForm,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.save_then(Leave::Form(form), cx) {
+            return;
+        }
+        let Route::Note(id) = self.route.clone() else {
+            return;
+        };
+        let Some(library) = self.library_state.snapshot() else {
+            return;
+        };
+        match form {
+            NoteForm::Person => {
+                let Some(note) = library.note_by_id(&id) else {
+                    return;
+                };
+                let title = note.title.clone();
+                self.navigate(Route::RelationshipGraph, cx);
+                if self.route == Route::RelationshipGraph && self.open_person_profile(&id, cx) {
+                    self.open_person_editor(id, title, window, cx);
+                }
+            }
+            NoteForm::Task => {
+                // The task form takes its revision from the catalog. A save
+                // can finish before its ContentChanged event reaches the UI.
+                // check_open_note resumes this action when that event arrives.
+                if let Some(ready) = self.open_note.as_mut().and_then(OpenNote::ready)
+                    && library
+                        .task_source_revision(&id)
+                        .is_some_and(|revision| revision != ready.saving.revision())
+                {
+                    ready.then = Some(Leave::Form(form));
+                    return;
+                }
+                let Some(task) = library.tasks.iter().find(|task| task.note_id == id) else {
+                    return;
+                };
+                let task_id = task.id.clone();
+                self.show_task_in_tasks(&task_id, window, cx);
+                if self.route.is_tasks() {
+                    self.open_task_form(Some(&task_id), window, cx);
+                }
+            }
+            NoteForm::Event => {
+                let Some(event) = library
+                    .calendar_events
+                    .iter()
+                    .find(|event| event.note_id == id)
+                else {
+                    return;
+                };
+                self.navigate(
+                    Route::Calendar {
+                        date: event.date.parse().ok(),
+                        event: Some(id),
+                    },
+                    cx,
+                );
+            }
+        }
     }
 
     /// Returns whether nothing has to be saved before `then`. Otherwise it is
@@ -572,6 +714,7 @@ impl CastleApp {
                 }
             }
             (Leave::Library(path), _) => self.begin_library_switch(path, cx),
+            (Leave::Form(form), Some(window)) => self.open_note_form(form, window, cx),
             (Leave::Place(kind, note_id), Some(window)) => {
                 self.begin_note_placement(kind, note_id, window, cx);
             }
@@ -585,14 +728,24 @@ impl CastleApp {
 
     /// The last chance. Quitting does not wait for other threads.
     pub(in crate::ui) fn save_before_quitting(&mut self, cx: &mut Context<Self>) {
+        if self.allow_close {
+            return;
+        }
         let now = cx.background_executor().now();
         let (Some(client), Some(open)) = (self.client.clone(), self.open_note.as_mut()) else {
             return;
         };
+        if client.epoch() != open.epoch {
+            return;
+        }
         let note_id = open.note_id.clone();
         let Some(ready) = open.ready() else {
             return;
         };
+        if let Some(write) = ready.writing.take() {
+            let result = write.finish(&client, note_id.clone());
+            ready.saving.finish(write.ticket.clone(), result);
+        }
         if let Some(ticket) = ready.saving.begin(now) {
             let document = ready.editor.read(cx).document().clone();
             let result = write_note(&client, note_id, &ticket, &document);
@@ -610,11 +763,22 @@ impl CastleApp {
             return;
         };
         let editor = ready.editor.entity_id();
+        let path = self
+            .library_state
+            .snapshot()
+            .map(|library| library.library_root().join(ready.saving.source_file()));
         let background = cx.background_executor().clone();
-        cx.spawn(async move |this, cx| {
+        // Replacing the task cancels the previous callback. Older reads must
+        // never roll the page back, even if they complete out of order.
+        ready.checking = Some(cx.spawn(async move |this, cx| {
             let id = note_id.clone();
-            let found = background
-                .spawn(async move { client.read_source(id) })
+            let (found, missing) = background
+                .spawn(async move {
+                    let found = client.read_source(id);
+                    let missing = found.is_err()
+                        && path.is_some_and(|path| matches!(path.try_exists(), Ok(false)));
+                    (found, missing)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 let library = this.library_state.snapshot();
@@ -623,9 +787,10 @@ impl CastleApp {
                 let Some(ready) = ready.filter(|ready| ready.editor.entity_id() == editor) else {
                     return;
                 };
+                ready.checking = None;
                 let seen = match found {
                     Ok(found) => ready.saving.seen(Some(found)),
-                    Err(_) if !is_there => ready.saving.seen(None),
+                    Err(_) if !is_there || missing => ready.saving.seen(None),
                     Err(reason) => {
                         ready.saving.unreadable(format!("{reason:#}"));
                         Seen::Nothing
@@ -640,7 +805,6 @@ impl CastleApp {
                 this.schedule_save(cx);
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 }

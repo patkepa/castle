@@ -69,7 +69,7 @@ impl CastleApp {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     // Reopening the shown canvas would drop its undo history.
                     if !selected {
-                        this.open_managed_canvas(path.clone(), false, cx);
+                        this.open_managed_canvas(path.clone(), cx);
                     }
                 }))
             }))

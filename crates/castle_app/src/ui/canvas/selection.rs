@@ -1,9 +1,60 @@
-use super::{CastleApp, geometry::snap};
+use super::{
+    CastleApp, OpenCanvas,
+    geometry::{Rect, snap},
+};
 use castle_runtime::{CanvasNode, CanvasNodeKind};
 use gpui::Context;
 use std::collections::{HashMap, HashSet};
 
+impl OpenCanvas {
+    /// JSON Canvas groups are spatial. Freeze membership at drag start so
+    /// crossing another card does not pick it up mid-gesture.
+    pub(super) fn movement_ids(&self) -> HashSet<String> {
+        let mut ids = self.selected.clone();
+        let nodes = &self.document.data.nodes;
+        if ids.len() == nodes.len() {
+            return ids;
+        }
+        for group in nodes
+            .iter()
+            .filter(|n| n.kind == CanvasNodeKind::Group && self.selected.contains(&n.id))
+        {
+            let frame = Rect::from(group);
+            ids.extend(
+                nodes
+                    .iter()
+                    .filter(|n| frame.contains(Rect::from(*n)))
+                    .map(|n| n.id.clone()),
+            );
+        }
+        ids
+    }
+}
+
 impl CastleApp {
+    pub(super) fn nudge_canvas_selection(&mut self, dx: i64, dy: i64, cx: &mut Context<Self>) {
+        let Some(active) = &mut self.canvas.active else {
+            return;
+        };
+        if active.selected.is_empty()
+            || active.drag.is_some()
+            || active.card_dialog.is_some()
+            || active.inline_text
+        {
+            return;
+        }
+        let moving = active.movement_ids();
+        active.remember();
+        for node in &mut active.document.data.nodes {
+            if moving.contains(&node.id) {
+                let moved = Rect::from(&*node).translated(dx, dy);
+                node.x = moved.x;
+                node.y = moved.y;
+            }
+        }
+        self.change_canvas(cx);
+    }
+
     pub(super) fn set_canvas_selection(&mut self, ids: HashSet<String>, cx: &mut Context<Self>) {
         if !self.apply_canvas_value(cx) {
             return;
@@ -80,23 +131,34 @@ impl CastleApp {
         let Some(active) = &mut self.canvas.active else {
             return;
         };
+        let ids_to_copy = active.movement_ids();
         let mut copies: Vec<_> = active
             .document
             .data
             .nodes
             .iter()
-            .filter(|n| active.selected.contains(&n.id))
+            .filter(|n| ids_to_copy.contains(&n.id))
             .cloned()
             .collect();
-        if copies.is_empty() {
+        let Some(bounds) = copies.iter().map(Rect::from).reduce(Rect::union) else {
             return;
-        }
+        };
+        // A slightly offset duplicate of a group would still enclose the
+        // original cards and drag them along with the copy.
+        let grouped = copies.iter().any(|n| n.kind == CanvasNodeKind::Group);
+        let (dx, dy) = if grouped {
+            (bounds.width + 30, 0)
+        } else {
+            (30, 30)
+        };
+        let reveal = grouped && !active.visible_rect(bounds.translated(dx, dy));
         let mut ids = HashMap::new();
         for n in &mut copies {
             let id = active.unique_id("node");
             ids.insert(std::mem::replace(&mut n.id, id.clone()), id);
-            n.x = snap(n.x as f64 + 30.);
-            n.y = snap(n.y as f64 + 30.);
+            let moved = Rect::from(&*n).translated(dx, dy);
+            n.x = moved.x;
+            n.y = moved.y;
         }
         let mut edges: Vec<_> = active
             .document
@@ -118,6 +180,9 @@ impl CastleApp {
         active.document.data.edges.extend(edges);
         self.change_canvas(cx);
         self.set_canvas_selection(ids.into_values().collect(), cx);
+        if reveal {
+            self.fit_canvas(true, cx);
+        }
     }
     pub(super) fn group_canvas_selection(&mut self, cx: &mut Context<Self>) {
         if !self.apply_canvas_value(cx) {
@@ -126,35 +191,25 @@ impl CastleApp {
         let Some(active) = &mut self.canvas.active else {
             return;
         };
-        let mut nodes = active
+        let Some(bounds) = active
             .document
             .data
             .nodes
             .iter()
-            .filter(|n| active.selected.contains(&n.id));
-        let Some(first) = nodes.next() else {
+            .filter(|n| active.selected.contains(&n.id))
+            .map(Rect::from)
+            .reduce(Rect::union)
+        else {
             return;
         };
-        let (mut x, mut y, mut right, mut bottom) = (
-            first.x,
-            first.y,
-            first.x + first.width,
-            first.y + first.height,
-        );
-        for n in nodes {
-            x = x.min(n.x);
-            y = y.min(n.y);
-            right = right.max(n.x + n.width);
-            bottom = bottom.max(n.y + n.height);
-        }
         let id = active.unique_id("group");
         let mut node = CanvasNode {
             id: id.clone(),
             kind: CanvasNodeKind::Group,
-            x: snap((x - 32) as f64),
-            y: snap((y - 52) as f64),
-            width: snap((right - x + 64) as f64),
-            height: snap((bottom - y + 84) as f64),
+            x: snap((bounds.x - 32) as f64),
+            y: snap((bounds.y - 52) as f64),
+            width: snap((bounds.width + 64) as f64),
+            height: snap((bounds.height + 84) as f64),
             properties: Default::default(),
         };
         node.set_text("label", "New group");
@@ -171,9 +226,8 @@ impl CastleApp {
         active: &super::OpenCanvas,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        use super::view::control;
+        use super::view::icon_button;
         use crate::theme::*;
-        use crate::ui::icons::icon;
         use gpui::{div, prelude::*, px, rgb};
         let edge = active.selected_edge();
         let mut left = f32::INFINITY;
@@ -191,13 +245,11 @@ impl CastleApp {
             }
         }
         let room = active.scroll.bounds().size;
-        let zoom = active.viewport.zoom as f32;
-        let width = (if edge.is_some() { 225. } else { 260. }) * zoom;
-        let button = |id, name, label, selected| {
-            control(id, label, selected, 32. * zoom).child(
-                icon(name, 16, if selected { ACCENT_HOVER } else { MUTED }).size(px(16. * zoom)),
-            )
-        };
+        // Anchor to the selection in world space, size controls in screen space.
+        let size = f32::from(self.metrics().canvas_action);
+        let width =
+            super::edges::PALETTE_WIDTH + 10. + (size + 3.) * if edge.is_some() { 2. } else { 3. };
+        let button = |id, name, label, selected| icon_button(id, name, label, selected, size);
         let x = if left.is_finite() {
             (left + right - width) / 2.
         } else {
@@ -211,17 +263,17 @@ impl CastleApp {
             .absolute()
             .left(px(x.clamp(4., (f32::from(room.width) - width - 4.).max(4.))))
             .top(px(
-                (top - 52. * zoom).clamp(4., (f32::from(room.height) - 102.).max(4.))
+                (top - size - 20.).clamp(4., (f32::from(room.height) - size - 80.).max(4.))
             ))
             .occlude()
             .flex()
             .items_center()
-            .p(px(4. * zoom))
-            .gap(px(3. * zoom))
+            .p(px(4.))
+            .gap(px(3.))
             .bg(rgb(0x101010))
             .border_1()
             .border_color(rgb(LINE))
-            .child(self.canvas_color_controls(selected, zoom, cx))
+            .child(self.canvas_color_controls(selected, cx))
             .when(edge.is_none(), |bar| {
                 bar.child(
                     button(
@@ -230,6 +282,7 @@ impl CastleApp {
                         "Duplicate selection",
                         false,
                     )
+                    .debug_selector(|| "canvas-duplicate".into())
                     .on_click(cx.listener(|this, _, _, cx| this.duplicate_canvas_selection(cx))),
                 )
             })
@@ -256,7 +309,13 @@ impl CastleApp {
                         },
                         active.details_open,
                     )
+                    .debug_selector(|| "canvas-properties".into())
                     .on_click(cx.listener(|this, _, window, cx| {
+                        if this.canvas.active.as_ref().is_some_and(|a| a.details_open)
+                            && !this.apply_canvas_value(cx)
+                        {
+                            return;
+                        }
                         if let Some(active) = &mut this.canvas.active {
                             active.details_open = !active.details_open;
                             if active.details_open

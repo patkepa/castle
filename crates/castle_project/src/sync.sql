@@ -14,7 +14,6 @@ CREATE TABLE sync_change (
     identity TEXT NOT NULL,
     parent TEXT,
     parent_pending INTEGER NOT NULL DEFAULT 0,
-    stash_date TEXT,
     path TEXT NOT NULL,
     kind TEXT NOT NULL,
     size INTEGER NOT NULL,

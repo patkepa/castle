@@ -5,7 +5,7 @@ use super::{
     CastleApp, Navigation,
     actions::{Cancel, FindNext, FindPrevious, SaveNote, ToggleEdit},
     markdown_help,
-    note_editor::session::OpenNote,
+    note_editor::session::{OpenNote, editable_in_place},
     text_input::{TextInput, TextInputKind},
 };
 use crate::{route::Route, theme::*};
@@ -101,12 +101,17 @@ impl CastleApp {
             return;
         };
 
-        let note_id = note_id.clone();
-        let bundled_help = note_id == markdown_help::NOTE_ID
-            && self
+        let bundled_help = self.showing_bundled_help();
+        if !bundled_help
+            && !self
                 .library_state
                 .snapshot()
-                .is_none_or(|library| library.note_by_id(&note_id).is_none());
+                .and_then(|library| library.note_by_id(note_id))
+                .is_some_and(editable_in_place)
+        {
+            return;
+        }
+        let note_id = note_id.clone();
         let expected_epoch = client.epoch();
         self.editor = Some(NoteEditor::loading(note_id.clone()));
         let background = cx.background_executor().clone();
@@ -131,6 +136,10 @@ impl CastleApp {
                     return;
                 }
                 match result {
+                    Ok(document) if bundled_help => {
+                        this.editor = None;
+                        this.open_created_note(document.note_id, cx);
+                    }
                     Ok(document) => this.finish_loading_editor(document, cx),
                     Err(reason) => {
                         if let Some(editor) = this.editor.as_mut() {
@@ -147,7 +156,8 @@ impl CastleApp {
     }
 
     fn finish_loading_editor(&mut self, document: SourceDocument, cx: &mut Context<Self>) {
-        let buffer = cx.new(|cx| TextInput::new(cx, TextInputKind::Editor, "Markdown source"));
+        let buffer =
+            cx.new(|cx| TextInput::new(cx, TextInputKind::Editor, "Markdown source").code());
         let find_input = cx.new(|cx| TextInput::new(cx, TextInputKind::Find, "Find in source…"));
         buffer.update(cx, |buffer, cx| {
             buffer.set_text(document.markdown.clone(), cx)
@@ -534,6 +544,8 @@ impl CastleApp {
             if !self.dismiss_ai_picker(window, cx) {
                 self.close_ai_chat(window, cx);
             }
+        } else if self.close_sidebar_overlay(cx) {
+            self.focus_shell(window, cx);
         } else if self.editor.is_some() {
             self.request_close_editor(cx);
         } else if self.note_placement.is_some() {

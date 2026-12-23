@@ -29,7 +29,6 @@ the same ideas appear in the Canvas workspace.
 | [[notes/research/third_places|Why third places matter]] | A link-rich research note with citations and backlinks |
 | [[journal/2026-08-27_field_day|Field day journal]] | A dated narrative with an original field illustration |
 | [[notes/consent_and_care|Consent and care]] | A practical policy note with tasks, events, and follow-up links |
-| [[stash/wayfinding_reference|The stash]] | Quick captures for articles, videos, ideas, and loose follow-ups |
 
 ## The story so far
 

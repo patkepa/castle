@@ -15,6 +15,9 @@ use crate::theme::{CANVAS, LINE, NAV, TEXT};
 
 impl Render for CastleApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.journal_task_form(cx);
+        self.observe_task_activation(window, cx);
+        self.refresh_phone_task_text(window, cx);
         self.open_pending_request(window, cx);
         let heading = self.pending_heading.take();
         self.open_linked_calendar_event(window, cx);
@@ -181,9 +184,15 @@ impl Render for CastleApp {
                         div()
                             .flex_1()
                             .min_h_0()
+                            .relative()
                             .flex()
-                            .children(self.render_sidebar(cx))
-                            .child(self.render_main(heading.as_deref(), window, cx)),
+                            .when(!self.view_settings.narrow, |row| {
+                                row.children(self.render_sidebar(cx))
+                            })
+                            .child(self.render_main(heading.as_deref(), window, cx))
+                            .when(self.view_settings.narrow, |row| {
+                                row.children(self.render_sidebar_overlay(cx))
+                            }),
                     ),
             ),
         }

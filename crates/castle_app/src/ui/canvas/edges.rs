@@ -7,6 +7,9 @@ use crate::{
     ui::text_input::{TextInput, TextInputKind},
 };
 
+const SWATCH: f32 = 24.;
+pub(super) const PALETTE_WIDTH: f32 = SWATCH * 7. + 6. + 8. + 1.;
+
 impl CastleApp {
     pub(super) fn select_canvas_edge(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(active) = &mut self.canvas.active else {
@@ -164,13 +167,12 @@ impl CastleApp {
     pub(super) fn canvas_color_controls(
         &self,
         selected: Option<&str>,
-        zoom: f32,
         cx: &mut Context<Self>,
     ) -> Div {
         div()
             .flex()
-            .gap(px(4. * zoom))
-            .px(px(4. * zoom))
+            .gap(px(1.))
+            .px(px(4.))
             .items_center()
             .border_r_1()
             .border_color(rgb(LINE))
@@ -185,11 +187,15 @@ impl CastleApp {
                     (Some("6"), "Purple"),
                 ]
                 .map(|(color, label)| {
-                    super::view::control(label, label, false, 16. * zoom)
-                        .rounded_full()
-                        .border(px(zoom))
-                        .border_color(rgb(if color == selected { TEXT } else { MUTED }))
-                        .bg(rgb(canvas_color(color, NAV)))
+                    super::view::control(label, label, false, SWATCH)
+                        .child(
+                            div()
+                                .size(px(16.))
+                                .rounded_full()
+                                .border(px(if color == selected { 2. } else { 1. }))
+                                .border_color(rgb(if color == selected { TEXT } else { MUTED }))
+                                .bg(rgb(canvas_color(color, NAV))),
+                        )
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.set_canvas_color(color, cx)),
                         )
@@ -296,7 +302,7 @@ impl CastleApp {
                 &ends,
                 cx,
             ))
-            .child(self.canvas_color_controls(property("color"), 1., cx))
+            .child(self.canvas_color_controls(property("color"), cx))
             .child(
                 canvas_button(
                     "delete-canvas-edge",

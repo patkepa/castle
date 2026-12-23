@@ -49,6 +49,7 @@ struct Run {
 pub(super) enum RunKind {
     Typing,
     Deleting,
+    Title,
 }
 
 impl History {
@@ -100,7 +101,7 @@ impl EditorState {
             return edit(self);
         }
         let caret = self.selection.head;
-        let goes_on = self.selection.is_caret()
+        let goes_on = (self.selection.is_caret() || matches!(kind, Some((RunKind::Title, _))))
             && self.history.run.is_some_and(|run| {
                 kind.is_some_and(|(kind, now)| {
                     run.kind == kind
@@ -167,7 +168,7 @@ impl EditorState {
         std::mem::swap(&mut frame, &mut self.document.frame);
         self.history.redo.clear();
         if let Some(step) = self.history.undo.last_mut() {
-            step.frame = Some(frame);
+            step.frame.get_or_insert(frame);
         }
     }
 

@@ -10,6 +10,10 @@ use crate::{
 };
 use castle_runtime::{AppSnapshot, CanvasNodeKind};
 use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
+use gpui_kit::component::{
+    Sizable,
+    button::{Button, ButtonVariants},
+};
 
 impl CastleApp {
     pub(in crate::ui) fn render_canvas(
@@ -20,13 +24,30 @@ impl CastleApp {
     ) -> Div {
         div()
             .relative()
-            .key_context("CastleCanvas")
+            .key_context(
+                if !self.canvas.creating
+                    && self.canvas.active.as_ref().is_some_and(|a| {
+                        !a.selected.is_empty()
+                            && a.card_dialog.is_none()
+                            && a.tool.is_none()
+                            && a.drag.is_none()
+                    })
+                {
+                    "CastleCanvas CastleCanvasSelection"
+                } else {
+                    "CastleCanvas"
+                },
+            )
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 let Some(active) = &this.canvas.active else {
                     return;
                 };
                 if this.canvas.creating
                     || active.card_dialog.is_some()
+                    || active
+                        .find
+                        .as_ref()
+                        .is_some_and(|find| find.focused(window, cx))
                     || active.value.as_ref().is_some_and(|input| {
                         gpui::Focusable::focus_handle(input, cx).is_focused(window)
                     })
@@ -66,6 +87,9 @@ impl CastleApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all_canvas_nodes(cx)))
+            .on_action(cx.listener(|this, nudge: &CanvasNudge, _, cx| {
+                this.nudge_canvas_selection(nudge.0, nudge.1, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &CanvasDuplicate, _, cx| this.duplicate_canvas_selection(cx)),
             )
@@ -344,8 +368,13 @@ impl CastleApp {
                         })),
                     )
                     .child(
-                        icon_button("canvas-fit-header", "maximize", "Zoom to fit", false, 32.)
-                            .on_click(cx.listener(|this, _, _, cx| this.fit_canvas(false, cx))),
+                        Button::new("canvas-find")
+                            .ghost()
+                            .small()
+                            .accessibility_label("Find on canvas")
+                            .tooltip("Find on canvas (⌘F)")
+                            .child(icon("search", 16, MUTED))
+                            .on_click(cx.listener(|this, _, w, cx| this.open_canvas_find(w, cx))),
                     )
                     .when(
                         active.dirty(cx) && !active.saving && !self.canvas.importing,
@@ -393,7 +422,7 @@ impl CastleApp {
                     .child(self.render_canvas_tools(active, cx))
                     .when_some(active.tool, |stage, tool| {
                         let target = match tool {
-                            PlacementTool::Media => "an image or PDF",
+                            PlacementTool::Media => "an image, PDF, or 3D model",
                             PlacementTool::Task => "a task",
                             PlacementTool::Card(CanvasNodeKind::Text) => "a text card",
                             PlacementTool::Card(CanvasNodeKind::Link) => "a web link",
@@ -443,6 +472,9 @@ impl CastleApp {
                     })
                     .when(active.document_menu, |stage| {
                         stage.child(self.canvas_document_menu(active, cx))
+                    })
+                    .when_some(active.find.as_ref(), |stage, find| {
+                        stage.child(self.render_canvas_find(find, cx))
                     }),
             )
     }
@@ -521,7 +553,11 @@ impl CastleApp {
                 Some(PlacementTool::Card(CanvasNodeKind::File)),
             ),
             ("tick-circle", "Task (K)", Some(PlacementTool::Task)),
-            ("media", "Image or PDF (M)", Some(PlacementTool::Media)),
+            (
+                "media",
+                "Image, PDF, or 3D model (M)",
+                Some(PlacementTool::Media),
+            ),
             (
                 "link",
                 "Web link (L)",
@@ -531,7 +567,7 @@ impl CastleApp {
         // A canvas outside the library has no media folder and no tasks.
         let count = if active.local_path.is_some() { 4. } else { 6. };
         let room = f32::from(active.scroll.bounds().size.width);
-        let compact = room > 0. && room < count * 48. + 340.;
+        let compact = room > 0. && room < count * 48. + 420.;
         let size = if compact { 36. } else { 48. };
         let width = count * size + 2.;
         div()
@@ -576,7 +612,7 @@ impl CastleApp {
         div()
             .absolute()
             .right(px(14.))
-            .bottom(px(if room > 0. && room < 360. { 62. } else { 15. }))
+            .bottom(px(if room > 0. && room < 440. { 62. } else { 15. }))
             .occlude()
             .flex()
             .bg(rgb(0x101010))
@@ -615,6 +651,17 @@ impl CastleApp {
                 icon_button("canvas-fit", "zoom-to-fit", "Zoom to fit", false, 34.)
                     .on_click(cx.listener(|this, _, _, cx| this.fit_canvas(false, cx))),
             )
+            .when(!active.selected.is_empty(), |bar| {
+                bar.child(
+                    Button::new("canvas-fit-selection")
+                        .ghost()
+                        .small()
+                        .accessibility_label("Zoom to selection")
+                        .tooltip("Zoom to selection (Shift+2)")
+                        .child(icon("maximize", 16, MUTED))
+                        .on_click(cx.listener(|this, _, _, cx| this.fit_canvas(true, cx))),
+                )
+            })
     }
 }
 
@@ -634,13 +681,14 @@ impl gpui::Render for CanvasTooltip {
 }
 
 pub(super) fn control(
-    id: &'static str,
+    id: impl Into<gpui::ElementId>,
     label: &'static str,
     selected: bool,
     size: f32,
 ) -> gpui::Stateful<Div> {
     div()
         .id(id)
+        .aria_label(label)
         .tab_index(0)
         .cursor_pointer()
         .size(px(size))

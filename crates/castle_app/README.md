@@ -8,6 +8,36 @@ Browse notes and folders in **Library** (**Documents** on iPhone). Open
 The former Shortcuts collection is ignored. Its files remain in existing
 projects and can be retrieved with `castle project export`.
 
+## Canvas
+
+Double-click empty space and start typing, or right-click to place a card.
+Press **F** to place a note or file, then search by title or path. Use the
+arrow keys to highlight a result and **Return** to add it. **Esc** cancels
+placement or reverts an unapplied inspector edit.
+
+- **⌘F** finds cards on the current board. **Return** or **↓** moves to the
+  next match, **↑** to the previous one.
+- **Shift+1** fits the board. **Shift+2** fits the selection.
+- Arrow keys move selected cards by one board unit. Hold **Shift** to move
+  ten units. Dragging a group moves cards fully inside its frame when the
+  drag begins. Resizing the frame leaves its contents in place.
+
+On desktop, press **L** to place a web link. Double-click a link card or
+choose **Browse in Canvas** in its inspector to interact with the page.
+Up to four cards can browse independently. Use the header to move a card
+and the arrows to navigate. **Close** returns to the saved preview.
+Navigation is temporary. To change the saved link, edit its URL in the
+inspector and click **Apply**. Changing the link or leaving the board ends
+the session. **Open link** still opens the saved URL externally.
+
+The browser uses Wry with the system WebView. The desktop backends target
+macOS WebKit, Windows WebView2, and Linux X11 with GTK 3 and WebKitGTK 4.1.
+The iOS app keeps opening web links externally.
+
+Switching boards saves changes to a library canvas and remembers the view
+for this library session. Export or discard changes to a standalone
+`.canvas` file before leaving it.
+
 ## Develop on macOS
 
 Install Xcode and rustup. In the repository root, rustup selects the version
@@ -20,6 +50,9 @@ cargo xtask dev -- --library /absolute/path/to/Journal.castle
 cargo xtask build
 cargo xtask check-gpui
 ```
+
+`cargo xtask dev` opens `examples/Library.castle` by default. Editing a note
+saves changes to that project. Use `-- --library` with a copy to experiment.
 
 The app reads and writes through a background library session. Open an
 existing project from **Switch library** in settings (the Castle icon), create an empty one, or use the
@@ -111,3 +144,12 @@ on a booted iPad, and launch `app.castle.ipad`.
 
 The app copies `examples/Library.castle` into its sandbox on first launch. Reinstalling
 over an existing installation preserves edits to that copy. Mobile builds use lexical search.
+
+## Editing notes
+
+Markdown notes open in place on Mac, iPhone and iPad. Click or tap the text to
+edit it. A new note opens with the cursor in the body. Castle saves automatically.
+Use ⌘S to save immediately. Built-in help and MDX files open in the reader.
+
+See the [device checks](../../docs/superpowers/specs/2026-12-22-unified-note-editor-design.md#device-checks)
+for keyboard, selection and VoiceOver scenarios.

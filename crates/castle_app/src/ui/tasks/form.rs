@@ -1,6 +1,7 @@
 use anyhow::{Context as _, Result, ensure};
 use castle_runtime::{
-    AppSnapshot, CreateTaskInput, MutateTaskInput, Task, TaskCommand, TaskFields, TaskStatus,
+    AppSnapshot, CreateTaskInput, MutateTaskInput, Task, TaskCommand, TaskFields, TaskRecurrence,
+    TaskStatus,
 };
 use chrono::{Local, NaiveDate, NaiveTime};
 use gpui::{
@@ -31,6 +32,10 @@ use crate::{
 };
 
 mod inspector;
+mod recovery;
+pub(super) use recovery::FormRecovery;
+mod schedule;
+pub(super) use schedule::{REMINDERS, REPEATS, reminder_label, repeat_label};
 mod parse;
 pub(super) mod quick;
 
@@ -60,14 +65,14 @@ impl SelectItem for StatusOption {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum InspectorField {
     Title,
     Schedule,
     Estimate,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum FormMode {
     Full,
     PhoneQuick,
@@ -80,6 +85,8 @@ pub(super) struct TaskForm {
     inputs: [Entity<TextInput>; FIELDS.len()],
     original_fields: TaskFields,
     status: TaskStatus,
+    recurrence: Option<TaskRecurrence>,
+    reminder_minutes: Option<u32>,
     status_picker: Entity<SelectState<Vec<StatusOption>>>,
     people: Vec<String>,
     editing: Option<(String, String)>,
@@ -169,6 +176,8 @@ impl TaskForm {
             original,
             inputs,
             status: fields.status,
+            recurrence: fields.recurrence,
+            reminder_minutes: fields.reminder_minutes,
             status_picker,
             people: fields.people_ids.clone(),
             original_fields: fields,
@@ -184,6 +193,8 @@ impl TaskForm {
 
     fn dirty(&self, cx: &App) -> bool {
         self.status != self.original_fields.status
+            || self.recurrence != self.original_fields.recurrence
+            || self.reminder_minutes != self.original_fields.reminder_minutes
             || self.people != self.original_fields.people_ids
             || self
                 .inputs
@@ -205,12 +216,24 @@ impl TaskForm {
                 InspectorField::Schedule => {
                     (fields.target_date, fields.target_time) =
                         parse_schedule(inputs[2], inputs[3])?;
+                    if fields.target_date.is_empty() {
+                        fields.recurrence = None;
+                        fields.reminder_minutes = None;
+                    }
                 }
                 InspectorField::Estimate => fields.estimate_minutes = parse_estimate(inputs[5])?,
             }
             return Ok(fields);
         }
-        parse_fields(inputs, self.status, self.people.clone())
+        let mut fields = parse_fields(inputs, self.status, self.people.clone())?;
+        ensure!(
+            !fields.target_date.is_empty()
+                || (self.recurrence.is_none() && self.reminder_minutes.is_none()),
+            "Set a due date for repeats and reminders."
+        );
+        fields.recurrence = self.recurrence;
+        fields.reminder_minutes = self.reminder_minutes;
+        Ok(fields)
     }
 
     fn input(&self, index: usize, cx: &App) -> gpui::AnyElement {
@@ -395,6 +418,8 @@ impl CastleApp {
                     description: String::new(),
                     target_date,
                     target_time: String::new(),
+                    recurrence: None,
+                    reminder_minutes: None,
                     estimate_minutes: 0,
                     people_ids: Vec::new(),
                     tags,
@@ -468,6 +493,7 @@ impl CastleApp {
         }
         form.busy = true;
         form.error = None;
+        self.journal_task_form(cx);
         let epoch = client.epoch();
         let task = cx.background_executor().spawn(async move {
             match editing {
@@ -499,6 +525,7 @@ impl CastleApp {
                     Ok(saved) => {
                         if !quick {
                             this.tasks.form = None;
+                            this.journal_task_form(cx);
                         }
                         if inline {
                             this.reconcile_task_selection(cx);
@@ -522,6 +549,7 @@ impl CastleApp {
                             haptics::success();
                             this.show_fresh_phone_task(saved.task.id, cx);
                             this.ready_next_quick_task(window, cx);
+                            this.journal_task_form(cx);
                         } else {
                             this.tasks.selected = Some(SelectedTask::new(saved.task.id, cx));
                             this.focus_shell(window, cx);
@@ -530,6 +558,7 @@ impl CastleApp {
                     Err(error) => {
                         form.busy = false;
                         form.error = Some(format!("{error:#}"));
+                        this.journal_task_form(cx);
                     }
                 }
                 cx.notify();
@@ -659,6 +688,7 @@ impl CastleApp {
                             .disabled(form.busy),
                     ),
                 )
+                .child(self.task_schedule_choices(form, cx))
                 .child(self.render_task_relations(form, library, cx))
             });
         task_panel("task-form-panel", layout)
@@ -889,7 +919,7 @@ pub(super) fn readable_status(status: TaskStatus) -> &'static str {
     }
 }
 
-fn inspector_metadata(task: &Task) -> [(&'static str, String); 5] {
+fn inspector_metadata(task: &Task) -> [(&'static str, String); 7] {
     let tags = task
         .tags
         .iter()
@@ -910,6 +940,18 @@ fn inspector_metadata(task: &Task) -> [(&'static str, String); 5] {
         .join(", ");
     [
         ("Final deadline", reserved_value(&task.tags, DEADLINE)),
+        (
+            "Repeat",
+            task.recurrence
+                .map(|r| repeat_label(Some(r)).to_owned())
+                .unwrap_or_default(),
+        ),
+        (
+            "Reminder",
+            task.reminder_minutes
+                .map(|n| reminder_label(Some(n)))
+                .unwrap_or_default(),
+        ),
         ("Group", reserved_value(&task.tags, GROUP)),
         ("Tags", tags),
         ("Target person", target),
@@ -924,6 +966,8 @@ pub(super) fn fields_from_task(task: &Task) -> TaskFields {
         status: task.status,
         target_date: task.target_date.clone(),
         target_time: task.target_time.clone(),
+        recurrence: task.recurrence,
+        reminder_minutes: task.reminder_minutes,
         estimate_minutes: task.estimate_minutes,
         people_ids: task
             .people
@@ -1017,6 +1061,8 @@ fn parse_fields(
         status,
         target_date,
         target_time,
+        recurrence: None,
+        reminder_minutes: None,
         estimate_minutes,
         people_ids,
         tags,

@@ -31,6 +31,9 @@ impl TableAlignment {
     }
 }
 
+/// The narrowest page that fits the outline beside a note.
+const OUTLINE_MIN_WIDTH: f32 = 760.;
+
 struct MentionTarget<'a> {
     position: LinkPosition,
     scroll: &'a ScrollHandle,
@@ -75,8 +78,46 @@ impl CastleApp {
                 .child("Note content is unavailable")
                 .into_any_element();
         };
-        if let Some(editor) = self.render_open_note(library, note, cx) {
-            return editor;
+        let beside =
+            !self.on_phone() && window.viewport_size().width >= px(760. + self.sidebar_width());
+        if let Some(editor) = self.render_open_note(library, note, heading, beside, cx) {
+            let outline = self.library_state.preferences().table_of_contents;
+            if !beside || (!outline && content.backlinks.is_empty()) {
+                return editor;
+            }
+            let aside = div()
+                .id("editor-outline")
+                .debug_selector(|| "note-outline".into())
+                .h_full()
+                .overflow_y_scroll()
+                .flex_none()
+                .w(px(280.))
+                .mr_8();
+            let items = self.outline_items(
+                div().mt_12().p_5().border_l_1().border_color(rgb(LINE)),
+                library,
+                note_id,
+                content,
+                outline,
+                cx,
+            );
+            return div()
+                .w_full()
+                .h_full()
+                .min_w_0()
+                .flex_1()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .max_w(px(1120.))
+                        .flex()
+                        .child(div().flex_1().min_w_0().child(editor))
+                        .child(aside.child(items)),
+                )
+                .into_any_element();
         }
 
         let mut article = div()
@@ -151,6 +192,10 @@ impl CastleApp {
             ));
         }
 
+        // Without room beside the note, its connections go below it. The phone
+        // shows neither.
+        let outline_beside = !self.on_phone() && self.page_width(window) >= OUTLINE_MIN_WIDTH;
+        let outline_below = !self.on_phone() && !outline_beside && !content.backlinks.is_empty();
         let reader = div()
             .id(SharedString::from(format!("note-reader-{note_id}")))
             .min_h_0()
@@ -164,12 +209,23 @@ impl CastleApp {
                     .max_w(px(1120.0))
                     .mx_auto()
                     .flex()
-                    .items_start()
+                    .map(|layout| {
+                        if outline_below {
+                            layout.flex_col()
+                        } else {
+                            layout.items_start()
+                        }
+                    })
                     .child(article)
-                    .when(
-                        !cfg!(target_os = "ios") || window.viewport_size().width >= px(1000.),
-                        |layout| layout.child(self.note_outline(library, note_id, content, cx)),
-                    ),
+                    .when(outline_beside || outline_below, |layout| {
+                        layout.child(self.note_outline(
+                            library,
+                            note_id,
+                            content,
+                            outline_beside,
+                            cx,
+                        ))
+                    }),
             );
         let scroll = self.note_scroll.clone();
         div()
@@ -725,10 +781,9 @@ impl CastleApp {
                         .whitespace_normal()
                         .child(CanvasText::new(text, zoom)),
                 ),
-                Inline::Text(text) if self.on_phone() => {
+                Inline::Text(text) => {
                     row.child(div().min_w_0().max_w_full().whitespace_normal().child(text))
                 }
-                Inline::Text(text) => row.child(text),
                 Inline::Strong(parts) => row.child(
                     div()
                         .id(("strong", index))
@@ -940,18 +995,38 @@ impl CastleApp {
         library: &AppSnapshot,
         note_id: &str,
         content: &NoteContent,
+        beside: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let mut aside = div()
-            .w(px(280.0))
+        let aside = div()
+            .debug_selector(|| "note-outline".into())
             .flex_none()
-            .mt_12()
-            .mr_8()
-            .p_5()
-            .border_l_1()
-            .border_color(rgb(LINE));
+            .border_color(rgb(LINE))
+            .map(|aside| {
+                if beside {
+                    aside.w(px(280.0)).mt_12().mr_8().p_5().border_l_1()
+                } else {
+                    aside
+                        .mx(self.metrics().reader_inset_x)
+                        .mb_12()
+                        .pt_5()
+                        .border_t_1()
+                }
+            });
 
-        let show_outline = self.library_state.preferences().table_of_contents;
+        let show_outline = beside && self.library_state.preferences().table_of_contents;
+        self.outline_items(aside, library, note_id, content, show_outline, cx)
+    }
+
+    pub(super) fn outline_items(
+        &self,
+        mut aside: Div,
+        library: &AppSnapshot,
+        note_id: &str,
+        content: &NoteContent,
+        show_outline: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         aside = aside.when(show_outline, |aside| {
             aside.child(self.outline_label("ON THIS PAGE"))
         });
@@ -1132,7 +1207,7 @@ fn resolve_reader_link<'a>(
     ReaderLink::Unresolved
 }
 
-fn reading_progress(offset: f32, scrollable_distance: f32) -> Option<f32> {
+pub(super) fn reading_progress(offset: f32, scrollable_distance: f32) -> Option<f32> {
     (scrollable_distance > 1.).then(|| (offset / scrollable_distance).clamp(0., 1.))
 }
 
@@ -1200,30 +1275,39 @@ fn markdown_link(id: String, inside_canvas: bool) -> gpui::Stateful<gpui::Div> {
         })
 }
 
+fn note_link_preview(note: &CatalogNote) -> NoteLinkPreview {
+    let excerpt = note.excerpt.trim();
+    NoteLinkPreview {
+        title: note.title.clone().into(),
+        section_label: note.section_label.clone().into(),
+        reading_minutes: note.reading_minutes,
+        excerpt: if excerpt.is_empty() {
+            "No preview available.".into()
+        } else {
+            excerpt.to_owned().into()
+        },
+    }
+}
+
+pub(super) fn editor_link_card(
+    library: &AppSnapshot,
+    source_id: &str,
+    address: &str,
+) -> Option<Div> {
+    let ReaderLink::Route(Route::Note(id), _) = resolve_reader_link(library, source_id, address)
+    else {
+        return None;
+    };
+    Some(note_link_preview(library.note_by_id(&id)?).card())
+}
+
 fn note_link_element(
     id: String,
     link: Stateful<Div>,
     note: Option<&CatalogNote>,
     jump: Option<ScrollHandle>,
 ) -> AnyElement {
-    let preview = note.map(|note| {
-        let excerpt = note
-            .preview
-            .as_deref()
-            .filter(|text| !text.is_empty())
-            .unwrap_or(&note.excerpt)
-            .trim();
-        NoteLinkPreview {
-            title: note.title.clone().into(),
-            section_label: note.section_label.clone().into(),
-            reading_minutes: note.reading_minutes,
-            excerpt: if excerpt.is_empty() {
-                "No preview available.".into()
-            } else {
-                excerpt.to_owned().into()
-            },
-        }
-    });
+    let preview = note.map(note_link_preview);
     NoteLinkElement {
         id: id.into(),
         link,
@@ -1241,8 +1325,8 @@ struct NoteLinkElement {
     jump: Option<ScrollHandle>,
 }
 
-const PREVIEW_OPEN_DELAY: Duration = Duration::from_millis(500);
-const PREVIEW_CLOSE_DELAY: Duration = Duration::from_millis(160);
+pub(super) const PREVIEW_OPEN_DELAY: Duration = Duration::from_millis(500);
+pub(super) const PREVIEW_CLOSE_DELAY: Duration = Duration::from_millis(160);
 
 struct NoteLinkState {
     focus: FocusHandle,

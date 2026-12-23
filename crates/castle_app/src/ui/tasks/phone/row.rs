@@ -18,13 +18,10 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants},
 };
 
-use super::{
-    super::{
-        form::is_reserved,
-        presentation::{DateGroup, GROUP_TAG, TaskGroup, due_label, tag_value},
-        relations::{parent_title, waiting_label},
-    },
-    TaskUndo,
+use super::super::{
+    form::{fields_from_task, is_reserved},
+    presentation::{DateGroup, GROUP_TAG, TaskGroup, due_label, tag_value, task_date},
+    relations::{parent_title, waiting_label},
 };
 use crate::{
     theme::*,
@@ -89,7 +86,7 @@ pub(super) fn row_details(
     if let Some(waiting) = waiting_label(all, task) {
         details.push(Detail::new(Some("time"), waiting, WAITING));
     }
-    if !task.target_date.is_empty() {
+    if task_date(task).is_some() {
         let color = match DateGroup::for_task(task, today) {
             _ if done => MUTED,
             DateGroup::Overdue => DANGER,
@@ -277,39 +274,30 @@ impl CastleApp {
         task_id: String,
         cx: &mut Context<Self>,
     ) {
-        let Some(task) = self
-            .library_state
-            .snapshot()
-            .and_then(|library| library.tasks.iter().find(|task| task.id == task_id))
-        else {
+        let Some(task) = self.find_task(&task_id) else {
             return;
         };
-        if self.tasks.busy.contains(&task_id) {
+        if self.tasks.busy.contains(&task_id) || self.tasks.drafts.contains_key(&task_id) {
             return;
         }
+        let mut fields = fields_from_task(&task);
         let status = task.status;
         if status == TaskStatus::Done {
             haptics::impact(Impact::Light, 0.6);
             self.tasks.lingering.remove(&task_id);
-            self.change_task_status(task_id, TaskStatus::Todo, cx);
+            fields.status = TaskStatus::Todo;
+            self.queue_task_fields(&task, fields, false, cx);
             return;
         }
-        let section = DateGroup::for_task(task, Local::now().date_naive());
+        let section = DateGroup::for_task(&task, Local::now().date_naive());
         let title = task.title.clone();
         haptics::impact(Impact::Medium, 0.8);
         let linger = !cx.reduce_motion();
         if linger {
             self.tasks.lingering.insert(task_id.clone(), section);
         }
-        self.change_task_status(task_id.clone(), TaskStatus::Done, cx);
-        self.show_task_toast(
-            format!("Completed ‘{title}’"),
-            Some(TaskUndo::Status {
-                task_id: task_id.clone(),
-                status,
-            }),
-            cx,
-        );
+        fields.status = TaskStatus::Done;
+        self.quick_update_task(&task, fields, format!("Completed ‘{title}’"), cx);
         if !linger {
             return;
         }
@@ -368,8 +356,10 @@ pub(super) fn row_label(task: &Task, today: NaiveDate) -> String {
         TaskStatus::Blocked => parts.push("blocked".into()),
         TaskStatus::Todo => {}
     }
-    if !task.target_date.is_empty() {
-        let due = due_label(task, today).replace(" · ", " at ");
+    if task_date(task).is_some() {
+        let label = due_label(task, today);
+        let deadline = label.strip_prefix("Deadline · ");
+        let due = deadline.unwrap_or(&label).replace(" · ", " at ");
         let due = match due.as_str() {
             "Today" | "Tomorrow" => due.to_lowercase(),
             _ if due.starts_with("Today ") || due.starts_with("Tomorrow ") => {
@@ -378,10 +368,16 @@ pub(super) fn row_label(task: &Task, today: NaiveDate) -> String {
             }
             _ => due,
         };
-        parts.push(match DateGroup::for_task(task, today) {
-            DateGroup::Overdue => format!("overdue, was due {due}"),
-            _ => format!("due {due}"),
-        });
+        let kind = if deadline.is_some() {
+            "deadline"
+        } else {
+            "due"
+        };
+        if DateGroup::for_task(task, today) == DateGroup::Overdue {
+            parts.push(format!("overdue, was {kind} {due}"));
+        } else {
+            parts.push(format!("{kind} {due}"));
+        }
     }
     if !task.subtasks.is_empty() {
         let done = task.subtasks.iter().filter(|item| item.completed).count();
@@ -507,6 +503,11 @@ mod tests {
             "Call the landlord, due today at 09:00"
         );
         task.target_date.clear();
+        assert_eq!(
+            row_label(&task, today),
+            "Call the landlord, deadline 10 Dec"
+        );
+        task.tags.clear();
         assert_eq!(row_label(&task, today), "Call the landlord");
     }
 

@@ -11,6 +11,7 @@ publish.workspace = true
 anyhow.workspace = true
 async-channel = "2.5.0"
 castle-runtime = { path = "../castle_runtime" }
+castle-3d = { path = "../castle_3d" }
 chrono.workspace = true
 gif = "0.14"
 gpui = "=0.3.0"
@@ -21,6 +22,8 @@ markdown.workspace = true
 percent-encoding = "2.3.2"
 regex.workspace = true
 resvg = { version = "=0.49.0", default-features = false, features = ["text", "system-fonts", "raster-images"] }
+serde.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
 ureq = { version = "3.3.0", default-features = false, features = ["rustls"] }
 url = "2.5.8"
@@ -42,3 +45,9 @@ gpui-kit = { version = "=1.1.0", default-features = false, features = ["test-sup
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 gpui-apple = { package = "gpui_platform_apple", version = "=0.3.0", features = ["font-kit"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
+wry = { version = "=0.58.2", default-features = false, features = ["os-webview", "x11"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"

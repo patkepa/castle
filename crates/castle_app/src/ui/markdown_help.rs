@@ -4,12 +4,23 @@ use castle_runtime::{
     CatalogNote, CreateSourceInput, Heading, LibraryClient, NoteContent, SourceDocument,
 };
 
-use super::markdown::{self, Block};
+use super::{
+    CastleApp,
+    markdown::{self, Block},
+};
+use crate::route::Route;
 
 pub(super) use crate::route::{MARKDOWN_HELP_ID as NOTE_ID, MARKDOWN_HELP_ROUTE as ROUTE};
 const SOURCE: &str = "notes/castle_help.md";
 pub(super) const CONTENT_PATH: &str = "builtin:markdown_help";
 const MARKDOWN: &str = include_str!("../../assets/markdown_help.md");
+
+impl CastleApp {
+    pub(super) fn showing_bundled_help(&self) -> bool {
+        matches!(&self.route, Route::Note(id) if id == NOTE_ID
+            && self.library_state.snapshot().is_some_and(|library| library.note_by_id(id).is_none()))
+    }
+}
 
 pub(super) static DOCUMENT: LazyLock<(CatalogNote, NoteContent)> = LazyLock::new(|| {
     let (_, body) = MARKDOWN
@@ -49,12 +60,10 @@ pub(super) static DOCUMENT: LazyLock<(CatalogNote, NoteContent)> = LazyLock::new
             route: ROUTE.into(),
             title: "Markdown help".into(),
             excerpt: content.split("\n\n").next().unwrap_or_default().into(),
-            preview: None,
             tags: vec!["castle".into(), "built-in".into()],
             aliases: Vec::new(),
             status: String::new(),
             avatar_url: String::new(),
-            created_at: None,
             modified_at: "2026-08-03T00:00:00.000Z".into(),
             content_path: CONTENT_PATH.into(),
             word_count,

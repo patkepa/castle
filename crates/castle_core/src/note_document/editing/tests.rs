@@ -365,9 +365,18 @@ fn some_position(state: &EditorState, block: Index, at: Index) -> Position {
     }
 }
 
+fn read_for_editing(source: &str, titled: bool) -> EditorState {
+    if titled {
+        EditorState::for_note(source, "notes/a.md")
+    } else {
+        EditorState::new(NoteDocument::read(source))
+    }
+}
+
 proptest! {
     #[test]
     fn undo_restores_the_selection_and_the_file(
+        titled in any::<bool>(),
         source in markdown_soup(),
         edits in prop::collection::vec(
             (0..3u8, any::<[Index; 4]>(), r"[ a*\n#é]{0,3}", 0..2000u64),
@@ -375,7 +384,8 @@ proptest! {
         ),
     ) {
         let mut now = Instant::now();
-        let mut state = EditorState::new(NoteDocument::read(&source));
+        let source = if titled { format!("# Mine\n\n{source}") } else { source };
+        let mut state = read_for_editing(&source, titled);
         prop_assert_eq!(state.document.write(), &source[..]);
         for (kind, [a, b, c, d], text, pause) in edits {
             now += Duration::from_millis(pause);
@@ -788,6 +798,14 @@ enum Edit {
     Paste(&'static str),
     Check(Index),
     Room(bool),
+    AddTable,
+    AddDivider,
+    AddRow(bool),
+    AddColumn(bool),
+    RemoveRow,
+    RemoveColumn,
+    Align,
+    AddImage,
 }
 
 fn some_edit() -> impl Strategy<Value = Edit> {
@@ -819,6 +837,11 @@ fn some_edit() -> impl Strategy<Value = Edit> {
         1 => any::<Index>().prop_map(Edit::Check),
         1 => Just(Edit::Cut),
         1 => any::<bool>().prop_map(Edit::Room),
+        2 => prop::sample::select(vec![Edit::AddTable, Edit::AddDivider, Edit::AddImage]),
+        2 => prop::sample::select(vec![
+            Edit::AddRow(true),Edit::AddRow(false),Edit::AddColumn(true),Edit::AddColumn(false),
+            Edit::RemoveRow,Edit::RemoveColumn,Edit::Align,
+        ]),
         2 => prop::sample::select(vec![
             "x", " **x** ", "x\n\ny", "- x\n- y", "1. x\n   - y\n2. z", "> x\n>\n> - y",
             "# x\n\ny\n", "```\nx\n```", "---", "| a | b |\n|-|-|\n| c | d |", "- [x] y\n- [ ] z",
@@ -849,6 +872,18 @@ fn apply(state: &mut EditorState, edit: &Edit, now: Instant) {
             state.indent(*outdent);
         }
         Edit::Set(kind) => state.set_block(*kind),
+        Edit::AddTable => state.insert_table(),
+        Edit::AddDivider => state.insert_divider(),
+        Edit::AddRow(after) => state.insert_table_row(*after),
+        Edit::AddColumn(after) => state.insert_table_column(*after),
+        Edit::RemoveRow => state.remove_table_row(),
+        Edit::RemoveColumn => state.remove_table_column(),
+        Edit::Align => state.align_table_column(crate::note_document::Alignment::Center),
+        Edit::AddImage => state.replace_with_atom(crate::note_document::Atom::Image {
+            alt: "Lake".into(),
+            address: "/assets/a.png".into(),
+            title: None,
+        }),
         Edit::Toggle(kind) => state.toggle(kind.clone()),
         Edit::Link(address) => state.link(address),
         Edit::Cut => {
@@ -869,11 +904,13 @@ fn apply(state: &mut EditorState, edit: &Edit, now: Instant) {
 proptest! {
     #[test]
     fn every_structure_change_can_be_undone(
+        titled in any::<bool>(),
         source in markdown_soup(),
         edits in prop::collection::vec(some_edit(), 1..=20),
     ) {
         let now = Instant::now();
-        let mut state = EditorState::new(NoteDocument::read(&source));
+        let source = if titled { format!("# Mine\n\n{source}") } else { source };
+        let mut state = read_for_editing(&source, titled);
         for edit in &edits {
             apply(&mut state, edit, now);
             let (start, end) = state.range();
@@ -891,7 +928,7 @@ proptest! {
         match state.document.try_write() {
             _ if is_odd => {}
             Ok(written) => prop_assert!(
-                state.document.same_content(&NoteDocument::read(&written)),
+                state.document.same_content(&read_for_editing(&written, titled).document),
                 "{written:?}"
             ),
             Err(written) => prop_assert!(false, "inexact {written:?}"),
@@ -1544,14 +1581,17 @@ fn taking_in_the_same_text_changes_nothing() {
 proptest! {
     #[test]
     fn any_version_can_be_taken_in(
+        titled in any::<bool>(),
         mine in markdown_soup(),
         theirs in markdown_soup(),
         shared in markdown_soup(),
         edits in proptest::collection::vec(some_edit(), 0..4),
     ) {
-        let mine = format!("{shared}\n\n{mine}\n\n{shared}");
-        let theirs = format!("{shared}\n\n{theirs}\n\n{shared}");
-        let mut state = EditorState::new(NoteDocument::read(&mine));
+        let title = if titled { "# Mine\n\n" } else { "" };
+        let mine = format!("{title}{shared}\n\n{mine}\n\n{shared}");
+        let title = if titled { "# Theirs\n\n" } else { "" };
+        let theirs = format!("{title}{shared}\n\n{theirs}\n\n{shared}");
+        let mut state = read_for_editing(&mine, titled);
         for edit in &edits {
             apply(&mut state, edit, Instant::now());
         }
@@ -1644,4 +1684,97 @@ fn makes_room_beside_blocks_that_cannot_be_typed_around() {
     assert_eq!(state.document.write(), "one\n\n---\n");
     assert!(state.undo());
     assert_eq!(show(&state), "one|\n\n---");
+}
+
+#[test]
+fn replacing_a_command_is_undoable_with_its_query() {
+    let mut editor = state("before |/ta| after");
+    editor.insert_table();
+    assert_eq!(editor.selection.head.cell, Some((0, 0)));
+    let written = editor.document.try_write().unwrap();
+    assert!(written.starts_with("before"));
+    assert!(written.contains("| --- | --- | --- |"));
+    assert!(written.ends_with("after") || written.ends_with("after\n"));
+    assert!(editor.undo());
+    assert_eq!(show(&editor), "before |/ta| after");
+    editor.insert_divider();
+    editor.document.try_write().unwrap();
+    assert_eq!(editor.text_of(editor.selection.head), "after");
+    assert!(editor.undo());
+    editor.replace_with_block(BlockKind::Heading(2));
+    assert_eq!(show(&editor), "## before | after");
+    assert!(editor.undo());
+    assert_eq!(show(&editor), "before |/ta| after");
+}
+
+#[test]
+fn table_commands_keep_unedited_rows_and_valid_carets() {
+    use crate::note_document::Alignment;
+    let original = "| a  |   b |\n|:-----|----:|\n|   old | row |\n|data|   more|\n";
+    let mut editor = EditorState::new(NoteDocument::read(original));
+    editor.indent(false);
+    editor.align_table_column(Alignment::Center);
+    let aligned = editor.document.try_write().unwrap();
+    assert_eq!(aligned, original.replace("|:-----|----:|", "| :-- | :-: |"));
+    editor.insert_table_row(false);
+    editor.insert("new", Instant::now());
+    assert!(
+        editor
+            .document
+            .try_write()
+            .unwrap()
+            .ends_with("|data|   more|\n")
+    );
+    editor.remove_table_row();
+    editor.insert_table_column(true);
+    assert_eq!(editor.selection.head.cell, Some((0, 2)));
+    editor.remove_table_column();
+    editor.remove_table_column();
+    assert_eq!(editor.selection.head.cell, Some((0, 0)));
+    editor.remove_table_column();
+    editor.document.try_write().unwrap();
+    while editor.undo() {
+        editor.document.try_write().unwrap();
+    }
+    assert_eq!(editor.document.write(), original);
+}
+
+#[test]
+fn language_changes_keep_fence_metadata_and_undo() {
+    let mut editor = state("~~~js linenos\n|a\n~~~");
+    assert!(!editor.set_code_language("bad language"));
+    assert!(!editor.set_code_language(""));
+    assert!(editor.set_code_language("rust"));
+    assert_eq!(
+        editor.document.try_write().unwrap(),
+        "~~~rust linenos\na\n~~~"
+    );
+    assert!(editor.undo());
+    assert_eq!(show(&editor), "~~~js linenos\n|a\n~~~");
+}
+
+#[test]
+fn editing_links_preserves_titles_and_inline_styles_and_undo() {
+    use crate::note_document::Atom;
+    let mut editor = state("[|**Hi** friend|](/a \"tip\")");
+    editor.edit_link(Some("Hi friend"), "/new");
+    assert_eq!(
+        editor.document.try_write().unwrap(),
+        "[**Hi** friend](/new \"tip\")"
+    );
+    assert!(editor.undo());
+    editor.edit_link(Some("Sofia"), "/b");
+    assert!(editor.document.try_write().unwrap().contains("Sofia"));
+    assert!(editor.undo());
+    editor.replace_with_atom(Atom::NoteLink {
+        target: "notes/harbor".into(),
+        label: Some("🛶".into()),
+        embed: false,
+    });
+    assert_eq!(editor.text_of(editor.selection.head), ATOM.to_string());
+    assert_eq!(
+        editor.document.try_write().unwrap(),
+        "[[[notes/harbor|🛶]]](/a \"tip\")"
+    );
+    assert!(editor.undo());
 }

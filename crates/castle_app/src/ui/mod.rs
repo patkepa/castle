@@ -18,9 +18,11 @@ mod knowledge_insights;
 mod library;
 mod library_context;
 mod library_creation;
+mod map;
 mod markdown;
 mod markdown_help;
 mod media;
+mod model_preview;
 mod note_editor;
 mod note_navigation;
 mod note_placement;
@@ -36,9 +38,9 @@ mod search_palette;
 mod sheets;
 mod shell;
 mod sidebar;
-mod stash;
 mod surface_touch;
 mod tasks;
+pub(crate) use tasks::install_task_notifications;
 mod text_input;
 pub(crate) mod top_bar;
 mod trash;
@@ -57,7 +59,10 @@ use gpui::{
     Window, div, prelude::*, px, rgb,
 };
 
-use gpui_kit::component::{Disableable, Selectable, button::Button};
+use gpui_kit::component::{
+    Disableable, Selectable,
+    button::{Button, ButtonVariants},
+};
 
 use crate::{library_state::LibraryState, route::Route, theme::*};
 use actions::FocusSearch;
@@ -95,6 +100,7 @@ pub struct CastleApp {
     trash: Option<trash::TrashPanel>,
     cloud_label: String,
     cloud_tasks: Vec<String>,
+    cloud_reviews_more: bool,
     cloud_reviews: Vec<castle_runtime::CloudConflict>,
     cloud_endpoint: Option<String>,
     cloud_project: Option<String>,
@@ -143,7 +149,6 @@ pub struct CastleApp {
     playback: playback::PlaybackState,
     note_media_error: Option<String>,
     people: people::PeopleState,
-    stash: stash::StashState,
 }
 
 impl CastleApp {
@@ -189,9 +194,8 @@ impl CastleApp {
         let client = session.as_ref().map(LibrarySession::client);
         let search_input =
             cx.new(|cx| TextInput::new(cx, TextInputKind::Search, "Filter collections"));
-        cx.observe(&search_input, |this, input, cx| {
+        cx.observe(&search_input, |this, _, cx| {
             this.library_selection = 0;
-            this.stash.set_filter(input.read(cx).text());
             cx.notify();
         })
         .detach();
@@ -204,6 +208,7 @@ impl CastleApp {
         .detach();
 
         cx.on_app_quit(|this, cx| {
+            this.journal_task_form(cx);
             this.save_before_quitting(cx);
             this.stop_playback(cx);
             async {}
@@ -240,6 +245,7 @@ impl CastleApp {
             cloud_label: String::new(),
             cloud_tasks: Vec::new(),
             cloud_reviews: Vec::new(),
+            cloud_reviews_more: false,
             cloud_endpoint: None,
             cloud_project: None,
             chooser_open: false,
@@ -286,7 +292,6 @@ impl CastleApp {
             playback: playback::PlaybackState::default(),
             note_media_error: None,
             people: people::PeopleState::new(form_factor, cx),
-            stash: stash::StashState::new(cx),
         }
     }
 
@@ -299,6 +304,7 @@ impl CastleApp {
         let content_changed = matches!(event, RuntimeEvent::ContentChanged { .. });
         if self.library_state.apply(event) {
             if opened_library.is_some() || content_changed {
+                self.sync_task_reminders(false, cx);
                 self.update_search_index(cx);
             }
             if content_changed {
@@ -315,6 +321,8 @@ impl CastleApp {
                     .scroll_to_item(self.library_selection / columns, ScrollStrategy::Center);
             }
             if let Some(library_root) = opened_library {
+                self.load_task_forms(&library_root);
+                self.recover_task_drafts(&library_root, cx);
                 self.restore_playlist_state(&library_root);
                 self.remember_library(library_root, cx);
             }
@@ -497,6 +505,7 @@ impl CastleApp {
         self.library_notice = None;
         self.cloud_tasks.clear();
         self.cloud_reviews.clear();
+        self.cloud_reviews_more = false;
         self.cloud_project = None;
         self.cloud_endpoint = None;
         self.cloud_label.clear();
@@ -516,7 +525,6 @@ impl CastleApp {
         self.playlists = playlists::PlaylistsState::default();
         self.note_media_error = None;
         self.people.reset(cx);
-        self.stash.reset(cx);
         self.ai_chat.reset(cx);
         self.knowledge_insights = knowledge_insights::InsightsState::default();
         self.search_index_update = None;
@@ -603,6 +611,7 @@ impl CastleApp {
         let Some(destination) = self.history().destination(&navigation).cloned() else {
             return false;
         };
+        self.close_sidebar_overlay(cx);
         let route = destination.route;
         let heading = destination.heading;
         if self.route == route && self.history().current().heading == heading {
@@ -618,7 +627,7 @@ impl CastleApp {
             cx.notify();
             return true;
         }
-        if !self.can_leave_canvas(cx)
+        if !self.can_navigate_from_canvas(&navigation, cx)
             || !self.can_leave_sheet(cx)
             || ((!self.on_phone() || self.route.is_tasks()) && !self.can_leave_task_form(cx))
         {
@@ -712,7 +721,6 @@ impl CastleApp {
         if was_canvas || self.route == Route::Canvas {
             self.refresh_canvas_web_previews(cx);
         }
-        self.stash.reset_list();
         self.library_selection = 0;
         self.search_input.update(cx, |input, cx| input.clear(cx));
         cx.notify();
@@ -729,6 +737,8 @@ impl CastleApp {
             .and_then(|editor| editor.find_input.as_ref())
         {
             window.focus(&find_input.focus_handle(cx), cx);
+        } else if self.route == Route::Canvas {
+            self.open_canvas_find(window, cx);
         } else if self.route == Route::RelationshipGraph {
             if self.sidebar_app().is_none() && !self.on_phone() {
                 return;
@@ -769,16 +779,10 @@ impl CastleApp {
             .overflow_hidden()
             .bg(rgb(CANVAS))
             .when(show_project && self.route.is_library(), |main| {
-                main.child(self.render_library_toolbar(cx))
+                main.child(self.render_library_toolbar(window, cx))
                     .when_some(self.library_creation.as_ref(), |main, form| {
                         main.child(self.render_library_creation(form, cx))
                     })
-                    .when_some(
-                        self.note_placement
-                            .as_ref()
-                            .filter(|_| self.route.is_stash()),
-                        |main, form| main.child(self.render_note_placement(form, cx)),
-                    )
                     .when_some(self.folder_removal_error.as_ref(), |main, error| {
                         main.child(
                             div()
@@ -951,24 +955,48 @@ impl CastleApp {
         div().text_color(rgb(LINE)).child("/")
     }
 
-    fn render_library_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        self.page_toolbar(cx)
+    /// The folder's actions share the row above the page when they fit, and
+    /// otherwise get a row of their own.
+    fn render_library_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        const ONE_ROW_MIN_WIDTH: f32 = 860.;
+        let in_folder = !matches!(self.route, Route::Library { section: None, .. });
+        let actions = |row: gpui::Div, cx: &mut Context<Self>| {
+            row.children(self.library_creation_buttons(cx))
+                .children(self.remove_folder_button(cx))
+                .children(self.pin_folder_button(cx))
+        };
+        let two_rows = in_folder && self.page_width(window) < ONE_ROW_MIN_WIDTH;
+        let top = self
+            .page_toolbar(cx)
             .child(div().flex_1())
-            .children(self.library_creation_buttons(cx))
-            .children(self.remove_folder_button(cx))
-            .children(self.pin_folder_button(cx))
+            .when(!two_rows, |row| actions(row, cx))
             .child(self.search_input.clone())
-            .when(!self.route.is_stash(), |toolbar| {
-                toolbar.child(
-                    div()
-                        .h(px(28.0))
-                        .flex()
-                        .border_1()
-                        .border_color(rgb(LINE))
-                        .child(self.view_toggle(ViewMode::List, cx))
-                        .child(self.view_toggle(ViewMode::Grid, cx)),
-                )
-            })
+            .child(
+                div()
+                    .h(px(28.0))
+                    .flex()
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .flex_none()
+                    .child(self.view_toggle(ViewMode::List, cx))
+                    .child(self.view_toggle(ViewMode::Grid, cx)),
+            );
+        div().flex_none().child(top).when(two_rows, |toolbar| {
+            toolbar.child(actions(
+                div()
+                    .debug_selector(|| "library-actions-row".into())
+                    .min_h(px(40.))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .border_b_1()
+                    .border_color(rgb(LINE_SOFT))
+                    .bg(rgb(NAV)),
+                cx,
+            ))
+        })
     }
 
     fn view_toggle(&self, mode: ViewMode, cx: &mut Context<Self>) -> Button {
@@ -991,6 +1019,7 @@ impl CastleApp {
 
     fn render_note_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let editing = self.editor.is_some();
+        let bundled_help = self.showing_bundled_help();
         let dirty = self.has_dirty_editor(cx);
         div()
             .min_h(px(40.0))
@@ -1006,14 +1035,14 @@ impl CastleApp {
             .border_color(rgb(LINE_SOFT))
             .bg(rgb(NAV))
             .child(self.render_note_navigation(cx))
-            .child(
-                self.toolbar_pill("note-read-mode", "READ", !editing)
-                    .on_click(cx.listener(|this, _, _, cx| this.request_close_editor(cx))),
-            )
-            .child(
-                self.toolbar_pill("note-source-mode", "SOURCE", editing)
-                    .on_click(cx.listener(|this, _, window, cx| this.start_editing(window, cx))),
-            )
+            .when(editing, |toolbar| {
+                toolbar.child(
+                    Button::new("note-read-mode")
+                        .ghost()
+                        .label("Read")
+                        .on_click(cx.listener(|this, _, _, cx| this.request_close_editor(cx))),
+                )
+            })
             .child(div().flex_1())
             .when(editing, |toolbar| {
                 toolbar.child(
@@ -1032,17 +1061,23 @@ impl CastleApp {
             })
             .children(self.pin_note_button(cx))
             .children(self.note_placement_buttons(cx))
-            .when(!editing, |toolbar| {
+            .when(!editing && !bundled_help, |toolbar| {
                 toolbar.child(
                     icon_button("note-actions", "more", "Note actions", false).on_click(
                         cx.listener(|this, _, window, cx| this.show_note_actions(window, cx)),
                     ),
                 )
             })
-            .child(
-                icon_button("edit-note", "edit", "Edit note", false)
-                    .on_click(cx.listener(|this, _, window, cx| this.start_editing(window, cx))),
-            )
+            .when(!editing && bundled_help, |toolbar| {
+                toolbar.child(
+                    Button::new("customize-help")
+                        .ghost()
+                        .label("Customize")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.start_editing(window, cx)),
+                        ),
+                )
+            })
             .child(
                 icon_button("chrome-Note details", "panel-stats", "Note details", false)
                     .disabled(true),

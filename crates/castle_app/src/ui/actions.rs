@@ -6,6 +6,10 @@ use super::text_input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 const PLAYLIST_FULLSCREEN_CONTEXT: &str = "CastlePlaylistView && !CastleTextInput";
 const FOCUS_REGION_CONTEXT: &str = "Castle && !CastleTextInput";
 
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = castle, no_json)]
+pub(super) struct CanvasNudge(pub i64, pub i64);
+
 actions!(
     castle,
     [
@@ -21,6 +25,8 @@ actions!(
         FocusSidebar,
         FocusRegionLeft,
         FocusRegionRight,
+        SearchPrevious,
+        SearchNext,
         OpenSearchResult,
         FocusNext,
         FocusPrevious,
@@ -44,7 +50,6 @@ actions!(
         PlaylistQueueFirst,
         PlaylistQueueLast,
         SubmitLibraryEntry,
-        SubmitStashCapture,
         TogglePeopleSimulation,
         FitPeopleGraph,
         ZoomInPeopleGraph,
@@ -66,6 +71,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-f", FocusSearch, None),
         KeyBinding::new("cmd-k", ToggleSearchPalette, None),
         KeyBinding::new("ctrl-k", ToggleSearchPalette, None),
+        KeyBinding::new("ctrl-f", FocusSearch, Some("CastleCanvas")),
         KeyBinding::new("cmd-b", ToggleSidebar, Some("Castle && !CastleTextInput")),
         KeyBinding::new("ctrl-b", ToggleSidebar, Some("Castle && !CastleTextInput")),
         KeyBinding::new("cmd-shift-b", ToggleAiChat, Some(FOCUS_REGION_CONTEXT)),
@@ -75,12 +81,6 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-right", FocusRegionRight, Some(FOCUS_REGION_CONTEXT)),
         KeyBinding::new("cmd-enter", OpenSearchResult, Some("CastlePalette")),
         KeyBinding::new("ctrl-enter", OpenSearchResult, Some("CastlePalette")),
-        KeyBinding::new("cmd-enter", SubmitStashCapture, Some("CastleStashComposer")),
-        KeyBinding::new(
-            "ctrl-enter",
-            SubmitStashCapture,
-            Some("CastleStashComposer"),
-        ),
         KeyBinding::new("space", TogglePeopleSimulation, Some("CastlePeopleGraph")),
         KeyBinding::new("0", FitPeopleGraph, Some("CastlePeopleGraph")),
         KeyBinding::new("=", ZoomInPeopleGraph, Some("CastlePeopleGraph")),
@@ -160,12 +160,12 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new(
             "shift-f10",
             ShowContextMenu,
-            Some("CastleCalendarEntry || CastlePeopleItem || CastleStashItem"),
+            Some("CastleCalendarEntry || CastlePeopleItem"),
         ),
         KeyBinding::new(
             "menu",
             ShowContextMenu,
-            Some("CastleCalendarEntry || CastlePeopleItem || CastleStashItem"),
+            Some("CastleCalendarEntry || CastlePeopleItem"),
         ),
         KeyBinding::new("cmd-[", NavigateBack, Some(FOCUS_REGION_CONTEXT)),
         KeyBinding::new("cmd-]", NavigateForward, Some(FOCUS_REGION_CONTEXT)),
@@ -191,6 +191,18 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-s", SaveNote, Some("CastleCanvas")),
         KeyBinding::new("escape", Cancel, Some("Castle")),
     ]);
+    let selection = Some("CastleCanvasSelection && !CastleTextInput");
+    for (key, large, x, y) in [
+        ("left", "shift-left", -1, 0),
+        ("right", "shift-right", 1, 0),
+        ("up", "shift-up", 0, -1),
+        ("down", "shift-down", 0, 1),
+    ] {
+        cx.bind_keys([
+            KeyBinding::new(key, CanvasNudge(x, y), selection),
+            KeyBinding::new(large, CanvasNudge(x * 10, y * 10), selection),
+        ]);
+    }
 }
 
 #[cfg(test)]

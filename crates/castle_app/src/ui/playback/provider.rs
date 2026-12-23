@@ -41,44 +41,29 @@ impl Snapshot {
 }
 
 pub(super) struct Session {
-    owner: Owner,
+    folder: PlaylistFolder,
+    entry: String,
     player: platform::Player,
     status: Status,
     snapshot: Snapshot,
     started: Instant,
 }
 
-enum Owner {
-    Playlist {
-        folder: PlaylistFolder,
-        entry: String,
-    },
-    Stash {
-        note: String,
-        video: String,
-    },
-}
-
 impl Session {
-    pub(super) fn playlist(&self) -> Option<(&PlaylistFolder, &str)> {
-        match &self.owner {
-            Owner::Playlist { folder, entry } => Some((folder, entry)),
-            Owner::Stash { .. } => None,
-        }
+    pub(super) fn playlist(&self) -> (&PlaylistFolder, &str) {
+        (&self.folder, &self.entry)
     }
 
     pub(super) fn finish(self, app: &mut CastleApp) {
         let current = self.player.snapshot();
         self.player.close();
-        if let Some((_, entry)) = self.playlist() {
-            app.record_playlist_progress(
-                entry,
-                current.position,
-                current.duration,
-                current.completions != self.snapshot.completions,
-                true,
-            );
-        }
+        app.record_playlist_progress(
+            &self.entry,
+            current.position,
+            current.duration,
+            current.completions != self.snapshot.completions,
+            true,
+        );
     }
 }
 
@@ -90,38 +75,8 @@ impl CastleApp {
         kind: &VideoKind,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.start_web_player(
-            Owner::Playlist {
-                folder: folder.clone(),
-                entry: entry.to_owned(),
-            },
-            kind,
-            cx,
-        )
-    }
-
-    pub(in crate::ui) fn start_stash_video(
-        &mut self,
-        note: &str,
-        video: &str,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        self.start_web_player(
-            Owner::Stash {
-                note: note.to_owned(),
-                video: video.to_owned(),
-            },
-            &VideoKind::YouTube(video.to_owned()),
-            cx,
-        )
-    }
-
-    fn start_web_player(&mut self, owner: Owner, kind: &VideoKind, cx: &mut Context<Self>) -> bool {
         self.stop_playback(cx);
-        let resume = match &owner {
-            Owner::Playlist { entry, .. } => self.playlist_resume_seconds(entry),
-            Owner::Stash { .. } => 0,
-        };
+        let resume = self.playlist_resume_seconds(entry);
         let Some(url) = kind.provider_url(resume) else {
             return false;
         };
@@ -130,7 +85,8 @@ impl CastleApp {
             return false;
         };
         self.playback.provider = Some(Session {
-            owner,
+            folder: folder.clone(),
+            entry: entry.to_owned(),
             player,
             status: Status::Loading,
             snapshot: Snapshot::default(),
@@ -172,10 +128,9 @@ impl CastleApp {
             session.player.close();
         }
         let ended = current.completions != session.snapshot.completions;
-        let report = session
-            .playlist()
-            .filter(|_| current.progress_changed(session.snapshot))
-            .map(|(folder, entry)| (folder.clone(), entry.to_owned()));
+        let report = current
+            .progress_changed(session.snapshot)
+            .then(|| (session.folder.clone(), session.entry.clone()));
         session.snapshot = current;
         if let Some((folder, entry)) = report {
             self.record_playlist_progress(&entry, current.position, current.duration, ended, ended);
@@ -201,48 +156,8 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let session = self.playback.provider.as_ref()?;
-        (session.playlist() == Some((folder, entry)))
+        (session.playlist() == (folder, entry))
             .then(|| self.render_web_player(session, fullscreen, cx))
-    }
-
-    pub(in crate::ui) fn playing_stash_video(&self) -> Option<(&str, &str)> {
-        let session = self.playback.provider.as_ref()?;
-        match &session.owner {
-            Owner::Stash { note, video } => Some((note, video)),
-            Owner::Playlist { .. } => None,
-        }
-    }
-
-    pub(in crate::ui) fn reconcile_stash_video_visibility(
-        &self,
-        visible: bool,
-        cx: &mut Context<Self>,
-    ) {
-        if visible || self.playing_stash_video().is_none() {
-            return;
-        }
-        self.hide_provider_player();
-        let generation = self.playback.generation;
-        let entity = cx.weak_entity();
-        cx.defer(move |cx| {
-            let _ = entity.update(cx, |this, cx| {
-                if this.playback.generation == generation {
-                    this.stop_playback(cx);
-                    cx.notify();
-                }
-            });
-        });
-    }
-
-    pub(in crate::ui) fn render_stash_playback(
-        &self,
-        note: &str,
-        video: &str,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let session = self.playback.provider.as_ref()?;
-        (self.playing_stash_video() == Some((note, video)))
-            .then(|| self.render_web_player(session, false, cx))
     }
 
     fn render_web_player(

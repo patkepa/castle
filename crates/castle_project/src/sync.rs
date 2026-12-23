@@ -33,8 +33,8 @@ impl Project {
                 self.db.execute_batch(include_str!("sync.sql")).await?;
                 self.db.execute("INSERT INTO sync_state(singleton,endpoint) VALUES(1,?)", [endpoint]).await?;
                 self.db.execute("INSERT INTO sync_entry SELECT path,lower(hex(randomblob(16))),lower(hex(randomblob(16))) FROM entry", ()).await?;
-                self.db.execute("INSERT INTO sync_change(operation,identity,path,kind,size,digest,source,stash_date)
-                    SELECT s.head,s.identity,e.path,e.kind,e.size,e.digest,e.source,(SELECT created_at FROM stash_date WHERE path=e.path) FROM entry e JOIN sync_entry s ON s.path=e.path ORDER BY e.path", ()).await?;
+                self.db.execute("INSERT INTO sync_change(operation,identity,path,kind,size,digest,source)
+                    SELECT s.head,s.identity,e.path,e.kind,e.size,e.digest,e.source FROM entry e JOIN sync_entry s ON s.path=e.path ORDER BY e.path", ()).await?;
                 self.db.execute("UPDATE project SET version=2", ()).await?;
                 self.db.execute("COMMIT", ()).await?;
                 Ok::<_, anyhow::Error>(())
@@ -93,8 +93,8 @@ impl Project {
             self.db.execute("INSERT INTO sync_change(operation,identity,parent,parent_pending,path,kind,size) VALUES(?,?,?,?,?,'deleted',0)",
                 params![operation,identity,parent,parent_pending,path]).await?;
         } else {
-            self.db.execute("INSERT INTO sync_change(operation,identity,parent,parent_pending,path,kind,size,digest,source,stash_date)
-                SELECT ?,?,?,?,path,kind,size,digest,source,(SELECT created_at FROM stash_date WHERE path=entry.path) FROM entry WHERE path=?",
+            self.db.execute("INSERT INTO sync_change(operation,identity,parent,parent_pending,path,kind,size,digest,source)
+                SELECT ?,?,?,?,path,kind,size,digest,source FROM entry WHERE path=?",
                 params![operation.as_str(),identity.as_str(),parent,parent_pending,path]).await?;
             self.db
                 .execute(
@@ -150,16 +150,32 @@ impl Project {
             after = page.revisions.last().unwrap().cursor;
             p.receive(client, id, &page.revisions)?;
         }
-        for review in client.conflicts(id)? {
-            let rev = review.revision;
-            p.rt.block_on(p.db.execute(
-                "INSERT OR IGNORE INTO sync_conflict VALUES(?,?,?)",
-                params![
-                    rev.change.operation.as_str(),
-                    serde_json::to_string(&rev)?,
-                    rev.task_id()
-                ],
-            ))?;
+        let mut after = 0;
+        loop {
+            let page: castle_sync::ConflictPage<Revision> = client.call(&Request::Conflicts {
+                project: id.into(),
+                after,
+                revisions_only: true,
+            })?;
+            ensure!(!page.more || !page.items.is_empty(), "Empty conflict page");
+            for rev in page.items {
+                ensure!(
+                    rev.cursor > after && rev.conflict,
+                    "Invalid conflict revision"
+                );
+                after = rev.cursor;
+                p.rt.block_on(p.db.execute(
+                    "INSERT OR IGNORE INTO sync_conflict VALUES(?,?,?)",
+                    params![
+                        rev.change.operation.as_str(),
+                        serde_json::to_string(&rev)?,
+                        rev.task_id()
+                    ],
+                ))?;
+            }
+            if !page.more {
+                break;
+            }
         }
         p.exchange(client)?;
         p.checkpoint()?;
@@ -192,7 +208,7 @@ impl Project {
             "Choose the project's sync server"
         );
         let id = self.project_id()?;
-        upload(&self.rt, &self.db, client, &id)
+        upload(&self.rt, &self.db, client, &id, &self.uploaded)
     }
     pub fn exchange(&self, client: &Client) -> Result<()> {
         self.upload_pending(client)?;
@@ -310,19 +326,48 @@ impl Project {
         let mut ready = Vec::new();
         while let Some(row) = rows.next().await? {
             let revision: Revision = serde_json::from_str(&row.get::<String>(0)?)?;
-            if let Some(entry) = &revision.result {
-                let occupied=self.db.query("SELECT 1 FROM sync_entry e JOIN sync_change c ON c.identity=e.identity WHERE e.path=? AND e.identity<>? LIMIT 1",params![entry.path.as_str(),revision.change.identity.as_str()]).await?.next().await?;
-                if occupied.is_some() {
-                    continue;
-                }
-            }
             ready.push(revision);
         }
         drop(rows);
+
+        // A blocked rename leaves its old path occupied too. Start with local
+        // writes and propagate only from those roots so swaps remain possible.
+        let mut rows = self.db.query(
+            "SELECT s.identity,s.path,e.kind FROM sync_entry s JOIN entry e ON s.path=e.path
+             WHERE s.identity IN (SELECT identity FROM sync_change UNION SELECT identity FROM sync_deferred)", ()
+        ).await?;
+        let candidates: HashSet<_> = ready.iter().map(|r| r.change.identity.as_str()).collect();
+        let mut occupied = HashMap::new();
+        let mut blocked = Vec::new();
+        while let Some(row) = rows.next().await? {
+            let identity = row.get::<String>(0)?;
+            let location = (row.get::<String>(1)?, row.get::<String>(2)? == "directory");
+            if candidates.contains(identity.as_str()) {
+                occupied.insert(identity, location);
+            } else {
+                blocked.push(location);
+            }
+        }
+        drop(rows);
+        while let Some((path, directory)) = blocked.pop() {
+            ready.retain(|revision| {
+                let collision = revision.result.as_ref().is_some_and(|entry| {
+                    castle_sync::paths_collide(
+                        &path,
+                        directory,
+                        &entry.path,
+                        matches!(entry.content, Content::Directory),
+                    )
+                });
+                if collision && let Some(location) = occupied.remove(&revision.change.identity) {
+                    blocked.push(location);
+                }
+                !collision
+            });
+        }
         for revision in &ready {
             let id = revision.change.identity.as_str();
             for statement in [
-                "DELETE FROM stash_date WHERE path IN (SELECT path FROM sync_entry WHERE identity=?)",
                 "DELETE FROM entry WHERE path IN (SELECT path FROM sync_entry WHERE identity=?)",
                 "DELETE FROM sync_entry WHERE identity=?",
             ] {
@@ -378,14 +423,6 @@ impl Project {
                         ],
                     )
                     .await?;
-                if let Some(date) = &revision.change.stash_date {
-                    self.db
-                        .execute(
-                            "INSERT OR REPLACE INTO stash_date VALUES(?,?)",
-                            params![entry.path.as_str(), date.as_str()],
-                        )
-                        .await?;
-                }
             }
             self.db
                 .execute(
@@ -399,7 +436,7 @@ impl Project {
 }
 
 async fn pending(db: &Connection, after: i64) -> Result<Option<(i64, Change)>> {
-    let Some(row)=db.query("SELECT sequence,operation,identity,parent,path,kind,size,digest,source,parent_pending,stash_date FROM sync_change WHERE sequence>? ORDER BY sequence LIMIT 1",[after]).await?.next().await? else{return Ok(None)};
+    let Some(row)=db.query("SELECT sequence,operation,identity,parent,path,kind,size,digest,source,parent_pending FROM sync_change WHERE sequence>? ORDER BY sequence LIMIT 1",[after]).await?.next().await? else{return Ok(None)};
     let kind = row.get::<String>(5)?;
     let content = match kind.as_str() {
         "deleted" => None,
@@ -435,15 +472,40 @@ async fn pending(db: &Connection, after: i64) -> Result<Option<(i64, Change)>> {
             identity: row.get(2)?,
             parent: row.get(3)?,
             parent_pending: row.get::<i64>(9)? != 0,
-            stash_date: row.get(10)?,
             resolves: None,
             entry: content.map(|content| Entry { path, content }),
         },
     )))
 }
 
-fn upload(rt: &Runtime, db: &Connection, client: &Client, id: &str) -> Result<()> {
-    let mut sequence = 0;
+// Only skip an accepted prefix while its final operation is still queued.
+// SQLite can reuse sequence numbers after a page clears the outbox.
+pub(super) type Uploaded = std::sync::Arc<std::sync::Mutex<Option<String>>>;
+
+fn upload(
+    rt: &Runtime,
+    db: &Connection,
+    client: &Client,
+    id: &str,
+    uploaded: &Uploaded,
+) -> Result<()> {
+    let mut last = uploaded
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Upload worker stopped"))?;
+    let mut sequence = rt.block_on(async {
+        let row = db
+            .query(
+                "SELECT sequence FROM sync_change WHERE operation=?",
+                [last.as_deref()],
+            )
+            .await?
+            .next()
+            .await?;
+        Ok::<_, anyhow::Error>(match row {
+            Some(row) => row.get::<i64>(0)?,
+            None => 0,
+        })
+    })?;
     while let Some((next, change)) = rt.block_on(pending(db, sequence))? {
         if let Some(Entry {
             content: Content::Binary { chunks, .. },
@@ -474,10 +536,11 @@ fn upload(rt: &Runtime, db: &Connection, client: &Client, id: &str) -> Result<()
                 }
             }
         }
-        let _: Revision = client.call(&Request::Push {
+        let accepted: Revision = client.call(&Request::Push {
             project: id.to_owned(),
             change,
         })?;
+        *last = Some(accepted.change.operation);
         sequence = next;
     }
     Ok(())
@@ -540,6 +603,7 @@ async fn stage(db: &Connection, client: &Client, id: &str, page: &[Revision]) ->
 /// Transfer one feed page away from the editor thread. Only the project owner
 /// may apply it. New local edits may queue while the network is unavailable.
 pub struct Transfer {
+    uploaded: Uploaded,
     database: turso::Database,
     pub endpoint: String,
     pub project: String,
@@ -552,7 +616,7 @@ impl Transfer {
             .build()?;
         let db = self.database.connect()?;
         let client = Client::saved(&self.endpoint)?;
-        upload(&rt, &db, &client, &self.project)?;
+        upload(&rt, &db, &client, &self.project, &self.uploaded)?;
         let page: Vec<Revision> = client.call(&Request::Pull {
             project: self.project.clone(),
             after: self.cursor,
@@ -621,6 +685,7 @@ impl Library {
             )
         })?;
         Ok(Some(Transfer {
+            uploaded: p.uploaded.clone(),
             database: p.database.clone(),
             endpoint,
             project: p.project_id()?,
@@ -830,7 +895,7 @@ impl Project {
         remote: Option<(&Client, &str)>,
     ) -> Result<()> {
         loop {
-            let row=self.db.query("SELECT p.digest FROM piece p LEFT JOIN chunk c ON p.digest=c.digest WHERE c.digest IS NULL AND (? IS NULL OR p.payload=?) LIMIT 1",params![payload.as_deref(),payload.as_deref()]).await?.next().await?;
+            let row=self.db.query("SELECT p.digest FROM piece p JOIN entry e ON e.digest=p.payload AND e.kind='binary' LEFT JOIN chunk c ON p.digest=c.digest WHERE c.digest IS NULL AND (? IS NULL OR p.payload=?) LIMIT 1",params![payload.as_deref(),payload.as_deref()]).await?.next().await?;
             let Some(row) = row else { return Ok(()) };
             let hash = row.get::<String>(0)?;
             match remote {

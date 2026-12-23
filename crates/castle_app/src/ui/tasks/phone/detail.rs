@@ -1,20 +1,12 @@
 //! The iPhone task screen's state: every field is edited in place and saved
 //! on its own, with no Save button.
-//!
-//! An edit lands in `pending`, which the screen shows at once, and is sent
-//! as one update. While a save is in flight, later edits gather in
-//! `pending` and go out together once the library reflects the earlier
-//! save, so no edit is built on fields that a save is still changing.
 
-use castle_runtime::{Task, TaskCommand, TaskFields};
+use castle_runtime::{Task, TaskFields};
 use chrono::{Datelike, NaiveDate};
 use gpui::{AppContext as _, Context, Entity, Subscription, Window};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 
-use super::super::{
-    form::fields_from_task,
-    presentation::{DEADLINE_TAG, GROUP_TAG, tag_value},
-};
+use super::super::presentation::{DEADLINE_TAG, GROUP_TAG, tag_value};
 use crate::ui::CastleApp;
 
 /// A row on the task screen that opens an editor beneath it.
@@ -23,6 +15,8 @@ pub(in crate::ui::tasks) enum DetailRow {
     Due,
     Time,
     Deadline,
+    Repeat,
+    Reminder,
     Group,
     Tags,
     People,
@@ -38,27 +32,31 @@ pub(in crate::ui) struct TaskDetail {
     pub(super) open: Option<DetailRow>,
     /// The first day of the month the date editor shows.
     pub(super) month: NaiveDate,
-    /// Edits not yet in the library.
-    pending: Option<TaskFields>,
-    /// The source revision the last save was built on. The next waits for
-    /// the library to move past it.
-    sent_on: Option<String>,
+    // Track the actual text last observed in each input. A blur or Back
+    // must never copy stale values over a newer library snapshot.
+    last_title: String,
+    last_notes: String,
     _subscriptions: Vec<Subscription>,
 }
 
 impl TaskDetail {
-    pub(super) fn new(task: &Task, window: &mut Window, cx: &mut Context<CastleApp>) -> Self {
+    pub(super) fn new(
+        task: &Task,
+        fields: TaskFields,
+        window: &mut Window,
+        cx: &mut Context<CastleApp>,
+    ) -> Self {
         let title = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 6)
                 .placeholder("Title")
-                .default_value(task.title.clone())
+                .default_value(fields.title.clone())
         });
         let notes = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 12)
                 .placeholder("Notes")
-                .default_value(task.description.clone())
+                .default_value(fields.description.clone())
         });
         let new_tag = cx.new(|cx| InputState::new(window, cx).placeholder("Add a tag"));
         let subscriptions = vec![
@@ -71,13 +69,14 @@ impl TaskDetail {
                         this.focus_shell(window, cx);
                         this.save_phone_detail_text(cx);
                     }
+                    InputEvent::Change => this.capture_phone_task_text(true, cx),
                     InputEvent::Blur => this.save_phone_detail_text(cx),
                     _ => {}
                 }
             }),
             cx.subscribe_in(&notes, window, |this, _, event, _, cx| {
-                if let InputEvent::Blur = event {
-                    this.save_phone_detail_text(cx);
+                if matches!(event, InputEvent::Change | InputEvent::Blur) {
+                    this.capture_phone_task_text(matches!(event, InputEvent::Change), cx);
                 }
             }),
             cx.subscribe_in(&new_tag, window, |this, input, event, window, cx| {
@@ -95,17 +94,10 @@ impl TaskDetail {
             new_tag,
             open: None,
             month: month_of(task),
-            pending: None,
-            sent_on: None,
+            last_title: fields.title,
+            last_notes: fields.description,
             _subscriptions: subscriptions,
         }
-    }
-
-    /// The fields the screen shows: the edits not yet saved, or `task`'s.
-    pub(super) fn fields(&self, task: &Task) -> TaskFields {
-        self.pending
-            .clone()
-            .unwrap_or_else(|| fields_from_task(task))
     }
 }
 
@@ -198,7 +190,7 @@ impl CastleApp {
         self.close_phone_task_detail(cx);
         self.tasks.detail = self
             .find_task(&id)
-            .map(|task| TaskDetail::new(&task, window, cx));
+            .map(|task| TaskDetail::new(&task, self.phone_task_fields(&task), window, cx));
         // The checklist's new item reads as a row of the list, not a field.
         if let Some(selected) = &self.tasks.selected {
             selected.checklist.update(cx, |input, cx| {
@@ -222,90 +214,77 @@ impl CastleApp {
         else {
             return;
         };
+        let mut fields = self.phone_task_fields(&task);
+        edit(&mut fields);
+        self.queue_task_fields(&task, fields, false, cx);
+    }
+
+    fn capture_phone_task_text(&mut self, typing: bool, cx: &mut Context<Self>) {
         let Some(detail) = self.tasks.detail.as_mut() else {
             return;
         };
-        let mut fields = detail.fields(&task);
-        edit(&mut fields);
-        detail.pending = Some(fields);
-        self.flush_phone_detail(cx);
-        cx.notify();
+        let id = detail.id.clone();
+        let title = detail.title.read(cx).value().to_string();
+        let notes = detail.notes.read(cx).value().to_string();
+        let changed_title = title != detail.last_title && !title.trim().is_empty();
+        let changed_notes = notes != detail.last_notes;
+        detail.last_title = title.clone();
+        detail.last_notes = notes.clone();
+        if !(changed_title || changed_notes) {
+            return;
+        }
+        let Some(task) = self.find_task(&id) else {
+            return;
+        };
+        let mut fields = self.phone_task_fields(&task);
+        if changed_title {
+            fields.title = title.trim().to_owned();
+        }
+        if changed_notes {
+            fields.description = notes.trim_end().to_owned();
+        }
+        self.queue_task_fields(&task, fields, typing, cx);
     }
 
-    /// Saves the title and notes as typed, if they changed. An emptied
-    /// title is put back, since a task needs one.
-    pub(super) fn save_phone_detail_text(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui::tasks) fn save_phone_detail_text(&mut self, cx: &mut Context<Self>) {
+        self.capture_phone_task_text(false, cx);
+        if let Some(id) = self.tasks.detail.as_ref().map(|d| d.id.clone()) {
+            self.flush_task_draft(&id, cx);
+        }
+    }
+
+    pub(in crate::ui) fn refresh_phone_task_text(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(detail) = self.tasks.detail.as_ref() else {
             return;
         };
-        let title = detail.title.read(cx).value().trim().to_owned();
-        let notes = detail.notes.read(cx).value().trim_end().to_owned();
-        self.edit_phone_detail(cx, |fields| {
-            if !title.is_empty() {
-                fields.title = title;
-            }
-            fields.description = notes;
-        });
-    }
-
-    /// Sends the pending edits once no save is in flight and the library
-    /// reflects the last one. Drops them once the library matches.
-    pub(in crate::ui::tasks) fn flush_phone_detail(&mut self, cx: &mut Context<Self>) {
-        let Some(detail) = self.tasks.detail.as_ref() else {
+        if self.tasks.drafts.contains_key(&detail.id) {
             return;
-        };
-        let Some(pending) = detail.pending.clone() else {
-            return;
-        };
+        }
         let Some(task) = self.find_task(&detail.id) else {
             return;
         };
-        if pending == fields_from_task(&task) {
-            if let Some(detail) = self.tasks.detail.as_mut() {
-                detail.pending = None;
-                detail.sent_on = None;
+        let detail = self.tasks.detail.as_mut().unwrap();
+        for (input, last, value) in [
+            (&detail.title, &mut detail.last_title, task.title),
+            (&detail.notes, &mut detail.last_notes, task.description),
+        ] {
+            if *last != value
+                && input.read(cx).value().as_ref() == last.as_str()
+                && !gpui::Focusable::focus_handle(input, cx).is_focused(window)
+            {
+                last.clone_from(&value);
+                input.update(cx, |input, cx| input.set_value(value, window, cx));
             }
-            return;
-        }
-        let revision = self.library_state.snapshot().and_then(|library| {
-            library
-                .task_source_revision(&task.note_id)
-                .map(str::to_owned)
-        });
-        if self.tasks.busy.contains(&task.id) || revision == detail.sent_on {
-            return;
-        }
-        if let Some(detail) = self.tasks.detail.as_mut() {
-            detail.sent_on = revision;
-        }
-        self.mutate_task(task.id, TaskCommand::Update { fields: pending }, cx);
-    }
-
-    /// After a save of task `id` fails, shows the library's fields again.
-    pub(in crate::ui::tasks) fn drop_phone_detail_edits(&mut self, id: &str) {
-        if let Some(detail) = self.tasks.detail.as_mut().filter(|detail| detail.id == id) {
-            detail.pending = None;
-            detail.sent_on = None;
         }
     }
 
-    /// Leaves the task screen, saving what was typed.
     pub(in crate::ui::tasks) fn close_phone_task_detail(&mut self, cx: &mut Context<Self>) {
         self.save_phone_detail_text(cx);
-        // A save still waiting goes out from here, after the screen is gone.
-        let pending = self
-            .tasks
-            .detail
-            .take()
-            .and_then(|detail| detail.pending.map(|fields| (detail.id, fields)));
-        if let Some((id, fields)) = pending
-            && !self.tasks.busy.contains(&id)
-            && self
-                .find_task(&id)
-                .is_some_and(|task| fields_from_task(&task) != fields)
-        {
-            self.mutate_task(id, TaskCommand::Update { fields }, cx);
-        }
+        self.tasks.detail = None;
     }
 }
 
@@ -321,6 +300,8 @@ mod tests {
             status: TaskStatus::Todo,
             target_date: String::new(),
             target_time: String::new(),
+            recurrence: None,
+            reminder_minutes: None,
             estimate_minutes: 0,
             people_ids: Vec::new(),
             tags: tags.iter().map(|tag| (*tag).into()).collect(),

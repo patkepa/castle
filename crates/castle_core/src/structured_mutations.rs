@@ -1,12 +1,16 @@
 mod coordinates;
+mod recurrence;
 pub use coordinates::update_person_coordinates;
+pub(crate) use recurrence::reschedule_completion;
 
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result, anyhow, bail};
 use castle_contracts::{PersonFields, PersonRelation, PersonStatus, TaskFields, TaskStatus};
-use regex::{Captures, NoExpand, Regex};
+use regex::{Captures, Regex};
 use serde_yaml::Value as Yaml;
+
+use crate::{compiler::repeats_title, properties::set_field};
 
 static FRONTMATTER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)^(\u{FEFF}?---[\t ]*\r?\n)(.*?)(\r?\n---[\t ]*(?:\r?\n|$))")
@@ -20,14 +24,29 @@ static CHECKLIST_LINE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static TASK_SLUG_SEPARATOR: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[^\p{L}\p{N}]+").expect("task slug regex"));
-static FRONTMATTER_NESTED_LINE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[\t ]+\S").expect("frontmatter nested-line regex"));
-
 pub(crate) struct ResolvedTaskFields<'a> {
     pub fields: &'a TaskFields,
     pub sort_order: f64,
     pub people_links: Vec<String>,
 }
+
+pub(crate) const TASK_FORM_FIELDS: &[&str] = &[
+    "title",
+    "description",
+    "status",
+    "due_date",
+    "due_time",
+    "recurrence",
+    "reminder_minutes",
+    "estimate_minutes",
+    "sort_order",
+    "people",
+    "tags",
+    "completed_at",
+    "parent",
+    "blocked_by",
+    "related",
+];
 
 pub(crate) fn update_task_markdown(
     markdown: &str,
@@ -69,6 +88,16 @@ pub(crate) fn update_task_markdown(
     );
     frontmatter = set_scalar(
         &frontmatter,
+        "recurrence",
+        fields.recurrence.map(|r| r.as_str().to_owned()),
+    );
+    frontmatter = set_scalar(
+        &frontmatter,
+        "reminder_minutes",
+        fields.reminder_minutes.map(|n| n.to_string()),
+    );
+    frontmatter = set_scalar(
+        &frontmatter,
         "estimate_minutes",
         (fields.estimate_minutes > 0).then(|| fields.estimate_minutes.to_string()),
     );
@@ -99,7 +128,11 @@ pub(crate) fn update_task_markdown(
     Ok(join_source(
         &source,
         &frontmatter,
-        &replace_first_heading(source.body, title),
+        &rename_heading(
+            source.body,
+            &read_scalar(source.frontmatter, "title"),
+            title,
+        ),
     ))
 }
 
@@ -171,6 +204,12 @@ pub(crate) fn create_task_markdown(
     push_optional(&mut rows, "due_date", &fields.target_date);
     if !fields.target_date.trim().is_empty() {
         push_optional(&mut rows, "due_time", &fields.target_time);
+    }
+    if let Some(recurrence) = fields.recurrence {
+        rows.push(format!("recurrence: {}", recurrence.as_str()));
+    }
+    if let Some(minutes) = fields.reminder_minutes {
+        rows.push(format!("reminder_minutes: {minutes}"));
     }
     if fields.estimate_minutes > 0 {
         rows.push(format!("estimate_minutes: {}", fields.estimate_minutes));
@@ -420,6 +459,27 @@ fn primary_location(fields: &Yaml) -> Option<&str> {
     fields["location"].as_str()
 }
 
+pub(crate) const PERSON_FORM_FIELDS: &[&str] = &[
+    "name",
+    "nickname",
+    "birthday",
+    "birthplace",
+    "nationality",
+    "company",
+    "avatar",
+    "met",
+    "met_through",
+    "status",
+    "alignment",
+    "relation",
+    "known_from",
+    "department",
+    "tags",
+    "location",
+    "locations",
+    "coordinates",
+];
+
 pub(crate) fn update_person_markdown(markdown: &str, fields: &PersonFields) -> Result<String> {
     let source = split_source(markdown, "person")?;
     let name = fields.name.trim();
@@ -428,7 +488,8 @@ pub(crate) fn update_person_markdown(markdown: &str, fields: &PersonFields) -> R
     }
     let mut frontmatter = source.frontmatter.to_owned();
     let original = parse_person_frontmatter(&frontmatter)?;
-    let name_changed = original["name"].as_str() != Some(name);
+    let original_name = original["name"].as_str().unwrap_or_default().to_owned();
+    let name_changed = original_name != name;
     frontmatter = set_scalar(&frontmatter, "name", quoted(name));
     for (key, value) in [
         ("nickname", fields.nickname.as_str()),
@@ -491,9 +552,7 @@ pub(crate) fn update_person_markdown(markdown: &str, fields: &PersonFields) -> R
     let frontmatter = normalize_newline(&frontmatter);
     let mut body = normalize_newline(&fields.body);
     if name_changed {
-        body = replace_first_heading(&body, name)
-            .trim_start_matches(['\r', '\n'])
-            .to_owned();
+        body = rename_heading(&body, &original_name, name);
         body = normalize_newline(&body);
     }
     let body_ending = if body.ends_with(newline) { "" } else { newline };
@@ -556,42 +615,11 @@ fn set_block_list(frontmatter: &str, key: &str, values: &[String]) -> String {
     set_field(frontmatter, key, replacement)
 }
 
-fn set_field(frontmatter: &str, key: &str, replacement: Option<Vec<String>>) -> String {
-    let mut lines = frontmatter.lines().map(str::to_owned).collect::<Vec<_>>();
-    let key_pattern =
-        Regex::new(&format!(r"^{}\s*:", regex::escape(key))).expect("frontmatter key regex");
-    if let Some(start) = lines.iter().position(|line| key_pattern.is_match(line)) {
-        let mut end = start + 1;
-        while end < lines.len()
-            && (FRONTMATTER_NESTED_LINE.is_match(&lines[end]) || lines[end].starts_with("- "))
-        {
-            end += 1;
-        }
-        lines.splice(start..end, replacement.unwrap_or_default());
-    } else if let Some(replacement) = replacement {
-        lines.extend(replacement);
-    }
-    lines.join("\n")
-}
-
 fn read_scalar(frontmatter: &str, key: &str) -> String {
-    let pattern =
-        Regex::new(&format!(r"(?m)^{}\s*:\s*(.*?)\s*$", regex::escape(key))).expect("scalar regex");
-    let value = pattern
-        .captures(frontmatter)
-        .and_then(|captures| captures.get(1))
-        .map(|value| value.as_str())
-        .unwrap_or_default();
-    value
-        .strip_prefix('"')
-        .and_then(|value| value.strip_suffix('"'))
-        .or_else(|| {
-            value
-                .strip_prefix('\'')
-                .and_then(|value| value.strip_suffix('\''))
-        })
-        .unwrap_or(value)
-        .to_owned()
+    serde_yaml::from_str::<Yaml>(frontmatter)
+        .ok()
+        .and_then(|fields| fields[key].as_str().map(str::to_owned))
+        .unwrap_or_default()
 }
 
 fn set_person_location(frontmatter: &str, address: &str, mut fields: Yaml) -> Result<String> {
@@ -613,14 +641,24 @@ fn set_person_location(frontmatter: &str, address: &str, mut fields: Yaml) -> Re
     Ok(set_field(frontmatter, "locations", Some(lines)))
 }
 
-fn replace_first_heading(body: &str, title: &str) -> String {
-    let heading = Regex::new(r"(?m)^#\s+.+$").expect("heading regex");
-    if heading.is_match(body) {
-        let heading_text = format!("# {title}");
-        return heading.replace(body, NoExpand(&heading_text)).into_owned();
+/// A record form may rename the heading that supplies or repeats its title.
+/// A different heading, including one later in the note, belongs to the body.
+fn rename_heading(body: &str, old: &str, title: &str) -> String {
+    let first = body.trim_start_matches(['\r', '\n']);
+    let Some(heading) = first
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("# "))
+    else {
+        return body.to_owned();
+    };
+    if old == title || (!old.is_empty() && !repeats_title(heading, old)) {
+        return body.to_owned();
     }
-    let newline = if body.contains("\r\n") { "\r\n" } else { "\n" };
-    format!("{newline}# {title}{newline}{}", body.trim_start())
+    let at = body.len() - first.len() + 2;
+    let mut renamed = body.to_owned();
+    renamed.replace_range(at..at + heading.len(), title);
+    renamed
 }
 
 fn quoted(value: &str) -> Option<String> {
@@ -691,6 +729,8 @@ mod tests {
             status: TaskStatus::InProgress,
             target_date: "2026-08-05".to_owned(),
             target_time: "09:30".to_owned(),
+            recurrence: None,
+            reminder_minutes: None,
             estimate_minutes: 45,
             people_ids: vec!["person_alex".to_owned()],
             tags: vec!["important".to_owned()],
@@ -721,6 +761,28 @@ mod tests {
         .unwrap();
         assert!(created.contains("id: task_new_title"));
         assert!(created.contains("# New title"));
+    }
+
+    #[test]
+    fn record_forms_leave_body_headings_and_unrelated_properties_alone() {
+        for body in [
+            "\n# Agenda\n\nText\n",
+            "\nText\n\n# Old\n",
+            "\nText without a heading\n",
+        ] {
+            assert_eq!(rename_heading(body, "Old", "New"), body);
+        }
+        assert_eq!(
+            rename_heading("\r\n# Old\r\n", "Old", "New"),
+            "\r\n# New\r\n"
+        );
+        let yaml = "'status': todo  # keep\r\n  # details\r\nextra: 1";
+        let changed = set_scalar(yaml, "status", Some("done".into()));
+        assert_eq!(changed, "status: done  # keep\r\n  # details\r\nextra: 1");
+        assert_eq!(
+            set_scalar(&changed, "extra", None),
+            "status: done  # keep\r\n  # details"
+        );
     }
 
     #[test]

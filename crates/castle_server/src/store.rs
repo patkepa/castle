@@ -1,7 +1,8 @@
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use castle_sync::{
-    Change, Content, Entry, Request, Revision, digest, reconcile, valid_id, validate_change,
+    Change, Content, Entry, Request, Revision, digest, path_key, reconcile, valid_id,
+    validate_change,
 };
 use serde_json::{Value, json};
 use turso::{Connection, Row, params};
@@ -38,10 +39,6 @@ fn revision(row: Row) -> Result<Revision> {
         conflict: row.get::<i64>(3)? != 0,
     })
 }
-fn path_key(path: &str) -> String {
-    use unicode_normalization::UnicodeNormalization;
-    path.nfc().collect::<String>().to_lowercase()
-}
 async fn path_collision(
     db: &Connection,
     project: &str,
@@ -58,15 +55,12 @@ async fn path_collision(
             return Ok(true);
         }
         let existing: Entry = serde_json::from_str(&row.get::<String>(1)?)?;
-        if key.starts_with(&(other + "/")) {
-            if !matches!(existing.content, Content::Directory)
-                || !entry.path.starts_with(&(existing.path + "/"))
-            {
-                return Ok(true);
-            }
-        } else if !matches!(entry.content, Content::Directory)
-            || !existing.path.starts_with(&(entry.path.clone() + "/"))
-        {
+        if castle_sync::paths_collide(
+            &entry.path,
+            matches!(entry.content, Content::Directory),
+            &existing.path,
+            matches!(existing.content, Content::Directory),
+        ) {
             return Ok(true);
         }
     }
@@ -237,7 +231,7 @@ async fn run(db: &Connection, credential: &str, request: Request) -> Result<Valu
         Request::Resolve { project, .. }
         | Request::Push { project, .. }
         | Request::PutChunk { project, .. } => (Some(project), true, false),
-        Request::Conflicts { project }
+        Request::Conflicts { project, .. }
         | Request::Watch { project, .. }
         | Request::Pull { project, .. }
         | Request::History { project, .. }
@@ -351,10 +345,32 @@ async fn run(db: &Connection, credential: &str, request: Request) -> Result<Valu
                 "Unknown member"
             );
         }
-        Request::Conflicts { project } => {
-            let mut rows=db.query("SELECT r.cursor,r.change,r.result,r.conflict,r.author,r.accepted_ns,h.operation,v.result FROM conflict c JOIN revision r ON r.project=c.project AND r.operation=c.operation JOIN head h ON h.project=c.project AND h.identity=c.identity JOIN revision v ON v.project=h.project AND v.operation=h.operation WHERE c.project=? ORDER BY r.cursor",[project.as_str()]).await?;
+        Request::Conflicts {
+            project,
+            after,
+            revisions_only,
+        } => {
+            // Downloads need the historical result. Reviews need the current
+            // head instead. Keep each response to at most two large entries per item.
+            let mut rows=db.query("SELECT r.cursor,r.change,r.result,r.conflict,r.author,r.accepted_ns,h.operation,v.result
+                FROM conflict c JOIN revision r ON r.project=c.project AND r.operation=c.operation
+                JOIN head h ON h.project=c.project AND h.identity=c.identity
+                JOIN revision v ON v.project=h.project AND v.operation=h.operation
+                WHERE c.project=? AND r.cursor>? ORDER BY r.cursor LIMIT 33",params![project.as_str(),after]).await?;
             let mut values = Vec::new();
+            let mut bytes = 0;
+            let mut more = false;
             while let Some(row) = rows.next().await? {
+                if values.len() == 32 || bytes >= 2 * 1024 * 1024 {
+                    more = true;
+                    break;
+                }
+                bytes += row.get::<String>(1)?.len()
+                    + row.get::<String>(if revisions_only { 2 } else { 7 })?.len();
+                if revisions_only {
+                    values.push(json!(revision(row)?));
+                    continue;
+                }
                 let head = row.get::<String>(6)?;
                 let current: Option<Entry> = serde_json::from_str(&row.get::<String>(7)?)?;
                 let revision = revision(row)?;
@@ -380,9 +396,9 @@ async fn run(db: &Connection, credential: &str, request: Request) -> Result<Valu
                         }
                     }
                 }
-                values.push(json!({"head":head,"task":revision.task_id(),"current":current,"revision":revision,"recovery_path":recovery_path}));
+                values.push(json!({"head":head,"task":revision.task_id(),"current":current,"cursor":revision.cursor,"change":revision.change,"recovery_path":recovery_path}));
             }
-            return Ok(json!(values));
+            return Ok(json!({"items":values,"more":more}));
         }
         Request::Resolve {
             project,
@@ -430,7 +446,6 @@ async fn run(db: &Connection, credential: &str, request: Request) -> Result<Valu
                     operation,
                     parent: Some(head),
                     parent_pending: false,
-                    stash_date: rev.change.stash_date,
                     resolves: Some(conflict),
                     entry,
                 },

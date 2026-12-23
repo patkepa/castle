@@ -367,7 +367,7 @@ pub(crate) fn select_note(candidates: &[usize], index: &ObsidianIndex) -> usize 
     }
 }
 
-fn protected_ranges(content: &str) -> Vec<(usize, usize)> {
+pub(crate) fn protected_ranges(content: &str) -> Vec<(usize, usize)> {
     let mut ranges = Vec::new();
     let mut offset = 0;
     let mut fence_start = None;
@@ -454,7 +454,7 @@ fn escape_label(value: &str) -> String {
         .replace(']', "\\]")
 }
 
-fn normalize_note(value: &str) -> String {
+pub(crate) fn normalize_note(value: &str) -> String {
     let value = normalize_common(value);
     let value = without_extension(&value);
     value.strip_suffix("/index").unwrap_or(&value).to_owned()

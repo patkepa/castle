@@ -373,7 +373,7 @@ fn run_index_build(paths: IndexPaths) -> Result<()> {
         library_key: paths.library_key,
     })?;
     let opened = castle_project::Library::open_for_compilation(&library)?;
-    let compilation = compile_library(&CompileOptions::for_library(&opened, &repository)?)
+    let compilation = compile_library(&CompileOptions::for_library(&opened, &repository))
         .with_context(|| format!("Castle could not compile {}", library.display()))?;
     let result = publisher.publish(&castle_core::build_index_projection(&compilation))?;
     println!("{}", serde_json::to_string_pretty(&result)?);
@@ -1283,7 +1283,7 @@ fn run(paths: Paths, write: bool) -> Result<()> {
     } else {
         castle_project::Library::open_for_compilation(&library)?
     };
-    let compilation = compile_library(&CompileOptions::for_library(&opened, &repository)?)
+    let compilation = compile_library(&CompileOptions::for_library(&opened, &repository))
         .with_context(|| format!("Castle could not compile {}", library.display()))?;
     if write {
         write_snapshot(

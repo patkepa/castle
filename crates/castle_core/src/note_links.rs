@@ -65,6 +65,32 @@ pub enum ResolvedNoteLink {
 }
 
 impl NoteLinkIndex {
+    /// Only actual incoming links count. Text in a code sample or an
+    /// identically named note elsewhere should not create a new alias.
+    pub fn is_linked_by_title(&self, compilation: &CastleCompilation, id: &str) -> bool {
+        let Some(note) = compilation.compiled_notes.iter().find(|note| note.id == id) else {
+            return false;
+        };
+        let title = obsidian::normalize_note(&note.title);
+        compilation
+            .source_notes
+            .iter()
+            .filter(|other| other.id != id && note.backlink_note_ids.contains(&other.id))
+            .any(|other| {
+                let protected = obsidian::protected_ranges(&other.content);
+                note_link_spans(&other.content).any(|link| {
+                    let target = obsidian::parse_target(link.contents).target;
+                    !target.is_empty()
+                        && obsidian::normalize_note(&target) == title
+                        && !protected
+                            .iter()
+                            .any(|&(from, to)| (from..to).contains(&link.span.start))
+                        && matches!(self.resolve(link.contents, link.embed, &other.source_file),
+                        Some(ResolvedNoteLink::Note { route, .. }) if route == note.route)
+                })
+            })
+    }
+
     pub fn new(compilation: &CastleCompilation) -> Self {
         Self(obsidian::create_index(
             &compilation.source_notes,
@@ -150,6 +176,46 @@ mod tests {
             _ => Vec::from_iter(block.text()),
         };
         texts.into_iter().flat_map(|text| &text.atoms).collect()
+    }
+
+    #[test]
+    fn the_editor_and_compiler_agree_on_every_example_title() {
+        let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let temporary = tempfile::tempdir().unwrap();
+        let library = temporary.path().join("library");
+        copy_tree(&repository.join("examples/library"), &library);
+        let compilation = compile_library(&CompileOptions::new(&library, &repository)).unwrap();
+        for note in &compilation.knowledge_base.notes {
+            let source = fs::read_to_string(library.join(&note.source_file)).unwrap();
+            let editor = crate::EditorState::for_note(&source, &note.source_file);
+            assert_eq!(editor.title().0, note.title, "{}", note.source_file);
+            assert_eq!(
+                editor.document().try_write().unwrap(),
+                source,
+                "{}",
+                note.source_file
+            );
+        }
+    }
+
+    #[test]
+    fn detects_title_links_but_ignores_code_and_other_targets() {
+        let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let temporary = tempfile::tempdir().unwrap();
+        let library = temporary.path().join("library");
+        let notes = library.join("notes");
+        fs::create_dir_all(&notes).unwrap();
+        fs::write(notes.join("walk.md"), "# Harbor Walk\n").unwrap();
+        fs::write(notes.join("boats.md"), "# Small Boats\n").unwrap();
+        fs::write(
+            notes.join("today.md"),
+            "[[Harbor Walk#Map|here]] and [[boats]], `[[Small Boats]]`",
+        )
+        .unwrap();
+        let compilation = compile_library(&CompileOptions::new(&library, &repository)).unwrap();
+        let index = NoteLinkIndex::new(&compilation);
+        assert!(index.is_linked_by_title(&compilation, "notes/walk"));
+        assert!(!index.is_linked_by_title(&compilation, "notes/boats"));
     }
 
     #[test]

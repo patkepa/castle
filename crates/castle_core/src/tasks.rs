@@ -114,6 +114,28 @@ pub(crate) fn build_tasks(
                 bail!("{context}: time requires a date");
             }
         }
+        let recurrence = frontmatter
+            .get("recurrence")
+            .map(|value| serde_json::from_value(value.clone()))
+            .transpose()
+            .map_err(|_| {
+                anyhow::anyhow!("{context}: expected daily, weekly or monthly recurrence")
+            })?;
+        let reminder_minutes = frontmatter
+            .get("reminder_minutes")
+            .map(|value| {
+                value
+                    .as_u64()
+                    .filter(|n| *n <= 10080)
+                    .map(|n| n as u32)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("{context}: reminder_minutes must be between 0 and 10080")
+                    })
+            })
+            .transpose()?;
+        if target_date.is_empty() && (recurrence.is_some() || reminder_minutes.is_some()) {
+            bail!("{context}: repeating tasks and reminders require a date");
+        }
         let estimate_minutes = optional_positive_integer(
             frontmatter.get("estimate_minutes"),
             "estimate_minutes",
@@ -156,6 +178,8 @@ pub(crate) fn build_tasks(
             status,
             target_date,
             target_time,
+            recurrence,
+            reminder_minutes,
             estimate_minutes,
             created_at,
             completed_at,

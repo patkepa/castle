@@ -29,6 +29,9 @@ impl PlacementTool {
                 Self::Media => (360, 260),
                 Self::Task => super::task_cards::TASK_CARD_SIZE,
                 Self::Card(CanvasNodeKind::Group) => (520, 340),
+                #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+                Self::Card(CanvasNodeKind::Link) => (840, 560),
+                #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
                 Self::Card(CanvasNodeKind::Link) => (280, 150),
                 Self::Card(_) => (280, 180),
             };
@@ -184,6 +187,9 @@ impl CastleApp {
         let Some(active) = &mut self.canvas.active else {
             return;
         };
+        if selection && active.selected.is_empty() {
+            return;
+        }
         let room = active.scroll.bounds().size;
         let nodes = active
             .document
@@ -330,11 +336,7 @@ impl CastleApp {
             let bounds = SurfaceGesture::Box { start, end, kind }.bounds().unwrap();
             if let Some(tool) = kind {
                 active.tool = None;
-                match tool {
-                    PlacementTool::Card(kind) => self.request_card(kind, bounds, None, window, cx),
-                    PlacementTool::Media => self.pick_canvas_media(Some(bounds), cx),
-                    PlacementTool::Task => self.request_task_card(bounds, None, None, window, cx),
-                }
+                self.place_canvas_tool(tool, bounds, window, cx);
             } else if bounds.width > 3 || bounds.height > 3 {
                 let ids = active
                     .document
@@ -354,14 +356,42 @@ impl CastleApp {
         }
         cx.notify();
     }
+
+    pub(super) fn place_canvas_tool(
+        &mut self,
+        tool: PlacementTool,
+        bounds: Rect,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match tool {
+            PlacementTool::Card(kind) => self.request_card(kind, bounds, None, window, cx),
+            PlacementTool::Media => self.pick_canvas_media(Some(bounds), cx),
+            PlacementTool::Task => self.request_task_card(bounds, None, None, window, cx),
+        }
+    }
 }
 
 pub(super) struct Drag {
+    orbit: Option<(castle_3d::Orbit, castle_3d::Orbit)>,
     id: String,
     start: Point<Pixels>,
     original: Rect,
     rect: Rect,
     resize: Option<Handle>,
+    moving: std::collections::HashSet<String>,
+}
+
+impl Drag {
+    pub(super) fn orbit_for(&self, id: &str) -> Option<castle_3d::Orbit> {
+        self.orbit
+            .filter(|_| self.id == id)
+            .map(|(_, current)| current)
+    }
+
+    pub(super) fn moving_ids(&self) -> Option<&std::collections::HashSet<String>> {
+        (self.resize.is_none() && self.rect != self.original).then_some(&self.moving)
+    }
 }
 
 impl OpenCanvas {
@@ -369,7 +399,7 @@ impl OpenCanvas {
         let rect = Rect::from(node);
         match &self.drag {
             Some(drag) if drag.id == node.id => drag.rect,
-            Some(drag) if drag.resize.is_none() && self.selected.contains(&node.id) => {
+            Some(drag) if drag.moving.contains(&node.id) => {
                 rect.translated(drag.rect.x - drag.original.x, drag.rect.y - drag.original.y)
             }
             _ => rect,
@@ -411,12 +441,23 @@ impl CastleApp {
             return;
         };
         let rect = Rect::from(node);
+        let orbit = resize
+            .is_none()
+            .then(|| super::model::orbit_start(active, node, start))
+            .flatten()
+            .map(|view| (view, view));
         active.drag = Some(Drag {
+            orbit,
             id: id.to_owned(),
             start,
             original: rect,
             rect,
             resize,
+            moving: if resize.is_some() {
+                Default::default()
+            } else {
+                active.movement_ids()
+            },
         });
     }
 
@@ -448,6 +489,16 @@ impl CastleApp {
         };
         let Some(drag) = &mut active.drag else { return };
         let offset = position - drag.start;
+        if let Some((initial, current)) = &mut drag.orbit {
+            let (dx, dy) = (f32::from(offset.x), f32::from(offset.y));
+            *current = if dx.hypot(dy) < 3. {
+                *initial
+            } else {
+                initial.adjusted(dx * 0.012, dy * 0.012, 1.)
+            };
+            cx.notify();
+            return;
+        }
         if drag.rect == drag.original && f32::from(offset.x).hypot(f32::from(offset.y)) < 3. {
             return;
         }
@@ -469,14 +520,23 @@ impl CastleApp {
         let Some(active) = &mut self.canvas.active else {
             return;
         };
-        let Some(drag) = active.drag.take().filter(|drag| drag.rect != drag.original) else {
+        let Some(drag) = active.drag.take() else {
+            return;
+        };
+        if let Some((initial, current)) = drag.orbit {
+            if current != initial {
+                self.save_model_view(&drag.id, current, cx);
+            }
+            return;
+        }
+        if drag.rect == drag.original {
             return;
         };
         active.remember();
         for node in &mut active.document.data.nodes {
             let rect = if node.id == drag.id {
                 drag.rect
-            } else if drag.resize.is_none() && active.selected.contains(&node.id) {
+            } else if drag.moving.contains(&node.id) {
                 Rect::from(&*node)
                     .translated(drag.rect.x - drag.original.x, drag.rect.y - drag.original.y)
             } else {

@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- The new view shows only with `CASTLE_NOTE_EDITOR=1`. Without it, nothing changes.
+- This stage used the editor preview. The unified editor is now the default for project Markdown notes.
 - "A title can come from a `name` or `title` property, from the first heading, or from the file name. Editing it updates wherever it came from, and also updates a first heading that repeats it. If it came from the file name, Castle adds a `title` property. The file is never renamed."
 - "Notes can link to each other by title. If other notes do, renaming adds the old title to this note's aliases so those links keep working."
 - "`id`, `type` and `schema_version` are shown but locked. Nested values are shown as read-only text."

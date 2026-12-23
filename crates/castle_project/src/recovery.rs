@@ -106,9 +106,7 @@ pub fn import_recovery(archive: &Path, destination: &Path) -> Result<RecoverySum
             continue;
         };
         ensure!(
-            entries
-                .insert(entry.path, (entry.content, change.stash_date))
-                .is_none(),
+            entries.insert(entry.path, entry.content).is_none(),
             "Two recovered items use the same path"
         );
     }
@@ -117,8 +115,7 @@ pub fn import_recovery(archive: &Path, destination: &Path) -> Result<RecoverySum
         "This archive has no surviving pending content"
     );
     let restored = entries.len();
-    let mut dates = HashMap::new();
-    for (name, (content, date)) in entries {
+    for (name, content) in entries {
         validate_path(&name)?;
         let path = output.join(&name);
         fs::create_dir_all(path.parent().context("Missing recovery parent")?)?;
@@ -154,10 +151,7 @@ pub fn import_recovery(archive: &Path, destination: &Path) -> Result<RecoverySum
                 );
             }
         }
-        if let Some(date) = date {
-            dates.insert(name, date);
-        }
     }
-    Project::import_with_dates(&output, destination, &dates)?;
+    Project::import(&output, destination)?;
     Ok(RecoverySummary { restored, deleted })
 }

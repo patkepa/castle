@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- "The current editor stays in place until the last stage, so Castle is usable throughout." The new view shows only when Castle is started with `CASTLE_NOTE_EDITOR=1`. It does not save until stage 4, and says so in a line above the note.
+- The preview at this stage did not save. Stage 4 added saving and the unified editor is now the default for project Markdown notes.
 - "Markdown typed into a note becomes formatting immediately, and its symbols disappear."
 - "⌘Z straight after a conversion restores the typed symbols, which then stay as ordinary text. Another ⌘Z continues through earlier edits."
 - "Nothing converts inside code."
@@ -274,7 +274,7 @@ impl EditorState {
 - [ ] **Step 1: Write the failing GPUI tests:**
   - `draws_every_block_of_the_example_notes`: every note in `examples/library` and `fixtures/markdown` renders, and every text leaf reports geometry with the length of its text.
   - `lines_wrap_through_bold_text_and_links`: a long paragraph at 400 px has fewer lines than the reader's boxed runs.
-  - `the_new_view_shows_only_when_asked_for`: without `CASTLE_NOTE_EDITOR` the reader renders.
+  - `markdown_opens_in_place_and_bundled_help_stays_in_the_reader` checks the default note view and the built-in document exception.
 - [ ] **Step 2: Run them.** Expected: fail.
 - [ ] **Step 3: Implement.** One virtual list row per block. Containers become the row's left side: 2 px accent bar for quotes, marker or checkbox and indentation for items, number for footnotes. Text uses the reader's values from `render_reader_block`: paragraphs 16/28 px with 20 px above; headings 32/38, 26/32, 21/26 and 17/26 px with 38 or 28 px above; code in a bordered panel, 14/22 px, language label 9 px; tables with 1 px borders. An atom is a Kit inline object: note links and footnotes as links, images as images. Hidden blocks draw nothing. Each row has an accessibility role and its text as label.
 - [ ] **Step 4: Run them again.** Expected: pass.

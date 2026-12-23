@@ -2,16 +2,12 @@ use std::{
     fs::{self, File, OpenOptions},
     io::Write,
     path::{Component, Path, PathBuf},
-    sync::{
-        LazyLock,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use castle_contracts::SourceDocument;
-use regex::Regex;
 use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 
@@ -140,16 +136,15 @@ pub(crate) fn ensure_explicit_note_id(markdown: &str, note_id: &str) -> Result<S
 
 /// Gives a note that names its id another one.
 pub(crate) fn replace_note_id(markdown: &str, note_id: &str) -> Result<String> {
-    static ID: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?m)^id[ \t]*:[^\r\n]*").expect("the id line's pattern"));
-    let line = ID
-        .find(markdown)
-        .context("This note does not name its id.")?;
-    let id = serde_json::to_string(note_id)?;
-    let changed = format!(
-        "{}id: {id}{}",
-        &markdown[..line.start()],
-        &markdown[line.end()..]
+    let source = markdown.strip_prefix('\u{feff}').unwrap_or(markdown);
+    let (yaml, _) =
+        crate::frontmatter::split_frontmatter(source).context("This note does not name its id.")?;
+    let at = markdown.find('\n').unwrap() + 1;
+    let value = crate::PropertyValue::Text(note_id.to_owned());
+    let mut changed = markdown.to_owned();
+    changed.replace_range(
+        at..at + yaml.len(),
+        &crate::set_property(yaml, "id", Some(&value))?,
     );
     let found = first_string(parse_markdown(&changed)?.frontmatter.get("id"));
     ensure!(found == note_id, "This note's id could not be changed.");
@@ -235,7 +230,6 @@ pub(crate) fn validate_source_directory(source_directory: &str) -> Result<()> {
                     | "journal"
                     | "events"
                     | "notes"
-                    | "stash"
                     | "playlists"
                     | "projects"
                     | "tasks"

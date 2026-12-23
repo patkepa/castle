@@ -67,12 +67,7 @@ fn entries(library: &AppSnapshot, notes: &[usize]) -> Vec<Entry> {
         .iter()
         .flat_map(|&index| {
             let note = &library.notes[index];
-            let body = note
-                .preview
-                .as_deref()
-                .filter(|preview| !preview.is_empty())
-                .unwrap_or(&note.excerpt);
-            find_playable_videos(body)
+            find_playable_videos(&note.excerpt)
                 .into_iter()
                 .map(move |video| Entry {
                     id: format!("{}:{}", note.id, video.key()),
@@ -207,9 +202,6 @@ impl CastleApp {
         else {
             return None;
         };
-        if section == "stash" {
-            return None;
-        }
         let notes = library.notes_in_directory(section, directory);
         let all = entries(library, &notes);
         if all.is_empty() {

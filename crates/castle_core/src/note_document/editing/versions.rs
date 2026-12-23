@@ -39,6 +39,9 @@ fn moved(ours: &[Block], theirs: &[Block]) -> HashMap<BlockId, BlockId> {
 impl EditorState {
     /// Shows another version of the note. Undo brings back what was there.
     pub fn take_in(&mut self, mut other: NoteDocument) {
+        if let Some(title) = &self.document.frame.title {
+            other.lift_title(&title.file);
+        }
         if other.blocks.iter().all(|block| leaves(block).is_empty()) {
             other.insert(other.blocks.len(), Vec::new(), empty());
         }
