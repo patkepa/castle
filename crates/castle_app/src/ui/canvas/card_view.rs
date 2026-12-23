@@ -88,7 +88,10 @@ impl CastleApp {
         let note_path = file
             .filter(|_| media.is_none())
             .map(|file| format!("{file}{}", node.text("subpath").unwrap_or_default()));
-        let markdown = if node.kind == CanvasNodeKind::Text {
+        let location = super::map_card::Location::read(node);
+        let markdown = if location.is_some() {
+            None
+        } else if node.kind == CanvasNodeKind::Text {
             node.text("text").map(|text| (text, ""))
         } else {
             note.map(|note| {
@@ -278,6 +281,9 @@ impl CastleApp {
                         .web_previews
                         .render(PreviewKey::for_card(node).as_ref(), viewport.zoom),
                 )
+            })
+            .when_some(location, |card, place| {
+                card.child(self.map_face(active, node, place, window, cx))
             })
             .when(active.inline_text && selected, |card| {
                 if let Some(FieldInput::Markdown(editor)) = &active.value {
@@ -666,6 +672,9 @@ impl CastleApp {
                 if let Some(url) = node.text("url").and_then(canvas_web_url) {
                     cx.open_url(url.as_str());
                 }
+            }
+            CanvasNodeKind::Text if super::map_card::Location::read(node).is_some() => {
+                self.request_map(node.into(), Some(id.to_owned()), window, cx);
             }
             CanvasNodeKind::Text => {
                 self.select_canvas_node(id, cx);

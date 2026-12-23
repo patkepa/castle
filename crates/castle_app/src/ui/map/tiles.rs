@@ -27,12 +27,19 @@ fn decode(png: &[u8]) -> Result<Arc<gpui::RenderImage>> {
     )])))
 }
 
-pub(super) fn load_image(root: &Path, tile: Tile) -> Result<Arc<gpui::RenderImage>> {
+pub(super) fn load_image(
+    root: &Path,
+    tile: Tile,
+    cached_only: bool,
+) -> Result<Arc<gpui::RenderImage>> {
     let path = root
         .join(tile.z.to_string())
         .join(tile.x.to_string())
         .join(format!("{}.png", tile.y));
     let cached = || decode(&fs::read(&path)?);
+    if cached_only {
+        return cached();
+    }
     if fs::metadata(&path)
         .and_then(|file| file.modified())
         .is_ok_and(|modified| {
@@ -104,7 +111,7 @@ mod tests {
         image::RgbaImage::from_pixel(256, 256, image::Rgba([1, 2, 3, 255]))
             .save(&path)
             .unwrap();
-        let image = load_image(root.path(), tile).unwrap();
+        let image = load_image(root.path(), tile, false).unwrap();
         assert_eq!(&image.as_bytes(0).unwrap()[..4], &[3, 2, 1, 255]);
     }
 

@@ -75,6 +75,7 @@ impl CastleApp {
                 for (label, tool) in [
                     ("Text card", PlacementTool::Card(CanvasNodeKind::Text)),
                     ("Note or file…", PlacementTool::Card(CanvasNodeKind::File)),
+                    ("Map…", PlacementTool::Map),
                     ("Task…", PlacementTool::Task),
                     ("Image, PDF, or 3D model…", PlacementTool::Media),
                     ("Web link…", PlacementTool::Card(CanvasNodeKind::Link)),

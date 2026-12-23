@@ -22,6 +22,7 @@ pub(super) struct CardDialog {
 /// What the dialog adds: a card for a note, file or link, or a task.
 pub(super) enum CardPurpose {
     Card,
+    Map(super::map_card::Picker),
     Note(NotePicker),
     /// A task, related as given to the task card a wire came from.
     Task(Option<super::task_cards::TaskLink>),
@@ -192,6 +193,9 @@ impl CastleApp {
             self.submit_task_card(chosen, cx);
             return;
         }
+        if matches!(dialog.purpose, CardPurpose::Map(_)) {
+            return self.search_map(cx);
+        }
         let value = match (chosen, &dialog.purpose) {
             (Some(path), _) => path,
             (None, CardPurpose::Note(picker)) => {
@@ -286,10 +290,14 @@ impl CastleApp {
         &self,
         dialog: &CardDialog,
         library: &AppSnapshot,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         if matches!(dialog.purpose, CardPurpose::Task(_)) {
             return self.render_task_card_dialog(dialog, library, cx);
+        }
+        if let CardPurpose::Map(picker) = &dialog.purpose {
+            return self.map_dialog(dialog, picker, window, cx);
         }
         let picker = match &dialog.purpose {
             CardPurpose::Note(picker) => Some((picker, picker.options(library))),

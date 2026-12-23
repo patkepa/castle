@@ -186,7 +186,12 @@ impl CastleApp {
                     .as_ref()
                     .and_then(|a| a.card_dialog.as_ref()),
                 |page, dialog| {
-                    page.child(self.canvas_dialog(self.render_card_dialog(dialog, library, cx), cx))
+                    page.child(
+                        self.canvas_dialog(
+                            self.render_card_dialog(dialog, library, window, cx),
+                            cx,
+                        ),
+                    )
                 },
             )
     }
@@ -457,6 +462,7 @@ impl CastleApp {
                     .child(self.render_canvas_tools(active, cx))
                     .when_some(active.tool, |stage, tool| {
                         let target = match tool {
+                            PlacementTool::Map => "a map",
                             PlacementTool::Media => "an image, PDF, or 3D model",
                             PlacementTool::Task => "a task",
                             PlacementTool::Card(CanvasNodeKind::Text) => "a text card",
@@ -594,6 +600,7 @@ impl CastleApp {
                 "Note or file (F)",
                 Some(PlacementTool::Card(CanvasNodeKind::File)),
             ),
+            ("map-marker", "Map", Some(PlacementTool::Map)),
             ("tick-circle", "Task (K)", Some(PlacementTool::Task)),
             (
                 "media",
@@ -607,7 +614,7 @@ impl CastleApp {
             ),
         ];
         // A canvas outside the library has no media folder and no tasks.
-        let count = if active.local_path.is_some() { 4. } else { 6. };
+        let count = if active.local_path.is_some() { 5. } else { 7. };
         let room = f32::from(active.scroll.bounds().size.width);
         let compact = room > 0. && room < count * 48. + 420.;
         let size = if compact { 36. } else { 48. };

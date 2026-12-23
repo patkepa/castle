@@ -10,7 +10,7 @@ mod quality;
 mod resize;
 mod tasks;
 
-fn canvas_window(
+pub(super) fn canvas_window(
     cx: &mut TestAppContext,
 ) -> (
     Entity<CastleApp>,
