@@ -1400,7 +1400,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "turso",
- "unicode-normalization",
 ]
 
 [[package]]
@@ -1414,6 +1413,7 @@ dependencies = [
  "serde_yaml",
  "sha2 0.10.9",
  "similar",
+ "unicode-normalization",
  "ureq",
  "url",
  "uuid",

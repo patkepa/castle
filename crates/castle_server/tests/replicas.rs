@@ -562,3 +562,61 @@ fn concurrent_task_date_and_time_changes_require_review_and_both_replicas_open()
     assert!(desktop.conflicts(&id)?.is_empty());
     Ok(())
 }
+
+#[test]
+fn conflict_pages_bound_bytes_and_count_and_restore_older_conflicts() -> Result<()> {
+    use castle_sync::{Change, Content, Entry, Revision};
+    let temp = tempfile::tempdir()?;
+    let db = temp.path().join("store");
+    let ticket = ticket(&db, "owner")?;
+    let (_service, endpoint) = launch(&db)?;
+    let (client, _) = signin(&endpoint, ticket)?;
+    let file = temp.path().join("original.castle");
+    Project::create(&file)?;
+    let mut origin = Project::open(&file)?;
+    let id = origin.project_id()?;
+    client.call::<bool>(&Request::Create {
+        project: id.clone(),
+        name: "Review".into(),
+    })?;
+    origin.enable_sync(&endpoint)?;
+    origin.upload_pending(&client)?;
+    // No accepted operations should be sent again while their feed pages are pending.
+    let no_access = Client::new(&endpoint, String::new())?;
+    origin.upload_pending(&no_access)?;
+    let push = |index: i64, source: String| -> Result<Revision> {
+        client.call(&Request::Push {
+            project: id.clone(),
+            change: Change {
+                identity: "e".repeat(32),
+                operation: format!("{index:032x}"),
+                parent: (index > 1).then(|| format!("{:032x}", 1)),
+                parent_pending: false,
+                resolves: None,
+                entry: Some(Entry {
+                    path: "review.md".into(),
+                    content: Content::Text { source },
+                }),
+            },
+        })
+    };
+    push(1, "original".into())?;
+    push(2, "shared".into())?;
+    assert!(push(3, "x".repeat(2 * 1024 * 1024))?.conflict);
+    for index in 4..37 {
+        assert!(push(index, format!("incoming {index}"))?.conflict);
+    }
+    let first = client.conflict_page(&id, 0)?;
+    assert_eq!(first.items.len(), 1);
+    assert!(first.more);
+    let next = client.conflict_page(&id, first.items[0].cursor)?;
+    assert_eq!(next.items.len(), 32);
+    assert!(next.more);
+    let last = client.conflict_page(&id, next.items.last().unwrap().cursor)?;
+    assert_eq!(last.items.len(), 1);
+    assert!(!last.more);
+    let copy = temp.path().join("download.castle");
+    Project::download(&client, &id, &copy)?;
+    assert_eq!(Library::open(&copy)?.sync_status()?["conflicts"], 34);
+    Ok(())
+}

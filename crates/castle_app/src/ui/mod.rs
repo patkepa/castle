@@ -93,6 +93,7 @@ pub struct CastleApp {
     trash: Option<trash::TrashPanel>,
     cloud_label: String,
     cloud_tasks: Vec<String>,
+    cloud_reviews_more: bool,
     cloud_reviews: Vec<castle_runtime::CloudConflict>,
     cloud_endpoint: Option<String>,
     cloud_project: Option<String>,
@@ -237,6 +238,7 @@ impl CastleApp {
             cloud_label: String::new(),
             cloud_tasks: Vec::new(),
             cloud_reviews: Vec::new(),
+            cloud_reviews_more: false,
             cloud_endpoint: None,
             cloud_project: None,
             chooser_open: false,
@@ -496,6 +498,7 @@ impl CastleApp {
         self.library_notice = None;
         self.cloud_tasks.clear();
         self.cloud_reviews.clear();
+        self.cloud_reviews_more = false;
         self.cloud_project = None;
         self.cloud_endpoint = None;
         self.cloud_label.clear();

@@ -26,6 +26,8 @@ enum Command {
     },
     Conflicts {
         endpoint: String,
+        #[serde(default)]
+        after: i64,
         project: String,
     },
     Resolve {
@@ -81,9 +83,18 @@ pub(super) fn run() -> Result<()> {
         }
         cmd => {
             let (endpoint, request) = match cmd {
-                Command::Conflicts { endpoint, project } => {
-                    (endpoint, CloudRequest::Conflicts { project })
-                }
+                Command::Conflicts {
+                    endpoint,
+                    project,
+                    after,
+                } => (
+                    endpoint,
+                    CloudRequest::Conflicts {
+                        project,
+                        after,
+                        revisions_only: false,
+                    },
+                ),
                 Command::Resolve {
                     endpoint,
                     project,

@@ -152,7 +152,7 @@ impl CastleApp {
         for review in self
             .cloud_reviews
             .iter()
-            .filter(|r| task.is_none_or(|id| r.revision.task_id().as_deref() == Some(id)))
+            .filter(|r| task.is_none_or(|id| r.task.as_deref() == Some(id)))
         {
             let incoming = review.clone();
             let shared = review.clone();
@@ -171,34 +171,40 @@ impl CastleApp {
                 .child(format!("Shared version\n{}", describe(&review.current)))
                 .child(format!(
                     "Incoming version\n{}",
-                    describe(&review.revision.change.entry)
+                    describe(&review.change.entry)
                 ))
                 .child(
-                    Button::new(SharedString::from(format!(
-                        "shared-{}",
-                        review.revision.cursor
-                    )))
-                    .label("Keep shared version")
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.resolve_review(shared.clone(), false, cx)
-                    })),
+                    Button::new(SharedString::from(format!("shared-{}", review.cursor)))
+                        .label("Keep shared version")
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.resolve_review(shared.clone(), false, cx)
+                        })),
                 )
                 .child(
-                    Button::new(SharedString::from(format!(
-                        "incoming-{}",
-                        review.revision.cursor
-                    )))
-                    .label(
-                        review
-                            .recovery_path
-                            .as_ref()
-                            .map(|path| format!("Save incoming as {path}"))
-                            .unwrap_or_else(|| "Use incoming version".into()),
-                    )
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.resolve_review(incoming.clone(), true, cx)
-                    })),
+                    Button::new(SharedString::from(format!("incoming-{}", review.cursor)))
+                        .label(
+                            review
+                                .recovery_path
+                                .as_ref()
+                                .map(|path| format!("Save incoming as {path}"))
+                                .unwrap_or_else(|| "Use incoming version".into()),
+                        )
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.resolve_review(incoming.clone(), true, cx)
+                        })),
                 );
+        }
+        if self.cloud_reviews_more
+            && let Some(last) = self.cloud_reviews.last()
+        {
+            let after = last.cursor;
+            view = view.child(
+                Button::new("next-conflicts")
+                    .label("Next conflicts")
+                    .on_click(
+                        cx.listener(move |app, _, _, cx| app.review_conflict_page(after, cx)),
+                    ),
+            );
         }
         view.into_any_element()
     }
@@ -447,6 +453,10 @@ impl CastleApp {
     }
 
     fn review_conflicts(&mut self, cx: &mut Context<Self>) {
+        self.review_conflict_page(0, cx);
+    }
+
+    fn review_conflict_page(&mut self, after: i64, cx: &mut Context<Self>) {
         let (Some(endpoint), Some(project)) =
             (self.cloud_endpoint.clone(), self.cloud_project.clone())
         else {
@@ -455,14 +465,16 @@ impl CastleApp {
         let bg = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             let result = bg
-                .spawn(async move { CloudClient::saved(&endpoint)?.conflicts(&project) })
+                .spawn(async move { CloudClient::saved(&endpoint)?.conflict_page(&project, after) })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 match result {
                     Ok(reviews) => {
-                        app.cloud_reviews = reviews;
+                        app.cloud_reviews_more = reviews.more;
+                        app.cloud_reviews = reviews.items;
                         if let Some(p) = &mut app.cloud {
-                            p.message = format!("{} conflicts", app.cloud_reviews.len());
+                            p.message =
+                                format!("{} conflicts on this page", app.cloud_reviews.len());
                         }
                     }
                     Err(e) => {

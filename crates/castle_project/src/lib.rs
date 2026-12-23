@@ -105,6 +105,7 @@ impl Drop for Owner {
 }
 
 pub struct Project {
+    uploaded: sync::Uploaded,
     db: Connection,
     rt: Runtime,
     database: turso::Database,
@@ -187,6 +188,7 @@ impl Project {
             db,
             rt,
             database,
+            uploaded: Default::default(),
             _owner: owner,
             path: path.to_owned(),
             marker: None,

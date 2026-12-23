@@ -59,7 +59,7 @@ In **Cloud projects**, the owner opens **Members** for a project, chooses **Invi
 
 **Manage devices** lists the devices for your account. Choose **Sign out here** or **Revoke access** and confirm. A revoked device keeps any data it has already downloaded.
 
-**Change history** lists the most recent changes first. Choose **Older changes** for earlier entries. **Review conflicts** shows both versions of overlapping edits. Selecting a version records a new revision. Unrelated Markdown edits and independent task fields merge automatically.
+**Change history** lists the most recent changes first. Choose **Older changes** for earlier entries. **Review conflicts** shows both versions of overlapping edits. Choose **Next conflicts** to review another page. Selecting a version records a new revision. Unrelated Markdown edits and independent task fields merge automatically. If merging would exceed the 16 MiB document limit, Castle asks you to choose a version and keeps that version intact.
 
 ## Attachments, recovery and backups
 

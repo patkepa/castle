@@ -375,3 +375,89 @@ fn legacy_local_changes_imports_only_the_latest_pending_text_from_each_note() ->
     }
     Ok(())
 }
+
+#[test]
+fn pending_path_blocks_equivalent_names_and_dependent_renames_until_acknowledged() -> Result<()> {
+    use castle_sync::{Change, Content, Entry, Revision};
+    let temp = tempfile::tempdir()?;
+    let file = temp.path().join("paths.castle");
+    Project::create(&file)?;
+    Project::open(&file)?.enable_sync("https://castle.example")?;
+    let mut lib = Library::open(&file)?;
+    let revision = |cursor: i64, identity: &str, path: &str| {
+        let entry = Some(Entry {
+            path: path.into(),
+            content: Content::Text {
+                source: identity.into(),
+            },
+        });
+        Revision {
+            cursor,
+            accepted_ns: 1,
+            author: "remote".into(),
+            conflict: false,
+            result: entry.clone(),
+            change: Change {
+                operation: format!("{cursor:032x}"),
+                identity: identity.into(),
+                parent: None,
+                parent_pending: false,
+                resolves: None,
+                entry,
+            },
+        }
+    };
+    lib.accept_page(&[revision(1, "a", "a.md"), revision(2, "c", "c.md")])?;
+    fs::write(lib.root().join("Bé.md"), "local")?;
+    lib.commit()?;
+    lib.accept_page(&[revision(3, "a", "be\u{301}.md"), revision(4, "c", "a.md")])?;
+    assert_eq!(fs::read_to_string(lib.root().join("a.md"))?, "a");
+    assert_eq!(fs::read_to_string(lib.root().join("c.md"))?, "c");
+    assert_eq!(fs::read_to_string(lib.root().join("Bé.md"))?, "local");
+    let p = &lib.project;
+    let (operation, identity) = p.rt.block_on(async {
+        let row =
+            p.db.query(
+                "SELECT operation,identity FROM sync_change WHERE path LIKE 'B%'",
+                (),
+            )
+            .await?
+            .next()
+            .await?
+            .unwrap();
+        Ok::<_, anyhow::Error>((row.get::<String>(0)?, row.get::<String>(1)?))
+    })?;
+    let mut ack = revision(5, &identity, "Bé.md");
+    ack.change.operation = operation;
+    ack.result = None;
+    ack.conflict = true;
+    lib.accept_page(&[ack])?;
+    assert_eq!(fs::read_to_string(lib.root().join("a.md"))?, "c");
+    assert_eq!(fs::read_to_string(lib.root().join("be\u{301}.md"))?, "a");
+    assert!(!lib.root().join("c.md").exists());
+    Ok(())
+}
+
+#[test]
+fn independent_copy_skips_removed_uncached_media() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let file = temp.path().join("source.castle");
+    let copy = temp.path().join("copy.castle");
+    Project::create(&file)?;
+    let mut lib = Library::open_for_compilation(&file)?;
+    fs::write(lib.root().join("obsolete.mp4"), b"obsolete")?;
+    fs::write(lib.root().join("keep.mp4"), b"keep")?;
+    lib.commit()?;
+    lib.project.enable_sync("https://castle.example")?;
+    let p = &lib.project;
+    p.rt.block_on(p.db.execute(
+        "DELETE FROM chunk WHERE digest=?",
+        [castle_sync::digest(b"obsolete")],
+    ))?;
+    fs::remove_file(lib.root().join("obsolete.mp4"))?;
+    lib.save_copy(&copy)?;
+    let saved = Library::open(&copy)?;
+    assert!(!saved.root().join("obsolete.mp4").exists());
+    assert_eq!(fs::read(saved.root().join("keep.mp4"))?, b"keep");
+    Ok(())
+}

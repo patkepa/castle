@@ -45,6 +45,24 @@ pub struct Revision {
     pub conflict: bool,
 }
 
+const MAX_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
+
+pub fn path_key(path: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    path.nfc().collect::<String>().to_lowercase()
+}
+
+pub fn paths_collide(a: &str, a_dir: bool, b: &str, b_dir: bool) -> bool {
+    fn child(path: &str, parent: &str) -> bool {
+        path.strip_prefix(parent)
+            .is_some_and(|suffix| suffix.starts_with('/'))
+    }
+    let (left, right) = (path_key(a), path_key(b));
+    left == right
+        || (child(&left, &right) && !(b_dir && child(a, b)))
+        || (child(&right, &left) && !(a_dir && child(b, a)))
+}
+
 pub fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -128,6 +146,9 @@ pub fn reconcile(
     ) = (&b.content, &l.content, &r.content)
     {
         let source = frontmatter::merge(b, l, r, false)?;
+        if source.len() > MAX_DOCUMENT_BYTES {
+            return None;
+        }
         Content::Text { source }
     } else {
         return None;
@@ -151,6 +172,7 @@ pub fn resolve_overlap(
         Content::Text { source: otext },
     ) = (&b.content, &p.content, &o.content)
         && let Some(source) = frontmatter::merge(btext, ptext, otext, true)
+        && source.len() <= MAX_DOCUMENT_BYTES
     {
         return Some(Entry {
             path: field(&b.path, &p.path, &o.path).unwrap_or_else(|| p.path.clone()),
@@ -163,6 +185,22 @@ pub fn resolve_overlap(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn oversized_merge_requires_review_and_resolution_keeps_the_chosen_version() {
+        let doc = |source: String| {
+            Some(Entry {
+                path: "note.md".into(),
+                content: Content::Text { source },
+            })
+        };
+        let base = doc("first\nmiddle\nlast".into());
+        let block = "x".repeat(MAX_DOCUMENT_BYTES / 2);
+        let local = doc(format!("{block}\nmiddle\nlast"));
+        let remote = doc(format!("first\nmiddle\n{block}"));
+        assert_eq!(reconcile(&base, &local, &remote), None);
+        assert_eq!(resolve_overlap(&base, local.clone(), remote), local);
+    }
+
     #[test]
     fn offline_task_edits_merge_and_overlaps_require_review() {
         let base = "---\ntype: task\nstatus: todo\ndescription: first\n---\n";
@@ -189,6 +227,8 @@ pub enum Request {
     Projects,
     Conflicts {
         project: String,
+        after: i64,
+        revisions_only: bool,
     },
     Resolve {
         project: String,
@@ -301,7 +341,7 @@ pub fn validate_change(change: &Change) -> anyhow::Result<()> {
                 "Invalid attachment manifest"
             ),
             Content::Text { source } => {
-                ensure!(source.len() <= 16 * 1024 * 1024, "Document too large")
+                ensure!(source.len() <= MAX_DOCUMENT_BYTES, "Document too large")
             }
             Content::Directory => (),
         }
@@ -446,18 +486,50 @@ impl Client {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConflictPage<T> {
+    pub items: Vec<T>,
+    pub more: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConflictReview {
     #[serde(default)]
     pub recovery_path: Option<String>,
     pub current: Option<Entry>,
     pub head: String,
-    pub revision: Revision,
+    pub cursor: i64,
+    pub change: Change,
+    pub task: Option<String>,
 }
 impl Client {
-    pub fn conflicts(&self, project: &str) -> anyhow::Result<Vec<ConflictReview>> {
-        self.call(&Request::Conflicts {
+    pub fn conflict_page(
+        &self,
+        project: &str,
+        after: i64,
+    ) -> anyhow::Result<ConflictPage<ConflictReview>> {
+        let page: ConflictPage<ConflictReview> = self.call(&Request::Conflicts {
             project: project.into(),
-        })
+            after,
+            revisions_only: false,
+        })?;
+        anyhow::ensure!(
+            page.items.first().map_or(!page.more, |r| r.cursor > after)
+                && page.items.windows(2).all(|p| p[0].cursor < p[1].cursor),
+            "Invalid conflict page"
+        );
+        Ok(page)
+    }
+    pub fn conflicts(&self, project: &str) -> anyhow::Result<Vec<ConflictReview>> {
+        let mut reviews = Vec::new();
+        let mut after = 0;
+        loop {
+            let page = self.conflict_page(project, after)?;
+            reviews.extend(page.items);
+            if !page.more {
+                return Ok(reviews);
+            }
+            after = reviews.last().unwrap().cursor;
+        }
     }
     pub fn resolve(
         &self,
@@ -485,7 +557,7 @@ impl Client {
     ) -> anyhow::Result<Revision> {
         self.call(&Request::Resolve {
             project: project.into(),
-            conflict: review.revision.change.operation.clone(),
+            conflict: review.change.operation.clone(),
             head: review.head.clone(),
             operation: uuid::Uuid::new_v4().simple().to_string(),
             use_incoming,
