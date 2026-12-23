@@ -1,15 +1,35 @@
 //! Castle's standard GPUI Kit controls. Feature code owns the actions and state.
 
-use gpui::{Action, Div, ElementId, Entity, FontWeight, SharedString, div, prelude::*, px, rgb};
+use gpui::{
+    Action, App, Div, ElementId, Entity, FontWeight, SharedString, div, prelude::*, px, rgb,
+};
 use gpui_kit::component::{
     Selectable, Sizable,
-    button::{Button, ButtonVariants},
+    button::{Button, ButtonCustomVariant, ButtonVariants},
     input::{Enter, Input, InputState},
     switch::Switch,
 };
 
 use super::icons::icon;
 use crate::theme::*;
+
+pub(super) fn primary_action(id: &'static str, label: &'static str, cx: &App) -> Button {
+    // Kit tints a custom variant at rest. Keep the solid fill behind the dark label.
+    Button::new(id)
+        .debug_selector(move || id.into())
+        .small()
+        .h(px(28.))
+        .rounded(px(6.))
+        .label(label)
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .color(rgb(ACCENT).into())
+                .hover(rgb(ACCENT_HOVER).into())
+                .active(rgb(ACCENT).into())
+                .foreground(rgb(CANVAS).into()),
+        )
+        .bg(rgb(ACCENT))
+}
 
 pub(super) fn toolbar_button(id: impl Into<ElementId>) -> Button {
     Button::new(id)
@@ -70,7 +90,7 @@ pub(super) fn compact_button(
             div()
                 .min_w_0()
                 .truncate()
-                .text_size(px(10.))
+                .text_size(px(12.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(label),
         )

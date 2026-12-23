@@ -19,12 +19,12 @@ use gpui_kit::component::{
 use super::{
     CastleApp, TASK_STATUSES,
     presentation::{DEADLINE_TAG as DEADLINE, GROUP_TAG as GROUP, TaskGroup, tag_value},
-    toolbar::primary_action,
 };
 use crate::{
     route::Route,
     theme::*,
     ui::{
+        controls::primary_action,
         haptics,
         icons::icon,
         text_input::{TextInput, TextInputKind},

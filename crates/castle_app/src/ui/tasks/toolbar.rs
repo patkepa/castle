@@ -1,8 +1,8 @@
 use castle_runtime::{TaskMoveTarget, TaskStatus, TaskViewMode, UpdateViewPreference};
-use gpui::{App, Context, Div, Entity, Focusable, SharedString, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, Entity, Focusable, SharedString, Window, div, prelude::*, px, rgb};
 use gpui_kit::component::{
     Disableable, Icon, Selectable, Sizable,
-    button::{Button, ButtonCustomVariant, ButtonVariants},
+    button::{Button, ButtonVariants},
     input::InputState,
     menu::{DropdownMenu, PopupMenuItem},
 };
@@ -10,23 +10,12 @@ use gpui_kit::component::{
 use super::{CastleApp, TASK_STATUSES, TaskGroup, form::readable_status};
 use crate::{
     theme::*,
-    ui::{actions::SaveNote, controls::form_input, icons::icon},
+    ui::{
+        actions::SaveNote,
+        controls::{form_input, primary_action},
+        icons::icon,
+    },
 };
-
-pub(super) fn primary_action(id: &'static str, label: &'static str, cx: &App) -> Button {
-    // Kit tints a custom variant at rest. Keep the solid fill behind the dark label.
-    Button::new(id)
-        .small()
-        .label(label)
-        .custom(
-            ButtonCustomVariant::new(cx)
-                .color(rgb(ACCENT).into())
-                .hover(rgb(ACCENT_HOVER).into())
-                .active(rgb(ACCENT).into())
-                .foreground(rgb(CANVAS).into()),
-        )
-        .bg(rgb(ACCENT))
-}
 
 impl CastleApp {
     pub(super) fn task_content_width(&self, window: &Window) -> f32 {
@@ -260,12 +249,14 @@ impl CastleApp {
                 }),
             )
             .child(
-                primary_action("new-task", "New task", cx)
-                    .icon(Icon::default().path("16/small-plus"))
-                    .disabled(self.client.is_none())
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.open_task_form(None, window, cx)),
-                    ),
+                if self.tasks.form.is_some() {
+                    Button::new("new-task").ghost().small().label("New task")
+                } else {
+                    primary_action("new-task", "New task", cx)
+                }
+                .icon(Icon::default().path("16/small-plus"))
+                .disabled(self.client.is_none() || self.tasks.form.is_some())
+                .on_click(cx.listener(|this, _, window, cx| this.open_task_form(None, window, cx))),
             );
         div()
             .w_full()

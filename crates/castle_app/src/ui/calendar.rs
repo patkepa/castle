@@ -493,9 +493,11 @@ impl CastleApp {
     }
 
     fn calendar_create_button(&self, cx: &mut Context<Self>) -> Button {
-        calendar_button("calendar-create-event", "New event", true).on_click(
-            cx.listener(|this, _, window, cx| this.new_calendar_event_at_anchor(window, cx)),
-        )
+        super::controls::primary_action("calendar-create-event", "New event", cx)
+            .icon(gpui_kit::component::Icon::default().path("16/small-plus"))
+            .on_click(
+                cx.listener(|this, _, window, cx| this.new_calendar_event_at_anchor(window, cx)),
+            )
     }
 
     /// Starts a new event on the shown day: at the next quarter hour today,
