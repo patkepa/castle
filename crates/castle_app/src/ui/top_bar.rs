@@ -314,6 +314,26 @@ mod tests {
     }
 
     #[gpui::test]
+    fn project_shortcuts_open_settings_and_create_in_notes(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open(cx);
+        cx.update(|_, cx| super::super::app_menu::install(cx));
+        cx.simulate_keystrokes("cmd-,");
+        cx.run_until_parked();
+        assert!(app.read_with(cx, |app, _| app.view_settings.open));
+        cx.simulate_keystrokes("escape cmd-n");
+        cx.run_until_parked();
+        assert!(app.read_with(cx, |app, _| app.library_creation.is_some()));
+        cx.simulate_input("First note");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(
+            app.read_with(cx, |app, _| app.route.clone()),
+            Route::Note("notes/first_note".into())
+        );
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
     fn app_names_switch_apps_at_every_width(cx: &mut TestAppContext) {
         let (app, cx, fixture) = open(cx);
         for width in [1240., 500.] {

@@ -54,10 +54,11 @@ cargo xtask check-gpui
 `cargo xtask dev` opens `examples/Library.castle` by default. Editing a note
 saves changes to that project. Use `-- --library` with a copy to experiment.
 
-Click the Castle icon in the top bar to open Settings.
+Click the project icon in the top bar or press **⌘,** to open Settings.
 Choose **Switch project** to open or create a project.
 The [CLI](../README.md) can import a Markdown folder.
-Switching sections keeps your place. Select Library again to return to its home page.
+Use **⌘N** to create a note in the current folder or in Notes. Switching sections
+keeps your place. Select Library again to return to its home page.
 
 Keyword search works immediately. On macOS, enable **Semantic search for chat**
 in the project chooser or Settings to let chat find notes by meaning. The next project you

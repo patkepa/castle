@@ -248,9 +248,20 @@ impl CastleApp {
             ))
             .child(
                 settings_section("Shortcuts")
-                    .child(shortcut_row("Search", "⌘ / Ctrl + K"))
-                    .child(shortcut_row("Sidebar", "⌘ / Ctrl + B"))
-                    .child(shortcut_row("Castle AI", "⌘ / Ctrl + Shift + B"))
+                    .when(cfg!(target_os = "macos"), |section| {
+                        section
+                            .child(shortcut_row("New note", "⌘N"))
+                            .child(shortcut_row("Settings", "⌘,"))
+                            .child(shortcut_row("Search", "⌘K"))
+                            .child(shortcut_row("Sidebar", "⌘B"))
+                            .child(shortcut_row("Castle AI", "⇧⌘B"))
+                    })
+                    .when(!cfg!(target_os = "macos"), |section| {
+                        section
+                            .child(shortcut_row("Search", "Ctrl + K"))
+                            .child(shortcut_row("Sidebar", "Ctrl + B"))
+                            .child(shortcut_row("Castle AI", "Ctrl + Shift + B"))
+                    })
                     .child(shortcut_row("Focus sidebar", "F6"))
                     .child(shortcut_row("Move focus region", "⇧ + ← / →")),
             )

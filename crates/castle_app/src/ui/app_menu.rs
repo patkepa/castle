@@ -15,6 +15,10 @@ use crate::route::{MARKDOWN_HELP_ID, Route};
 actions!(
     castle_menu,
     [
+        NewNote,
+        NewProject,
+        SaveProjectCopy,
+        OpenSettings,
         OpenFile,
         SwitchLibrary,
         CloseWindow,
@@ -27,6 +31,8 @@ actions!(
 
 pub(crate) fn install(cx: &mut App) {
     cx.bind_keys([
+        KeyBinding::new("cmd-n", NewNote, None),
+        KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-o", OpenFile, None),
         KeyBinding::new("cmd-shift-o", SwitchLibrary, None),
         KeyBinding::new("cmd-w", CloseWindow, None),
@@ -36,11 +42,18 @@ pub(crate) fn install(cx: &mut App) {
     cx.on_action(|_: &CloseWindow, cx| cx.defer(|cx| close_active_window(cx, false)));
     cx.on_action(|_: &Quit, cx| cx.defer(|cx| close_active_window(cx, true)));
     cx.set_menus([
-        Menu::new("Castle").items([MenuItem::action("Quit Castle", Quit)]),
+        Menu::new("Castle").items([
+            MenuItem::action("Settings…", OpenSettings),
+            MenuItem::separator(),
+            MenuItem::action("Quit Castle", Quit),
+        ]),
         Menu::new("File").items([
+            MenuItem::action("New Note", NewNote),
+            MenuItem::action("New Project…", NewProject),
             MenuItem::action("Open File…", OpenFile),
             MenuItem::action("Switch Project…", SwitchLibrary),
             MenuItem::action("Save", SaveNote),
+            MenuItem::action("Save a Copy…", SaveProjectCopy),
             MenuItem::separator(),
             MenuItem::action("Close Window", CloseWindow),
         ]),

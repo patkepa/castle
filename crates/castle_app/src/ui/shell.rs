@@ -9,7 +9,12 @@ use super::{
         FocusNext, FocusPrevious, FocusRegionLeft, FocusRegionRight, FocusSidebar, NavigateBack,
         NavigateForward, ToggleAiChat, TogglePlaylistFullscreen, ToggleSidebar,
     },
-    app_menu::{MarkdownHelp, Minimize, OpenFile, SwitchLibrary, Zoom},
+    app_menu::{
+        MarkdownHelp, Minimize, NewNote, NewProject, OpenFile, OpenSettings, SaveProjectCopy,
+        SwitchLibrary, Zoom,
+    },
+    file_dialog::ProjectSave,
+    library_creation::EntryKind,
     route_history::HistoryDirection,
 };
 use crate::theme::{CANVAS, LINE, NAV, TEXT};
@@ -53,6 +58,33 @@ impl Render for CastleApp {
         let shell = div()
             .key_context(self.playlist_key_context())
             .track_focus(&self.shell_focus)
+            .on_action(cx.listener(|this, _: &NewNote, window, cx| {
+                if this.can_create_library_entry()
+                    && this.search_palette.is_none()
+                    && !this.chat_visible()
+                {
+                    this.close_view_settings(window, cx);
+                    this.open_library_creation(EntryKind::Note, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                if this.library_state.snapshot().is_some()
+                    && !this.library_chooser_visible
+                    && this.search_palette.is_none()
+                {
+                    this.view_settings.trigger().focus(window, cx);
+                    this.view_settings.open = true;
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NewProject, _, cx| {
+                this.save_project_as(ProjectSave::Create, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SaveProjectCopy, _, cx| {
+                if this.client.is_some() {
+                    this.save_project_as(ProjectSave::Copy, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &OpenFile, _, cx| this.pick_desktop_file(cx)))
             .on_action(cx.listener(|this, _: &SwitchLibrary, _, cx| this.show_library_chooser(cx)))
             .on_action(cx.listener(|this, _: &MarkdownHelp, window, cx| {
