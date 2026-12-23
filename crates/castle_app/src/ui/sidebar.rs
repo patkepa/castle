@@ -244,7 +244,8 @@ impl CastleApp {
             return None;
         }
         let library = self.library_state.snapshot()?;
-        let (actions, body) = match self.sidebar_app()? {
+        let sidebar = self.sidebar_app()?;
+        let (actions, body) = match sidebar {
             SidebarApp::Library => (None, self.library_sidebar(library, cx)),
             SidebarApp::People => (
                 Some(self.people_sidebar_search(library, cx)),
@@ -260,6 +261,9 @@ impl CastleApp {
         Some(
             div()
                 .id("castle-sidebar")
+                .when(sidebar == SidebarApp::Library, |panel| {
+                    self.library_context_target(panel, self.route.clone(), true, cx)
+                })
                 .debug_selector(|| "castle-sidebar".into())
                 .track_focus(&self.focus_regions.sidebar)
                 .on_action(cx.listener(|_, _: &actions::OpenSelected, _, cx| cx.stop_propagation()))

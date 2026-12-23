@@ -987,12 +987,15 @@ impl CastleApp {
     /// otherwise get a row of their own.
     fn render_library_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         if self.first_note_home(cx) {
-            return self.page_toolbar(cx);
+            return self
+                .page_toolbar(cx)
+                .child(div().flex_1())
+                .children(self.library_add_menu(cx));
         }
         const ONE_ROW_MIN_WIDTH: f32 = 860.;
         let in_folder = !matches!(self.route, Route::Library { section: None, .. });
         let actions = |row: gpui::Div, cx: &mut Context<Self>| {
-            row.children(self.library_creation_buttons(cx))
+            row.children(self.library_add_menu(cx))
                 .children(self.remove_folder_button(cx))
                 .children(self.pin_folder_button(cx))
         };

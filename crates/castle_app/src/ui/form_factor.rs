@@ -143,7 +143,7 @@ pub(in crate::ui) struct Policy {
     pub external_chat_providers: bool,
     /// The library always shows a list, whatever the saved view mode.
     pub fixed_list_view: bool,
-    /// Library pages offer New note and New folder buttons. The phone offers
+    /// Library pages offer the Add menu. The phone offers
     /// a floating orb instead.
     pub library_creation_buttons: bool,
     /// Focusing a text field raises the on-screen keyboard.

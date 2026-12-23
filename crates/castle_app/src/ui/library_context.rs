@@ -180,6 +180,15 @@ impl CastleApp {
     ) -> Option<(String, Vec<MenuItem>)> {
         use MenuCommand::*;
         let library = self.library_state.snapshot()?;
+        let creation_items = || {
+            EntryKind::ALL
+                .map(|kind| MenuItem::new(kind.new_label(), Create(kind, destination.clone())))
+        };
+        if contents {
+            self.client.as_ref()?;
+            let directory = self.new_entry_directory(destination)?;
+            return Some((directory, creation_items().into()));
+        }
         match destination {
             Route::Note(id) => {
                 let note = library.note_by_id(id)?;
@@ -217,23 +226,6 @@ impl CastleApp {
                     .map_or_else(|| label.clone(), |name| title_case(name));
                 let can_create =
                     self.client.is_some() && self.library_creation_directory(destination).is_some();
-                if contents {
-                    return can_create.then(|| {
-                        (
-                            subject,
-                            vec![
-                                MenuItem::new(
-                                    "New note",
-                                    Create(EntryKind::Note, destination.clone()),
-                                ),
-                                MenuItem::new(
-                                    "New folder",
-                                    Create(EntryKind::Folder, destination.clone()),
-                                ),
-                            ],
-                        )
-                    });
-                }
                 let path = folder_path(section, directory);
                 let pinned = self
                     .library_state
@@ -256,10 +248,7 @@ impl CastleApp {
                     Copy(castle_link(&path), "Castle link copied"),
                 ));
                 if can_create {
-                    items.push(MenuItem::new(
-                        "New note here",
-                        Create(EntryKind::Note, destination.clone()),
-                    ));
+                    items.extend(creation_items());
                     if self.nested_folder(destination).is_some() {
                         items.push(MenuItem::new("Remove folder…", Remove(destination.clone())));
                     }

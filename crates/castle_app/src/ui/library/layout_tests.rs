@@ -202,7 +202,12 @@ fn the_new_note_field_cancels_or_creates_and_opens_only_the_new_note(
     for key in ["escape", "enter"] {
         cx.update(|window, cx| {
             window.render_frame(cx);
-            window.click("New note", cx);
+            window.click("library-add", cx);
+            window.render_frame(cx);
+        });
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
             window.render_frame(cx);
             assert_eq!(
                 window.find("submit-library-creation").disabled(),
@@ -239,5 +244,62 @@ fn the_new_note_field_cancels_or_creates_and_opens_only_the_new_note(
             .read_source("notes/packing_list_2")
             .is_err()
     );
+    session.shutdown();
+}
+
+#[gpui::test]
+fn add_and_context_menus_create_folders_in_the_target_directory(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    fs::create_dir_all(temp.path().join("library/notes/trips")).unwrap();
+    let (app, cx, session) = open(cx, temp.path());
+    let root = app.read_with(cx, |app, _| {
+        app.library_state
+            .snapshot()
+            .unwrap()
+            .library_root()
+            .to_owned()
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("library-add", cx);
+        window.render_frame(cx);
+    });
+    cx.simulate_keystrokes("down down enter");
+    cx.run_until_parked();
+    cx.simulate_input("archive");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(root.join("notes/archive").is_dir());
+
+    app.update(cx, |app, cx| {
+        app.navigate(Route::browse("notes", vec!["trips".into()]), cx)
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.render_frame(cx));
+    let section = cx.debug_bounds("sidebar-section-notes").unwrap().center();
+    for (point, name, path) in [
+        (
+            gpui::point(px(900.), px(900.)),
+            "summer",
+            "notes/trips/summer",
+        ),
+        (
+            gpui::point(px(100.), px(900.)),
+            "winter",
+            "notes/trips/winter",
+        ),
+        (section, "photos", "notes/photos"),
+    ] {
+        cx.simulate_mouse_down(point, gpui::MouseButton::Right, Default::default());
+        cx.simulate_mouse_up(point, gpui::MouseButton::Right, Default::default());
+        cx.run_until_parked();
+        assert!(app.read_with(cx, |app, _| app.library_context.is_some()));
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        cx.simulate_input(name);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(root.join(path).is_dir(), "{path}");
+    }
     session.shutdown();
 }

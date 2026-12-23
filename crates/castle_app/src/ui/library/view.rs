@@ -15,7 +15,7 @@ use crate::{
     theme::*,
     ui::{
         CastleApp,
-        controls::{button, toolbar_button},
+        controls::{button, primary_action, toolbar_button},
         icons::icon,
         library_creation::EntryKind,
     },
@@ -49,8 +49,8 @@ impl CastleApp {
             .pb(metrics.library_page_bottom);
         let query = self.search_input.read(cx).text().trim().to_lowercase();
 
+        page = self.library_context_target(page, route.clone(), true, cx);
         if let Some(section_id) = section_id {
-            page = self.library_context_target(page, route.clone(), true, cx);
             let section = library.section(section_id);
             let current_label = directory
                 .last()
@@ -150,12 +150,13 @@ impl CastleApp {
                                     .text_color(rgb(MUTED))
                                     .child("Castle saves it in Notes as you type."),
                             )
-                            .child(
-                                div()
-                                    .mt_2()
-                                    .flex()
-                                    .children(self.library_creation_buttons(cx)),
-                            ),
+                            .child(div().mt_2().flex().child(
+                                primary_action("New note", "New note", cx).on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.open_library_creation(EntryKind::Note, window, cx)
+                                    },
+                                )),
+                            )),
                     )
                 });
             }

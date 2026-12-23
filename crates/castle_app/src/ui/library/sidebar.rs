@@ -59,7 +59,9 @@ impl CastleApp {
                     entry.label.clone(),
                     selected,
                 );
+                let row = self.library_context_target(row, destination.clone(), true, cx);
                 self.first_sidebar_row(row, index == 0, selected)
+                    .debug_selector(|| format!("sidebar-section-{}", entry.id))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.navigate(destination.clone(), cx);
                     }))
@@ -69,14 +71,15 @@ impl CastleApp {
             })
             .children(folders.into_iter().map(|folder| {
                 let route = folder.route;
-                self.sidebar_row(
+                let row = self.sidebar_row(
                     SharedString::from(format!("pinned-folder-{}", folder.path)),
                     Some("folder-close"),
                     folder.label,
                     self.route == route,
-                )
-                .debug_selector(|| format!("pinned-folder-{}", folder.path))
-                .on_click(cx.listener(move |this, _, _, cx| this.navigate(route.clone(), cx)))
+                );
+                self.library_context_target(row, route.clone(), true, cx)
+                    .debug_selector(|| format!("pinned-folder-{}", folder.path))
+                    .on_click(cx.listener(move |this, _, _, cx| this.navigate(route.clone(), cx)))
             }))
             .child(
                 div().mt_3().mb_1().flex().gap_1().children(

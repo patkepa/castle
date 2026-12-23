@@ -190,7 +190,7 @@ impl CastleApp {
     }
 
     fn current_folder_action(&self, library: &AppSnapshot) -> Option<PaletteAction> {
-        let parent = self.new_note_directory()?;
+        let parent = self.new_entry_directory(&self.route)?;
         let mut path = parent.split('/');
         let section = library.section(path.next()?)?;
         let label = std::iter::once(section.label.clone())

@@ -2,8 +2,8 @@ use gpui::{Context, Div, Entity, Focusable, FontWeight, Window, div, prelude::*,
 
 use gpui_kit::component::{
     Disableable, Icon,
-    button::Button,
     input::{InputEvent, InputState},
+    menu::{DropdownMenu, PopupMenuItem},
 };
 
 use super::{
@@ -21,7 +21,9 @@ pub(super) enum EntryKind {
 }
 
 impl EntryKind {
-    fn new_label(self) -> &'static str {
+    pub(super) const ALL: [Self; 2] = [Self::Note, Self::Folder];
+
+    pub(super) fn new_label(self) -> &'static str {
         match self {
             Self::Note => "New note",
             Self::Folder => "New folder",
@@ -96,15 +98,15 @@ impl CastleApp {
 
     /// Use the current folder when possible, including the parent of an open
     /// note. Elsewhere, prefer Notes over a project-specific collection.
-    pub(super) fn new_note_directory(&self) -> Option<String> {
+    pub(super) fn new_entry_directory(&self, route: &Route) -> Option<String> {
         if let Route::Library {
             section: Some(_), ..
-        } = self.route
+        } = route
         {
-            return self.library_creation_directory(&self.route);
+            return self.library_creation_directory(route);
         }
         let library = self.library_state.snapshot()?;
-        if let Route::Note(id) = &self.route
+        if let Route::Note(id) = route
             && let Some(note) = library.note_by_id(id)
             && let Some(parent) =
                 self.library_creation_directory(&Route::browse(&note.section, note_directory(note)))
@@ -119,39 +121,39 @@ impl CastleApp {
             .map(|section| section.id.clone())
     }
 
-    /// Whether a note can be created from the current page.
+    /// Whether an entry can be created from the current page.
     pub(super) fn can_create_library_entry(&self) -> bool {
         !self.library_chooser_visible
             && self.library_creation.is_none()
             && self.note_placement.is_none()
             && self.client.is_some()
             && !self.switching_library
-            && self.new_note_directory().is_some()
+            && self.new_entry_directory(&self.route).is_some()
     }
 
-    pub(super) fn library_creation_buttons(&self, cx: &mut Context<Self>) -> Vec<Button> {
+    pub(super) fn library_add_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         if !self.policy().library_creation_buttons || !self.can_create_library_entry() {
-            return Vec::new();
+            return None;
         }
-        [EntryKind::Note, EntryKind::Folder]
-            .into_iter()
-            .filter(|kind| {
-                matches!(kind, EntryKind::Note)
-                    || self.library_creation_directory(&self.route).is_some()
-            })
-            .map(|kind| {
-                let label = kind.new_label();
-                let action = match kind {
-                    EntryKind::Note => {
-                        primary_action(label, label, cx).icon(Icon::default().path("16/small-plus"))
+        let app = cx.weak_entity();
+        Some(
+            primary_action("library-add", "Add", cx)
+                .icon(Icon::default().path("16/small-plus"))
+                .dropdown_caret(true)
+                .dropdown_menu(move |mut menu, _, _| {
+                    for kind in EntryKind::ALL {
+                        let app = app.clone();
+                        menu = menu.item(PopupMenuItem::new(kind.new_label()).on_click(
+                            move |_, window, cx| {
+                                let _ = app.update(cx, |view, cx| {
+                                    view.open_library_creation(kind, window, cx)
+                                });
+                            },
+                        ));
                     }
-                    EntryKind::Folder => button(label, label),
-                };
-                action.on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_library_creation(kind, window, cx);
-                }))
-            })
-            .collect()
+                    menu
+                }),
+        )
     }
 
     pub(super) fn open_library_creation(
@@ -174,14 +176,10 @@ impl CastleApp {
         {
             return;
         }
-        let directory = if matches!(kind, EntryKind::Note) && route == &self.route {
-            self.new_note_directory()
-        } else {
-            self.library_creation_directory(route)
-        };
-        let Some(directory) = directory else {
+        let Some(directory) = self.new_entry_directory(route) else {
             return;
         };
+        self.close_sidebar_overlay(cx);
         let input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(match kind {
                 EntryKind::Note => "Note title",
