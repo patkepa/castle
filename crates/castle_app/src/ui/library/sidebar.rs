@@ -3,8 +3,10 @@ use gpui::{Context, Div, SharedString, div, prelude::*};
 
 use crate::{
     route::Route,
+    theme::{ACCENT_HOVER, MUTED, TEXT},
     ui::{
         CastleApp,
+        icons::{icon, motion},
         library::{recent_notes, title_case},
         preferences::preference_button,
         sidebar::{sidebar_label, sidebar_message},
@@ -71,11 +73,15 @@ impl CastleApp {
             })
             .children(folders.into_iter().map(|folder| {
                 let route = folder.route;
+                let selected = self.route == route;
                 let row = self.sidebar_row(
                     SharedString::from(format!("pinned-folder-{}", folder.path)),
-                    Some("folder-close"),
+                    Some(
+                        motion::folder(selected, if selected { TEXT } else { MUTED })
+                            .into_any_element(),
+                    ),
                     folder.label,
-                    self.route == route,
+                    selected,
                 );
                 self.library_context_target(row, route.clone(), true, cx)
                     .debug_selector(|| format!("pinned-folder-{}", folder.path))
@@ -88,11 +94,12 @@ impl CastleApp {
                         (SidebarNoteView::Pinned, "pin", "Pinned"),
                     ]
                     .map(|(view, icon_name, label)| {
+                        let selected = view == preferences.sidebar_note_view;
                         preference_button(
                             label,
-                            icon_name,
+                            icon(icon_name, 14, if selected { ACCENT_HOVER } else { MUTED }),
                             label,
-                            view == preferences.sidebar_note_view,
+                            selected,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.update_preference(UpdateViewPreference::SidebarNotes(view), cx);

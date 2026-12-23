@@ -6,7 +6,7 @@ use gpui::{
     App, Context, Div, FontWeight, Role, SharedString, Stateful, Window, div, prelude::*, px, rgb,
 };
 
-use gpui_kit::component::{Disableable, checkbox::Checkbox};
+use gpui_kit::base::Checkbox;
 
 use super::{
     CastleApp,
@@ -21,6 +21,7 @@ use super::{
 use crate::{
     theme::*,
     ui::actions::{LibraryDown, LibraryUp, TaskListFirst, TaskListLast},
+    ui::controls::{completion_checkbox, completion_indicator},
 };
 
 enum ListRow<'a> {
@@ -338,7 +339,7 @@ impl CastleApp {
         let selected = self.task_selected(&task.id);
         task_row_frame(selected)
             .when(!selected, |row| row.bg(rgb(HOVER)).border_color(rgb(HOVER)))
-            .child(task_checkbox_face(task))
+            .child(completion_indicator(task.status == TaskStatus::Done))
             .child(self.task_row_content(task, today))
     }
 
@@ -467,12 +468,6 @@ fn task_row_frame(selected: bool) -> Div {
         .when(selected, |row| row.bg(rgb(ACTIVE)))
 }
 
-fn task_checkbox_face(task: &Task) -> Checkbox {
-    Checkbox::new(SharedString::from(format!("complete-{}", task.id)))
-        .checked(task.status == TaskStatus::Done)
-        .accessibility_label(format!("Complete {}", task.title))
-}
-
 fn task_row_labels(all: &[Task], task: &Task) -> Div {
     let waiting = waiting_label(all, task);
     let status = match task.status {
@@ -524,9 +519,12 @@ fn task_row_labels(all: &[Task], task: &Task) -> Div {
 impl CastleApp {
     pub(super) fn task_checkbox(&self, task: &Task, cx: &mut Context<Self>) -> Checkbox {
         let id = task.id.clone();
-        task_checkbox_face(task)
-            .disabled(self.client.is_none() || self.tasks_busy(&id) || self.task_form_edits(&id))
-            .on_change(cx.listener(move |this, checked: &bool, _, cx| {
+        completion_checkbox(
+            format!("complete-{id}"),
+            format!("Complete {}", task.title),
+            task.status == TaskStatus::Done,
+            self.client.is_none() || self.tasks_busy(&id) || self.task_form_edits(&id),
+            cx.listener(move |this, checked: &bool, _, cx| {
                 cx.stop_propagation();
                 let status = if *checked {
                     TaskStatus::Done
@@ -534,6 +532,7 @@ impl CastleApp {
                     TaskStatus::Todo
                 };
                 this.change_task_status(id.clone(), status, cx);
-            }))
+            }),
+        )
     }
 }

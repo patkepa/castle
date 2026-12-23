@@ -28,7 +28,7 @@ use crate::{
     ui::{
         CastleApp,
         haptics::{self, Impact},
-        icons::icon,
+        icons::{icon, motion},
     },
 };
 
@@ -397,21 +397,15 @@ pub(super) fn status_mark(status: TaskStatus, animate: Option<&str>, size: f32) 
         TaskStatus::Todo | TaskStatus::Done => RING,
     };
     let mark = div()
+        .relative()
         .size(px(size))
         .flex()
         .items_center()
         .justify_center()
         .rounded_full();
-    match status {
+    let mark = match status {
         TaskStatus::Done => {
-            let fill = div()
-                .size(px(size))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(rgb(ACCENT))
-                .child(icon("small-tick", 18, TEXT));
+            let fill = div().size(px(size)).rounded_full().bg(rgb(ACCENT));
             if let Some(id) = animate {
                 mark.child(
                     fill.with_spring(
@@ -423,23 +417,22 @@ pub(super) fn status_mark(status: TaskStatus, animate: Option<&str>, size: f32) 
                         move |fill, scale: f32| fill.size(px(size * scale)),
                     ),
                 )
-                .into_any_element()
             } else {
-                mark.child(fill).into_any_element()
+                mark.child(fill)
             }
         }
         TaskStatus::InProgress => mark
             .border_2()
             .border_color(rgb(ring))
-            .child(div().size(px(10.)).rounded_full().bg(rgb(ring)))
-            .into_any_element(),
+            .child(div().size(px(10.)).rounded_full().bg(rgb(ring))),
         TaskStatus::Blocked => mark
             .border_2()
             .border_color(rgb(ring))
-            .child(div().w(px(10.)).h(px(2.)).rounded_full().bg(rgb(ring)))
-            .into_any_element(),
-        TaskStatus::Todo => mark.border_2().border_color(rgb(ring)).into_any_element(),
-    }
+            .child(div().w(px(10.)).h(px(2.)).rounded_full().bg(rgb(ring))),
+        TaskStatus::Todo => mark.border_2().border_color(rgb(ring)),
+    };
+    mark.child(motion::check(status == TaskStatus::Done, px(18.), TEXT))
+        .into_any_element()
 }
 
 #[cfg(test)]

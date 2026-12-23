@@ -17,7 +17,7 @@ use gpui_kit::component::{
 };
 
 use super::super::{Host, NoteEditor};
-use crate::theme::*;
+use crate::{theme::*, ui::icons::motion};
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct Slot {
@@ -234,11 +234,7 @@ impl Fields {
         }
         let expand = control(
             "note-properties",
-            if self.expanded {
-                "Properties ▾"
-            } else {
-                "Properties ▸"
-            },
+            "Properties",
             if self.expanded {
                 "Collapse properties"
             } else {
@@ -246,6 +242,7 @@ impl Fields {
             },
         )
         .aria_expanded(self.expanded)
+        .child(motion::disclosure(self.expanded, 12, TEXT_SECONDARY))
         .on_click(cx.listener(|view, _, _, cx| {
             if let Some(header) = &mut view.header {
                 header.fields.expanded = !header.fields.expanded;

@@ -1,3 +1,5 @@
+pub(super) mod motion;
+
 use std::borrow::Cow;
 
 use gpui::{AssetSource, SharedString, Styled, Svg, px, rgb, svg};

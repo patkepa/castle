@@ -24,7 +24,7 @@ use super::{
 use crate::{
     theme::*,
     ui::{
-        icons::icon,
+        icons::{icon, motion},
         tasks::{
             due_color, due_label,
             fields::estimate_label,
@@ -133,6 +133,7 @@ fn next_items(items: &[TaskSubtask], shown: usize) -> Vec<(usize, &TaskSubtask)>
 pub(super) fn status_mark(status: TaskStatus, scale: impl Fn(f64) -> Pixels) -> Div {
     let ink = status_ink(status);
     let mark = div()
+        .relative()
         .size(scale(16.))
         .flex_none()
         .flex()
@@ -147,10 +148,13 @@ pub(super) fn status_mark(status: TaskStatus, scale: impl Fn(f64) -> Pixels) -> 
         TaskStatus::Blocked => {
             mark.child(div().w(scale(7.)).h(scale(2.)).rounded_full().bg(rgb(ink)))
         }
-        TaskStatus::Done => mark
-            .bg(rgb(ink))
-            .child(icon("small-tick", 16, CANVAS).size(scale(14.))),
+        TaskStatus::Done => mark.bg(rgb(ink)),
     }
+    .child(motion::check(
+        status == TaskStatus::Done,
+        scale(14.),
+        CANVAS,
+    ))
 }
 
 /// A clickable part of a card, which moves the card only when it is not live.

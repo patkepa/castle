@@ -1,8 +1,8 @@
 //! Task details and focused edits use the same revision-checked draft as the full form.
 use gpui::{AnyElement, Role};
-use gpui_kit::component::checkbox::Checkbox;
 
 use super::*;
+use crate::ui::controls::completion_checkbox;
 use crate::ui::tasks::{
     PanelLayout,
     browser::{due_color, progress},
@@ -364,26 +364,28 @@ impl CastleApp {
                     .gap_1()
                     .min_h(self.metrics().task_relation_row)
                     .child(
-                        Checkbox::new(SharedString::from(format!("inspector-toggle-{item_id}")))
-                            .checked(item.completed)
-                            .disabled(!editable)
-                            .accessibility_label(item.title.clone())
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .text_sm()
-                                    .line_height(px(19.))
-                                    .when(item.completed, |title| {
-                                        title.line_through().text_color(rgb(MUTED))
-                                    })
-                                    .child(item.title.clone()),
-                            )
-                            .on_change(cx.listener(move |this, _, _, cx| {
+                        completion_checkbox(
+                            format!("inspector-toggle-{item_id}"),
+                            item.title.clone(),
+                            item.completed,
+                            !editable,
+                            cx.listener(move |this, _, _, cx| {
                                 this.toggle_subtask(task_id.clone(), item_id.clone(), cx)
-                            })),
+                            }),
+                        )
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .text_sm()
+                                .line_height(px(19.))
+                                .when(item.completed, |title| {
+                                    title.line_through().text_color(rgb(MUTED))
+                                })
+                                .child(item.title.clone()),
+                        ),
                     )
                     .child(
                         Button::new(SharedString::from(format!("checklist-options-{}", item.id)))

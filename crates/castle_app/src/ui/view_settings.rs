@@ -7,7 +7,7 @@ use super::{
     CastleApp,
     actions::OpenSelected,
     controls::{switch, toolbar_button},
-    icons::{ProjectIcon, icon},
+    icons::{ProjectIcon, motion},
     markdown_help,
     sidebar::{SidebarMotion, sidebar_overlaps},
 };
@@ -285,15 +285,7 @@ impl CastleApp {
             .aria_expanded(expanded)
             .disabled(disabled)
             .child(current.render(TEXT_SECONDARY))
-            .child(icon(
-                if expanded {
-                    "chevron-down"
-                } else {
-                    "chevron-right"
-                },
-                14,
-                MUTED,
-            ))
+            .child(motion::disclosure(expanded, 14, MUTED))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.view_settings.choosing_icon = !this.view_settings.choosing_icon;
                 cx.notify();

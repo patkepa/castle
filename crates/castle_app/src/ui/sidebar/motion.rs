@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use gpui::{Context, Div, SpringConfig, SpringState, Window, div, prelude::*, px, rgb};
+use gpui::{Context, SpringConfig, SpringState, Window};
 
 use super::{super::CastleApp, SidebarApp};
 
@@ -70,30 +70,6 @@ impl CastleApp {
             window.request_animation_frame();
         }
     }
-}
-
-/// A window whose left pane is filled while the sidebar is open and narrows
-/// to a line as it hides.
-pub(super) fn sidebar_glyph(shown: f32, color: u32) -> Div {
-    div()
-        .relative()
-        .flex_none()
-        .w(px(16.))
-        .h(px(13.))
-        .rounded(px(3.5))
-        .border(px(1.5))
-        .border_color(rgb(color))
-        .child(
-            div()
-                .debug_selector(|| "sidebar-glyph-pane".into())
-                .absolute()
-                .top(px(1.5))
-                .bottom(px(1.5))
-                .left(px(1.5))
-                .w(px(1.5 + 3.5 * shown))
-                .rounded(px(1.))
-                .bg(rgb(color)),
-        )
 }
 
 #[cfg(test)]

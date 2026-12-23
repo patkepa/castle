@@ -1,7 +1,9 @@
 //! The bar across the top of the window. It switches between Castle's apps
 //! and doubles as the window's title bar on macOS.
 
-use gpui::{Context, Div, FontWeight, MouseButton, Window, div, prelude::*, px, rgb};
+use gpui::{
+    AnyElement, Context, Div, FontWeight, MouseButton, Window, deferred, div, prelude::*, px, rgb,
+};
 use gpui_kit::component::{
     Disableable, Selectable,
     button::{Button, ButtonVariants},
@@ -10,7 +12,7 @@ use gpui_kit::component::{
 use super::{
     CastleApp,
     actions::ToggleSearchPalette,
-    icons::{ProjectIcon, icon},
+    icons::{ProjectIcon, icon, motion},
     route_history::Navigation,
     sidebar::SidebarApp,
 };
@@ -173,25 +175,32 @@ impl CastleApp {
 
     fn chat_button(&self, cx: &mut Context<Self>) -> Button {
         let open = self.chat_visible();
-        self.top_bar_icon("top-bar-chat", "chat", "Castle chat", open)
+        self.top_bar_icon("top-bar-chat", "Castle chat", open)
+            .child(icon("chat", 16, if open { TEXT } else { MUTED }))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_ai_chat(window, cx)))
     }
 
-    fn search_button(&self, cx: &mut Context<Self>) -> Button {
+    fn search_button(&self, cx: &mut Context<Self>) -> AnyElement {
         let open = self.search_palette.is_some();
-        self.top_bar_icon("top-bar-search", "search", "Search", open)
+        let label = if open { "Close search" } else { "Search" };
+        let button = self
+            .top_bar_icon("top-bar-search", label, open)
+            .aria_expanded(open)
+            .child(motion::search(open, if open { TEXT } else { MUTED }))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.toggle_search_palette(&ToggleSearchPalette, window, cx);
-            }))
+            }));
+        // Keep only the dismiss control above the palette's full-window backdrop.
+        if open {
+            deferred(button.occlude())
+                .with_priority(1)
+                .into_any_element()
+        } else {
+            button.into_any_element()
+        }
     }
 
-    fn top_bar_icon(
-        &self,
-        id: &'static str,
-        icon_name: &'static str,
-        label: &'static str,
-        selected: bool,
-    ) -> Button {
+    fn top_bar_icon(&self, id: &'static str, label: &'static str, selected: bool) -> Button {
         Button::new(id)
             .debug_selector(move || id.into())
             .ghost()
@@ -203,7 +212,6 @@ impl CastleApp {
             .tooltip(label)
             .selected(selected)
             .disabled(self.library_state.snapshot().is_none() || self.library_chooser_visible)
-            .child(icon(icon_name, 16, if selected { TEXT } else { MUTED }))
     }
 }
 
@@ -342,6 +350,8 @@ mod tests {
             f32::from(cx.debug_bounds("sidebar-glyph-pane").unwrap().size.width)
         };
         let open_pane = pane(cx);
+        let button = cx.debug_bounds("sidebar-toggle").unwrap();
+        assert_eq!(button.size, size(px(30.), px(30.)));
 
         // The slide starts before the setting is saved.
         click(cx, "sidebar-toggle");
@@ -353,11 +363,14 @@ mod tests {
         assert_eq!(sliding.right(), px(room));
         let sliding_pane = pane(cx);
         assert!(sliding_pane < open_pane);
+        assert_eq!(cx.debug_bounds("sidebar-toggle").unwrap(), button);
 
         fixture.receive_settings(&app, cx);
         draw_frames(cx, 30);
         assert!(cx.debug_bounds("castle-sidebar").is_none());
         assert!(pane(cx) < sliding_pane);
+        assert_eq!(open_pane - pane(cx), 2.);
+        assert_eq!(cx.debug_bounds("sidebar-toggle").unwrap(), button);
         assert_eq!(
             cx.update(|window, cx| window.simulate_next_frame(cx)),
             0,
@@ -368,6 +381,37 @@ mod tests {
         click(cx, "app-calendar");
         assert_eq!(cx.debug_bounds("castle-sidebar").unwrap().left(), px(0.));
         assert_eq!(pane(cx), open_pane);
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn search_turns_into_a_dismiss_button_above_the_backdrop(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open(cx);
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        let before = cx.debug_bounds("top-bar-search").unwrap();
+        click(cx, "top-bar-search");
+        draw_frames(cx, 4);
+        assert!(cx.debug_bounds("search-glyph-search").is_some());
+        assert!(cx.debug_bounds("search-glyph-cross").is_some());
+        assert_eq!(cx.debug_bounds("top-bar-search").unwrap(), before);
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("top-bar-search").label(), Some("Close search"));
+        });
+        // Reverse the transition before the magnifier has finished fading.
+        click(cx, "top-bar-search");
+        draw_frames(cx, 24);
+        assert!(app.read_with(cx, |app, _| app.search_palette.is_none()));
+        assert!(cx.debug_bounds("search-glyph-search").is_some());
+        assert!(cx.debug_bounds("search-glyph-cross").is_none());
+
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        click(cx, "top-bar-search");
+        assert!(cx.debug_bounds("search-glyph-search").is_none());
+        assert!(cx.debug_bounds("search-glyph-cross").is_some());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("search-glyph-cross").is_none());
         fixture.session.shutdown();
     }
 

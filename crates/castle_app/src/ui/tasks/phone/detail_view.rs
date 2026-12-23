@@ -29,7 +29,7 @@ use crate::{
     ui::{
         CastleApp,
         haptics::{self, Impact},
-        icons::icon,
+        icons::{icon, motion},
     },
 };
 
@@ -345,15 +345,7 @@ impl CastleApp {
                     .text_color(rgb(color))
                     .child(value),
             )
-            .child(icon(
-                if open {
-                    "chevron-down"
-                } else {
-                    "chevron-right"
-                },
-                16,
-                MUTED,
-            ))
+            .child(motion::disclosure(open, 16, MUTED))
     }
 
     fn phone_detail_checklist(

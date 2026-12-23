@@ -1,8 +1,10 @@
 //! Castle's standard GPUI Kit controls. Feature code owns the actions and state.
 
 use gpui::{
-    Action, App, Div, ElementId, Entity, FontWeight, SharedString, div, prelude::*, px, rgb,
+    Action, App, BoxShadow, Div, ElementId, Entity, FontWeight, MouseButton, SharedString, Window,
+    div, prelude::*, px, rgb,
 };
+use gpui_kit::base::{Checkbox, CheckboxIndicator, CheckboxState};
 use gpui_kit::component::{
     Selectable, Sizable,
     button::{Button, ButtonCustomVariant, ButtonVariants},
@@ -10,7 +12,7 @@ use gpui_kit::component::{
     switch::Switch,
 };
 
-use super::icons::icon;
+use super::icons::{icon, motion};
 use crate::theme::*;
 
 pub(super) fn primary_action(id: &'static str, label: &'static str, cx: &App) -> Button {
@@ -44,6 +46,57 @@ pub(super) fn button(id: &'static str, label: &'static str) -> Button {
     toolbar_button(id)
         .debug_selector(move || id.into())
         .label(label)
+}
+
+/// Keep Kit's controlled checkbox, including its keyboard and accessibility
+/// behaviour, and let the tick draw inside the indicator.
+pub(super) fn completion_checkbox(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    checked: bool,
+    disabled: bool,
+    on_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
+) -> Checkbox {
+    Checkbox::new(id)
+        .accessibility_label(label)
+        .checked(checked)
+        .disabled(disabled)
+        .flex()
+        .items_center()
+        .gap_2()
+        .rounded(px(4.))
+        .focus_visible(|row| {
+            row.shadow(vec![BoxShadow {
+                color: rgb(ACCENT_HOVER).into(),
+                spread_radius: px(2.),
+                blur_radius: px(0.),
+                offset: Default::default(),
+                inset: false,
+            }])
+        })
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .on_change(move |state, _, window, cx| {
+            window.prevent_default();
+            on_change(&(state == CheckboxState::Checked), window, cx);
+        })
+        .child(
+            completion_indicator(checked)
+                .disabled(disabled)
+                .when(disabled, |mark| mark.opacity(0.5)),
+        )
+}
+
+pub(super) fn completion_indicator(checked: bool) -> CheckboxIndicator {
+    CheckboxIndicator::new()
+        .checked(checked)
+        .relative()
+        .flex_none()
+        .size(px(16.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(rgb(if checked { ACCENT } else { MUTED }))
+        .when(checked, |mark| mark.bg(rgb(ACCENT)))
+        .child(motion::check(checked, px(16.), TEXT))
 }
 
 pub(super) fn icon_button(
@@ -124,4 +177,60 @@ pub(super) fn form_input(
                 .h(px(28.))
                 .bg(rgb(PANEL)),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Context, Render, Role, TestAppContext};
+    use gpui_kit::test::TestWindowExt;
+
+    struct TaskRow {
+        done: bool,
+        busy: bool,
+    }
+
+    impl Render for TaskRow {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().tab_group().child(completion_checkbox(
+                "complete",
+                "Complete task",
+                self.done,
+                self.busy,
+                cx.listener(|row, done, _, cx| {
+                    row.done = *done;
+                    cx.notify();
+                }),
+            ))
+        }
+    }
+
+    #[gpui::test]
+    fn completion_reports_its_state_while_the_tick_animates(cx: &mut TestAppContext) {
+        cx.update(crate::theme::init_kit);
+        let (row, cx) = cx.add_window_view(|_, _| TaskRow {
+            done: false,
+            busy: false,
+        });
+        cx.update(|window, cx| {
+            cx.set_reduce_motion(false);
+            window.render_frame(cx);
+            window.focus_next(cx);
+            window.press("space", cx);
+            let check = window.find("complete");
+            assert_eq!(check.role(), Some(Role::CheckBox));
+            assert_eq!(check.label(), Some("Complete task"));
+            assert_eq!(check.checked(), Some(true));
+        });
+        row.update(cx, |row, cx| {
+            row.busy = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("complete").disabled(), Some(true));
+            window.press("space", cx);
+        });
+        assert!(row.read_with(cx, |row, _| row.done));
+    }
 }

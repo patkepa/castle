@@ -15,7 +15,12 @@ impl CastleApp {
         let action = |row: Stateful<Div>, selector: &'static str| {
             row.debug_selector(move || selector.into())
         };
-        let create = self.sidebar_row("canvas-new", Some("plus"), "New canvas", false);
+        let create = self.sidebar_row(
+            "canvas-new",
+            Some(icon("plus", 14, MUTED).into_any_element()),
+            "New canvas",
+            false,
+        );
         div()
             .child(
                 action(self.first_sidebar_row(create, true, false), "canvas-new")
@@ -23,7 +28,12 @@ impl CastleApp {
             )
             .child(
                 action(
-                    self.sidebar_row("canvas-open-file", Some("folder-open"), "Open file…", false),
+                    self.sidebar_row(
+                        "canvas-open-file",
+                        Some(icon("folder-open", 14, MUTED).into_any_element()),
+                        "Open file…",
+                        false,
+                    ),
                     "canvas-open-file",
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.pick_local_canvas(cx))),

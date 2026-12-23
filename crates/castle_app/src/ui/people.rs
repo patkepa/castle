@@ -37,6 +37,7 @@ use super::{
         FitPeopleGraph, OpenSelected, TogglePeopleSimulation, ZoomInPeopleGraph, ZoomOutPeopleGraph,
     },
     form_factor::FormFactor,
+    icons::motion,
     markdown,
     sidebar::sidebar_label,
     text_input::{TextInput, TextInputKind},
@@ -1224,25 +1225,19 @@ impl CastleApp {
                         .items_center()
                         .gap_1()
                         .child(
-                            people_button(
-                                SharedString::from(format!("people-expand-{path}")),
-                                super::icons::icon(
-                                    if expanded {
-                                        "chevron-down"
-                                    } else {
-                                        "chevron-right"
-                                    },
-                                    12,
-                                    TEXT_SECONDARY,
-                                ),
-                                false,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
+                            Button::new(format!("people-expand-{path}"))
+                                .ghost()
+                                .small()
+                                .w(px(28.))
+                                .p_0()
+                                .bg(rgb(PANEL))
+                                .accessibility_label(node.label.clone())
+                                .aria_expanded(expanded)
+                                .child(motion::disclosure(expanded, 12, TEXT_SECONDARY))
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     toggle(&mut this.people.collapsed, &group);
                                     cx.notify();
-                                },
-                            )),
+                                })),
                         )
                         .child(
                             people_button(

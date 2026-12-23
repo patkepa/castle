@@ -2,7 +2,7 @@ use castle_runtime::{UpdateViewPreference, is_library_section};
 use gpui::{Context, div, prelude::*, rgb};
 use gpui_kit::component::{Selectable, button::Button};
 
-use super::{CastleApp, controls::toolbar_button, icons::icon, library::ViewMode};
+use super::{CastleApp, controls::toolbar_button, icons::motion, library::ViewMode};
 use crate::{
     route::{Route, folder_path},
     theme::*,
@@ -57,7 +57,7 @@ impl CastleApp {
         Some(
             preference_button(
                 "pin-note",
-                "pin",
+                motion::pin(note_id.clone(), pinned),
                 if pinned { "Unpin note" } else { "Pin note" },
                 pinned,
             )
@@ -86,7 +86,7 @@ impl CastleApp {
         Some(
             preference_button(
                 "pin-folder",
-                "pin",
+                motion::pin(path.clone(), pinned),
                 if pinned { "Unpin folder" } else { "Pin folder" },
                 pinned,
             )
@@ -99,7 +99,7 @@ impl CastleApp {
 
 pub(super) fn preference_button(
     id: &'static str,
-    icon_name: &str,
+    glyph: impl IntoElement,
     label: &'static str,
     selected: bool,
 ) -> Button {
@@ -109,10 +109,6 @@ pub(super) fn preference_button(
         .selected(selected)
         .toggled(selected)
         .when(selected, |button| button.bg(rgb(ACTIVE)))
-        .child(icon(
-            icon_name,
-            14,
-            if selected { ACCENT_HOVER } else { MUTED },
-        ))
+        .child(glyph)
         .child(div().truncate().text_xs().child(label))
 }

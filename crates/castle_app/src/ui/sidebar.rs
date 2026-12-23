@@ -14,9 +14,8 @@ use gpui_kit::component::{
 };
 
 pub(super) use motion::SidebarMotion;
-use motion::sidebar_glyph;
 
-use super::{CastleApp, actions, icons::icon, top_bar::TOP_BAR_HEIGHT};
+use super::{CastleApp, actions, icons::motion as glyph, top_bar::TOP_BAR_HEIGHT};
 use crate::{route::Route, theme::*};
 
 const SIDEBAR_WIDTH: f32 = 240.;
@@ -227,7 +226,7 @@ impl CastleApp {
             .tooltip(label)
             .disabled(!available)
             .child(
-                sidebar_glyph(self.view_settings.sidebar_motion.shown(), MUTED)
+                glyph::sidebar(self.view_settings.sidebar_motion.shown(), MUTED)
                     .when(!available, |glyph| glyph.opacity(0.4)),
             )
             .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
@@ -344,7 +343,7 @@ impl CastleApp {
     pub(super) fn sidebar_row(
         &self,
         id: impl Into<gpui::ElementId>,
-        icon_name: Option<&str>,
+        glyph: Option<AnyElement>,
         label: impl Into<SharedString>,
         selected: bool,
     ) -> Stateful<Div> {
@@ -372,11 +371,7 @@ impl CastleApp {
                 row.hover(|style| style.bg(rgb(HOVER)).text_color(rgb(TEXT)))
             })
             .focus(|style| style.bg(rgb(LINE)).text_color(rgb(TEXT)))
-            .children(icon_name.map(|name| {
-                div()
-                    .flex_none()
-                    .child(icon(name, 14, if selected { TEXT } else { MUTED }))
-            }))
+            .children(glyph)
             .child(div().min_w_0().flex_1().truncate().child(label))
     }
 
