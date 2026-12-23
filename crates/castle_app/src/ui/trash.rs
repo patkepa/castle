@@ -316,6 +316,8 @@ impl CastleApp {
                 this.removal_pending = false;
                 match result {
                     Ok(_) => {
+                        this.document_tabs
+                            .remove(&super::document_tabs::Document::Note(id.clone()));
                         if this.route == Route::Note(id) {
                             this.navigate_with_history(
                                 Navigation::Replace(Destination {

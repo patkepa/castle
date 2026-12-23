@@ -15,7 +15,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants},
 };
 
-pub(super) fn board_title(file: &str) -> String {
+pub(in crate::ui) fn board_title(file: &str) -> String {
     let stem = file.strip_suffix(".canvas").unwrap_or(file);
     if stem.contains(['_', '-']) {
         crate::ui::library::title_case(stem)
@@ -348,6 +348,10 @@ impl CastleApp {
         } else {
             "Saved"
         };
+        let toolbar = self
+            .canvas_toolbar()
+            .id("board-toolbar")
+            .debug_selector(|| "board-toolbar".into());
         div()
             .flex()
             .flex_col()
@@ -355,7 +359,7 @@ impl CastleApp {
             .min_h_0()
             .min_w_0()
             .child(
-                self.canvas_toolbar()
+                self.document_drag_source(toolbar, cx)
                     .child(
                         div()
                             .id("canvas-board-title")

@@ -3,8 +3,8 @@ use gpui_kit::{App, Context, KeyBinding, Menu, MenuItem, OsAction, PromptLevel, 
 use super::{
     CastleApp,
     actions::{
-        FocusSearch, NavigateBack, NavigateForward, NextAppTab, PreviousAppTab, SaveNote,
-        ToggleAiChat, ToggleSearchPalette, ToggleSidebar,
+        FocusSearch, NavigateBack, NavigateForward, NextAppTab, NextDocument, PreviousAppTab,
+        PreviousDocument, SaveNote, ToggleAiChat, ToggleSearchPalette, ToggleSidebar,
     },
     note_editor::session::Leave,
     open_request::view_in_root,
@@ -55,7 +55,7 @@ pub(crate) fn install(cx: &mut App) {
             MenuItem::action("Save", SaveNote),
             MenuItem::action("Save a Copy…", SaveProjectCopy),
             MenuItem::separator(),
-            MenuItem::action("Close Window", CloseWindow),
+            MenuItem::action("Close Tab or Window", CloseWindow),
         ]),
         Menu::new("Edit").items([
             MenuItem::os_action("Undo", Undo, OsAction::Undo),
@@ -73,8 +73,10 @@ pub(crate) fn install(cx: &mut App) {
             MenuItem::action("Toggle Sidebar", ToggleSidebar),
             MenuItem::action("Toggle Castle Chat", ToggleAiChat),
             MenuItem::separator(),
-            MenuItem::action("Show Previous Tab", PreviousAppTab),
-            MenuItem::action("Show Next Tab", NextAppTab),
+            MenuItem::action("Show Previous Tab", PreviousDocument),
+            MenuItem::action("Show Next Tab", NextDocument),
+            MenuItem::action("Show Previous App", PreviousAppTab),
+            MenuItem::action("Show Next App", NextAppTab),
         ]),
         Menu::new("History").items([
             MenuItem::action("Back", NavigateBack),
@@ -165,7 +167,12 @@ fn close_active_window(cx: &mut App, quit: bool) {
     };
     let _ = window.update(cx, |root, window, cx| {
         if let Some(view) = view_in_root(root, cx)
-            && view.update(cx, |view, cx| view.prepare_window_close(quit, window, cx))
+            && view.update(cx, |view, cx| {
+                if !quit && view.close_current_document(window, cx) {
+                    return false;
+                }
+                view.prepare_window_close(quit, window, cx)
+            })
         {
             close_window(window, cx, quit);
         }

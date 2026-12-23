@@ -13,6 +13,27 @@ to browse other items at that level. With a menu open, hover over another
 name to switch levels. Choose **Open** to go up to that folder, or
 **Shift-click** its name to go there directly. **Esc** closes the menu.
 
+## Document tabs
+
+On Mac and iPad, drag the toolbar above a note, person, canvas or project
+sheet to **Drop to add tab** between the app buttons and search. You can
+also drag the selected app button. Opening other items leaves your tabs
+in place. Switching projects clears them.
+
+In **Calendar**, drag the date heading to keep a day, week, month or year
+in a tab. Each tab returns to that period and view. Click **Calendar** to
+return to the date you were browsing before opening a tab.
+
+Click **Canvas** to browse or create boards when the current board has a
+tab. Click the tab to return to that board. **People** and **Library**
+also let you browse without reopening a tabbed profile or note.
+
+Click a tab to return to its item, drag it to reorder, or click **×** to
+close it. **Control-Tab** and **Control-Shift-Tab** cycle through tabs.
+Outside text fields, **⌘⇧←** and **⌘⇧→** also cycle through tabs.
+On Mac, **⌘W** closes the current tab when the item has one. Otherwise
+it closes the window.
+
 ## Canvas
 
 Double-click empty space and start typing, or right-click to place a card.
@@ -95,7 +116,7 @@ Projects saved with the former Book default now show Castle. Select **Book** to 
 Choose **Switch project** to open or create a project.
 The [CLI](../README.md) can import a Markdown folder.
 Use **⌘N** to create a note in the current folder or in Notes.
-Press **⌥⌘←** or **⌥⌘→** to move to the previous or next tab in the top bar.
+Press **⌥⌘←** or **⌥⌘→** to move to the previous or next app in the top bar.
 The shortcuts wrap between Library and Canvas. Switching tabs keeps your place.
 Select Library again to return to its home page.
 

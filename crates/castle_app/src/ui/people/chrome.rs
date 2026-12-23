@@ -79,7 +79,7 @@ impl CastleApp {
             .min_h_0()
             .min_w_0()
             .child(
-                div()
+                self.document_drag_source(div().id("graph-toolbar"), cx)
                     .flex()
                     .flex_wrap()
                     .items_center()
@@ -155,7 +155,7 @@ impl CastleApp {
                     ),
             )
             .child(
-                div()
+                self.document_drag_source(div().id("graph-profile"), cx)
                     .flex()
                     .items_center()
                     .justify_between()

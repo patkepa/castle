@@ -7,6 +7,7 @@ mod canvas;
 pub(crate) use canvas::CanvasTextRaster;
 mod cloud;
 mod controls;
+mod document_tabs;
 mod editor;
 mod elastic;
 mod file_dialog;
@@ -111,6 +112,7 @@ pub struct CastleApp {
     switching_library: bool,
     route: Route,
     desktop_history: RouteHistory,
+    document_tabs: document_tabs::DocumentTabs,
     breadcrumb_menu: Option<breadcrumb::BreadcrumbMenu>,
     phone: Option<phone::PhoneNavigation>,
     note_history: note_navigation::NoteHistory,
@@ -269,6 +271,7 @@ impl CastleApp {
             switching_library: false,
             route,
             desktop_history,
+            document_tabs: Default::default(),
             breadcrumb_menu: None,
             phone,
             note_history: note_navigation::NoteHistory::default(),
@@ -553,6 +556,7 @@ impl CastleApp {
         self.library_state.begin_switch(&path.to_string_lossy());
         self.library_motion = LibraryMotion::default();
         self.desktop_history = RouteHistory::default();
+        self.document_tabs = Default::default();
         self.breadcrumb_menu = None;
         // A new library starts afresh, but keeps the tabs where they were.
         self.phone = self
@@ -662,7 +666,10 @@ impl CastleApp {
         self.close_sidebar_overlay(cx);
         let route = destination.route;
         let heading = destination.heading;
-        if self.route == route && self.history().current().heading == heading {
+        if self.route == route
+            && self.history().current().heading == heading
+            && !matches!(navigation, Navigation::Tab(_))
+        {
             if let Route::Calendar { date, event } = &route
                 && (date.is_some() || event.is_some())
             {
@@ -707,6 +714,10 @@ impl CastleApp {
             return false;
         }
         self.remember_page_position(&navigation, cx);
+        let change = match &navigation {
+            Navigation::Tab(change) => Some((**change).clone()),
+            _ => None,
+        };
         self.history_mut().commit(navigation);
         self.editor = None;
         if self.route != route {
@@ -715,6 +726,11 @@ impl CastleApp {
         self.library_context = None;
         self.breadcrumb_menu = None;
         if self.route == route {
+            if change.is_some() {
+                self.finish_tab_navigation(change, cx);
+                cx.notify();
+                return true;
+            }
             if heading.is_none() {
                 self.note_scroll.set_offset(gpui::point(px(0.), px(0.)));
             }
@@ -771,6 +787,7 @@ impl CastleApp {
         self.stop_playback(cx);
         self.clear_playlist_poster_queue();
         self.route = route;
+        self.finish_tab_navigation(change, cx);
         if self.route == Route::Tasks {
             self.resume_task_selection(cx);
         }
@@ -903,7 +920,12 @@ impl CastleApp {
                         self.route,
                         Route::Sheet(_) | Route::SheetLibrary(_) | Route::KnowledgeInsights
                     ),
-                |main| main.child(self.page_toolbar(window, cx)),
+                |main| {
+                    main.child(self.document_drag_source(
+                        self.page_toolbar(window, cx).id("sheet-toolbar"),
+                        cx,
+                    ))
+                },
             )
             .when(show_project && self.route.is_note(), |main| {
                 main.child(self.render_note_toolbar(window, cx))
@@ -1014,7 +1036,11 @@ impl CastleApp {
         let editing = self.editor.is_some();
         let bundled_help = self.showing_bundled_help();
         let dirty = self.has_dirty_editor(cx);
-        self.page_toolbar(window, cx)
+        let toolbar = self
+            .page_toolbar(window, cx)
+            .id("note-toolbar")
+            .debug_selector(|| "note-toolbar".into());
+        self.document_drag_source(toolbar, cx)
             .child(div().flex_1())
             .when(!editing, |toolbar| {
                 toolbar.child(self.render_note_navigation(cx))

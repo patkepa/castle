@@ -11,7 +11,7 @@ const SCHEDULED_TASK: u32 = 0x6faa87;
 /// Stands in for the note of an event that has not been saved.
 pub(super) const DRAFT_ID: &str = "new-event";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum View {
     Day,
     Week,

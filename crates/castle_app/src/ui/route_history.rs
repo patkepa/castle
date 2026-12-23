@@ -16,6 +16,8 @@ pub(super) enum Navigation {
     /// A workspace tab returning to its last page.
     Resume(Destination),
     Replace(Destination),
+    // Keep the specific profile or board and any close request through deferred saves.
+    Tab(Box<super::document_tabs::TabChange>),
     Traverse(usize),
 }
 
@@ -85,6 +87,7 @@ impl RouteHistory {
             Navigation::Push(destination)
             | Navigation::Resume(destination)
             | Navigation::Replace(destination) => Some(destination),
+            Navigation::Tab(change) => Some(&change.destination),
             Navigation::Traverse(index) => self.entries.get(*index).map(|entry| &entry.destination),
         }
     }
@@ -151,6 +154,7 @@ impl RouteHistory {
             Navigation::Replace(destination) => {
                 self.entries[self.index] = HistoryEntry::new(destination)
             }
+            Navigation::Tab(change) => self.commit(Navigation::Resume(change.destination)),
             Navigation::Traverse(index) => self.index = index,
         }
     }

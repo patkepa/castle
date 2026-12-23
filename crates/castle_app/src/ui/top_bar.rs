@@ -43,7 +43,14 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let width = f32::from(window.viewport_size().width);
-        let names = width >= NAMES_MIN_WIDTH;
+        let reserved = if self.library_chooser_visible {
+            0.
+        } else {
+            self.document_tabs.reserved_width(cx)
+        };
+        let tabs = reserved > 0.;
+        let document = self.selected_document_tab();
+        let names = width >= NAMES_MIN_WIDTH + reserved;
         let roomy = width >= ROOMY_MIN_WIDTH;
         let active = self.library_state.snapshot().is_some();
         div()
@@ -60,13 +67,31 @@ impl CastleApp {
             .border_color(rgb(LINE_SOFT))
             .child(window_drag_area().flex_none().w(px(top_bar_inset(window))))
             .when(active, |bar| {
-                let trigger = self.castle_button(width >= PROJECT_NAME_MIN_WIDTH);
+                let trigger = self.castle_button(width >= PROJECT_NAME_MIN_WIDTH + reserved);
                 bar.child(self.settings_popover(trigger, window, cx))
                     .child(self.sidebar_toggle(cx))
                     .when(roomy, |bar| bar.child(div().w_1().flex_none()))
-                    .child(self.app_tabs(names, roomy, cx))
+                    .child({
+                        let apps = self.app_tabs(names, roomy, document.is_none(), cx);
+                        // Let the app icons scroll in a narrow split view so
+                        // the drop target and search stay on screen.
+                        if tabs && width < 520. {
+                            div()
+                                .id("scrollable-apps")
+                                .flex_none()
+                                .max_w(px((width - top_bar_inset(window) - 260.).max(40.)))
+                                .overflow_x_scroll()
+                                .child(apps)
+                                .into_any_element()
+                        } else {
+                            apps.into_any_element()
+                        }
+                    })
             })
-            .child(window_drag_area().flex_1())
+            .when(tabs, |bar| {
+                bar.child(self.render_document_tabs(window_drag_area(), document, cx))
+            })
+            .when(!tabs, |bar| bar.child(window_drag_area().flex_1()))
             .when(active, |bar| {
                 bar.child(self.chat_button(cx))
                     .child(self.search_button(cx))
@@ -107,7 +132,7 @@ impl CastleApp {
             })
     }
 
-    fn selected_app_tab(&self) -> Option<usize> {
+    fn current_app_index(&self) -> Option<usize> {
         if self.library_chooser_visible {
             return None;
         }
@@ -115,14 +140,31 @@ impl CastleApp {
         SidebarApp::ALL.iter().position(|app| *app == current)
     }
 
-    fn app_tabs(&self, names: bool, roomy: bool, cx: &mut Context<Self>) -> Div {
-        let selected = self.selected_app_tab();
+    fn app_tabs(
+        &self,
+        names: bool,
+        roomy: bool,
+        highlight_app: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        // The parent app remains a drag source and the origin of app shortcuts.
+        // Only one button in the whole bar owns the selection highlight.
+        let current = self.current_app_index();
+        let selected = current.filter(|_| highlight_app);
         let buttons = div()
             .flex()
             .gap_1()
             .children(SidebarApp::ALL.into_iter().enumerate().map(|(index, app)| {
-                self.app_button(app, names, selected == Some(index), cx)
-                    .when(!roomy, |button| button.px(px(6.)))
+                let button = self
+                    .app_button(app, names, selected == Some(index), cx)
+                    .when(!roomy, |button| button.px(px(6.)));
+                div()
+                    .id(("app-source", index))
+                    .flex()
+                    .child(button)
+                    .when(current == Some(index), |bar| {
+                        self.document_drag_source(bar, cx)
+                    })
             }));
         super::motion::selection("top-bar-selection", buttons, selected)
     }
@@ -178,7 +220,7 @@ impl CastleApp {
         {
             return;
         }
-        let Some(current) = self.selected_app_tab() else {
+        let Some(current) = self.current_app_index() else {
             return;
         };
         let tabs = SidebarApp::ALL;
@@ -190,8 +232,7 @@ impl CastleApp {
         if self.library_chooser_visible {
             self.hide_library_chooser(cx);
         }
-        // A second click on Library goes home. Other sections keep their
-        // own selection and view, independent of how they were opened.
+        // Library resumes its last untabbed page. A second click goes home.
         let navigation = if app == SidebarApp::Library && self.sidebar_app() != Some(app) {
             Navigation::Resume(Destination {
                 route: self
@@ -200,7 +241,7 @@ impl CastleApp {
                 heading: None,
             })
         } else {
-            Navigation::push(app.start_page(), None)
+            self.app_start_navigation(app.start_page())
         };
         if self.navigate_with_history(navigation, cx) {
             self.focus_shell(window, cx);
@@ -211,6 +252,7 @@ impl CastleApp {
         let library = self.library_state.snapshot()?;
         self.desktop_history
             .recent_routes()
+            .filter(|route| !self.route_has_document_tab(route))
             .find(|route| match route {
                 Route::Note(id) => super::notes::reader_note(library, id).is_some(),
                 Route::Library {
@@ -632,6 +674,312 @@ mod tests {
         fixture.session.shutdown();
     }
 
+    fn assert_tab_preview_follows_cursor(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        let cursor = cx.update(|window, _| window.mouse_position());
+        let preview = cx
+            .debug_bounds("tab-drag-preview")
+            .expect("visible tab preview");
+        let delta = preview.origin - cursor;
+        assert!(
+            delta.x.abs() <= px(16.) && delta.y.abs() <= px(16.),
+            "{preview:?} at {cursor:?}"
+        );
+    }
+
+    fn drag_into_tabs(cx: &mut VisualTestContext, source: &'static str) {
+        cx.run_until_parked();
+        let from = cx.debug_bounds(source).unwrap().center();
+        cx.simulate_mouse_down(from, MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(
+            from + gpui::point(px(12.), px(-8.)),
+            MouseButton::Left,
+            Default::default(),
+        );
+        assert_tab_preview_follows_cursor(cx);
+        let to = cx
+            .debug_bounds("tab-drop-ready")
+            .unwrap_or_else(|| panic!("missing drop target for {source}"))
+            .center();
+        cx.simulate_mouse_move(to, MouseButton::Left, Default::default());
+        assert_tab_preview_follows_cursor(cx);
+        cx.simulate_mouse_up(to, MouseButton::Left, Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("tab-drop-ready").is_none());
+    }
+
+    #[gpui::test]
+    fn document_tabs_only_appear_after_a_drop_and_share_space_with_search(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open(cx);
+        cx.simulate_resize(size(px(640.), px(720.)));
+        app.update(cx, |app, cx| {
+            app.navigate(Route::Note("notes/trip".into()), cx)
+        });
+        cx.run_until_parked();
+        let from = cx.debug_bounds("note-toolbar").unwrap().center();
+        let outside = from + gpui::point(px(10.), px(70.));
+        cx.simulate_mouse_down(from, MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(outside, MouseButton::Left, Default::default());
+        cx.run_until_parked();
+        let target = cx.debug_bounds("tab-drop-ready").unwrap();
+        assert!(target.left() >= cx.debug_bounds("app-canvas").unwrap().right());
+        assert!(target.right() <= cx.debug_bounds("top-bar-search").unwrap().left());
+        cx.simulate_mouse_up(outside, MouseButton::Left, Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("tab-drop-ready").is_none());
+        assert!(cx.debug_bounds("document-tab-0").is_none());
+        drag_into_tabs(cx, "note-toolbar");
+        drag_into_tabs(cx, "note-toolbar");
+        assert!(cx.debug_bounds("document-tab-1").is_none());
+        assert!(cx.debug_bounds("top-bar-search").unwrap().right() <= px(640.));
+        cx.update(|window, _| window.toggle_fullscreen());
+        cx.simulate_resize(size(px(320.), px(720.)));
+        cx.run_until_parked();
+        drag_into_tabs(cx, "note-toolbar");
+        assert!(cx.debug_bounds("top-bar-search").unwrap().right() <= px(320.));
+        assert!(
+            cx.debug_bounds("document-tab-0").unwrap().center().x
+                < cx.debug_bounds("top-bar-chat").unwrap().left()
+        );
+        cx.simulate_resize(size(px(640.), px(720.)));
+        click(cx, "app-tasks");
+        click(cx, "close-document-0");
+        assert_eq!(app.read_with(cx, |app, _| app.route.clone()), Route::Tasks);
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn document_tabs_reuse_drag_switch_and_close(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open_with(cx, |library| {
+            fs::write(library.join("notes/home.md"), "# Home\n").unwrap();
+        });
+        let trip = Route::Note("notes/trip".into());
+        let home = Route::Note("notes/home".into());
+        for route in [trip.clone(), home.clone()] {
+            app.update(cx, |app, cx| app.navigate(route, cx));
+            cx.run_until_parked();
+        }
+        assert!(cx.debug_bounds("document-tab-0").is_none());
+        app.update(cx, |app, cx| app.navigate(trip.clone(), cx));
+        drag_into_tabs(cx, "note-toolbar");
+        app.update(cx, |app, cx| app.navigate(home.clone(), cx));
+        drag_into_tabs(cx, "app-library");
+        app.update(cx, |app, cx| app.navigate(trip.clone(), cx));
+        let current = |cx: &mut VisualTestContext| app.read_with(cx, |app, _| app.route.clone());
+        assert!(cx.debug_bounds("document-tab-2").is_none());
+        click(cx, "document-tab-1");
+        assert_eq!(current(cx), home);
+        let from = cx.debug_bounds("document-tab-0").unwrap().center();
+        let to = cx.debug_bounds("close-document-1").unwrap().center();
+        cx.simulate_mouse_down(from, MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(to, MouseButton::Left, Default::default());
+        assert_tab_preview_follows_cursor(cx);
+        cx.simulate_mouse_up(to, MouseButton::Left, Default::default());
+        cx.run_until_parked();
+        assert_eq!(current(cx), home);
+        click(cx, "document-tab-1");
+        assert_eq!(current(cx), trip);
+        cx.simulate_keystrokes("ctrl-tab");
+        cx.run_until_parked();
+        assert_eq!(current(cx), home);
+        click(cx, "close-document-0");
+        assert_eq!(current(cx), trip);
+        click(cx, "close-document-0");
+        assert_eq!(current(cx), Route::library_root());
+        assert!(cx.debug_bounds("document-tab-0").is_none());
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn document_shortcuts_highlight_only_the_destination_tab(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open_with(cx, |library| {
+            fs::write(library.join("notes/home.md"), "# Home\n").unwrap();
+        });
+        for id in ["notes/trip", "notes/home"] {
+            app.update(cx, |app, cx| app.navigate(Route::Note(id.into()), cx));
+            drag_into_tabs(cx, "note-toolbar");
+        }
+        click(cx, "app-tasks");
+        for (key, id, selector) in [
+            ("shift-cmd-right", "notes/trip", "document-tab-0"),
+            ("shift-cmd-left", "notes/home", "document-tab-1"),
+            ("shift-cmd-right", "notes/trip", "document-tab-0"),
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            assert_eq!(
+                app.read_with(cx, |app, _| app.route.clone()),
+                Route::Note(id.into())
+            );
+            let tab = cx.debug_bounds(selector).unwrap().center();
+            let library = cx.debug_bounds("app-library").unwrap().center();
+            cx.update(|window, _| {
+                let highlighted = |point: gpui::Point<gpui::Pixels>| {
+                    window.painted_quads().into_iter().any(|quad| {
+                        quad.background == rgb(ACTIVE).into()
+                            && quad.bounds.contains(&point.scale(window.scale_factor()))
+                    })
+                };
+                assert!(highlighted(tab));
+                assert!(!highlighted(library));
+            });
+        }
+        cx.simulate_keystrokes("alt-cmd-right");
+        cx.run_until_parked();
+        assert_eq!(
+            app.read_with(cx, |app, _| app.route.clone()),
+            Route::RelationshipGraph
+        );
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn canvas_app_opens_home_without_reopening_the_board_tab(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open(cx);
+        let path = fixture
+            .session
+            .client()
+            .create_canvas("Roadmap".into())
+            .unwrap()
+            .file
+            .relative_path;
+        click(cx, "app-canvas");
+        app.update(cx, |app, cx| {
+            app.open_canvas_file(Default::default(), Some(path.clone()), cx)
+        });
+        drag_into_tabs(cx, "board-toolbar");
+
+        for via_tasks in [false, true] {
+            if via_tasks {
+                click(cx, "app-tasks");
+            }
+            click(cx, "app-canvas");
+            app.read_with(cx, |app, _| {
+                assert_eq!(app.route, Route::Canvas);
+                assert!(app.current_board().is_none());
+                assert!(app.selected_document_tab().is_none());
+            });
+            assert!(cx.debug_bounds("canvas-new").is_some());
+            click(cx, "document-tab-0");
+            app.read_with(cx, |app, _| {
+                assert_eq!(
+                    app.current_board(),
+                    Some(crate::ui::canvas::Board::Managed(path.clone()))
+                );
+                assert_eq!(app.selected_document_tab(), Some(0));
+            });
+        }
+        click(cx, "app-canvas");
+        click(cx, "canvas-new");
+        cx.simulate_input("Second board");
+        app.update(cx, |app, cx| app.save_canvas_action(cx));
+        cx.run_until_parked();
+        let other = app.read_with(cx, |app, _| app.current_board().unwrap());
+        assert_ne!(other, crate::ui::canvas::Board::Managed(path.clone()));
+        assert!(cx.debug_bounds("document-tab-1").is_none());
+        click(cx, "document-tab-0");
+        assert_eq!(
+            app.read_with(cx, |app, _| app.current_board()),
+            Some(crate::ui::canvas::Board::Managed(path))
+        );
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn library_app_skips_a_note_kept_in_a_tab(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open(cx);
+        let folder = Route::browse("notes", vec![]);
+        app.update(cx, |app, cx| {
+            app.navigate(folder.clone(), cx);
+            app.navigate(Route::Note("notes/trip".into()), cx);
+        });
+        drag_into_tabs(cx, "note-toolbar");
+        click(cx, "app-tasks");
+        click(cx, "app-library");
+        assert_eq!(app.read_with(cx, |app, _| app.route.clone()), folder);
+        click(cx, "document-tab-0");
+        assert_eq!(
+            app.read_with(cx, |app, _| app.route.clone()),
+            Route::Note("notes/trip".into())
+        );
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn document_tabs_restore_specific_profiles_and_boards(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open_with(cx, |library| {
+            fs::create_dir_all(library.join("people")).unwrap();
+            for name in ["alice", "bob"] {
+                fs::write(library.join(format!("people/{name}.md")), format!("---\ntype: person\nschema_version: 1\nid: person_{name}\nname: {name}\nalignment: [friend]\nrelation: positive\nknown_from: [unknown]\nlocation: unknown\ntags: [relationship]\n---\n\n# {name}\n")).unwrap();
+            }
+        });
+        click(cx, "app-people");
+        for name in ["alice", "bob"] {
+            app.update(cx, |app, cx| {
+                let graph = app
+                    .library_state
+                    .snapshot()
+                    .unwrap()
+                    .relationship_views()
+                    .unwrap();
+                let id = graph.views["known_from"]
+                    .nodes
+                    .iter()
+                    .find(|node| node.label == name)
+                    .unwrap()
+                    .note_id
+                    .clone();
+                assert!(app.open_person_profile(&id, cx))
+            });
+            drag_into_tabs(cx, "people-toolbar");
+        }
+        click(cx, "document-tab-0");
+        app.read_with(cx, |app, _| {
+            assert_eq!(app.selected_person().unwrap().label, "alice")
+        });
+        click(cx, "app-people");
+        app.read_with(cx, |app, _| {
+            assert!(app.selected_person().is_none());
+            assert!(app.selected_document_tab().is_none());
+        });
+        click(cx, "app-canvas");
+        let boards = ["One", "Two"].map(|name| {
+            fixture
+                .session
+                .client()
+                .create_canvas(name.into())
+                .unwrap()
+                .file
+                .relative_path
+        });
+        for board in &boards {
+            app.update(cx, |app, cx| {
+                app.open_canvas_file(Default::default(), Some(board.clone()), cx)
+            });
+            cx.run_until_parked();
+            drag_into_tabs(cx, "board-toolbar");
+        }
+        click(cx, "document-tab-2");
+        app.read_with(cx, |app, _| {
+            assert_eq!(
+                app.current_board(),
+                Some(crate::ui::canvas::Board::Managed(boards[0].clone()))
+            )
+        });
+        click(cx, "close-document-2");
+        app.read_with(cx, |app, _| {
+            assert_eq!(
+                app.current_board(),
+                Some(crate::ui::canvas::Board::Managed(boards[1].clone()))
+            )
+        });
+        click(cx, "document-tab-1");
+        app.read_with(cx, |app, _| {
+            assert_eq!(app.selected_person().unwrap().label, "bob")
+        });
+        fixture.session.shutdown();
+    }
+
     #[gpui::test]
     fn library_resumes_a_note_and_a_second_click_goes_home(cx: &mut TestAppContext) {
         let (app, cx, fixture) = open(cx);
@@ -1023,6 +1371,85 @@ mod tests {
             window.render_frame(cx);
             window.find(view).checked() == Some(true)
         })
+    }
+
+    #[gpui::test]
+    fn calendar_tabs_restore_dates_and_views_without_replacing_the_app(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open_december(cx);
+        let period =
+            |cx: &mut VisualTestContext| app.read_with(cx, |app, _| app.calendar.period().label());
+        let selected =
+            |cx: &mut VisualTestContext| app.read_with(cx, |app, _| app.selected_document_tab());
+        for (index, view) in ["Day", "Week", "Month", "Year"].into_iter().enumerate() {
+            choose_view(cx, view);
+            assert_eq!(selected(cx), None);
+            drag_into_tabs(
+                cx,
+                if view == "Week" {
+                    "app-calendar"
+                } else {
+                    "calendar-toolbar"
+                },
+            );
+            assert_eq!(selected(cx), Some(index));
+        }
+        click(cx, "calendar-next");
+        assert_eq!(period(cx), "2027");
+        assert_eq!(selected(cx), None);
+        click(cx, "app-tasks");
+        for (selector, label) in [
+            ("document-tab-0", "Wed 23 Dec 2026"),
+            ("document-tab-1", "21–27 December 2026"),
+            ("document-tab-2", "December 2026"),
+            ("document-tab-3", "2026"),
+        ] {
+            let button = cx.debug_bounds(selector).unwrap();
+            assert!(
+                button.center().x > cx.debug_bounds("app-canvas").unwrap().right(),
+                "{selector} hidden at {button:?}"
+            );
+            click(cx, selector);
+            assert_eq!(period(cx), label, "{selector}");
+        }
+        click(cx, "app-calendar");
+        assert_eq!(period(cx), "2027");
+        assert_eq!(selected(cx), None);
+        click(cx, "document-tab-2");
+        click(cx, "calendar-next");
+        assert_eq!(period(cx), "January 2027");
+        drag_into_tabs(cx, "calendar-toolbar");
+        assert_eq!(selected(cx), Some(4));
+        cx.simulate_keystrokes("ctrl-tab");
+        cx.run_until_parked();
+        assert_eq!(period(cx), "Wed 23 Dec 2026");
+        click(cx, "close-document-0");
+        assert_eq!(period(cx), "21–27 December 2026");
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn dragging_the_same_calendar_month_from_another_day_reuses_its_tab(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open_december(cx);
+        choose_view(cx, "Month");
+        drag_into_tabs(cx, "calendar-toolbar");
+        click(cx, "app-calendar");
+        assert_eq!(
+            app.read_with(cx, |app, _| app.selected_document_tab()),
+            None
+        );
+        choose_view(cx, "Day");
+        click(cx, "calendar-next");
+        choose_view(cx, "Month");
+        drag_into_tabs(cx, "calendar-toolbar");
+        assert!(cx.debug_bounds("document-tab-1").is_none());
+        click(cx, "app-tasks");
+        click(cx, "document-tab-0");
+        choose_view(cx, "Day");
+        assert_eq!(
+            app.read_with(cx, |app, _| app.calendar.period().label()),
+            "Thu 24 Dec 2026"
+        );
+        fixture.session.shutdown();
     }
 
     #[gpui::test]

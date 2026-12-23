@@ -516,6 +516,23 @@ impl CastleApp {
         true
     }
 
+    pub(super) fn clear_person_selection(&mut self) {
+        self.people.selected = None;
+        self.people.centering = None;
+    }
+
+    pub(super) fn selected_person(&self) -> Option<&RelationshipNode> {
+        let id = self.people.selected.as_deref()?;
+        self.library_state
+            .snapshot()?
+            .relationship_views()?
+            .views
+            .get(self.people.grouping)?
+            .nodes
+            .iter()
+            .find(|node| node.id == id && node.kind == Kind::Person)
+    }
+
     /// Opens a search result by its source note ID in the current People view.
     pub(super) fn open_person_profile(&mut self, note_id: &str, cx: &mut Context<Self>) -> bool {
         let Some(id) = self
@@ -546,6 +563,7 @@ impl CastleApp {
             return;
         }
         self.people.selected = Some(id.to_owned());
+        self.track_current_document();
         if self.people.graph_visible() {
             self.people.touch.stop_fling();
             self.people.auto_fit = false;
@@ -651,17 +669,21 @@ impl CastleApp {
             .min_h_0()
             .min_w_0()
             .child(
-                div()
-                    .id("people-toolbar")
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(rgb(LINE))
-                    .child(self.people_view_tabs(cx)),
+                self.document_drag_source(
+                    div()
+                        .id("people-toolbar")
+                        .debug_selector(|| "people-toolbar".into()),
+                    cx,
+                )
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .border_b_1()
+                .border_color(rgb(LINE))
+                .child(self.people_view_tabs(cx)),
             )
             .when(mode == Mode::Split, |workspace| {
                 workspace.child(
@@ -1412,7 +1434,7 @@ impl CastleApp {
                 |pane| pane.w(px(PROFILE_WIDTH)).flex_none(),
             )
             .child(
-                div()
+                self.document_drag_source(div().id("person-header"), cx)
                     .p_4()
                     .flex()
                     .flex_col()

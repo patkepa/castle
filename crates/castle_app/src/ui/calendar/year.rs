@@ -76,8 +76,7 @@ impl CastleApp {
                                 .child(month.format("%B").to_string()),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.calendar.anchor = month;
-                            this.calendar.view = View::Month;
+                            this.calendar.browse(month, View::Month);
                             cx.notify();
                         })),
                 ),

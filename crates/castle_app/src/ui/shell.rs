@@ -161,6 +161,16 @@ impl Render for CastleApp {
                     .on_action(cx.listener(|this, _: &FocusRegionRight, window, cx| {
                         this.focus_main_region(window, cx);
                     }))
+                    .on_action(cx.listener(
+                        |this, _: &super::actions::PreviousDocument, window, cx| {
+                            this.step_document(-1, window, cx)
+                        },
+                    ))
+                    .on_action(
+                        cx.listener(|this, _: &super::actions::NextDocument, window, cx| {
+                            this.step_document(1, window, cx)
+                        }),
+                    )
                     .on_action(cx.listener(|this, _: &PreviousAppTab, window, cx| {
                         this.step_app_tab(-1, window, cx);
                     }))

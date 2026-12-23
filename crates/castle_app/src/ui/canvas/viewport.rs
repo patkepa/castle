@@ -10,8 +10,8 @@ pub(super) struct CanvasViewport {
     pub(super) zoom: f64,
 }
 
-#[derive(Hash, PartialEq, Eq)]
-pub(super) enum Board {
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub(in crate::ui) enum Board {
     Managed(String),
     Local(PathBuf),
 }
@@ -23,7 +23,7 @@ pub(super) struct SavedView {
 }
 
 impl OpenCanvas {
-    fn board(&self) -> Board {
+    pub(super) fn board(&self) -> Board {
         match &self.local_path {
             Some(path) => Board::Local(path.clone()),
             None => Board::Managed(self.document.file.relative_path.clone()),

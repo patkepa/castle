@@ -178,7 +178,7 @@ impl CastleApp {
         // A trailing or leading day belongs to the grid already on screen.
         let date = selection.first_day();
         if self.calendar.view != View::Month || date.month() == self.calendar.anchor.month() {
-            self.calendar.anchor = date;
+            self.calendar.browse(date, self.calendar.view);
         }
         self.show_event_form(selection.fields(), None, window, cx);
     }
@@ -389,7 +389,7 @@ impl CastleApp {
                         this.dismiss_calendar_details(window, cx);
                     }
                     Ok(MutationResult::Saved(date)) => {
-                        this.calendar.anchor = date;
+                        this.calendar.browse(date, this.calendar.view);
                         this.dismiss_calendar_details(window, cx);
                     }
                     Ok(MutationResult::Deleted(event)) => {

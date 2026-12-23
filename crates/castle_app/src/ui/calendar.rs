@@ -42,7 +42,38 @@ const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 /// Days that belong to the months on either side.
 const OUTSIDE_MONTH: u32 = 0x5c5c5c;
 
+/// Keep the exact day for switching views, but give each visible period
+/// one tab even if it was reached from different days.
+#[derive(Clone, Copy, Debug, Eq)]
+pub(super) struct CalendarPeriod {
+    anchor: NaiveDate,
+    view: View,
+}
+
+impl PartialEq for CalendarPeriod {
+    fn eq(&self, other: &Self) -> bool {
+        self.view == other.view
+            && match self.view {
+                View::Day => self.anchor == other.anchor,
+                View::Week => self.anchor.iso_week() == other.anchor.iso_week(),
+                View::Month => self.anchor.with_day(1) == other.anchor.with_day(1),
+                View::Year => self.anchor.year() == other.anchor.year(),
+            }
+    }
+}
+
+impl CalendarPeriod {
+    pub(super) fn label(self) -> String {
+        match self.view {
+            View::Day => self.anchor.format("%a %-d %b %Y").to_string(),
+            _ => self.view.period_label(self.anchor),
+        }
+    }
+}
+
 pub(super) struct CalendarState {
+    /// Where the Calendar app returns after visiting a tab.
+    tab_return: Option<CalendarPeriod>,
     anchor: NaiveDate,
     view: View,
     time_scroll: ScrollHandle,
@@ -65,6 +96,46 @@ pub(super) struct CalendarState {
 }
 
 impl CalendarState {
+    pub(super) fn period(&self) -> CalendarPeriod {
+        CalendarPeriod {
+            anchor: self.anchor,
+            view: self.view,
+        }
+    }
+
+    pub(super) fn viewing_tab(&self) -> bool {
+        self.tab_return.is_some()
+    }
+
+    pub(super) fn mark_tab(&mut self) {
+        self.tab_return.get_or_insert(self.period());
+    }
+
+    pub(super) fn show_period_tab(&mut self, period: CalendarPeriod, cx: &mut Context<CastleApp>) {
+        self.mark_tab();
+        self.anchor = period.anchor;
+        self.view = period.view;
+        self.browsed = None;
+        self.resume(cx);
+    }
+
+    pub(super) fn return_to_calendar(&mut self, cx: &mut Context<CastleApp>) {
+        if let Some(period) = self.tab_return.take() {
+            self.anchor = period.anchor;
+            self.view = period.view;
+            self.browsed = None;
+            self.resume(cx);
+        }
+    }
+
+    fn browse(&mut self, anchor: NaiveDate, view: View) {
+        if self.period() != (CalendarPeriod { anchor, view }) {
+            self.tab_return = None;
+        }
+        self.anchor = anchor;
+        self.view = view;
+    }
+
     pub(super) fn busy(&self) -> bool {
         self.loading || self.saving
     }
@@ -80,6 +151,7 @@ impl CalendarState {
         };
         time_scroll.set_offset(point(px(0.), px(-(first_hour as f32) * HOUR_HEIGHT)));
         Self {
+            tab_return: None,
             anchor,
             view,
             time_scroll,
@@ -453,7 +525,11 @@ impl CastleApp {
         false
     }
 
-    fn render_calendar_toolbar(&self, window: &gpui::Window, cx: &mut Context<Self>) -> Div {
+    fn render_calendar_toolbar(
+        &self,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         const ONE_ROW_MIN_WIDTH: f32 = 760.;
         let view = self.calendar.view;
         // Room for the longest title, so the arrows stay under the pointer.
@@ -468,7 +544,10 @@ impl CastleApp {
             View::Month => ("Previous month", "Next month"),
             View::Year => ("Previous year", "Next year"),
         };
-        div()
+        let toolbar = div()
+            .id("calendar-toolbar")
+            .debug_selector(|| "calendar-toolbar".into());
+        self.document_drag_source(toolbar, cx)
             .flex_none()
             .flex()
             .flex_wrap()
@@ -524,7 +603,7 @@ impl CastleApp {
                             super::controls::toolbar_button(candidate.label())
                                 .label(candidate.label())
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.calendar.view = candidate;
+                                    this.calendar.browse(this.calendar.anchor, candidate);
                                     cx.notify();
                                 }))
                         }),
@@ -534,18 +613,19 @@ impl CastleApp {
     }
 
     fn step_calendar(&mut self, forward: bool, cx: &mut Context<Self>) {
-        self.calendar.anchor = self.calendar.view.shift(self.calendar.anchor, forward);
+        let next = self.calendar.view.shift(self.calendar.anchor, forward);
+        self.calendar.browse(next, self.calendar.view);
         cx.notify();
     }
 
     fn show_calendar_today(&mut self, cx: &mut Context<Self>) {
-        self.calendar.anchor = Local::now().date_naive();
+        self.calendar
+            .browse(Local::now().date_naive(), self.calendar.view);
         cx.notify();
     }
 
     fn open_calendar_day(&mut self, date: NaiveDate, cx: &mut Context<Self>) {
-        self.calendar.anchor = date;
-        self.calendar.view = View::Day;
+        self.calendar.browse(date, View::Day);
         cx.notify();
     }
 

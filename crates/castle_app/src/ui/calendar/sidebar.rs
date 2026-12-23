@@ -145,7 +145,7 @@ impl CastleApp {
                                 },
                             ))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.calendar.anchor = date;
+                                this.calendar.browse(date, this.calendar.view);
                                 this.calendar.browsed = None;
                                 cx.notify();
                             }))
@@ -203,7 +203,7 @@ impl CastleApp {
                                 if this.calendar.busy() {
                                     return;
                                 }
-                                this.calendar.anchor = date;
+                                this.calendar.browse(date, this.calendar.view);
                                 if is_event {
                                     this.edit_calendar_event(note_id.clone(), date, window, cx);
                                 } else {

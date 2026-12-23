@@ -281,6 +281,7 @@ impl CastleApp {
                 form.busy = false;
                 match result {
                     Ok(moved) => {
+                        this.document_tabs.move_note(&form.note_id, &moved.note_id);
                         let viewing_moved_note =
                             matches!(&this.route, Route::Note(id) if id == &form.note_id);
                         this.close_note_placement(window, cx);

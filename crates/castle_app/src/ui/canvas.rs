@@ -67,6 +67,8 @@ use super::{
 use crate::{route::Route, theme::*};
 use gestures::Drag;
 use gestures::PlacementTool;
+pub(super) use view::board_title;
+pub(super) use viewport::Board;
 use viewport::CanvasViewport;
 use web_preview::WebPreviews;
 
@@ -514,7 +516,50 @@ impl CastleApp {
         );
     }
 
+    fn remember_canvas_view(&mut self) {
+        if let Some((board, view)) = self.canvas.active.as_ref().and_then(OpenCanvas::saved_view) {
+            self.canvas.views.insert(board, view);
+        }
+    }
+
+    pub(super) fn show_canvas_home(&mut self) {
+        self.leave_canvas_surface();
+        self.remember_canvas_view();
+        self.canvas.restore_pending = false;
+        self.canvas.active = None;
+        self.canvas.error = None;
+        self.canvas.task_error = None;
+    }
+
+    pub(super) fn current_board(&self) -> Option<Board> {
+        self.canvas.active.as_ref().map(OpenCanvas::board)
+    }
+
+    // Navigation has already passed ready_to_leave_canvas, including an
+    // asynchronous save if necessary. Keep both tabs if loading fails.
+    pub(super) fn resume_board(
+        &mut self,
+        board: Board,
+        close: Option<super::document_tabs::Document>,
+        cx: &mut Context<Self>,
+    ) {
+        let operation = match board {
+            Board::Managed(path) => CanvasLoad::Open(path),
+            Board::Local(path) => CanvasLoad::Local(path),
+        };
+        self.load_board(operation, close, cx);
+    }
+
     fn load_canvas(&mut self, operation: CanvasLoad, cx: &mut Context<Self>) {
+        self.load_board(operation, None, cx);
+    }
+
+    fn load_board(
+        &mut self,
+        operation: CanvasLoad,
+        close: Option<super::document_tabs::Document>,
+        cx: &mut Context<Self>,
+    ) {
         if self.canvas.importing {
             return;
         }
@@ -549,11 +594,7 @@ impl CastleApp {
                 this.canvas.opening = false;
                 match result {
                     Ok((document, local_path)) => {
-                        if let Some((board, view)) =
-                            this.canvas.active.as_ref().and_then(OpenCanvas::saved_view)
-                        {
-                            this.canvas.views.insert(board, view);
-                        }
+                        this.remember_canvas_view();
                         if local_path.is_none()
                             && this.library_state.preferences().last_opened_canvas
                                 != document.file.relative_path
@@ -567,6 +608,10 @@ impl CastleApp {
                         }
                         this.canvas.active =
                             Some(OpenCanvas::new(document, local_path, cx.focus_handle()));
+                        if let Some(tab) = close {
+                            this.document_tabs.remove(&tab);
+                        }
+                        this.track_current_document();
                         this.sync_canvas_task_relations(cx);
                         this.canvas.creating = false;
                         this.canvas.name.update(cx, |input, cx| input.clear(cx));
