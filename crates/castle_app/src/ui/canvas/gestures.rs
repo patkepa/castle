@@ -29,6 +29,9 @@ impl PlacementTool {
                 Self::Media => (360, 260),
                 Self::Task => super::task_cards::TASK_CARD_SIZE,
                 Self::Card(CanvasNodeKind::Group) => (520, 340),
+                #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+                Self::Card(CanvasNodeKind::Link) => (840, 560),
+                #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
                 Self::Card(CanvasNodeKind::Link) => (280, 150),
                 Self::Card(_) => (280, 180),
             };

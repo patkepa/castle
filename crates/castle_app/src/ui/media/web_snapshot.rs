@@ -18,6 +18,7 @@ unsafe extern "C" {
         context: *mut c_void,
         callback: Callback,
     ) -> *mut c_void;
+    fn castle_canvas_web_preview_borrow(view: *mut c_void) -> *mut c_void;
     fn castle_canvas_web_preview_frame(job: *mut c_void, context: *mut c_void, callback: Callback);
     fn castle_svg_image_preview_start(
         bytes: *const u8,
@@ -111,6 +112,15 @@ pub(super) async fn open_svg(
 }
 
 impl Job {
+    pub(in crate::ui) fn browser(view: &wry::WebView) -> Option<Self> {
+        use wry::WebViewExtMacOS;
+        let native = view.webview();
+        // The capture job retains the WKWebView but never replaces its Wry
+        // delegates or stops navigation when the card becomes interactive.
+        let job = unsafe { castle_canvas_web_preview_borrow(&*native as *const _ as *mut c_void) };
+        (!job.is_null()).then_some(Self(job))
+    }
+
     pub(in crate::ui) async fn frame(
         &self,
         background: &BackgroundExecutor,

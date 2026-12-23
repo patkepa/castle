@@ -6,6 +6,8 @@ mod text_raster;
 pub(crate) use text_raster::CanvasTextRaster;
 mod text;
 pub(super) use text::CanvasText;
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+mod browser;
 mod card_scale;
 mod card_view;
 mod cards;
@@ -90,6 +92,8 @@ struct OpenCanvas {
     viewport: CanvasViewport,
     spatial: std::cell::RefCell<spatial::SpatialIndex>,
     min_zoom: f64,
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+    browsers: HashMap<String, std::rc::Rc<browser::Browser>>,
     web_previews: WebPreviews,
     markdown: std::cell::RefCell<markdown::MarkdownCache>,
     scroll: ScrollHandle,
@@ -187,6 +191,8 @@ impl OpenCanvas {
             viewport,
             spatial: Default::default(),
             min_zoom: viewport.zoom.min(0.25),
+            #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+            browsers: Default::default(),
             web_previews: WebPreviews::default(),
             markdown: Default::default(),
             scroll: ScrollHandle::new(),
