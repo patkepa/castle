@@ -149,7 +149,7 @@ impl OpenCanvas {
             .iter()
             .find(|n| n.id == target && n.id != source.id)?;
         let side = to_side.unwrap_or_else(|| Side::pair(Rect::from(from), Rect::from(to)).1);
-        let id = self.unique_id("edge");
+        let id = self.new_edge_id("edge");
         let mut edge = CanvasEdge {
             id: id.clone(),
             from_node: source.id,

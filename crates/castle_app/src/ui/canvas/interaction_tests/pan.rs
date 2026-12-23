@@ -68,8 +68,10 @@ fn dragging_across_an_image_keeps_the_selection_and_clicking_it_selects_it(
     assert_eq!(after.0, ["a"]);
     assert_ne!(after.1, before.1, "the board moved");
     let image = position(&app, cx, 400, 50);
+    let bounds = cx.debug_bounds("canvas-card-image").unwrap();
     cx.simulate_click(image, Modifiers::default());
     assert_eq!(state(&app, cx), (vec!["b".to_owned()], after.1));
+    assert_eq!(cx.debug_bounds("canvas-card-image"), Some(bounds));
     drag(cx, image, &[(20., 0.)]);
     assert_eq!(state(&app, cx).0, ["b"]);
 }

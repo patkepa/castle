@@ -1,7 +1,6 @@
-//! Short camera moves and reveals for newly created objects. Only local
-//! insertions allocate an ID, so loading a board or panning never replays them.
+//! Short camera moves and reveals for newly created edges.
 
-use super::{CastleApp, viewport::CanvasViewport};
+use super::{CastleApp, OpenCanvas, viewport::CanvasViewport};
 use crate::ui::motion::TRAVEL;
 use gpui::{Context, Window};
 use std::{
@@ -14,7 +13,7 @@ const REVEAL: Duration = Duration::from_millis(190);
 #[derive(Default)]
 pub(super) struct CanvasMotion {
     camera: Option<CameraMove>,
-    new_objects: HashMap<String, Option<Instant>>,
+    new_edges: HashMap<String, Option<Instant>>,
     now: Option<Instant>,
 }
 
@@ -38,17 +37,21 @@ impl CameraMove {
     }
 }
 
+impl OpenCanvas {
+    pub(super) fn new_edge_id(&mut self, prefix: &str) -> String {
+        let id = self.unique_id(prefix);
+        self.motion.new_edges.insert(id.clone(), None);
+        id
+    }
+}
+
 impl CanvasMotion {
     pub(super) fn stop_camera(&mut self) {
         self.camera = None;
     }
 
-    pub(super) fn introduce(&mut self, id: String) {
-        self.new_objects.insert(id, None);
-    }
-
     pub(super) fn reveal(&self, id: &str) -> f32 {
-        let Some(Some(start)) = self.new_objects.get(id) else {
+        let Some(Some(start)) = self.new_edges.get(id) else {
             return 1.;
         };
         let t = self
@@ -115,14 +118,14 @@ impl CastleApp {
         let snap = !visible || cx.reduce_motion();
         let now = cx.background_executor().now();
         if snap {
-            active.motion.new_objects.clear();
-        } else if !active.motion.new_objects.is_empty() {
+            active.motion.new_edges.clear();
+        } else if !active.motion.new_edges.is_empty() {
             active.motion.now = Some(now);
             active
                 .motion
-                .new_objects
+                .new_edges
                 .retain(|_, start| now.duration_since(*start.get_or_insert(now)) < REVEAL);
-            if !active.motion.new_objects.is_empty() {
+            if !active.motion.new_edges.is_empty() {
                 window.request_animation_frame();
             }
         }

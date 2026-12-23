@@ -173,7 +173,7 @@ impl CastleApp {
             })
             .collect();
         for e in &mut edges {
-            e.id = active.unique_id("edge");
+            e.id = active.new_edge_id("edge");
         }
         active.remember();
         active.document.data.nodes.extend(copies);

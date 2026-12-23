@@ -93,16 +93,14 @@ impl Element for CanvasText {
         let style = window.text_style();
         let zoom = self.zoom;
         let font = style.font_size.to_pixels(window.rem_size());
-        let line_height = board_pixels(
-            style.line_height.to_pixels(font.into(), window.rem_size()),
-            zoom,
-        );
+        // Keep the requested screen height exact, including pixel-snapped editor lines.
+        let line_height = style.line_height.to_pixels(font.into(), window.rem_size());
         let font = board_pixels(font, zoom);
         let text = self.text.clone();
         let probes = Rc::new(RefCell::new(Vec::new()));
         let state = TextMeasurements {
             probes: Rc::clone(&probes),
-            line_height: line_height * zoom,
+            line_height,
             align: style.text_align,
             ink: (style.underline.is_none()
                 && style.strikethrough.is_none()
@@ -136,10 +134,9 @@ impl Element for CanvasText {
                 let mut size = Size::<Pixels>::default();
                 for line in &lines {
                     let extent = line.size(line_height);
-                    size.width = size.width.max(extent.width);
+                    size.width = size.width.max(extent.width * zoom);
                     size.height += extent.height;
                 }
-                let size = gpui::size(size.width * zoom, size.height * zoom);
                 probes.borrow_mut().push(Measurement {
                     size,
                     lines: lines.into_vec(),

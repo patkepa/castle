@@ -2,10 +2,7 @@ use super::*;
 use crate::ui::motion::advance_frame;
 use gpui_kit::test::TestWindowExt;
 
-#[gpui::test]
-fn double_click_types_immediately_and_undo_groups_continuous_typing(cx: &mut TestAppContext) {
-    let (app, cx, _fixture) = canvas_window(cx);
-    let at = position(&app, cx, 220, 180);
+fn second_click(cx: &mut gpui::VisualTestContext, at: gpui::Point<gpui::Pixels>) {
     cx.simulate_event(gpui::MouseDownEvent {
         button: MouseButton::Left,
         position: at,
@@ -19,6 +16,66 @@ fn double_click_types_immediately_and_undo_groups_continuous_typing(cx: &mut Tes
         modifiers: Modifiers::default(),
         click_count: 2,
     });
+}
+
+#[gpui::test]
+fn selecting_and_editing_keep_the_card_content_in_place(cx: &mut TestAppContext) {
+    let (app, cx, _fixture) = canvas_window(cx);
+    advance_frame(cx, 16);
+    app.update(cx, |view, cx| {
+        let board = view.canvas.active.as_mut().unwrap();
+        board.document.data.nodes.truncate(1);
+        board.document.data.edges.clear();
+        board.document.data.nodes[0].set_text(
+            "text",
+            "# Title\n\nA paragraph long enough to wrap across lines.",
+        );
+        cx.notify();
+    });
+    for zoom in [0.713, 0.75, 1., 1.2, 1.5] {
+        app.update(cx, |view, cx| {
+            let board = view.canvas.active.as_mut().unwrap();
+            board.viewport = CanvasViewport {
+                x: -180.,
+                y: -110.,
+                zoom,
+            };
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let at = position(&app, cx, 100, 50);
+        let preview = cx.debug_bounds("canvas-card-markdown").unwrap();
+        let heading = cx.debug_bounds("canvas-markdown-block-0").unwrap();
+        let paragraph = cx.debug_bounds("canvas-markdown-block-1").unwrap();
+        cx.simulate_click(at, Modifiers::default());
+        assert_eq!(cx.debug_bounds("canvas-markdown-block-1"), Some(paragraph));
+        second_click(cx, at);
+        assert_eq!(cx.debug_bounds("note-editor"), Some(preview));
+        assert_eq!(cx.debug_bounds("note-block-0"), Some(heading));
+        assert_eq!(cx.debug_bounds("note-block-1"), Some(paragraph));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(cx.debug_bounds("canvas-markdown-block-1"), Some(paragraph));
+        cx.simulate_click(position(&app, cx, 250, 140), Modifiers::default());
+    }
+}
+
+#[gpui::test]
+fn new_cards_open_at_their_final_size_and_position(cx: &mut TestAppContext) {
+    let (app, cx, _fixture) = canvas_window(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(false));
+    advance_frame(cx, 16);
+    let at = position(&app, cx, 220, 180);
+    second_click(cx, at);
+    let first = cx.debug_bounds("note-editor").unwrap();
+    advance_frame(cx, 250);
+    assert_eq!(cx.debug_bounds("note-editor"), Some(first));
+}
+
+#[gpui::test]
+fn double_click_types_immediately_and_undo_groups_continuous_typing(cx: &mut TestAppContext) {
+    let (app, cx, _fixture) = canvas_window(cx);
+    let at = position(&app, cx, 220, 180);
+    second_click(cx, at);
     let text = |cx: &gpui::VisualTestContext| {
         cx.read(|cx| {
             let active = app.read(cx).canvas.active.as_ref().unwrap();

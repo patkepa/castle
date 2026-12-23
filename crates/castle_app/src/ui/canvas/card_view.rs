@@ -14,6 +14,9 @@ use gpui::{
     SharedString, StyledImage, Window, div, img, prelude::*, px, rgb,
 };
 use std::path::Path;
+
+const CARD_BORDER: f64 = 1.;
+
 impl CastleApp {
     pub(super) fn render_canvas_card(
         &self,
@@ -25,15 +28,10 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let rect = active.rect_for(node);
-        let mut viewport = active.viewport;
-        let mut position = viewport.position(rect.x, rect.y);
-        if active.drag.is_none() {
-            let inset = (1. - active.motion.reveal(&node.id)) as f64 * 0.035;
-            position.x += px((rect.width as f64 * inset * viewport.zoom) as f32);
-            position.y += px((rect.height as f64 * inset * viewport.zoom) as f32);
-            viewport.zoom *= 1. - 2. * inset;
-        }
+        let viewport = active.viewport;
+        let position = viewport.position(rect.x, rect.y);
         let selected = active.selected.contains(&node.id);
+        let highlighted = selected || connect_target;
         let accent = node
             .text("color")
             .map(|value| canvas_color(Some(value), MUTED));
@@ -114,12 +112,8 @@ impl CastleApp {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .border(scale(if !web && (selected || connect_target) {
-                2.
-            } else {
-                1.
-            }))
-            .border_color(if selected || connect_target {
+            .border(scale(CARD_BORDER))
+            .border_color(if highlighted {
                 rgb(ACCENT_HOVER)
             } else if let Some(color) = accent {
                 gpui::rgba(color << 8 | if group { 122 } else { 158 })
@@ -186,7 +180,7 @@ impl CastleApp {
                 let Some(task) = task else { return card };
                 let state = super::task_cards::face::FrameState {
                     accent,
-                    selected: selected || connect_target,
+                    selected: highlighted,
                     hovered: active.hovered.as_deref() == Some(&node.id),
                 };
                 let face = self.render_task_face(library, active, node, task, window, cx);
@@ -304,7 +298,7 @@ impl CastleApp {
                             blocks,
                             source_id,
                             library,
-                            rect.width as f64 - if selected || connect_target { 4. } else { 2. },
+                            rect.width as f64 - 2. * CARD_BORDER,
                             window,
                             cx,
                         )
@@ -349,6 +343,7 @@ impl CastleApp {
                 |card, path| {
                     card.child(
                         div()
+                            .debug_selector(|| "canvas-card-image".into())
                             .flex_1()
                             .min_h_0()
                             .relative()
@@ -418,6 +413,16 @@ impl CastleApp {
                     )
                 },
             )
+            // The extra selection stroke must not change the space available to the content.
+            .when(highlighted && !web && task.is_none(), |card| {
+                card.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .border(scale(CARD_BORDER))
+                        .border_color(rgb(ACCENT_HOVER)),
+                )
+            })
             .into_any_element();
         super::card_scale::CardScale {
             rem_size: window.rem_size() * viewport.zoom as f32,

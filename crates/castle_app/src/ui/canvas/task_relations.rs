@@ -261,7 +261,7 @@ impl OpenCanvas {
                 continue;
             }
             let mut edge = CanvasEdge {
-                id: self.unique_id("relation"),
+                id: self.new_edge_id("relation"),
                 from_node: from,
                 to_node: to,
                 properties: Default::default(),

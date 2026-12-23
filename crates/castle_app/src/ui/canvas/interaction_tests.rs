@@ -81,6 +81,8 @@ fn canvas_fixture(
             app.library_chooser_visible = false;
             app.library_state.activate(session.epoch());
             app.library_state.apply(ready);
+            // Image cards resolve files in the session's temporary working tree.
+            app.session = Some(session);
             app.route = Route::Canvas;
             app.canvas.active = Some(OpenCanvas::new(document, Some(path), cx.focus_handle()));
             app

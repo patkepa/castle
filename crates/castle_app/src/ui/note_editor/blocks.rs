@@ -406,6 +406,7 @@ fn type_size(block: &Block) -> (Pixels, Pixels) {
 pub(super) struct RowMetrics {
     line_height: Pixels,
     text_size: Pixels,
+    heading_weight: FontWeight,
     gap: Pixels,
     marker_width: Pixels,
     marker_gap: Pixels,
@@ -421,6 +422,7 @@ impl RowMetrics {
             return Self {
                 line_height,
                 text_size,
+                heading_weight: FontWeight::BOLD,
                 gap: gap(block, previous),
                 marker_width: px(22.),
                 marker_gap: px(12.),
@@ -430,16 +432,23 @@ impl RowMetrics {
             };
         };
         let zoom = field.card_zoom.unwrap_or(1.);
+        let card = field.card_zoom.is_some();
         let (height, size) = match block.content() {
             Content::Heading { level: 1, .. } => (23., 17.),
             Content::Heading { level: 2, .. } => (21., 15.),
             Content::Heading { .. } => (20., 13.),
-            _ if field.card_zoom.is_some() => (18., 12.),
-            _ => (19., 13.),
+            _ => (19., if card { 12. } else { 13. }),
         };
+        // Canvas headings share the preview's line height with body text.
+        let height = if card { 18. } else { height };
         Self {
             line_height: px(height * zoom),
             text_size: px(size * zoom),
+            heading_weight: if card {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::BOLD
+            },
             gap: px(if previous.is_some() { 6. * zoom } else { 0. }),
             marker_width: px(22. * zoom),
             marker_gap: px(4. * zoom),
@@ -534,6 +543,7 @@ pub(super) fn row(
         control,
         layout.scroll,
         accessible.label.clone(),
+        metrics.heading_weight,
     )
     .text_size(text_size)
     .line_height(line_height);
@@ -665,15 +675,20 @@ fn content(
     control: Option<gpui::Div>,
     scroll: Option<gpui::ScrollHandle>,
     label: SharedString,
+    heading_weight: FontWeight,
 ) -> gpui::Stateful<gpui::Div> {
-    let id = ("note-block", block.id().number());
-    let row = div().id(id).w_full().min_w_0();
+    let number = block.id().number();
+    let row = div()
+        .id(("note-block", number))
+        .debug_selector(move || format!("note-block-{number}"))
+        .w_full()
+        .min_w_0();
     match block.content() {
         Content::Heading { level, .. } => row
             .role(Role::Heading)
             .aria_level(usize::from(*level))
             .aria_label(label)
-            .font_weight(FontWeight::BOLD)
+            .font_weight(heading_weight)
             .text_color(rgb(TEXT))
             .children(texts),
         Content::Code { .. } => row

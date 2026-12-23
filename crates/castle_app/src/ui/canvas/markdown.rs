@@ -69,6 +69,7 @@ impl CastleApp {
             matches!(blocks.last(), Some(Block::Footnotes(_))).then(FootnoteNavigation::default);
         let content = div()
             .id("canvas-card-markdown")
+            .debug_selector(|| "canvas-card-markdown".into())
             .min_h_0()
             .min_w_0()
             .flex_1()
@@ -80,7 +81,12 @@ impl CastleApp {
             .flex_col()
             .gap(scale(6.))
             .text_size(super::viewport::zoomed_font_size(12., zoom))
-            .line_height(scale(18.));
+            // GPUI snaps each editor line to a device pixel before measuring a paragraph.
+            .line_height(if source_id.is_empty() {
+                window.pixel_snap(scale(18.))
+            } else {
+                scale(18.)
+            });
         // Long notes can extend many screens below a card. Keep footnote
         // navigation on the scroll container that owns its anchor locations.
         if blocks.len() >= 12 && footnotes.is_none() {

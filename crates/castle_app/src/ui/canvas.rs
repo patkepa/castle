@@ -948,7 +948,6 @@ impl OpenCanvas {
             if !self.document.data.nodes.iter().any(|node| node.id == id)
                 && !self.document.data.edges.iter().any(|edge| edge.id == id)
             {
-                self.motion.introduce(id.clone());
                 return id;
             }
         }
