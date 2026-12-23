@@ -397,15 +397,22 @@ impl CastleApp {
                     .flex()
                     .flex_col()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(200.))
                     .gap_1()
                     .child(
                         div()
+                            .truncate()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(view.period_label(self.calendar.anchor)),
                     )
-                    .child(div().text_xs().text_color(rgb(MUTED)).child(detail)),
+                    .child(
+                        div()
+                            .truncate()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child(detail),
+                    ),
             )
             .child(
                 div()

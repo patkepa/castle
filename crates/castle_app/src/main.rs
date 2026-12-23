@@ -177,6 +177,7 @@ async fn open_desktop_window(
                     // The top bar is the title bar and moves the window itself.
                     app_owns_titlebar_drag: true,
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(640.), px(480.))),
                     ..Default::default()
                 },
                 cx,

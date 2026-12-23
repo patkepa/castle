@@ -311,6 +311,47 @@ mod tests {
     }
 
     #[gpui::test]
+    fn finder_and_dock_requests_share_a_window_during_launch_and_reopen(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{WindowRequest, start_windows};
+
+        let temp = tempfile::tempdir().unwrap();
+        let launcher = castle_app::SessionLauncher::for_process(
+            temp.path(),
+            Some(Path::new("Castle.app/Contents/MacOS/castle-app")),
+            None,
+            Some(temp.path().join("cache")),
+        );
+        let (send, receive) = async_channel::unbounded();
+        cx.update(|cx| {
+            cx.set_quit_mode(gpui::QuitMode::Explicit);
+            crate::theme::init_kit(cx);
+            start_windows((launcher, None, Ok(vec![]), Ok(None)), receive, cx);
+        });
+
+        for _ in 0..2 {
+            let link = "castle://app/note/notes/guide";
+            let request = OpenRequest::from_url(link).unwrap();
+            send.try_send(WindowRequest::Reopen).unwrap();
+            send.try_send(WindowRequest::Open(request)).unwrap();
+            cx.run_until_parked();
+
+            let windows = cx.windows();
+            assert_eq!(windows.len(), 1);
+            windows[0]
+                .update(cx, |root, window, cx| {
+                    let view = view_in_root(root, cx).unwrap();
+                    assert_eq!(view.read(cx).pending_open, OpenRequest::from_url(link));
+                    window.remove_window();
+                })
+                .unwrap();
+            cx.run_until_parked();
+            assert!(cx.windows().is_empty());
+        }
+    }
+
+    #[gpui::test]
     fn finder_requests_and_recovery_cancellation_work_before_opening_a_library(
         cx: &mut gpui::TestAppContext,
     ) {

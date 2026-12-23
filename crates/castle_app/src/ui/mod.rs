@@ -601,6 +601,7 @@ impl CastleApp {
         let Some(destination) = self.history().destination(&navigation).cloned() else {
             return false;
         };
+        self.close_sidebar_overlay(cx);
         let route = destination.route;
         let heading = destination.heading;
         if self.route == route && self.history().current().heading == heading {
@@ -768,7 +769,7 @@ impl CastleApp {
             .overflow_hidden()
             .bg(rgb(CANVAS))
             .when(show_project && self.route.is_library(), |main| {
-                main.child(self.render_library_toolbar(cx))
+                main.child(self.render_library_toolbar(window, cx))
                     .when_some(self.library_creation.as_ref(), |main, form| {
                         main.child(self.render_library_creation(form, cx))
                     })
@@ -983,12 +984,21 @@ impl CastleApp {
         div().text_color(rgb(LINE)).child("/")
     }
 
-    fn render_library_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        self.page_toolbar(cx)
+    /// The folder's actions share the row above the page when they fit, and
+    /// otherwise get a row of their own.
+    fn render_library_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        const ONE_ROW_MIN_WIDTH: f32 = 860.;
+        let in_folder = !matches!(self.route, Route::Library { section: None, .. });
+        let actions = |row: gpui::Div, cx: &mut Context<Self>| {
+            row.children(self.library_creation_buttons(cx))
+                .children(self.remove_folder_button(cx))
+                .children(self.pin_folder_button(cx))
+        };
+        let two_rows = in_folder && self.page_width(window) < ONE_ROW_MIN_WIDTH;
+        let top = self
+            .page_toolbar(cx)
             .child(div().flex_1())
-            .children(self.library_creation_buttons(cx))
-            .children(self.remove_folder_button(cx))
-            .children(self.pin_folder_button(cx))
+            .when(!two_rows, |row| actions(row, cx))
             .child(self.search_input.clone())
             .child(
                 div()
@@ -996,9 +1006,26 @@ impl CastleApp {
                     .flex()
                     .border_1()
                     .border_color(rgb(LINE))
+                    .flex_none()
                     .child(self.view_toggle("list-view", "list", ViewMode::List, cx))
                     .child(self.view_toggle("grid-view", "grid-view", ViewMode::Grid, cx)),
-            )
+            );
+        div().flex_none().child(top).when(two_rows, |toolbar| {
+            toolbar.child(actions(
+                div()
+                    .debug_selector(|| "library-actions-row".into())
+                    .min_h(px(40.))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .border_b_1()
+                    .border_color(rgb(LINE_SOFT))
+                    .bg(rgb(NAV)),
+                cx,
+            ))
+        })
     }
 
     fn view_toggle(

@@ -186,9 +186,15 @@ impl Render for CastleApp {
                         div()
                             .flex_1()
                             .min_h_0()
+                            .relative()
                             .flex()
-                            .children(self.render_sidebar(cx))
-                            .child(self.render_main(heading.as_deref(), window, cx)),
+                            .when(!self.view_settings.narrow, |row| {
+                                row.children(self.render_sidebar(cx))
+                            })
+                            .child(self.render_main(heading.as_deref(), window, cx))
+                            .when(self.view_settings.narrow, |row| {
+                                row.children(self.render_sidebar_overlay(cx))
+                            }),
                     ),
             ),
         }

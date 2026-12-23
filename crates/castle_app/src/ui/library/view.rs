@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use castle_runtime::{AppSnapshot, CatalogNote, LibraryFolder, SectionSummary};
 use gpui::{
-    AnyElement, Context, FontWeight, IntoElement, SharedString, UniformListScrollHandle, div,
+    AnyElement, Context, Div, FontWeight, IntoElement, SharedString, UniformListScrollHandle, div,
     prelude::*, px, rgb, uniform_list,
 };
 
@@ -102,6 +102,7 @@ impl CastleApp {
                 page = page.child(self.empty_library());
             } else {
                 page = page
+                    .pb_0()
                     .child(self.render_entries(library, section_id, &folders, &notes, scroll, cx));
             }
         } else {
@@ -119,7 +120,8 @@ impl CastleApp {
             page = if sections.is_empty() {
                 page.child(self.empty_search())
             } else {
-                page.child(self.render_sections(&sections, scroll, cx))
+                page.pb_0()
+                    .child(self.render_sections(&sections, scroll, cx))
             };
         }
         page
@@ -178,6 +180,9 @@ impl CastleApp {
                     let mut container = div()
                         .h(px(this.library_row_height(columns)))
                         .w_full()
+                        .when(this.metrics().framed_lists, |row| {
+                            row.border_l_1().border_color(rgb(LINE))
+                        })
                         .when(columns == 3, |row| row.grid().grid_cols(3))
                         .when(columns == 1, |row| row.flex());
                     for (index, section) in sections
@@ -187,11 +192,10 @@ impl CastleApp {
                         .skip(row * columns)
                     {
                         container =
-                            container.child(div().min_w_0().w_full().child(this.section_tile(
-                                section,
-                                index == selected,
-                                cx,
-                            )));
+                            container.child(this.framed_tile(
+                                this.section_tile(section, index == selected, cx),
+                                row,
+                            ));
                     }
                     container
                 })
@@ -200,11 +204,30 @@ impl CastleApp {
         )
         .min_h_0()
         .flex_1()
-        .when(self.metrics().framed_lists, |list| {
-            list.border_t_1().border_l_1().border_color(rgb(LINE))
-        })
         .track_scroll(scroll)
         .pb(self.scroll_clearance())
+        .when(self.metrics().framed_lists, |list| {
+            list.pb(self.metrics().library_page_bottom)
+        })
+    }
+
+    /// Holds a tile in its row. The first row draws the top of the frame over
+    /// its tiles, so the frame ends where the tiles do.
+    fn framed_tile(&self, tile: AnyElement, row: usize) -> Div {
+        div().relative().min_w_0().w_full().child(tile).when(
+            row == 0 && self.metrics().framed_lists,
+            |tile| {
+                tile.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(1.))
+                        .bg(rgb(LINE)),
+                )
+            },
+        )
     }
 
     fn section_tile(
@@ -318,6 +341,9 @@ impl CastleApp {
                     let mut container = div()
                         .h(px(this.library_row_height(columns)))
                         .w_full()
+                        .when(this.metrics().framed_lists, |row| {
+                            row.border_l_1().border_color(rgb(LINE))
+                        })
                         .when(columns == 3, |row| row.grid().grid_cols(3))
                         .when(columns == 1, |row| row.flex());
                     for (index, entry) in entries
@@ -334,7 +360,7 @@ impl CastleApp {
                                 .note_tile(note, index == selected, cx)
                                 .into_any_element(),
                         };
-                        container = container.child(div().min_w_0().w_full().child(tile));
+                        container = container.child(this.framed_tile(tile, row));
                     }
                     container
                 })
@@ -343,14 +369,11 @@ impl CastleApp {
         )
         .min_h_0()
         .flex_1()
-        .when(self.metrics().framed_lists, |list| {
-            list.mt_6()
-                .border_t_1()
-                .border_l_1()
-                .border_color(rgb(LINE))
-        })
         .track_scroll(scroll)
         .pb(self.scroll_clearance())
+        .when(self.metrics().framed_lists, |list| {
+            list.mt_6().pb(self.metrics().library_page_bottom)
+        })
     }
 
     fn folder_tile(

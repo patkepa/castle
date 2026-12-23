@@ -31,6 +31,9 @@ impl TableAlignment {
     }
 }
 
+/// The narrowest page that fits the outline beside a note.
+const OUTLINE_MIN_WIDTH: f32 = 760.;
+
 struct MentionTarget<'a> {
     position: LinkPosition,
     scroll: &'a ScrollHandle,
@@ -189,6 +192,10 @@ impl CastleApp {
             ));
         }
 
+        // Without room beside the note, its connections go below it. The phone
+        // shows neither.
+        let outline_beside = !self.on_phone() && self.page_width(window) >= OUTLINE_MIN_WIDTH;
+        let outline_below = !self.on_phone() && !outline_beside && !content.backlinks.is_empty();
         let reader = div()
             .id(SharedString::from(format!("note-reader-{note_id}")))
             .min_h_0()
@@ -202,12 +209,23 @@ impl CastleApp {
                     .max_w(px(1120.0))
                     .mx_auto()
                     .flex()
-                    .items_start()
+                    .map(|layout| {
+                        if outline_below {
+                            layout.flex_col()
+                        } else {
+                            layout.items_start()
+                        }
+                    })
                     .child(article)
-                    .when(
-                        !cfg!(target_os = "ios") || window.viewport_size().width >= px(1000.),
-                        |layout| layout.child(self.note_outline(library, note_id, content, cx)),
-                    ),
+                    .when(outline_beside || outline_below, |layout| {
+                        layout.child(self.note_outline(
+                            library,
+                            note_id,
+                            content,
+                            outline_beside,
+                            cx,
+                        ))
+                    }),
             );
         let scroll = self.note_scroll.clone();
         div()
@@ -766,10 +784,9 @@ impl CastleApp {
                         .whitespace_normal()
                         .child(CanvasText::new(text, zoom)),
                 ),
-                Inline::Text(text) if self.on_phone() => {
+                Inline::Text(text) => {
                     row.child(div().min_w_0().max_w_full().whitespace_normal().child(text))
                 }
-                Inline::Text(text) => row.child(text),
                 Inline::Strong(parts) => row.child(
                     div()
                         .id(("strong", index))
@@ -981,18 +998,26 @@ impl CastleApp {
         library: &AppSnapshot,
         note_id: &str,
         content: &NoteContent,
+        beside: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let aside = div()
-            .w(px(280.0))
+            .debug_selector(|| "note-outline".into())
             .flex_none()
-            .mt_12()
-            .mr_8()
-            .p_5()
-            .border_l_1()
-            .border_color(rgb(LINE));
+            .border_color(rgb(LINE))
+            .map(|aside| {
+                if beside {
+                    aside.w(px(280.0)).mt_12().mr_8().p_5().border_l_1()
+                } else {
+                    aside
+                        .mx(self.metrics().reader_inset_x)
+                        .mb_12()
+                        .pt_5()
+                        .border_t_1()
+                }
+            });
 
-        let show_outline = self.library_state.preferences().table_of_contents;
+        let show_outline = beside && self.library_state.preferences().table_of_contents;
         self.outline_items(aside, library, note_id, content, show_outline, cx)
     }
 

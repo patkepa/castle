@@ -127,6 +127,7 @@ pub(crate) struct TextInput {
     active_match: Option<usize>,
     /// Stretches a fixed-width input across its container, as on iPhone.
     fill_width: bool,
+    code: bool,
     /// Draws a single-line input as bare text, without a field's frame.
     plain: bool,
 }
@@ -144,6 +145,7 @@ impl TextInput {
             selected_range: 0..0,
             selection_reversed: false,
             fill_width: false,
+            code: false,
             plain: false,
             marked_range: None,
             kind,
@@ -184,6 +186,12 @@ impl TextInput {
 
     pub(crate) fn fill_width(mut self) -> Self {
         self.fill_width = true;
+        self
+    }
+
+    /// Uses the code font, for editing a note's source.
+    pub(crate) fn code(mut self) -> Self {
+        self.code = true;
         self
     }
 
@@ -922,64 +930,65 @@ impl gpui::Render for TextInput {
             | TextInputKind::TaskSearch
             | TextInputKind::LibraryEntry
             | TextInputKind::SheetCell
-            | TextInputKind::FormField(_) => base
-                .h(px(if self.kind == TextInputKind::Palette {
-                    40.0
-                } else {
-                    28.0
-                }))
-                .when(
-                    self.fill_width
-                        || matches!(
-                            self.kind,
-                            TextInputKind::Palette
-                                | TextInputKind::SheetCell
-                                | TextInputKind::FormField(_)
-                        ),
-                    |element| element.w_full(),
-                )
-                .when(
-                    !self.fill_width
-                        && !matches!(
-                            self.kind,
-                            TextInputKind::Palette
-                                | TextInputKind::SheetCell
-                                | TextInputKind::FormField(_)
-                        ),
-                    |element| {
-                        element.w(px(match self.kind {
-                            TextInputKind::Find | TextInputKind::LibraryEntry => 260.0,
-                            _ => 220.0,
-                        }))
-                    },
-                )
-                .when(!self.plain, |element| {
-                    element
-                        .px_3()
-                        .border_1()
-                        .border_color(rgb(if focused { ACTIVE } else { LINE }))
-                        .bg(rgb(PANEL))
-                        .text_xs()
-                })
-                .when(self.plain, |element| element.h_auto().w_full())
-                .text_color(rgb(if self.content.is_empty() { MUTED } else { TEXT }))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, event, window, cx| {
-                        this.mouse_down_line(0, event, window, cx)
-                    }),
-                )
-                .on_mouse_move(
-                    cx.listener(|this, event, window, cx| {
+            | TextInputKind::FormField(_) => {
+                base.flex()
+                    .items_center()
+                    .h(px(if self.kind == TextInputKind::Palette {
+                        40.0
+                    } else {
+                        28.0
+                    }))
+                    .when(
+                        self.fill_width
+                            || matches!(
+                                self.kind,
+                                TextInputKind::Palette
+                                    | TextInputKind::SheetCell
+                                    | TextInputKind::FormField(_)
+                            ),
+                        |element| element.w_full(),
+                    )
+                    .when(
+                        !self.fill_width
+                            && !matches!(
+                                self.kind,
+                                TextInputKind::Palette
+                                    | TextInputKind::SheetCell
+                                    | TextInputKind::FormField(_)
+                            ),
+                        |element| {
+                            element.w(px(match self.kind {
+                                TextInputKind::Find | TextInputKind::LibraryEntry => 260.0,
+                                _ => 220.0,
+                            }))
+                        },
+                    )
+                    .when(!self.plain, |element| {
+                        element
+                            .px_3()
+                            .border_1()
+                            .border_color(rgb(if focused { ACTIVE } else { LINE }))
+                            .bg(rgb(PANEL))
+                            .text_xs()
+                    })
+                    .when(self.plain, |element| element.h_auto().w_full())
+                    .text_color(rgb(if self.content.is_empty() { MUTED } else { TEXT }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event, window, cx| {
+                            this.mouse_down_line(0, event, window, cx)
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(|this, event, window, cx| {
                         this.mouse_move_line(0, event, window, cx)
-                    }),
-                )
-                .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
-                .child(TextLineElement {
-                    input: cx.entity(),
-                    line: 0,
-                })
-                .into_any_element(),
+                    }))
+                    .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+                    .child(TextLineElement {
+                        input: cx.entity(),
+                        line: 0,
+                    })
+                    .into_any_element()
+            }
             TextInputKind::Editor => {
                 let line_count = self.line_starts.len();
                 let input = cx.entity();
@@ -987,7 +996,9 @@ impl gpui::Render for TextInput {
                     .border_1()
                     .border_color(rgb(if focused { ACTIVE } else { LINE }))
                     .bg(rgb(PANEL))
-                    .font_family(crate::theme::CODE_FONT)
+                    .when(self.code, |editor| {
+                        editor.font_family(crate::theme::CODE_FONT)
+                    })
                     .text_sm()
                     .line_height(px(EDITOR_LINE_HEIGHT))
                     .text_color(rgb(TEXT))

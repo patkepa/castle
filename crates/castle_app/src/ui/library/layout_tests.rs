@@ -158,5 +158,13 @@ fn library_tiles_match_their_row_height(cx: &mut gpui::TestAppContext) {
             );
         }
     }
+
+    // Lists scroll all the way to the bottom of the window.
+    cx.simulate_resize(gpui::size(px(1240.), px(400.)));
+    cx.run_until_parked();
+    let list = app.read_with(cx, |app, _| {
+        app.library_scroll.0.borrow().base_handle.bounds()
+    });
+    assert_eq!(list.bottom(), px(400.));
     session.shutdown();
 }

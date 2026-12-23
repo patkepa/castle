@@ -889,6 +889,7 @@ fn a_sub_task_dropped_from_a_task_card_is_created_placed_and_joined(cx: &mut Tes
     });
 }
 
+#[cfg(target_os = "macos")]
 #[gpui::test]
 #[ignore]
 fn zz_bench_frames(cx: &mut TestAppContext) {

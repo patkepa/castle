@@ -32,7 +32,7 @@ pub(super) fn primary_action(id: &'static str, label: &'static str, cx: &App) ->
 
 impl CastleApp {
     pub(super) fn task_content_width(&self, window: &Window) -> f32 {
-        f32::from(window.viewport_size().width) - self.sidebar_width()
+        self.page_width(window)
     }
 
     pub(super) fn task_groups(&self) -> impl Iterator<Item = TaskGroup> {

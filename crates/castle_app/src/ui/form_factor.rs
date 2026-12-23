@@ -58,6 +58,7 @@ pub(in crate::ui) struct Metrics {
     /// Padding around a library page. The phone names the place in its top
     /// bar and lists edge to edge.
     pub library_page: Rems,
+    /// Space below a library page. Lists scroll through it.
     pub library_page_bottom: Rems,
     /// Inset of the playlist controls within a library page.
     pub library_inset_x: Rems,

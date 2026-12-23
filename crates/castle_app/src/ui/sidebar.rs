@@ -4,7 +4,7 @@
 use castle_runtime::UpdateViewPreference;
 use gpui::{
     AnyElement, Context, Div, FontWeight, Role, SharedString, Stateful, Window, div, prelude::*,
-    px, rgb,
+    px, rgb, rgba,
 };
 use gpui_kit::component::{
     Sizable,
@@ -15,6 +15,8 @@ use super::{CastleApp, actions, icons::icon, top_bar::TOP_BAR_HEIGHT};
 use crate::{route::Route, theme::*};
 
 const SIDEBAR_WIDTH: f32 = 240.;
+/// Below this width the sidebar opens over the page instead of beside it.
+const BESIDE_MIN_WIDTH: f32 = 800.;
 
 /// An app in the top bar. Each has a sidebar of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,7 +119,7 @@ impl CastleApp {
             return false;
         };
         let preferences = self.library_state.preferences();
-        if preferences.auto_hide_sidebar {
+        if preferences.auto_hide_sidebar || self.view_settings.narrow {
             self.view_settings.sidebar_revealed
         } else {
             !preferences
@@ -129,18 +131,33 @@ impl CastleApp {
 
     /// The room the sidebar takes from the page.
     pub(super) fn sidebar_width(&self) -> f32 {
-        if self.sidebar_visible() {
+        if self.sidebar_visible() && !self.view_settings.narrow {
             SIDEBAR_WIDTH
         } else {
             0.
         }
     }
 
+    /// The width left for the page.
+    pub(super) fn page_width(&self, window: &Window) -> f32 {
+        f32::from(window.viewport_size().width) - self.sidebar_width()
+    }
+
+    /// Closes a sidebar that is covering the page.
+    pub(super) fn close_sidebar_overlay(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.view_settings.narrow && self.sidebar_visible();
+        if open {
+            self.view_settings.sidebar_revealed = false;
+            cx.notify();
+        }
+        open
+    }
+
     pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         let Some(app) = self.sidebar_app() else {
             return;
         };
-        if self.library_state.preferences().auto_hide_sidebar {
+        if self.library_state.preferences().auto_hide_sidebar || self.view_settings.narrow {
             self.view_settings.sidebar_revealed = !self.view_settings.sidebar_revealed;
             cx.notify();
         } else {
@@ -194,6 +211,31 @@ impl CastleApp {
                 .tooltip(label)
                 .child(icon("panel-stats", 16, MUTED))
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+        )
+    }
+
+    /// The sidebar in a narrow window, over a backdrop that closes it.
+    pub(super) fn render_sidebar_overlay(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let sidebar = self.render_sidebar(cx)?;
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .child(
+                    div()
+                        .id("sidebar-backdrop")
+                        .debug_selector(|| "sidebar-backdrop".into())
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .bg(rgba(0x00000099))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.close_sidebar_overlay(cx);
+                            this.focus_shell(window, cx);
+                        })),
+                )
+                .child(div().h_full().flex_none().occlude().child(sidebar)),
         )
     }
 
@@ -323,8 +365,12 @@ pub(super) fn sidebar_message(message: impl Into<SharedString>) -> Div {
         .child(message.into())
 }
 
+pub(super) fn sidebar_overlaps(window_width: f32) -> bool {
+    window_width < BESIDE_MIN_WIDTH
+}
+
 fn sidebar_at_pointer(revealed: bool, x: f32, y: f32, width: f32) -> bool {
-    if width <= 760. {
+    if sidebar_overlaps(width) {
         return revealed;
     }
     if revealed {

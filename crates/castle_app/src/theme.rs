@@ -18,7 +18,8 @@ pub(crate) const DANGER: u32 = 0xe06c75;
 #[cfg(target_os = "ios")]
 pub(crate) const CODE_FONT: &str = ".SystemUIFont";
 #[cfg(not(target_os = "ios"))]
-pub(crate) const CODE_FONT: &str = "SFMono-Regular";
+/// A family name, not a PostScript name. macOS always includes Menlo.
+pub(crate) const CODE_FONT: &str = "Menlo";
 
 pub(crate) fn init_kit(cx: &mut gpui::App) {
     use gpui::rgb;
@@ -40,4 +41,22 @@ pub(crate) fn init_kit(cx: &mut gpui::App) {
         theme.list_active = rgb(ACTIVE).into();
         theme.list_active_border = rgb(ACCENT).into();
     });
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use gpui::{PlatformTextSystem, font, px};
+
+    use super::CODE_FONT;
+
+    #[test]
+    fn code_uses_a_fixed_width_font() {
+        let fonts = gpui_apple::AppleTextSystem::new();
+        let id = fonts.font_id(&font(CODE_FONT)).unwrap();
+        let width = |letter| {
+            let glyph = fonts.glyph_for_char(id, letter).unwrap();
+            px(fonts.advance(id, glyph).unwrap().width)
+        };
+        assert_eq!(width('i'), width('m'));
+    }
 }

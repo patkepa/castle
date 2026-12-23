@@ -156,7 +156,8 @@ impl CastleApp {
     }
 
     fn finish_loading_editor(&mut self, document: SourceDocument, cx: &mut Context<Self>) {
-        let buffer = cx.new(|cx| TextInput::new(cx, TextInputKind::Editor, "Markdown source"));
+        let buffer =
+            cx.new(|cx| TextInput::new(cx, TextInputKind::Editor, "Markdown source").code());
         let find_input = cx.new(|cx| TextInput::new(cx, TextInputKind::Find, "Find in source…"));
         buffer.update(cx, |buffer, cx| {
             buffer.set_text(document.markdown.clone(), cx)
@@ -543,6 +544,8 @@ impl CastleApp {
             if !self.dismiss_ai_picker(window, cx) {
                 self.close_ai_chat(window, cx);
             }
+        } else if self.close_sidebar_overlay(cx) {
+            self.focus_shell(window, cx);
         } else if self.editor.is_some() {
             self.request_close_editor(cx);
         } else if self.note_placement.is_some() {
