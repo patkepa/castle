@@ -82,6 +82,41 @@ impl CastleApp {
         cx.notify();
     }
 
+    pub(super) fn search_model_setting(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let enabled = self.launcher.semantic_search()?;
+        let description = if self.client.is_some() {
+            "Chat can find notes by meaning on this device. Applies on next project open. Downloads about 465 MiB once."
+        } else {
+            "Chat can find notes by meaning on this device. Optional download of about 465 MiB. Keyword search works without it."
+        };
+        Some(
+            div()
+                .flex_none()
+                .child(setting(
+                    "semantic-search",
+                    "Semantic search for chat",
+                    enabled,
+                    !self.switching_library,
+                    cx.listener(|this, checked, _, cx| {
+                        if let Err(error) = this.launcher.set_semantic_search(*checked) {
+                            this.show_context_feedback(
+                                format!("Could not save search settings. {error}"),
+                                cx,
+                            );
+                        }
+                        cx.notify();
+                    }),
+                ))
+                .child(
+                    div()
+                        .px_2()
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .child(description),
+                ),
+        )
+    }
+
     fn render_view_settings(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let preferences = self.library_state.preferences();
         let available = self.client.is_some();
@@ -197,6 +232,7 @@ impl CastleApp {
             )
             .child(interface)
             .child(notes)
+            .children(self.search_model_setting(cx))
             .child(settings_section("Help").child(
                 setting_row("view-markdown-help", "Markdown help").on_click(cx.listener(
                     |this, _, window, cx| {

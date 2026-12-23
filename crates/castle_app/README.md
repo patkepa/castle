@@ -58,6 +58,11 @@ Click the Castle icon in the top bar to open Settings.
 Choose **Switch project** to open or create a project.
 The [CLI](../README.md) can import a Markdown folder.
 
+Keyword search works immediately. On macOS, enable **Semantic search for chat**
+in the project chooser or Settings to let chat find notes by meaning. The next project you
+open uses a one-time model download of about 465 MiB. This setting stays on
+your device. Installations with a complete model cache keep it enabled.
+
 ## Package for macOS
 
 The package command creates and verifies an ad-hoc-signed app bundle.

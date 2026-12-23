@@ -1312,6 +1312,16 @@ impl CastleApp {
                     .child(actions)
                     .when(!self.recent_libraries.is_empty(), |chooser| {
                         chooser.child(recent_list)
+                    })
+                    .when_some(self.search_model_setting(cx), |chooser, setting| {
+                        chooser.child(
+                            div()
+                                .mt_5()
+                                .pt_3()
+                                .border_t_1()
+                                .border_color(rgb(LINE))
+                                .child(setting),
+                        )
                     }),
             )
             .into_any_element()
