@@ -496,6 +496,18 @@ mod tests {
         cx.update(|window, cx| {
             window.render_frame(cx);
             assert!(window.try_find("calendar-save-event").is_none());
+            window.click("calendar-keep-editing", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("Every week").checked(), Some(true));
+            assert!(window.try_find("calendar-save-event").is_some());
+        });
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("calendar-discard", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("calendar-discard").is_none());
+            assert!(window.try_find("calendar-save-event").is_none());
             assert!(app.read(cx).shell_focus.is_focused(window));
         });
         fixture.session.shutdown();
