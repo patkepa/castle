@@ -13,7 +13,12 @@ use super::*;
 use crate::{
     route::Route,
     theme::*,
-    ui::{CastleApp, controls::button, icons::icon, library_creation::EntryKind},
+    ui::{
+        CastleApp,
+        controls::{button, toolbar_button},
+        icons::icon,
+        library_creation::EntryKind,
+    },
 };
 
 impl CastleApp {
@@ -154,6 +159,12 @@ impl CastleApp {
                     )
                 });
             }
+            if query.is_empty()
+                && self.policy().library_creation_buttons
+                && let Some(row) = self.resume_note_row(library, cx)
+            {
+                page = page.child(row);
+            }
             page = if sections.is_empty() {
                 page.child(self.empty_search())
             } else {
@@ -162,6 +173,46 @@ impl CastleApp {
             };
         }
         page
+    }
+
+    fn resume_note_row(&self, library: &AppSnapshot, cx: &mut Context<Self>) -> Option<Div> {
+        let latest = self.desktop_history.recent_routes().find_map(|route| {
+            let Route::Note(id) = route else { return None };
+            library
+                .note_by_id(id)
+                .filter(|note| is_library_section(&note.section))
+        });
+        let (heading, note) = match latest {
+            Some(note) => ("Continue reading", note),
+            None => (
+                "Recently edited",
+                library
+                    .notes
+                    .iter()
+                    .filter(|note| is_library_section(&note.section))
+                    .max_by(|a, b| a.modified_at.cmp(&b.modified_at))?,
+            ),
+        };
+        let id = note.id.clone();
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .gap_3()
+                .items_center()
+                .mb_3()
+                .child(div().text_sm().text_color(rgb(MUTED)).child(heading))
+                .child(
+                    toolbar_button("resume-note")
+                        .min_w_0()
+                        .accessibility_label(format!("Open {}", note.title))
+                        .child(icon("document", 16, ACCENT_HOVER))
+                        .child(div().min_w_0().truncate().child(note.title.clone()))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.follow_reader_route(Route::Note(id.clone()), None, window, cx);
+                        })),
+                ),
+        )
     }
 
     fn library_heading(&self, label: &str, summary: &str) -> impl IntoElement {

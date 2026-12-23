@@ -11,7 +11,7 @@ use super::{
     CastleApp, actions::ToggleSearchPalette, icons::icon, route_history::Navigation,
     sidebar::SidebarApp,
 };
-use crate::theme::*;
+use crate::{route::Route, theme::*};
 
 pub(crate) const TOP_BAR_HEIGHT: f32 = 48.;
 /// Below this width app names give way to icons, as in iPad Split View.
@@ -117,9 +117,31 @@ impl CastleApp {
         if self.library_chooser_visible {
             self.hide_library_chooser(cx);
         }
-        if self.navigate_with_history(Navigation::push(app.start_page(), None), cx) {
+        // A second click on Library goes home. Other sections keep their
+        // own selection and view, independent of how they were opened.
+        let route = if app == SidebarApp::Library && self.sidebar_app() != Some(app) {
+            self.last_library_route()
+                .unwrap_or_else(Route::library_root)
+        } else {
+            app.start_page()
+        };
+        if self.navigate_with_history(Navigation::push(route, None), cx) {
             self.focus_shell(window, cx);
         }
+    }
+
+    fn last_library_route(&self) -> Option<Route> {
+        let library = self.library_state.snapshot()?;
+        self.desktop_history
+            .recent_routes()
+            .find(|route| match route {
+                Route::Note(id) => super::notes::reader_note(library, id).is_some(),
+                Route::Library {
+                    section: Some(_), ..
+                } => self.library_creation_directory(route).is_some(),
+                _ => SidebarApp::for_route(route) == Some(SidebarApp::Library),
+            })
+            .cloned()
     }
 
     fn chat_button(&self, cx: &mut Context<Self>) -> Button {
@@ -191,7 +213,7 @@ mod tests {
     use gpui_kit::test::TestWindowExt;
 
     use super::*;
-    use crate::{route::Route, ui::form_factor::FormFactor};
+    use crate::ui::form_factor::FormFactor;
 
     struct Fixture {
         session: LibrarySession,
@@ -273,6 +295,22 @@ mod tests {
             .center();
         cx.simulate_click(target, Modifiers::default());
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn library_resumes_a_note_and_a_second_click_goes_home(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open(cx);
+        let note = Route::Note("notes/trip".into());
+        app.update(cx, |app, cx| app.navigate(note.clone(), cx));
+        click(cx, "app-tasks");
+        click(cx, "app-library");
+        assert_eq!(app.read_with(cx, |app, _| app.route.clone()), note);
+        click(cx, "app-library");
+        assert_eq!(
+            app.read_with(cx, |app, _| app.route.clone()),
+            Route::library_root()
+        );
+        fixture.session.shutdown();
     }
 
     #[gpui::test]

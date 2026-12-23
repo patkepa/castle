@@ -66,6 +66,13 @@ impl RouteHistory {
         (index < self.entries.len()).then_some(Navigation::Traverse(index))
     }
 
+    pub(super) fn recent_routes(&self) -> impl Iterator<Item = &Route> {
+        self.entries[..=self.index]
+            .iter()
+            .rev()
+            .map(|entry| &entry.route)
+    }
+
     /// How many entries lie behind the current one.
     pub(super) fn index(&self) -> usize {
         self.index
