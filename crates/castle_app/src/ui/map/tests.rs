@@ -129,6 +129,23 @@ fn eviction_preserves_visible_and_loading_tiles(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn panning_a_pin_inverts_the_tile_projection_and_wraps_longitude() {
+    let start = Coordinate::new(Some(52.23), Some(179.99)).unwrap();
+    for (width, height) in [(478., 318.), (6000., 3000.)] {
+        let map = PinnedMap::new(start, 5, (width, height));
+        let end = map.pan(-0.1, 0.05);
+        assert!(end.lat > start.lat && end.lon < 0.);
+        let restored = PinnedMap::new(end, 5, (width, height)).pan(0.1, -0.05);
+        assert!((restored.lat - start.lat).abs() < 1e-10);
+        assert!((restored.lon - start.lon).abs() < 1e-10);
+        for dy in [-100., 100.] {
+            let pole = map.pan(0., dy);
+            assert!((pole.lat.abs() - 85.05112878).abs() < 1e-7);
+        }
+    }
+}
+
+#[test]
 fn canvas_zoom_keeps_the_same_tiles_and_projects_the_pin_to_the_current_center() {
     let mut map = MapView::default();
     let location = Coordinate::new(Some(52.23), Some(21.01)).unwrap();

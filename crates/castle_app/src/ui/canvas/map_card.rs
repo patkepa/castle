@@ -7,14 +7,25 @@ use crate::{
     theme::*,
     ui::{
         actions::SaveNote,
-        map::{Coordinate, MapView},
+        map::{Coordinate, MapView, PinnedMap},
     },
 };
 use castle_runtime::{CanvasNode, CanvasNodeKind};
-use gpui::{Context, Div, Focusable, SharedString, Window, div, prelude::*, px, rgb};
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui::{
+    Context, CursorStyle, Div, Focusable, MouseButton, Pixels, Point, SharedString, Size, Window,
+    div, prelude::*, px, rgb, size,
+};
+use gpui_kit::{
+    base::Link,
+    component::{
+        Disableable,
+        button::{Button, ButtonVariants},
+    },
+};
 use serde_json::{Value, json};
 use std::time::Duration;
+
+mod preview;
 
 #[derive(Clone, Debug)]
 pub(super) struct Location {
@@ -48,6 +59,7 @@ impl Location {
     }
 
     fn write(&self, node: &mut CanvasNode) {
+        let changed_label = node.text("text") != Some(self.label.as_str());
         node.set_text("text", self.label.clone());
         let element = node
             .properties
@@ -60,7 +72,9 @@ impl Location {
         let data = &mut element["data"];
         data["zoom"] = json!(self.zoom);
         let pin = &mut data["pins"][0];
-        pin["label"] = json!(self.label);
+        if changed_label || pin.get("label").is_none() {
+            pin["label"] = json!(self.label);
+        }
         pin["latitude"] = json!(self.point.lat);
         pin["longitude"] = json!(self.point.lon);
     }
@@ -79,6 +93,100 @@ impl Location {
                 .ok_or("Latitude must be within ±90° and longitude within ±180°."),
         )
     }
+
+    fn coordinate_text(&self) -> String {
+        format!("{:.6}, {:.6}", self.point.lat, self.point.lon)
+    }
+
+    fn move_pin(&mut self, point: Coordinate) {
+        self.point = point;
+        // Keep a place name or custom caption. A coordinate caption should
+        // still describe the saved pin in other JSON Canvas readers.
+        if matches!(Self::coordinates(&self.label), Some(Ok(_))) {
+            self.label = self.coordinate_text();
+        }
+    }
+
+    fn zoom_by(&mut self, step: i8) {
+        self.zoom = self.zoom.saturating_add_signed(step).clamp(2, 19);
+    }
+}
+
+// Keep the move grip stable in screen pixels at every canvas zoom.
+const GRIP_INSET: f32 = 8.;
+const GRIP_WIDTH: f32 = 64.;
+const CONTROL_HEIGHT: f32 = 28.;
+
+fn fits_controls(rect: Rect, scale: f64) -> bool {
+    rect.width as f64 * scale >= 180. && rect.height as f64 * scale >= 110.
+}
+
+pub(super) struct MapPan {
+    start: PinnedMap,
+    display: Size<Pixels>,
+    point: Option<Coordinate>,
+}
+
+impl MapPan {
+    fn new(place: &Location, rect: Rect, display: Size<Pixels>) -> Self {
+        Self {
+            start: PinnedMap::new(place.point, place.zoom, map_size(rect)),
+            display,
+            point: None,
+        }
+    }
+
+    pub(super) fn for_card(
+        active: &OpenCanvas,
+        node: &CanvasNode,
+        start: Point<Pixels>,
+    ) -> Option<Self> {
+        let place = Location::read(node)?;
+        let rect = Rect::from(node);
+        let scale = active.viewport.zoom;
+        let (width, height) = map_size(rect);
+        let (x, y) = active.canvas_world_point(Some(start));
+        let inside = |position: f64, origin: i64, length: f32| {
+            let offset = ((position - origin as f64 - 1.) * scale) as f32;
+            (GRIP_INSET..=GRIP_INSET + length).contains(&offset)
+        };
+        if fits_controls(rect, scale)
+            && inside(x, rect.x, GRIP_WIDTH)
+            && inside(y, rect.y, CONTROL_HEIGHT)
+        {
+            return None;
+        }
+        let display = size(px((width * scale) as f32), px((height * scale) as f32));
+        Some(Self::new(&place, rect, display))
+    }
+
+    pub(super) fn update(&mut self, offset: Point<Pixels>) {
+        let (dx, dy) = (f32::from(offset.x), f32::from(offset.y));
+        self.point = (dx.hypot(dy) >= 3.).then(|| {
+            let fraction = |delta: f32, length: Pixels| {
+                f64::from(delta) / f64::from(f32::from(length).max(1.))
+            };
+            self.start.pan(
+                fraction(dx, self.display.width),
+                fraction(dy, self.display.height),
+            )
+        });
+    }
+}
+
+pub(super) fn map_credit(id: &'static str) -> Link {
+    Link::new(id)
+        .debug_selector(move || id.into())
+        .href("https://www.openstreetmap.org/copyright")
+        .open_with(|url, _, _, cx| cx.open_url(url))
+        .accessibility_label("OpenStreetMap copyright and license")
+        .text_size(px(11.))
+        .line_height(px(15.))
+        .text_color(rgb(TEXT_SECONDARY))
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .hover(|link| link.underline())
+        .child("© OpenStreetMap")
 }
 
 fn places(response: &Value) -> Vec<Location> {
@@ -160,12 +268,85 @@ fn lookup(query: &str) -> anyhow::Result<Vec<Location>> {
 pub(super) struct Picker {
     editing: Option<String>,
     selected: Option<Location>,
+    drag: Option<(Point<Pixels>, MapPan)>,
     results: Vec<Location>,
     status: &'static str,
     loading: bool,
 }
 
 impl CastleApp {
+    pub(super) fn finish_map_pan(&mut self, id: &str, pan: MapPan, cx: &mut Context<Self>) {
+        if let Some(point) = pan.point {
+            self.adjust_map(id, |location| location.move_pin(point), cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn adjust_map(&mut self, id: &str, edit: impl FnOnce(&mut Location), cx: &mut Context<Self>) {
+        let Some(active) = &mut self.canvas.active else {
+            return;
+        };
+        let Some(index) = active
+            .document
+            .data
+            .nodes
+            .iter()
+            .position(|node| node.id == id)
+        else {
+            return;
+        };
+        let Some(mut place) = Location::read(&active.document.data.nodes[index]) else {
+            return;
+        };
+        let original = (place.point.lat, place.point.lon, place.zoom);
+        edit(&mut place);
+        if original == (place.point.lat, place.point.lon, place.zoom) {
+            return;
+        }
+        let sync_caption = active.selected.contains(id)
+            && active.selected.len() == 1
+            && active.selected_text() != Some(&place.label)
+            && !active.has_draft(cx);
+        active.remember();
+        place.write(&mut active.document.data.nodes[index]);
+        if sync_caption {
+            self.revert_canvas_field(cx);
+        }
+        self.change_canvas(cx);
+    }
+
+    fn map_zoom_buttons(id: Option<&str>, zoom: u8, cx: &mut Context<Self>) -> [Button; 2] {
+        [("−", -1i8, 2), ("+", 1, 19)].map(|(label, step, limit)| {
+            let id = id.map(str::to_owned);
+            Button::new(label)
+                .disabled(zoom == limit)
+                .accessibility_label(if step > 0 {
+                    "Zoom map in"
+                } else {
+                    "Zoom map out"
+                })
+                .when(id.is_some(), |button| {
+                    button.ghost().p_0().size(px(CONTROL_HEIGHT))
+                })
+                .child(
+                    div()
+                        .text_size(px(15.))
+                        .debug_selector(move || format!("map-zoom-{step}"))
+                        .child(label),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(id) = &id {
+                        this.adjust_map(id, |place| place.zoom_by(step), cx);
+                    } else if let Some(place) = this.picker().and_then(|p| p.selected.as_mut()) {
+                        place.zoom_by(step);
+                        cx.notify();
+                    }
+                }))
+        })
+    }
+
     pub(super) fn request_map(
         &mut self,
         bounds: Rect,
@@ -230,6 +411,7 @@ impl CastleApp {
         }
         picker.results.clear();
         picker.selected = None;
+        picker.drag = None;
         cx.notify();
         if let Some(result) = Location::coordinates(&query) {
             picker.status = "";
@@ -349,7 +531,14 @@ impl CastleApp {
             .gap_2()
             .bg(rgb(PANEL))
             .on_action(cx.listener(|this, _: &SaveNote, _, cx| this.search_map(cx)))
-            .child(if editing { "Edit map" } else { "Add map" })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(if editing { "Edit map" } else { "Add map" })
+                    .child(map_credit("picker-map-credit")),
+            )
             .child(
                 div()
                     .flex()
@@ -390,11 +579,15 @@ impl CastleApp {
                     }))
             }))
             .when_some(picker.selected.as_ref(), |form, location| {
+                let mut location = location.clone();
+                if let Some(point) = picker.drag.as_ref().and_then(|(_, pan)| pan.point) {
+                    location.move_pin(point);
+                }
                 let (width, height) = map_size(dialog.bounds);
                 let scale = (380. / width).min(176. / height).min(2.);
                 let surface = self.pinned_map(
                     "preview",
-                    location,
+                    &location,
                     dialog.bounds,
                     scale,
                     false,
@@ -402,13 +595,27 @@ impl CastleApp {
                 );
                 form.child(div().text_sm().child(location.label.clone()))
                     .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child("Drag the map to position the pin."),
+                    )
+                    .child(
                         div().flex().justify_center().child(
                             div()
+                                .debug_selector(|| "canvas-map-preview".into())
+                                .relative()
+                                .cursor(if picker.drag.is_some() {
+                                    CursorStyle::ClosedHand
+                                } else {
+                                    CursorStyle::OpenHand
+                                })
                                 .w(px((width * scale).min(380.) as f32))
                                 .max_w_full()
                                 .h(px((height * scale).min(176.) as f32))
                                 .flex()
-                                .child(surface),
+                                .child(surface)
+                                .child(preview::input(dialog.bounds, cx)),
                         ),
                     )
                     .child(
@@ -421,31 +628,9 @@ impl CastleApp {
                                     .flex_1()
                                     .text_xs()
                                     .text_color(rgb(MUTED))
-                                    .child(format!(
-                                        "{:.6}, {:.6}",
-                                        location.point.lat, location.point.lon
-                                    )),
+                                    .child(location.coordinate_text()),
                             )
-                            .children([("−", -1i8), ("+", 1)].map(|(label, step)| {
-                                Button::new(label)
-                                    .label(label)
-                                    .accessibility_label(if step > 0 {
-                                        "Zoom in"
-                                    } else {
-                                        "Zoom out"
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(location) =
-                                            this.picker().and_then(|p| p.selected.as_mut())
-                                        {
-                                            location.zoom = location
-                                                .zoom
-                                                .saturating_add_signed(step)
-                                                .clamp(2, 19);
-                                            cx.notify();
-                                        }
-                                    }))
-                            })),
+                            .children(Self::map_zoom_buttons(None, location.zoom, cx)),
                     )
             })
             .child(
@@ -499,23 +684,39 @@ impl CastleApp {
         &self,
         active: &OpenCanvas,
         node: &CanvasNode,
-        place: Location,
+        mut place: Location,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let scale = active.viewport.zoom;
         let rect = active.rect_for(node);
-        let selected = active.selected_node().is_some_and(|n| n.id == node.id);
+        let selected = active.selected.len() == 1 && active.selected.contains(&node.id);
         let id = node.id.clone();
-        let show_edit = selected
-            && rect.width as f64 * scale >= 180.
-            && rect.height as f64 * scale >= 110.
+        let interactive = selected
             && active.tool.is_none()
-            && !active.connection.picking();
+            && active.card_dialog.is_none()
+            && active.drawing.tool.is_none()
+            && active.connection.idle()
+            && !active.space_pan;
+        let pan = active.drag.as_ref().and_then(|drag| drag.map_pan_for(&id));
+        if let Some(point) = pan.and_then(|pan| pan.point) {
+            place.point = point;
+        }
         div()
+            .debug_selector({
+                let id = id.clone();
+                move || format!("canvas-map-{id}")
+            })
             .size_full()
             .relative()
             .flex()
+            .when(interactive, |card| {
+                card.cursor(if pan.is_some() {
+                    CursorStyle::ClosedHand
+                } else {
+                    CursorStyle::OpenHand
+                })
+            })
             .child(self.pinned_map(
                 &format!("node-{id}"),
                 &place,
@@ -524,21 +725,47 @@ impl CastleApp {
                 !selected,
                 (window, cx),
             ))
-            .when(show_edit, |card| {
+            .when(interactive && fits_controls(rect, scale), |card| {
                 card.child(
                     div()
+                        .debug_selector(|| "canvas-map-move".into())
                         .absolute()
-                        .top_1()
-                        .right_1()
+                        .top(px(GRIP_INSET))
+                        .left(px(GRIP_INSET))
+                        .w(px(GRIP_WIDTH))
+                        .h(px(CONTROL_HEIGHT))
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .rounded_sm()
                         .bg(rgb(NAV))
-                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(Button::new("edit-map").ghost().label("Edit").on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.request_map(rect, Some(id.clone()), window, cx)
-                            }),
-                        )),
+                        .text_size(px(11.))
+                        .text_color(rgb(TEXT_SECONDARY))
+                        .child("Move card"),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(GRIP_INSET))
+                        .right(px(GRIP_INSET))
+                        .flex()
+                        .rounded_sm()
+                        .bg(rgb(NAV))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .children(Self::map_zoom_buttons(Some(&id), place.zoom, cx))
+                        .child(
+                            Button::new("edit-map")
+                                .ghost()
+                                .h(px(CONTROL_HEIGHT))
+                                .w(px(40.))
+                                .p_0()
+                                .accessibility_label("Edit map")
+                                .child(div().text_size(px(12.)).child("Edit"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.request_map(rect, Some(id.clone()), window, cx)
+                                })),
+                        ),
                 )
             })
     }
@@ -553,118 +780,4 @@ fn map_size(rect: Rect) -> (f64, f64) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ui::canvas::{PlacementTool, interaction_tests::canvas_window};
-    use castle_runtime::JsonCanvas;
-    use gpui_kit::test::TestWindowExt;
-
-    #[test]
-    fn search_results_use_longitude_first_and_choose_an_area_for_the_place() {
-        let results = places(&json!({"features":[
-            {"geometry":{"coordinates":[21.0122,52.2297]},"properties":{"name":"Warsaw","city":"Warsaw","country":"Poland","type":"city"}},
-            {"geometry":{"coordinates":[21.01,52.2]},"properties":{"street":"Marszałkowska","housenumber":"1","city":"Warsaw","type":"house"}},
-            {"geometry":{"coordinates":[21,91]}}
-        ]}));
-        assert_eq!(results.len(), 2);
-        assert_eq!(results[0].label, "Warsaw, Poland");
-        assert_eq!(results[0].point.lat, 52.2297);
-        assert_eq!(results[1].label, "Marszałkowska 1, Warsaw");
-        assert!(results[0].zoom < results[1].zoom);
-    }
-
-    #[test]
-    fn map_round_trips_coordinates_and_preserves_extension_fields() {
-        assert!(Location::coordinates("Marszałkowska, Warsaw").is_none());
-        for invalid in ["NaN, 0", "91,0", "0,181"] {
-            assert!(Location::coordinates(invalid).unwrap().is_err());
-        }
-        let mut board=JsonCanvas::parse(r#"{"nodes":[{"id":"map","type":"text","text":"","x":1,"y":1,"width":480,"height":320}]}"#).unwrap();
-        let mut place = Location::coordinates("-33.87, 151.21").unwrap().unwrap();
-        place.write(&mut board.nodes[0]);
-        board.nodes[0].properties.get_mut("castleElement").unwrap()["data"]["pins"][0]["extra"] =
-            json!(42);
-        place.zoom = 12;
-        place.write(&mut board.nodes[0]);
-        let board = JsonCanvas::parse(&board.serialize().unwrap()).unwrap();
-        let saved = Location::read(&board.nodes[0]).unwrap();
-        assert_eq!(
-            (saved.point.lat, saved.point.lon, saved.zoom),
-            (-33.87, 151.21, 12)
-        );
-        assert_eq!(
-            board.nodes[0].properties["castleElement"]["data"]["pins"][0]["extra"],
-            42
-        );
-    }
-
-    #[gpui::test]
-    fn map_placement_and_edit_are_independent_undo_steps(cx: &mut gpui::TestAppContext) {
-        let (app, cx, _dir) = canvas_window(cx);
-        let bounds = PlacementTool::Map.bounds((240., 160.), (240., 160.));
-        cx.update(|window, cx| {
-            app.update(cx, |this, cx| {
-                this.place_canvas_tool(PlacementTool::Map, bounds, window, cx);
-            })
-        });
-        cx.run_until_parked();
-        for (index, query) in ["52.23, 21.01", "51.51, -0.12"].into_iter().enumerate() {
-            cx.update(|window, cx| {
-                app.update(cx, |this, cx| {
-                    if index == 1 {
-                        let id = this
-                            .canvas
-                            .active
-                            .as_ref()
-                            .unwrap()
-                            .selected_node()
-                            .unwrap()
-                            .id
-                            .clone();
-                        this.request_map(bounds, Some(id), window, cx);
-                    }
-                    let dialog = this
-                        .canvas
-                        .active
-                        .as_ref()
-                        .unwrap()
-                        .card_dialog
-                        .as_ref()
-                        .unwrap();
-                    dialog
-                        .input
-                        .update(cx, |input, cx| input.set_text(query, cx));
-                    this.search_map(cx);
-                });
-                window.render_frame(cx);
-                app.update(cx, |this, cx| {
-                    this.save_map(window, cx);
-                    let active = this.canvas.active.as_ref().unwrap();
-                    assert_eq!(active.document.data.nodes.len(), 3);
-                    assert_eq!(active.selected_text(), Some(query));
-                })
-            });
-            cx.update(|window, cx| window.render_frame(cx));
-            cx.run_until_parked();
-        }
-        app.update(cx, |this, cx| {
-            this.canvas_history_step(false, cx);
-            assert_eq!(
-                this.canvas.active.as_ref().unwrap().document.data.nodes[2].text("text"),
-                Some("52.23, 21.01")
-            );
-            this.canvas_history_step(false, cx);
-            assert_eq!(
-                this.canvas
-                    .active
-                    .as_ref()
-                    .unwrap()
-                    .document
-                    .data
-                    .nodes
-                    .len(),
-                2
-            );
-        });
-    }
-}
+mod tests;

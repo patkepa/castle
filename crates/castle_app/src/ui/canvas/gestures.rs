@@ -3,6 +3,7 @@ use super::{
     CastleApp, OpenCanvas,
     geometry::snap,
     geometry::{Rect, canvas_coordinate},
+    map_card::MapPan,
 };
 #[cfg(all(target_os = "ios", not(test)))]
 use crate::ui::surface_touch::PanKind;
@@ -392,8 +393,13 @@ impl CastleApp {
     }
 }
 
+enum ContentDrag {
+    Orbit(castle_3d::Orbit, castle_3d::Orbit),
+    Map(MapPan),
+}
+
 pub(super) struct Drag {
-    orbit: Option<(castle_3d::Orbit, castle_3d::Orbit)>,
+    content: Option<ContentDrag>,
     id: String,
     start: Point<Pixels>,
     original: Rect,
@@ -404,9 +410,17 @@ pub(super) struct Drag {
 
 impl Drag {
     pub(super) fn orbit_for(&self, id: &str) -> Option<castle_3d::Orbit> {
-        self.orbit
-            .filter(|_| self.id == id)
-            .map(|(_, current)| current)
+        match &self.content {
+            Some(ContentDrag::Orbit(_, current)) if self.id == id => Some(*current),
+            _ => None,
+        }
+    }
+
+    pub(super) fn map_pan_for(&self, id: &str) -> Option<&MapPan> {
+        match &self.content {
+            Some(ContentDrag::Map(pan)) if self.id == id => Some(pan),
+            _ => None,
+        }
     }
 
     pub(super) fn resizing(&self) -> Option<Handle> {
@@ -441,13 +455,12 @@ impl CastleApp {
         if let Some(active) = &mut self.canvas.active {
             active.motion.stop_camera();
         }
-        if resize.is_some()
-            || !self
-                .canvas
-                .active
-                .as_ref()
-                .is_some_and(|a| a.selected.contains(id))
-        {
+        let selected = self
+            .canvas
+            .active
+            .as_ref()
+            .is_some_and(|a| a.selected.contains(id));
+        if resize.is_some() || !selected {
             self.select_canvas_node(id, cx);
         }
         let Some(active) = self
@@ -468,13 +481,17 @@ impl CastleApp {
             return;
         };
         let rect = Rect::from(node);
-        let orbit = resize
-            .is_none()
-            .then(|| super::model::orbit_start(active, node, start))
-            .flatten()
-            .map(|view| (view, view));
+        let content = if resize.is_some() {
+            None
+        } else if let Some(view) = super::model::orbit_start(active, node, start) {
+            Some(ContentDrag::Orbit(view, view))
+        } else if selected && active.selected.len() == 1 {
+            MapPan::for_card(active, node, start).map(ContentDrag::Map)
+        } else {
+            None
+        };
         active.drag = Some(Drag {
-            orbit,
+            content,
             id: id.to_owned(),
             start,
             original: rect,
@@ -516,13 +533,18 @@ impl CastleApp {
         };
         let Some(drag) = &mut active.drag else { return };
         let offset = position - drag.start;
-        if let Some((initial, current)) = &mut drag.orbit {
-            let (dx, dy) = (f32::from(offset.x), f32::from(offset.y));
-            *current = if dx.hypot(dy) < 3. {
-                *initial
-            } else {
-                initial.adjusted(dx * 0.012, dy * 0.012, 1.)
-            };
+        if let Some(content) = &mut drag.content {
+            match content {
+                ContentDrag::Orbit(initial, current) => {
+                    let (dx, dy) = (f32::from(offset.x), f32::from(offset.y));
+                    *current = if dx.hypot(dy) < 3. {
+                        *initial
+                    } else {
+                        initial.adjusted(dx * 0.012, dy * 0.012, 1.)
+                    };
+                }
+                ContentDrag::Map(pan) => pan.update(offset),
+            }
             cx.notify();
             return;
         }
@@ -550,9 +572,13 @@ impl CastleApp {
         let Some(drag) = active.drag.take() else {
             return;
         };
-        if let Some((initial, current)) = drag.orbit {
-            if current != initial {
-                self.save_model_view(&drag.id, current, cx);
+        if let Some(content) = drag.content {
+            match content {
+                ContentDrag::Orbit(initial, current) if current != initial => {
+                    self.save_model_view(&drag.id, current, cx);
+                }
+                ContentDrag::Map(pan) => self.finish_map_pan(&drag.id, pan, cx),
+                _ => {}
             }
             return;
         }
@@ -629,10 +655,15 @@ pub(super) fn capture_pointer(
             return;
         }
         let _ = app.update(cx, |this, cx| {
-            let Some(active) = &this.canvas.active else {
+            let Some(active) = &mut this.canvas.active else {
                 return;
             };
-            if active.drag.is_some() && event.button == MouseButton::Left {
+            if let Some(drag) = &mut active.drag
+                && event.button == MouseButton::Left
+            {
+                if let Some(ContentDrag::Map(pan)) = &mut drag.content {
+                    pan.update(event.position - drag.start);
+                }
                 this.finish_canvas_drag(cx);
             } else if active.connection.dragging() && event.button == MouseButton::Left {
                 this.finish_wire(event, window, cx);

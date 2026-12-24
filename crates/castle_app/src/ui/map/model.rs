@@ -35,6 +35,18 @@ impl Coordinate {
     pub(super) fn project(self) -> Point {
         self.projected
     }
+
+    fn from_projected(projected: Point) -> Self {
+        let lat = (std::f64::consts::PI * (1. - 2. * projected.y))
+            .sinh()
+            .atan()
+            .to_degrees();
+        Self {
+            lat,
+            lon: projected.x * 360. - 180.,
+            projected,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -47,6 +59,40 @@ pub(super) struct Point {
 pub(super) struct MapViewport {
     pub width: f64,
     pub height: f64,
+}
+
+/// Canvas maps keep the same geographic extent as the card is scaled.
+#[derive(Clone, Copy)]
+pub(crate) struct PinnedMap {
+    pub(super) camera: Camera,
+    pub(super) viewport: MapViewport,
+}
+
+impl PinnedMap {
+    pub(crate) fn new(location: Coordinate, level: u8, (width, height): (f64, f64)) -> Self {
+        // Bound tile enumeration even for oversized imported cards.
+        let reduction = (2048. / width.max(height)).min(1.);
+        Self {
+            camera: Camera {
+                center: location.project(),
+                zoom: (f64::from(level) + reduction.log2()).max(2.),
+            },
+            viewport: MapViewport {
+                width: width * reduction,
+                height: height * reduction,
+            },
+        }
+    }
+
+    /// Invert the projection used by pinned_tile_bounds. The pointer travels
+    /// a fraction of the displayed map, which can be a scaled-down preview.
+    pub(crate) fn pan(self, fraction_x: f64, fraction_y: f64) -> Coordinate {
+        let camera = self.camera.pan(
+            fraction_x * self.viewport.width,
+            fraction_y * self.viewport.height,
+        );
+        Coordinate::from_projected(camera.center)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
