@@ -115,6 +115,8 @@ impl CastleApp {
             || active.document_menu
             || active.find.is_some()
             || active.card_dialog.is_some()
+            || active.form.is_some()
+            || active.picker.is_some()
             || active.tool.is_some()
             || active.drawing.tool.is_some()
             || active.space_pan

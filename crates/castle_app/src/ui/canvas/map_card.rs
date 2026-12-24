@@ -152,6 +152,16 @@ pub(super) struct MapPan {
     point: Option<Coordinate>,
 }
 
+impl super::elements::BodyDrag for MapPan {
+    fn update(&mut self, dx: f32, dy: f32) {
+        self.update(gpui::point(px(dx), px(dy)));
+    }
+
+    fn finish(self: Box<Self>, app: &mut CastleApp, id: &str, cx: &mut Context<CastleApp>) {
+        app.finish_map_pan(id, *self, cx);
+    }
+}
+
 impl MapPan {
     fn new(place: &Location, rect: Rect, display: Size<Pixels>) -> Self {
         Self {

@@ -100,33 +100,45 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("=", ZoomInPeopleGraph, Some("CastlePeopleGraph")),
         KeyBinding::new("shift-=", ZoomInPeopleGraph, Some("CastlePeopleGraph")),
         KeyBinding::new("-", ZoomOutPeopleGraph, Some("CastlePeopleGraph")),
-        KeyBinding::new("cmd-a", SelectAll, Some("CastleCanvas && !CastleTextInput")),
-        KeyBinding::new("cmd-v", Paste, Some("CastleCanvas && !CastleTextInput")),
-        KeyBinding::new("ctrl-v", Paste, Some("CastleCanvas && !CastleTextInput")),
+        KeyBinding::new(
+            "cmd-a",
+            SelectAll,
+            Some("CastleCanvas && !CastleTextInput && !CastleWidget"),
+        ),
+        KeyBinding::new(
+            "cmd-v",
+            Paste,
+            Some("CastleCanvas && !CastleTextInput && !CastleWidget"),
+        ),
+        KeyBinding::new(
+            "ctrl-v",
+            Paste,
+            Some("CastleCanvas && !CastleTextInput && !CastleWidget"),
+        ),
         KeyBinding::new(
             "ctrl-a",
             SelectAll,
-            Some("CastleCanvas && !CastleTextInput"),
+            Some("CastleCanvas && !CastleTextInput && !CastleWidget"),
         ),
         KeyBinding::new(
             "cmd-d",
             CanvasDuplicate,
-            Some("CastleCanvas && !CastleTextInput"),
+            Some("CastleCanvas && !CastleTextInput && !CastleWidget"),
         ),
         KeyBinding::new(
             "ctrl-d",
             CanvasDuplicate,
-            Some("CastleCanvas && !CastleTextInput"),
+            Some("CastleCanvas && !CastleTextInput && !CastleWidget"),
         ),
         KeyBinding::new(
             "delete",
             CanvasDelete,
-            Some("CastleCanvas && !CastleTextInput"),
+            Some("CastleCanvas && !CastleTextInput && !CastleWidget"),
         ),
         KeyBinding::new(
             "backspace",
             CanvasDelete,
-            Some("CastleCanvas && !CastleTextInput"),
+            Some("CastleCanvas && !CastleTextInput && !CastleWidget"),
         ),
         KeyBinding::new(
             "shift-1",

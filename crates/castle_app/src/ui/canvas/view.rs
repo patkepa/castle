@@ -1,5 +1,5 @@
 use super::{CastleApp, OpenCanvas, canvas_button, canvas_file_name};
-use super::{PlacementTool, drawing::Tool};
+use super::{PlacementTool, drawing::Tool, elements::tools};
 use crate::{
     theme::*,
     ui::{
@@ -34,9 +34,17 @@ impl CastleApp {
         div()
             .relative()
             .key_context(
-                if !self.canvas.creating
+                if self
+                    .canvas
+                    .active
+                    .as_ref()
+                    .is_some_and(|a| a.live.is_some() || a.picker.is_some())
+                {
+                    "CastleCanvas CastleWidget"
+                } else if !self.canvas.creating
                     && self.canvas.active.as_ref().is_some_and(|a| {
-                        !a.selected.is_empty()
+                        a.live.is_none()
+                            && !a.selected.is_empty()
                             && a.card_dialog.is_none()
                             && a.tool.is_none()
                             && a.drag.is_none()
@@ -55,6 +63,7 @@ impl CastleApp {
                 if this.canvas.creating
                     || active.card_dialog.is_some()
                     || active.menu_open()
+                    || (active.live.is_some() && event.keystroke.key != "space")
                     || active
                         .find
                         .as_ref()
@@ -69,17 +78,9 @@ impl CastleApp {
                 }
                 match event.keystroke.key.as_str() {
                     "v" => this.choose_canvas_tool(None, cx),
-                    "t" => {
-                        this.choose_canvas_tool(Some(PlacementTool::Card(CanvasNodeKind::Text)), cx)
+                    "a" if active.drawing.tool.is_none() => {
+                        this.open_element_picker(None, window, cx)
                     }
-                    "l" => {
-                        this.choose_canvas_tool(Some(PlacementTool::Card(CanvasNodeKind::Link)), cx)
-                    }
-                    "f" => {
-                        this.choose_canvas_tool(Some(PlacementTool::Card(CanvasNodeKind::File)), cx)
-                    }
-                    "m" => this.toggle_canvas_media_placement(cx),
-                    "k" => this.choose_canvas_tool(Some(PlacementTool::Task), cx),
                     key @ ("home" | "end" | "pageup" | "pagedown") if active.pdf_key(key) => {
                         cx.notify()
                     }
@@ -90,11 +91,16 @@ impl CastleApp {
                         cx.notify();
                     }
                     key => {
-                        let Some(tool) = Tool::shortcut(key) else {
+                        if let Some(tool) = Tool::shortcut(key) {
+                            if active.drawing.tool != Some(tool) {
+                                this.choose_drawing_tool(tool, window, cx);
+                            }
+                        } else if let Some(spec) = tools(active.local_path.is_none())
+                            .find(|s| s.shortcut.is_some_and(|(k, _)| k == key))
+                        {
+                            this.select_element_tool(spec.tool, cx);
+                        } else {
                             return;
-                        };
-                        if active.drawing.tool != Some(tool) {
-                            this.choose_drawing_tool(tool, window, cx);
                         }
                     }
                 }
@@ -210,6 +216,16 @@ impl CastleApp {
                         ),
                     )
                 },
+            )
+            .when_some(
+                self.canvas.active.as_ref().and_then(|a| a.picker.as_ref()),
+                |page, picker| {
+                    page.child(self.canvas_dialog(self.render_element_picker(picker, cx), cx))
+                },
+            )
+            .when_some(
+                self.canvas.active.as_ref().and_then(|a| a.form.as_ref()),
+                |page, form| page.child(self.canvas_dialog(self.render_widget_form(form, cx), cx)),
             )
     }
 
@@ -483,15 +499,7 @@ impl CastleApp {
                     .child(self.render_canvas_tools(active, cx))
                     .child(self.render_drawing_tools(active, cx))
                     .when_some(active.tool, |stage, tool| {
-                        let target = match tool {
-                            PlacementTool::Map => "a map",
-                            PlacementTool::Media => "an image, PDF, or 3D model",
-                            PlacementTool::Task => "a task",
-                            PlacementTool::Card(CanvasNodeKind::Text) => "a text card",
-                            PlacementTool::Card(CanvasNodeKind::Link) => "a web link",
-                            PlacementTool::Card(CanvasNodeKind::Group) => "a group",
-                            PlacementTool::Card(CanvasNodeKind::File) => "a note card",
-                        };
+                        let target = tool.spec().hint;
                         stage.child(
                             div()
                                 .absolute()
@@ -618,33 +626,17 @@ impl CastleApp {
     }
 
     fn render_canvas_tools(&self, active: &OpenCanvas, cx: &mut Context<Self>) -> Div {
-        let tools = [
-            ("select", "Select (V)", None),
-            (
-                "document",
-                "Text card (T)",
-                Some(PlacementTool::Card(CanvasNodeKind::Text)),
-            ),
-            (
-                "clipboard",
-                "Note or file (F)",
-                Some(PlacementTool::Card(CanvasNodeKind::File)),
-            ),
-            ("map-marker", "Map", Some(PlacementTool::Map)),
-            ("tick-circle", "Task (K)", Some(PlacementTool::Task)),
-            (
-                "media",
-                "Image, PDF, or 3D model (M)",
-                Some(PlacementTool::Media),
-            ),
-            (
-                "link",
-                "Web link (L)",
-                Some(PlacementTool::Card(CanvasNodeKind::Link)),
-            ),
-        ];
-        // A canvas outside the library has no media folder and no tasks.
-        let count = if active.local_path.is_some() { 5. } else { 7. };
+        let tools = tools(active.local_path.is_none()).filter_map(|s| {
+            let label = match s.tool {
+                PlacementTool::Map => "Pinned location",
+                _ => s.shortcut?.1,
+            };
+            Some((s.icon, label, Some(s.tool)))
+        });
+        let tools = std::iter::once(("select", "Select (V)", None))
+            .chain(tools)
+            .collect::<Vec<_>>();
+        let count = (tools.len() + 1) as f32;
         let room = f32::from(active.scroll.bounds().size.width);
         let compact = room > 0. && room < count * 48. + 420.;
         let size = if compact { 36. } else { 48. };
@@ -661,30 +653,37 @@ impl CastleApp {
             .border_1()
             .border_color(rgb(LINE))
             .occlude()
-            .children(
-                tools
-                    .into_iter()
-                    .filter(|(_, _, tool)| {
-                        !matches!(tool, Some(PlacementTool::Media | PlacementTool::Task))
-                            || active.local_path.is_none()
+            .children(tools.into_iter().map(|(name, label, tool)| {
+                let selected = active.tool == tool && active.drawing.tool.is_none();
+                icon_button(name, name, label, selected, size)
+                    .aria_toggled((selected).into())
+                    .border_r_1()
+                    .border_color(rgb(if selected { ACCENT } else { LINE }))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(tool) = tool {
+                            this.select_element_tool(tool, cx);
+                        } else {
+                            this.choose_canvas_tool(None, cx);
+                        }
+                        if let Some(active) = &this.canvas.active {
+                            active.focus.focus(window, cx)
+                        }
+                    }))
+            }))
+            .child(
+                Button::new("canvas-add-element")
+                    .ghost()
+                    .size(px(size))
+                    .accessibility_label("Add element")
+                    .tooltip(if active.drawing.tool.is_some() {
+                        "Add element"
+                    } else {
+                        "Add element (A)"
                     })
-                    .map(|(name, label, tool)| {
-                        let selected = active.tool == tool && active.drawing.tool.is_none();
-                        icon_button(name, name, label, selected, size)
-                            .aria_toggled(selected.into())
-                            .border_r_1()
-                            .border_color(rgb(if selected { ACCENT } else { LINE }))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if tool == Some(PlacementTool::Media) {
-                                    this.toggle_canvas_media_placement(cx)
-                                } else {
-                                    this.choose_canvas_tool(tool, cx)
-                                }
-                                if let Some(active) = &this.canvas.active {
-                                    active.focus.focus(window, cx)
-                                }
-                            }))
-                    }),
+                    .child(icon("plus", 16, TEXT_SECONDARY))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_element_picker(None, window, cx)
+                    })),
             )
     }
 

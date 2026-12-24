@@ -340,24 +340,20 @@ Packaged fullscreen interactions, live embedded playback, and
 cross-platform UI verification remain open.
 
 GPUI Castle chat opens from the navbar and the Castle AI shortcut.
-Local retrieval supports explicitly attached notes, opt-in library
-search, incremental output, clickable source citations, cancellation,
-and in-memory conversation clearing. The runtime checks that citations
-and excerpts come from the same library snapshot. When GPUI finds an
-installed Codex CLI, the external provider waits for a per-request
-system confirmation before retrieving or sending the selected context.
-The confirmation defaults to Cancel. A fake provider verified that
-denied and cancelled requests never launch it, approved requests use
-the selected scope, unknown citation handles stay unlinked, and a
-stalled child is stopped. The chat sidebar's Audit view records provider,
+Local retrieval supports attached notes, library search, clickable source
+citations, cancellation, and in-memory conversation clearing. The
+[embedded Rig agent](gpui-agent-panel.md) streams OpenAI and Claude answers and
+uses only the capabilities approved for the question. The confirmation
+allows individual attachments, library tools and web search independently.
+The chat sidebar's Audit view records provider,
 outcome, timing, dispatch state, and source, citation, response, and tool
 counts in memory. It retains up to 100 finished requests, keeps active
 requests when clearing finished entries, and resets on library switch.
 The composer supports fuzzy `@` note mentions and the local
 `/attach-current`, `/search`, `/summarize`, and `/clear` commands.
 Picker navigation stays inside chat, and attaching a note leaves
-library-wide search under its separate toggle. Live Codex authentication
-and request verification and packaged-app comparisons remain open.
+library-wide search under its separate toggle. Live provider requests and
+packaged-app comparisons remain open.
 
 Knowledge Insights opens from View settings in GPUI. The Electron tree
 contains the diagnostics component and a render fixture. The GPUI page

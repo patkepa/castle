@@ -157,6 +157,13 @@ pub(in crate::ui) fn listen(view: WeakEntity<CastleApp>, window: &mut Window, cx
                     };
                     let same_route = route == this.route;
                     let moving = phase == PAN_MOVE && same_route;
+                    if kind == PanKind::Widget {
+                        if moving && let Some(active) = &this.canvas.active {
+                            active.widget_pan(delta, cx);
+                            gesture = Some((route, kind));
+                        }
+                        return true;
+                    }
                     if kind == PanKind::Object {
                         match route {
                             Route::Canvas if moving && !multiple_fingers => {

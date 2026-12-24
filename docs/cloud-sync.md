@@ -61,6 +61,14 @@ In **Cloud projects**, the owner opens **Members** for a project, chooses **Invi
 
 **Change history** lists the most recent changes first. Choose **Older changes** for earlier entries. **Review conflicts** shows both versions of overlapping edits. Choose **Next conflicts** to review another page. Selecting a version records a new revision. Unrelated Markdown edits and independent task fields merge automatically. If merging would exceed the 16 MiB document limit, Castle asks you to choose a version and keeps that version intact.
 
+**Update the sync server before editing widgets across devices.** Older
+servers can combine individual lines of structured data such as latitude
+and longitude from different edits. On an updated server, if two devices
+change a board differently and any version contains `castleElement`, choose
+one complete version in **Review conflicts**. This applies even when the
+edits touch different cards. Matching and one-sided changes still sync
+automatically.
+
 ## Attachments, recovery and backups
 
 Native clients download text immediately and fetch large audio/video chunks on demand. **Offline attachments** lets you cache an entire attachment before disconnecting. A downloaded `.castle` export includes the attachment bytes. **Save a copy** creates an independent local project with a new UUID.

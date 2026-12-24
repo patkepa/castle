@@ -1,0 +1,14 @@
+{
+  "api": 1,
+  "id": "atlas.field-tally",
+  "version": 1,
+  "title": "Field tally",
+  "field": "count",
+  "initial": 0,
+  "minimum": 0,
+  "maximum": 999999,
+  "buttons": [
+    { "label": "Subtract", "delta": -1 },
+    { "label": "Add", "delta": 1 }
+  ]
+}

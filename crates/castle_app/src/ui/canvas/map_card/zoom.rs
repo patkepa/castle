@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone)]
 enum Target {
     Board,
+    Widget,
     Card(String),
     Preview,
 }
@@ -17,7 +18,10 @@ pub(in crate::ui::canvas) struct ZoomState {
 
 impl ZoomState {
     pub(in crate::ui::canvas) fn pinching_map(&self) -> bool {
-        matches!(self.pinch, Some(Target::Card(_) | Target::Preview))
+        matches!(
+            self.pinch,
+            Some(Target::Card(_) | Target::Preview | Target::Widget)
+        )
     }
 
     // Wheel notches don't always have gesture phases. Group a burst on the
@@ -55,7 +59,7 @@ impl OpenCanvas {
             }
             return None;
         }
-        if !self.scroll.bounds().contains(&position) {
+        if self.menu_open() || !self.scroll.bounds().contains(&position) {
             return None;
         }
         if self.selected.len() == 1
@@ -112,13 +116,17 @@ impl CastleApp {
         };
         // Keep the initial target as the midpoint moves across card edges.
         if began || active.map_zoom.pinch.is_none() {
-            active.map_zoom.pinch = active.zoom_target(position);
+            active.map_zoom.pinch = match active.zoom_target(position) {
+                Some(Target::Board) if active.live_widget_at(position, cx) => Some(Target::Widget),
+                target => target,
+            };
             active.map_zoom.last_edit = None;
         }
         let Some(target) = active.map_zoom.pinch.clone() else {
             return false;
         };
         match target {
+            Target::Widget => active.widget_zoom(position, delta, cx),
             Target::Board => {
                 if active.zoom_canvas(Some(position), active.viewport.zoom * (1. + delta)) {
                     cx.notify();
@@ -156,7 +164,7 @@ impl CastleApp {
                     cx.notify();
                 }
             }
-            Target::Board => {}
+            Target::Board | Target::Widget => {}
         }
     }
 }

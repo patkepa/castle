@@ -178,6 +178,11 @@ impl CastleApp {
                     .flex()
                     .children(row.iter().map(|&(item, id, label, icon, _)| {
                         let selected = drawing.tool == Some(item);
+                        let label = if item == Tool::Draw(Kind::Arrow) && drawing.tool.is_none() {
+                            "Draw arrow"
+                        } else {
+                            label
+                        };
                         button(id, label, size, selected)
                             .child(svg().path(icon.path()).size(px(19.)).text_color(rgb(
                                 if selected {

@@ -25,6 +25,7 @@ const FLING_MAX_SPEED: f32 = 6000.;
 #[cfg(all(target_os = "ios", not(test)))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum PanKind {
+    Widget,
     Surface,
     Object,
 }
