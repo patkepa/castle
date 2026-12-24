@@ -49,19 +49,30 @@ prompted, choose **Sign in with ChatGPT** and finish in the browser. Your
 plan’s Codex limits and credits apply. Code has no API-key fallback.
 
 Choose a trusted folder. In `cargo xtask dev`, **Open Castle checkout** selects
-the checkout that launched Castle. Try “Find the GPUI tests for the Code tab
-and run them.” Press **Return** to send or **Shift-Return** for a new line.
+the checkout that launched Castle. Ask for a plan, a review or a change
+in the same thread. Codex can edit files, run commands and send source
+and command output to OpenAI. Inspect requests for additional access
+before choosing **Allow once**.
 
-Codex can read files, edit the working tree and run commands. It may send
-source code and command output to OpenAI. Expand a command to inspect its
-output or **View changes** to see a turn’s diff. Review requests for
-additional access before choosing **Allow once**. **Stop** interrupts work
-and leaves applied edits in place.
+| Shortcut | Action |
+| --- | --- |
+| Return / Shift-Return | Send or queue a follow-up / insert a line break |
+| ⌘Return / ⌘. | Steer the running turn / stop it |
+| ↑ / ↓ in an empty composer | Recall earlier prompts or return to an empty draft |
+| ⌘F / Escape | Search loaded messages and threads / close the panel |
+| ⌘⇧N / ⌘⇧[ / ⌘⇧] | Start a thread / select the previous or next open thread |
 
-Use **+** for a fresh thread in the same folder. To switch projects, select
-the folder name in a fresh thread. Reopening a folder shows its recent
-Castle threads from Codex. See [coding sessions](../../docs/gpui-agent-panel.md#code)
-for permissions and history.
+Use `@` for project files, `$` for skills, or paste an image. Drop a note or
+Canvas tab onto the composer to include an excerpt. Check the draft before
+sending it. Open the model label to choose effort and inspect usage.
+Try `/diff`, `/model` or `/compact`.
+
+Open **Changes** to inspect Git diffs, comment on a hunk or start a
+separate worktree from a local branch or HEAD. **Stop** leaves
+applied edits in place and pauses the queue. Use **Thread and projects**
+to pin, rename, fork or archive a thread and recover local text drafts.
+See [coding sessions](../../docs/gpui-agent-panel.md#code) for permissions,
+storage and undo limits.
 
 ## Castle chat
 

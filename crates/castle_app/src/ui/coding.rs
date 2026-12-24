@@ -1,5 +1,10 @@
-//! Window-scoped coding threads. No Castle connection, note context or library
-//! persistence participates in a coding request.
+//! Window-scoped coding threads. Library content enters a draft only through
+//! an explicit action. The local Codex CLI owns the conversation history.
+mod actions;
+mod library;
+mod panels;
+mod recovery;
+mod repository;
 mod transcript;
 mod view;
 
@@ -9,7 +14,8 @@ use std::{
 };
 
 use castle_runtime::coding::{
-    Action, Approval, Client, Event, Key, Recent, Turn, Update, Workspace,
+    Action, Approval, Attachment, Client, Content, Event, Item, Key, Model, Options, Question,
+    Recent, Turn, Update, Workspace,
 };
 use gpui::{Context, Entity, Focusable, PathPromptOptions, ScrollHandle, Window, prelude::*, px};
 use gpui_kit::component::input::{InputEvent, TextareaState};
@@ -21,6 +27,17 @@ use crate::route::Route;
 pub(super) struct Coding {
     client: Option<Client>,
     generation: u64,
+    cursors: HashMap<PathBuf, String>,
+    models: Vec<Model>,
+    limits: String,
+    preferences: recovery::Preferences,
+    cache: Option<PathBuf>,
+    close_confirmed: bool,
+    journal: Option<gpui::Task<()>>,
+    ticker: Option<gpui::Task<()>>,
+    dirty: bool,
+    visible: bool,
+    pending_prompt: Option<String>,
     connection: Connection,
     owner: Option<String>,
     threads: Vec<Thread>,
@@ -42,8 +59,56 @@ enum Connection {
     Ready(String),
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct Message {
+    prompt: String,
+    options: Options,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Panel {
+    #[default]
+    None,
+    Changes,
+    Settings,
+    Manage,
+    Find,
+    Projects,
+}
+
+struct Questions {
+    request: u64,
+    questions: Vec<Question>,
+    answers: Vec<(String, String)>,
+}
+
 struct Thread {
     draft: Entity<TextareaState>,
+    field: Entity<TextareaState>,
+    answer: Entity<TextareaState>,
+    panel: Panel,
+    title: Option<String>,
+    options: Options,
+    repo: repository::Repository,
+    queue: VecDeque<Message>,
+    steering: Option<Message>,
+    dispatch: bool,
+    queue_paused: bool,
+    last_question: Option<u64>,
+    started: Option<std::time::Instant>,
+    unread: bool,
+    older: Option<String>,
+    usage: String,
+    questions: VecDeque<Questions>,
+    skills: Vec<(String, PathBuf)>,
+    files: Vec<PathBuf>,
+    query: Option<String>,
+    history: Option<usize>,
+    images: Vec<tempfile::TempPath>,
+    archived: bool,
+    collapsed_plan: bool,
+    last_result: Option<&'static str>,
+    recovered: Option<Message>,
     folder: Option<Workspace>,
     id: Option<String>,
     model: String,
@@ -59,6 +124,9 @@ struct Thread {
 enum Activity {
     Idle,
     Resuming,
+    Preparing,
+    Compacting,
+    Archiving,
     Working,
     Stopping,
 }
@@ -67,12 +135,30 @@ impl Thread {
     fn new(folder: Option<Workspace>, window: &mut Window, cx: &mut Context<CastleApp>) -> Self {
         let draft = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .auto_grow(2, 8)
+                .auto_grow(2, 5)
                 .soft_wrap(true)
                 .submit_on_enter(true)
                 .placeholder("Ask Codex to make a change or explain the code…")
         });
-        cx.subscribe(&draft, |_, _, event, cx| {
+        let field = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 2)
+                .submit_on_enter(true)
+        });
+        let answer = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 3)
+                .placeholder("Type an answer…")
+        });
+        for input in [&field, &answer] {
+            cx.subscribe(input, |_, _, _: &InputEvent, cx| cx.notify())
+                .detach();
+        }
+        cx.subscribe(&draft, |this, input, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.coding.dirty = true;
+                this.code_suggest(input, cx);
+            }
             if matches!(
                 event,
                 InputEvent::Change | InputEvent::Focus | InputEvent::Blur
@@ -83,6 +169,31 @@ impl Thread {
         .detach();
         Self {
             draft,
+            field,
+            answer,
+            panel: Panel::None,
+            title: None,
+            options: Options::default(),
+            repo: Default::default(),
+            queue: VecDeque::new(),
+            steering: None,
+            dispatch: false,
+            queue_paused: false,
+            last_question: None,
+            started: None,
+            unread: false,
+            older: None,
+            usage: String::new(),
+            questions: VecDeque::new(),
+            skills: vec![],
+            files: vec![],
+            query: None,
+            history: None,
+            images: vec![],
+            archived: false,
+            collapsed_plan: false,
+            last_result: None,
+            recovered: None,
             folder,
             id: None,
             model: String::new(),
@@ -95,11 +206,26 @@ impl Thread {
         }
     }
 
+    fn set_folder(&mut self, folder: Workspace) {
+        self.folder = Some(folder);
+        self.repo = Default::default();
+        self.options = Options::default();
+        self.panel = Panel::None;
+        self.notice = None;
+        self.query = None;
+        self.files.clear();
+        self.skills.clear();
+        self.images.clear();
+    }
+
     fn key(&self) -> Key {
         self.draft.entity_id().as_u64()
     }
 
     fn title(&self) -> String {
+        if let Some(title) = &self.title {
+            return title.clone();
+        }
         self.turns
             .first()
             .and_then(|turn| turn.prompt.lines().next())
@@ -118,6 +244,24 @@ impl Thread {
         )
     }
 
+    fn waiting(&self) -> bool {
+        !self.approvals.is_empty() || !self.questions.is_empty()
+    }
+    fn has_draft(&self, cx: &gpui::App) -> bool {
+        !self.draft.read(cx).value().is_empty()
+            || !self.options.attachments.is_empty()
+            || !self.queue.is_empty()
+            || self.steering.is_some()
+    }
+    fn same_checkout(&self, other: &Thread) -> bool {
+        if let (Some(a), Some(b)) = (&self.folder, &other.folder) {
+            let path = a.git_root.as_deref().unwrap_or(a.path());
+            let other = b.git_root.as_deref().unwrap_or(b.path());
+            return path.starts_with(other) || other.starts_with(path);
+        }
+        false
+    }
+
     fn busy(&self) -> bool {
         self.activity != Activity::Idle
     }
@@ -134,23 +278,142 @@ impl Thread {
                     self.scroll.scroll_to_bottom();
                 }
             }
+            Update::Restored(mut history) => {
+                if let Some(pending) = self.turns.pop() {
+                    history.push(pending);
+                }
+                self.turns = history;
+                self.expanded.clear();
+            }
+            Update::Earlier(mut turns) => {
+                turns.retain(|t| t.id.is_none() || !self.turns.iter().any(|old| old.id == t.id));
+                turns.append(&mut self.turns);
+                self.turns = turns;
+                self.expanded.clear();
+                return;
+            }
+            Update::OlderCursor(cursor) => self.older = cursor,
+            Update::Model(model) => {
+                self.model = model;
+                self.options.model = None;
+            }
+            Update::Usage(label) => self.usage = label,
+            Update::Skills(path, skills) => {
+                if self.folder.as_ref().is_some_and(|f| f.path() == path) {
+                    self.skills = skills;
+                }
+            }
+            Update::Files(query, mut files) => {
+                if self.query.as_ref() == Some(&query)
+                    && let Some(folder) = &self.folder
+                {
+                    files.retain(|p| p.starts_with(folder.path()));
+                    self.files = files;
+                }
+            }
+            Update::Renamed(name) => self.title = Some(name),
+            Update::Archived => {
+                self.archived = true;
+                self.activity = Activity::Idle;
+            }
+            Update::Notice(message) => {
+                if self.activity == Activity::Archiving {
+                    self.activity = Activity::Idle;
+                }
+                self.notice = Some(message);
+            }
+            Update::StopFailed(message) => {
+                self.activity = if self.started.is_some() {
+                    Activity::Working
+                } else {
+                    Activity::Compacting
+                };
+                self.notice = Some(message);
+            }
+            Update::SteerFailed(message) => {
+                if let Some(pending) = self.steering.take() {
+                    self.queue.push_front(pending);
+                }
+                self.dispatch = false;
+                self.queue_paused = true;
+                self.notice = Some(message);
+            }
+            Update::Steered(prompt) => {
+                self.steering = None;
+                if let Some(turn) = self.turns.last_mut() {
+                    turn.items.push(Item {
+                        id: format!("steer-{}", turn.items.len()),
+                        content: Content::User(prompt),
+                    });
+                }
+            }
+            Update::Question { request, questions } => self.questions.push_back(Questions {
+                request,
+                questions,
+                answers: vec![],
+            }),
             Update::Approval(approval) => self.approvals.push_back(approval),
-            Update::Resolved(request) => self.approvals.retain(|a| a.request != request),
+            Update::Resolved(request) => {
+                self.approvals.retain(|a| a.request != request);
+                self.questions.retain(|a| a.request != request);
+            }
             Update::Finished(error) => {
                 self.approvals.clear();
+                self.questions.clear();
+                if (error.is_some() || self.activity == Activity::Stopping)
+                    && !self.queue.is_empty()
+                {
+                    self.queue_paused = true;
+                }
+                self.dispatch = !self.queue_paused
+                    && error.is_none()
+                    && self.activity == Activity::Working
+                    && !self.queue.is_empty();
+                self.last_result = Some(if self.activity == Activity::Stopping {
+                    "Stopped"
+                } else if error.is_some() {
+                    "Failed"
+                } else {
+                    "Done"
+                });
+                self.repo.refresh = true;
+                if let Some(pending) = self.steering.take() {
+                    self.queue.push_front(pending);
+                    self.queue_paused = true;
+                    self.dispatch = false;
+                }
                 if self.activity == Activity::Resuming {
                     self.id = None;
                     self.notice = error;
+                } else if matches!(
+                    self.activity,
+                    Activity::Compacting | Activity::Archiving | Activity::Preparing
+                ) || (self.activity == Activity::Stopping && self.started.is_none())
+                {
+                    if let Some(msg) = self.recovered.take() {
+                        self.queue_paused = true;
+                        self.queue.push_front(msg);
+                    }
+                    self.notice = error;
                 } else if let Some(turn) = self.turns.last_mut() {
+                    turn.duration_ms = self.started.take().map(|t| t.elapsed().as_millis() as u64);
+                    turn.rebuild_diff();
                     turn.error = error;
                 }
                 self.activity = Activity::Idle;
             }
             other => {
+                if self.activity == Activity::Compacting
+                    || (self.activity == Activity::Stopping && self.started.is_none())
+                {
+                    return;
+                }
                 let Some(turn) = self.turns.last_mut() else {
                     return;
                 };
                 match other {
+                    Update::TurnId(id) => turn.id = Some(id),
+                    Update::Plan(plan) => turn.plan = plan,
                     Update::Text { id, delta } => turn.text(id, delta),
                     Update::Output { id, delta } => turn.output(&id, &delta),
                     Update::Item(item) => turn.put(item),
@@ -190,6 +453,7 @@ impl Coding {
             Event::MissingCli => self.connection = Connection::Missing,
             Event::SignedOut(message) => {
                 if self.owner.take().is_some() {
+                    self.reset_account(cx);
                     self.recent.clear();
                     self.threads.clear();
                     self.selected = 0;
@@ -216,6 +480,7 @@ impl Coding {
                 {
                     // A reconnect may have picked up a different CLI login.
                     // Never attach a previous account's threads to it.
+                    self.reset_account(cx);
                     self.recent.clear();
                     self.threads.clear();
                     self.selected = 0;
@@ -232,12 +497,67 @@ impl Coding {
                     self.send(Action::List(folder));
                 }
             }
+            Event::Models(models) => self.models = models,
+            Event::Limits(label) => self.limits = label,
+            Event::More(path, threads) => self.recent.entry(path).or_default().extend(threads),
+            Event::Cursor(path, cursor) => {
+                self.cursors.remove(&path);
+                if let Some(c) = cursor {
+                    self.cursors.insert(path, c);
+                }
+            }
             Event::Recent(path, threads) => {
                 self.recent.insert(path, threads);
             }
             Event::Notice(message) => self.notice = Some(message),
             Event::Thread(key, update) => {
-                if let Some(thread) = self.threads.iter_mut().find(|t| t.key() == key) {
+                if let Some(index) = self.threads.iter().position(|t| t.key() == key) {
+                    let thread = &mut self.threads[index];
+                    if let Update::Renamed(name) = &update
+                        && let Some(id) = &thread.id
+                    {
+                        self.preferences.names.insert(id.clone(), name.clone());
+                    }
+                    if let Update::Opened { id, .. } = &update
+                        && let Some(name) = self.preferences.names.get(id)
+                    {
+                        thread.title = Some(name.clone());
+                    }
+                    if matches!(
+                        update,
+                        Update::Finished(_) | Update::Approval(_) | Update::Question { .. }
+                    ) && thread.activity != Activity::Resuming
+                        && (!self.visible || index != self.selected)
+                    {
+                        thread.unread = true;
+                        if self.preferences.notify {
+                            recovery::notify(match update {
+                                Update::Finished(None) => 0,
+                                Update::Finished(Some(_)) => 1,
+                                _ => 2,
+                            });
+                        }
+                    }
+                    if matches!(
+                        update,
+                        Update::Opened { .. }
+                            | Update::Finished(_)
+                            | Update::Renamed(_)
+                            | Update::Steered(_)
+                            | Update::SteerFailed(_)
+                            | Update::Archived
+                    ) {
+                        self.dirty = true;
+                    }
+                    if matches!(update, Update::Archived)
+                        && let Some(id) = &thread.id
+                    {
+                        self.preferences.pins.remove(id);
+                        self.preferences.names.remove(id);
+                        for recent in self.recent.values_mut() {
+                            recent.retain(|r| r.id != *id);
+                        }
+                    }
                     thread.update(update);
                 }
             }
@@ -248,6 +568,7 @@ impl Coding {
 
 impl CastleApp {
     pub(super) fn ensure_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.coding.visible = self.route == Route::Code && window.is_window_active();
         if self.route == Route::Code
             && self.coding.threads.is_empty()
             && self.library_state.snapshot().is_some()
@@ -258,6 +579,10 @@ impl CastleApp {
                 self.connect_code(cx);
             }
         }
+        if self.coding.threads.is_empty() {
+            return;
+        }
+        self.sync_code(window, cx);
     }
 
     fn connect_code(&mut self, cx: &mut Context<Self>) {
@@ -291,17 +616,53 @@ impl CastleApp {
     }
 
     pub(super) fn code_activity(&self) -> Option<(&'static str, u32)> {
-        if self.coding.threads.iter().any(|t| !t.approvals.is_empty()) {
-            Some(("Approval needed", crate::theme::WAITING))
+        if self.coding.threads.iter().any(Thread::waiting) {
+            Some(("Input needed", crate::theme::WAITING))
         } else if self.coding.threads.iter().any(Thread::busy) {
             Some(("Working", crate::theme::ACCENT))
+        } else if self.coding.threads.iter().any(|t| t.unread) {
+            Some(("New result", crate::theme::ACCENT))
         } else {
             None
         }
     }
 
+    pub(super) fn search_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.coding.connection, Connection::Ready(_))
+            && let Some(t) = self.coding.threads.get(self.coding.selected)
+            && t.folder.is_some()
+            && !t.waiting()
+        {
+            if t.panel == Panel::Find {
+                window.focus(&t.field.focus_handle(cx), cx);
+            } else {
+                self.set_code_panel(Panel::Find, window, cx);
+            }
+        }
+    }
+
+    pub(super) fn focus_code_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.route != Route::Code || self.coding.threads.is_empty() {
+            return;
+        }
+        let threads = &self.coding.threads;
+        let next = (1..=threads.len()).map(|n| (self.coding.selected + n) % threads.len());
+        let index = next
+            .clone()
+            .find(|&i| threads[i].waiting())
+            .or_else(|| next.clone().find(|&i| threads[i].unread));
+        if let Some(index) = index {
+            self.select_thread(index, window, cx);
+        } else if self.coding.current().folder.is_some()
+            && matches!(self.coding.connection, Connection::Ready(_))
+        {
+            window.focus(&self.coding.current().draft.focus_handle(cx), cx);
+        }
+    }
+
     fn select_thread(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.coding.selected = index;
+        self.coding.current_mut().unread = false;
         window.focus(&self.coding.current().draft.focus_handle(cx), cx);
         self.close_sidebar_overlay(cx);
         cx.notify();
@@ -316,13 +677,14 @@ impl CastleApp {
 
     fn close_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let thread = self.coding.current();
-        if thread.busy() || !thread.draft.read(cx).value().is_empty() {
+        if thread.busy() || thread.repo.action || thread.has_draft(cx) {
             return;
         }
         let key = thread.key();
         let folder = thread.folder.clone();
         self.coding.send(Action::Close(key));
         self.coding.threads.remove(self.coding.selected);
+        self.coding.dirty = true;
         if self.coding.threads.is_empty() {
             self.coding
                 .threads
@@ -350,7 +712,7 @@ impl CastleApp {
         if current.busy()
             || current.id.is_some()
             || !current.turns.is_empty()
-            || !current.draft.read(cx).value().is_empty()
+            || current.has_draft(cx)
         {
             self.new_thread(window, cx);
         }
@@ -360,9 +722,17 @@ impl CastleApp {
             folder,
             id: id.to_owned(),
         }) {
+            let title = self
+                .coding
+                .recent
+                .values()
+                .flatten()
+                .find(|r| r.id == id)
+                .map(|r| r.title.clone());
             let thread = self.coding.current_mut();
             thread.id = Some(id.to_owned());
             thread.activity = Activity::Resuming;
+            thread.title = title;
             thread.notice = None;
             self.select_thread(self.coding.selected, window, cx);
         }
@@ -370,7 +740,12 @@ impl CastleApp {
 
     fn choose_code_folder(&mut self, checkout: bool, window: &mut Window, cx: &mut Context<Self>) {
         let thread = self.coding.current();
-        if self.chooser_open || thread.id.is_some() || thread.busy() || !thread.turns.is_empty() {
+        if self.chooser_open
+            || thread.id.is_some()
+            || thread.busy()
+            || thread.repo.action
+            || !thread.turns.is_empty()
+        {
             return;
         }
         let key = thread.key();
@@ -412,8 +787,8 @@ impl CastleApp {
                 };
                 match result {
                     Ok(Some(folder)) => {
-                        thread.folder = Some(folder.clone());
-                        thread.notice = None;
+                        thread.set_folder(folder.clone());
+                        this.coding.remember(&folder);
                         this.coding.send(Action::List(folder));
                         if this.route == Route::Code && this.coding.current().key() == key {
                             window.focus(&this.coding.current().draft.focus_handle(cx), cx);
@@ -425,47 +800,6 @@ impl CastleApp {
             });
         })
         .detach();
-    }
-
-    fn send_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let thread = self.coding.current();
-        if thread.busy()
-            || self.chat_visible()
-            || self.chooser_open
-            || self.search_palette.is_some()
-            || !matches!(self.coding.connection, Connection::Ready(_))
-        {
-            return;
-        }
-        let Some(folder) = thread.folder.clone() else {
-            return;
-        };
-        let prompt = thread.draft.read(cx).value().trim().to_owned();
-        if prompt.is_empty() {
-            return;
-        }
-        let action = Action::Send {
-            key: thread.key(),
-            folder,
-            id: thread.id.clone(),
-            prompt: prompt.clone(),
-        };
-        if !self.coding.send(action) {
-            return;
-        }
-        let thread = self.coding.current_mut();
-        thread.notice = None;
-        thread.activity = Activity::Working;
-        thread.turns.push(Turn {
-            prompt,
-            ..Turn::default()
-        });
-        thread.scroll.scroll_to_bottom();
-        thread
-            .draft
-            .update(cx, |draft, cx| draft.set_value("", window, cx));
-        window.focus(&thread.draft.focus_handle(cx), cx);
-        cx.notify();
     }
 }
 

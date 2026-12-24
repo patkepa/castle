@@ -1,0 +1,625 @@
+use super::*;
+use crate::ui::media::clipboard;
+use castle_runtime::coding::git;
+use gpui::{ExternalPaths, KeyDownEvent};
+
+impl Thread {
+    pub(super) fn set_draft(&self, text: String, window: &mut Window, cx: &mut Context<CastleApp>) {
+        self.draft.update(cx, |draft, cx| {
+            let end = text.len();
+            draft.set_value(text, window, cx);
+            draft.set_selected_range(end..end, cx);
+        });
+    }
+
+    pub(super) fn reset_field(&self, window: &mut Window, cx: &mut Context<CastleApp>) {
+        self.field
+            .update(cx, |field, cx| field.set_value("", window, cx));
+    }
+
+    pub(super) fn writing(&self) -> bool {
+        matches!(
+            self.activity,
+            Activity::Preparing | Activity::Working | Activity::Stopping
+        )
+    }
+
+    fn take_message(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<CastleApp>,
+    ) -> Option<Message> {
+        let prompt = self.draft.read(cx).value().trim().to_owned();
+        if prompt.is_empty() {
+            return None;
+        }
+        self.history = None;
+        self.set_draft(String::new(), window, cx);
+        let options = self.options.clone();
+        self.options.attachments.clear();
+        Some(Message { prompt, options })
+    }
+
+    pub(super) fn restore_message(
+        &mut self,
+        msg: Message,
+        window: &mut Window,
+        cx: &mut Context<CastleApp>,
+    ) {
+        if !self.draft.read(cx).value().is_empty()
+            || !self.options.attachments.is_empty()
+            || self.busy()
+        {
+            self.queue_paused = true;
+            self.queue.push_front(msg);
+        } else {
+            self.options = msg.options;
+            self.set_draft(msg.prompt, window, cx);
+        }
+    }
+}
+
+impl CastleApp {
+    pub(super) fn code_suggest(&mut self, input: Entity<TextareaState>, cx: &mut Context<Self>) {
+        let Some(t) = self.coding.threads.iter_mut().find(|t| t.draft == input) else {
+            return;
+        };
+        let Some(folder) = t.folder.clone() else {
+            return;
+        };
+        let text = input.read(cx).value();
+        let term = text.rsplit(char::is_whitespace).next().unwrap_or_default();
+        let query = term.strip_prefix('@').map(str::to_string);
+        let key = t.key();
+        let skills = term.starts_with('$') && t.skills.is_empty();
+        if t.query != query {
+            t.files.clear();
+            t.query = query.clone();
+            if let Some(query) = query {
+                self.coding.send(Action::Files {
+                    key,
+                    folder: folder.clone(),
+                    query,
+                });
+            }
+        }
+        if skills {
+            self.coding.send(Action::Skills { key, folder });
+        }
+    }
+
+    pub(super) fn set_code_panel(
+        &mut self,
+        panel: Panel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let t = self.coding.current_mut();
+        t.panel = if t.panel == panel { Panel::None } else { panel };
+        t.reset_field(window, cx);
+        match t.panel {
+            Panel::Settings => {
+                self.coding.send(Action::Models);
+            }
+            Panel::Changes => {
+                t.repo.refresh = true;
+                t.repo.preview = None;
+            }
+            Panel::Manage | Panel::Find => window.focus(&t.field.focus_handle(cx), cx),
+            Panel::None => window.focus(&t.draft.focus_handle(cx), cx),
+            Panel::Projects => {}
+        }
+        cx.notify();
+    }
+
+    pub(super) fn send_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chat_visible()
+            || self.chooser_open
+            || self.search_palette.is_some()
+            || !matches!(self.coding.connection, Connection::Ready(_))
+        {
+            return;
+        }
+        let thread = self.coding.current();
+        if thread.folder.is_none() || thread.waiting() || thread.repo.action {
+            return;
+        }
+        let key = thread.key();
+        if thread.busy() {
+            self.code_followup(false, window, cx);
+            return;
+        }
+        let draft = thread.draft.read(cx).value();
+        match draft.trim() {
+            "/diff" | "/compact" | "/model" => {
+                let command = draft.trim().to_owned();
+                thread.set_draft(String::new(), window, cx);
+                if command == "/compact" {
+                    self.compact_code(cx);
+                } else {
+                    self.set_code_panel(
+                        if command == "/diff" {
+                            Panel::Changes
+                        } else {
+                            Panel::Settings
+                        },
+                        window,
+                        cx,
+                    );
+                }
+                return;
+            }
+            _ => {}
+        }
+        let Some(msg) = self.coding.current_mut().take_message(window, cx) else {
+            return;
+        };
+        window.focus(&self.coding.current().draft.focus_handle(cx), cx);
+        self.begin_code(key, msg, window, cx);
+    }
+
+    pub(super) fn code_followup(
+        &mut self,
+        steer: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let t = self.coding.current_mut();
+        if t.activity != Activity::Working || t.waiting() || (steer && t.steering.is_some()) {
+            return;
+        }
+        let key = t.key();
+        let text = t.draft.read(cx).value();
+        if matches!(text.trim(), "/compact" | "/diff" | "/model") {
+            t.notice = Some("Wait for this turn to finish before running a slash command.".into());
+            cx.notify();
+            return;
+        }
+        let Some(msg) = t.take_message(window, cx) else {
+            return;
+        };
+        if steer {
+            let action = Action::Steer {
+                key,
+                prompt: msg.prompt.clone(),
+                attachments: msg.options.attachments.clone(),
+            };
+            if self.coding.send(action) {
+                self.coding.current_mut().steering = Some(msg);
+            } else {
+                self.coding.current_mut().queue_paused = true;
+                self.coding.current_mut().queue.push_front(msg);
+            }
+        } else {
+            t.queue.push_back(msg);
+        }
+        self.coding.dirty = true;
+        cx.notify();
+    }
+
+    pub(super) fn begin_code(
+        &mut self,
+        key: Key,
+        msg: Message,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(t) = self.coding.threads.iter().find(|t| t.key() == key) else {
+            return;
+        };
+        let Some(folder) = t.folder.clone() else {
+            return;
+        };
+        let collision = self.coding.threads.iter().any(|other| {
+            other.key() != key && (other.writing() || other.repo.action) && other.same_checkout(t)
+        });
+        let t = self
+            .coding
+            .threads
+            .iter_mut()
+            .find(|t| t.key() == key)
+            .unwrap();
+        t.dispatch = false;
+        self.coding.dirty = true;
+        if collision {
+            let reason = "Another thread is editing this checkout. Wait for it to finish or create an isolated worktree.";
+            t.notice = Some(reason.into());
+            t.queue_paused = true;
+            t.restore_message(msg, window, cx);
+            cx.notify();
+            return;
+        }
+        t.notice = None;
+        t.panel = Panel::None;
+        t.repo.baseline = None;
+        t.repo.preview = None;
+        t.activity = Activity::Preparing;
+        t.recovered = Some(msg);
+        if folder.git_root.is_none() {
+            self.dispatch_code(key, None, window, cx);
+        } else {
+            let background = cx.background_executor().clone();
+            cx.spawn_in(window, async move |this, cx| {
+                let status = background
+                    .spawn(async move { git::status(&folder).ok().flatten() })
+                    .await;
+                let _ = this.update_in(cx, |app, window, cx| {
+                    app.dispatch_code(key, status, window, cx)
+                });
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    fn dispatch_code(
+        &mut self,
+        key: Key,
+        baseline: Option<git::Status>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(i) = self
+            .coding
+            .threads
+            .iter()
+            .position(|t| t.key() == key && t.activity == Activity::Preparing)
+        else {
+            return;
+        };
+        let t = &mut self.coding.threads[i];
+        let Some(msg) = t.recovered.take() else {
+            return;
+        };
+        let action = Action::Send {
+            key,
+            folder: t.folder.clone().unwrap(),
+            id: t.id.clone(),
+            prompt: msg.prompt.clone(),
+            options: msg.options.clone(),
+        };
+        let sent =
+            matches!(self.coding.connection, Connection::Ready(_)) && self.coding.send(action);
+        let thread = &mut self.coding.threads[i];
+        if sent {
+            thread.repo.baseline = baseline;
+            thread.activity = Activity::Working;
+            thread.last_result = None;
+            thread.started = Some(std::time::Instant::now());
+            thread.turns.push(Turn {
+                prompt: msg.prompt,
+                ..Default::default()
+            });
+            thread.scroll.scroll_to_bottom();
+        } else {
+            thread.activity = Activity::Idle;
+            thread.restore_message(msg, window, cx);
+        }
+        self.coding.dirty = true;
+        cx.notify();
+    }
+
+    pub(super) fn stop_code(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
+        let t = self.coding.current_mut();
+        if t.key() != key {
+            return;
+        }
+        t.dispatch = false;
+        t.queue_paused = !t.queue.is_empty();
+        if t.activity == Activity::Preparing {
+            t.activity = Activity::Idle;
+            if let Some(msg) = t.recovered.take() {
+                t.restore_message(msg, window, cx);
+            }
+        } else if matches!(t.activity, Activity::Working | Activity::Compacting)
+            && self.coding.send(Action::Stop(key))
+        {
+            self.coding.current_mut().activity = Activity::Stopping;
+        }
+        self.coding.dirty = true;
+        cx.notify();
+    }
+
+    pub(super) fn compact_code(&mut self, cx: &mut Context<Self>) {
+        let t = self.coding.current();
+        if !t.busy()
+            && t.id.is_some()
+            && let Some(folder) = t.folder.clone()
+        {
+            if self.coding.send(Action::Compact {
+                key: t.key(),
+                folder,
+            }) {
+                self.coding.current_mut().activity = Activity::Compacting;
+            }
+        } else {
+            self.coding.current_mut().notice = Some("Start a thread before compacting it.".into());
+        }
+        cx.notify();
+    }
+
+    pub(super) fn answer_code(
+        &mut self,
+        target: (Key, u64, usize),
+        choice: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let t = self.coding.current_mut();
+        let key = t.key();
+        let Some(q) = t.questions.front_mut() else {
+            return;
+        };
+        if (key, q.request, q.answers.len()) != target || t.activity != Activity::Working {
+            return;
+        }
+        let text = choice.unwrap_or_else(|| t.answer.read(cx).value().trim().into());
+        if text.is_empty() {
+            return;
+        }
+        let Some(question) = q.questions.get(q.answers.len()) else {
+            return;
+        };
+        q.answers.push((question.id.clone(), text));
+        t.answer
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        if q.answers.len() == q.questions.len() {
+            let action = Action::Answer {
+                key,
+                request: q.request,
+                answers: q.answers.clone(),
+            };
+            self.coding.send(action);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn fork_code(
+        &mut self,
+        index: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let t = self.coding.current();
+        if t.busy() {
+            return;
+        }
+        let (Some(folder), Some(id)) = (t.folder.clone(), t.id.clone()) else {
+            return;
+        };
+        let prompt = index.map(|i| t.turns[i].prompt.clone());
+        let last_turn = index
+            .and_then(|i| i.checked_sub(1))
+            .and_then(|i| t.turns[i].id.clone());
+        self.new_thread(window, cx);
+        let t = self.coding.current_mut();
+        if let Some(prompt) = prompt {
+            t.set_draft(prompt, window, cx);
+        }
+        if index.is_some() && last_turn.is_none() {
+            return;
+        }
+        let key = t.key();
+        if self.coding.send(Action::Fork {
+            key,
+            folder,
+            id,
+            last_turn,
+        }) {
+            self.coding.current_mut().activity = Activity::Resuming;
+        }
+    }
+
+    pub(super) fn pick_code_paths(
+        &mut self,
+        dirs: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = self.coding.current().key();
+        let project = self
+            .coding
+            .current()
+            .folder
+            .as_ref()
+            .map(|f| f.path().to_owned());
+        let request = cx.prompt_for_paths(PathPromptOptions {
+            files: !dirs,
+            directories: dirs,
+            multiple: true,
+            prompt: Some("Attach to message".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(files))) = request.await {
+                let _ = this.update_in(cx, |app, _, cx| {
+                    if app.coding.threads.iter().any(|t| {
+                        t.key() == key
+                            && t.folder.as_ref().map(Workspace::path) == project.as_deref()
+                    }) {
+                        app.attach_code_paths(key, files, cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn drop_code_paths(
+        &mut self,
+        paths: &ExternalPaths,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.attach_code_paths(self.coding.current().key(), paths.paths().to_vec(), cx);
+    }
+
+    pub(super) fn attach_code_paths(
+        &mut self,
+        key: Key,
+        paths: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(t) = self.coding.threads.iter_mut().find(|t| t.key() == key) else {
+            return;
+        };
+        let Some(root) = t.folder.as_ref().map(Workspace::path) else {
+            return;
+        };
+        for path in paths {
+            let attachment = if clipboard::is_image(&path) {
+                Attachment::Image(path)
+            } else if path.starts_with(root) {
+                Attachment::Path(path)
+            } else {
+                t.notice = Some("Choose project paths or an image.".into());
+                continue;
+            };
+            if !t.options.attachments.contains(&attachment) {
+                t.options.attachments.push(attachment);
+            }
+        }
+        self.coding.dirty = true;
+        cx.notify();
+    }
+
+    pub(super) fn paste_code_image(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(clipboard::Paste::Images(images)) = clipboard::read(cx, true) else {
+            return false;
+        };
+        let key = self.coding.current().key();
+        let project = self
+            .coding
+            .current()
+            .folder
+            .as_ref()
+            .map(|f| f.path().to_owned());
+        let background = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let result = background
+                .spawn(async move {
+                    let mut files = vec![];
+                    for image in images {
+                        image.import(|path| {
+                            let suffix = path.extension().and_then(|s| s.to_str()).unwrap_or("png");
+                            let file = tempfile::Builder::new()
+                                .suffix(&format!(".{suffix}"))
+                                .tempfile()?;
+                            std::fs::copy(path, file.path())?;
+                            files.push(file.into_temp_path());
+                            Ok(String::new())
+                        })?;
+                    }
+                    Ok::<_, anyhow::Error>(files)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if let Some(t) = app.coding.threads.iter_mut().find(|t| {
+                    t.key() == key && t.folder.as_ref().map(Workspace::path) == project.as_deref()
+                }) {
+                    match result {
+                        Ok(files) => {
+                            for file in files {
+                                t.options
+                                    .attachments
+                                    .push(Attachment::Image(file.to_path_buf()));
+                                t.images.push(file);
+                            }
+                        }
+                        Err(e) => t.notice = Some(e.to_string()),
+                    }
+                    app.coding.dirty = true;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        true
+    }
+
+    pub(super) fn recall_code(
+        &mut self,
+        previous: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let t = self.coding.current_mut();
+        let text = t.draft.read(cx).value();
+        if t.turns.is_empty() || (!text.is_empty() && t.history.is_none()) {
+            return;
+        }
+        if let Some(i) = t.history
+            && t.turns
+                .get(i)
+                .is_none_or(|turn| turn.prompt != text.as_ref())
+        {
+            t.history = None;
+            return;
+        }
+        let i = t.history.unwrap_or(t.turns.len());
+        let next = if previous {
+            i.saturating_sub(1)
+        } else {
+            (i + 1).min(t.turns.len())
+        };
+        t.history = (next < t.turns.len()).then_some(next);
+        t.set_draft(
+            t.turns
+                .get(next)
+                .map(|turn| turn.prompt.clone())
+                .unwrap_or_default(),
+            window,
+            cx,
+        );
+
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    pub(super) fn code_key(
+        &mut self,
+        e: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let k = &e.keystroke;
+        let command = k.modifiers.platform || k.modifiers.control;
+        let t = self.coding.current();
+        let focused = t.draft.focus_handle(cx).is_focused(window);
+        let key = t.key();
+        let n = self.coding.threads.len();
+        match k.key.as_str() {
+            "n" if command && k.modifiers.shift && self.coding.current().folder.is_some() => {
+                self.new_thread(window, cx)
+            }
+            "[" if command && k.modifiers.shift => {
+                self.select_thread((self.coding.selected + n - 1) % n, window, cx)
+            }
+            "]" if command && k.modifiers.shift => {
+                self.select_thread((self.coding.selected + 1) % n, window, cx)
+            }
+            "f" if command => self.search_code(window, cx),
+            "." if command => self.stop_code(key, window, cx),
+            "escape" if self.coding.current().panel != Panel::None => {
+                self.set_code_panel(Panel::None, window, cx)
+            }
+            "enter" if command && focused && self.coding.current().busy() => {
+                self.code_followup(true, window, cx)
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+        window.prevent_default();
+        cx.notify();
+    }
+}
+
+pub(super) fn attachment_label(attachment: &Attachment) -> String {
+    match attachment {
+        Attachment::Skill { name, .. } => format!("${name}"),
+        Attachment::Image(path) | Attachment::Path(path) => path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+    }
+}

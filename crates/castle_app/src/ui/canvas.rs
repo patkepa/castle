@@ -577,6 +577,11 @@ impl CastleApp {
         self.canvas.task_error = None;
     }
 
+    pub(super) fn code_canvas_selection(&self) -> Option<(Board, HashSet<String>)> {
+        let active = self.canvas.active.as_ref()?;
+        Some((active.board(), active.selected.clone()))
+    }
+
     pub(super) fn current_board(&self) -> Option<Board> {
         self.canvas.active.as_ref().map(OpenCanvas::board)
     }

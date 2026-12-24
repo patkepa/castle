@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 use super::{Event, Key, Pending, Server, Update};
 use crate::coding::{
-    Approval, Item,
+    Approval, Item, Question,
     transcript::{outcome, patch},
 };
 
@@ -40,9 +40,35 @@ impl Server<'_> {
             "account/updated" if self.account.is_some() => {
                 self.call(Pending::Account, "account/read", json!({}));
             }
+            "account/rateLimits/updated" => self.limits(&p["rateLimits"]),
+            "thread/tokenUsage/updated" => {
+                let usage = &p["tokenUsage"];
+                if let Some(key) = self.key(p)
+                    && let Some(n) = usage["last"]["totalTokens"].as_u64()
+                {
+                    let label = usage["modelContextWindow"]
+                        .as_u64()
+                        .filter(|w| *w > 0)
+                        .map_or_else(
+                            || format!("{n} tokens"),
+                            |w| format!("{}% context", n.saturating_mul(100) / w),
+                        );
+                    self.update(key, Update::Usage(label));
+                }
+            }
             "serverRequest/resolved" => {
                 if let Some(key) = self.key(p) {
-                    let approvals = &mut self.runs.get_mut(&key).unwrap().approvals;
+                    let run = self.runs.get_mut(&key).unwrap();
+                    if let Some((&request, _)) = run
+                        .questions
+                        .iter()
+                        .find(|(_, (id, _))| *id == p["requestId"])
+                    {
+                        run.questions.remove(&request);
+                        self.update(key, Update::Resolved(request));
+                        return Ok(());
+                    }
+                    let approvals = &mut run.approvals;
                     if let Some((&request, _)) =
                         approvals.iter().find(|(_, id)| **id == p["requestId"])
                     {
@@ -54,13 +80,18 @@ impl Server<'_> {
             "turn/started" => {
                 // Some servers send the notification before the RPC reply.
                 if let Some(key) = self.key(p)
-                    && self
-                        .pending
-                        .values()
-                        .any(|(_, v)| matches!(v, Pending::Start(k) if *k == key))
+                    && (self.runs[&key].compacting
+                        || self
+                            .pending
+                            .values()
+                            .any(|(_, v)| matches!(v, Pending::Start(k) if *k == key)))
                     && let Some(id) = p["turn"]["id"].as_str()
                 {
                     self.runs.get_mut(&key).unwrap().turn = Some(id.into());
+                    self.update(key, Update::TurnId(id.into()));
+                    if self.runs[&key].stopping {
+                        self.stop(key);
+                    }
                 }
             }
             _ => {
@@ -76,6 +107,17 @@ impl Server<'_> {
         let id = || p["itemId"].as_str().unwrap_or_default().to_owned();
         let delta = || p["delta"].as_str().unwrap_or_default().to_owned();
         let update = match method {
+            "turn/plan/updated" => Update::Plan(
+                p["plan"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|s| {
+                        Some((s["step"].as_str()?.into(), s["status"].as_str()?.into()))
+                    })
+                    .collect(),
+            ),
+            "model/rerouted" => Update::Model(p["toModel"].as_str().unwrap_or("Codex").into()),
             "item/started" | "item/completed" => {
                 let item = &p["item"];
                 let Some(row) = Item::read(item) else { return };
@@ -116,11 +158,55 @@ impl Server<'_> {
     }
 
     pub(super) fn request(&mut self, method: &str, id: &Value, p: &Value) {
+        if method == "item/tool/requestUserInput" {
+            if let Some(key) = self.active(p)
+                && let Some(run) = self.runs.get_mut(&key)
+                && !run.stopping
+                && let Some(items) = p["questions"]
+                    .as_array()
+                    .filter(|q| !q.is_empty() && q.len() <= 12)
+                && let Some(questions) = items
+                    .iter()
+                    .map(|q| {
+                        if q["isSecret"] == true {
+                            return None;
+                        }
+                        Some(Question {
+                            id: q["id"].as_str()?.into(),
+                            text: q["question"].as_str()?.into(),
+                            options: q["options"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|o| {
+                                    Some((
+                                        o["label"].as_str()?.into(),
+                                        o["description"].as_str().unwrap_or_default().into(),
+                                    ))
+                                })
+                                .collect(),
+                        })
+                    })
+                    .collect::<Option<Vec<_>>>()
+            {
+                self.sequence += 1;
+                let request = self.sequence;
+                run.questions.insert(
+                    request,
+                    (id.clone(), questions.iter().map(|q| q.id.clone()).collect()),
+                );
+                self.update(key, Update::Question { request, questions });
+            } else {
+                self.outbox.push(json!({"id":id,"result":{"answers":{}}}));
+            }
+            return;
+        }
         // Never grant persistent access, invent a user answer, or pass through
         // unknown server requests. Approvals are bound to one live turn.
         if let Some(key) = self.active(p)
             && let Some(run) = self.runs.get_mut(&key)
             && !run.stopping
+            && !run.compacting
             && let Some((title, detail, diff)) = match method {
                 "item/commandExecution/requestApproval" => command(p),
                 "item/fileChange/requestApproval" if p["grantRoot"].is_null() => p["itemId"]

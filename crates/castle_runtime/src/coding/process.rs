@@ -145,6 +145,7 @@ cat >/dev/null
                     folder: folder.clone(),
                     id: None,
                     prompt: "Edit the library\nthen test it".into(),
+                    options: Default::default(),
                 })
                 .unwrap(),
             Event::Thread(7, Update::Approval(a)) => {

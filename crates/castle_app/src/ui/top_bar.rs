@@ -223,7 +223,12 @@ impl CastleApp {
                         .child(div().size(px(6.)).rounded_full().bg(rgb(color)))
                 },
             )
-            .on_click(cx.listener(move |this, _, window, cx| this.open_app(app, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_app(app, window, cx);
+                if app == SidebarApp::Code {
+                    this.focus_code_activity(window, cx);
+                }
+            }))
     }
 
     pub(super) fn step_app_tab(

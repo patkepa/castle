@@ -167,3 +167,19 @@ void castle_update_task_notifications(const uint8_t *bytes, size_t length,
         reconcile(center, plan, token, granted, finish);
     }];
 }
+
+// Keep code, project names and prompts out of lock screen notifications.
+void castle_code_notification(int status) {
+    if (!delegate) return;
+    UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+    [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert completionHandler:^(BOOL granted, NSError *error) {
+        if (!granted || error || status < 0) return;
+        UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+        content.title = @"Castle Code";
+        content.body = status == 2 ? @"A thread needs your input." :
+                       status == 1 ? @"A turn stopped or failed." : @"A turn finished.";
+        UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:NSUUID.UUID.UUIDString
+            content:content trigger:nil];
+        [center addNotificationRequest:request withCompletionHandler:nil];
+    }];
+}

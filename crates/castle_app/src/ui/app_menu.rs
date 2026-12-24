@@ -106,6 +106,9 @@ impl CastleApp {
         if self.close_prompt_open || self.calendar.saving {
             return false;
         }
+        if !self.confirm_code_close(quit, window, cx) {
+            return false;
+        }
         if self.may_close(cx) {
             self.stop_playback(cx);
             return true;

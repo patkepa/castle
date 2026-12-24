@@ -2,6 +2,7 @@
 //! Only the adapter speaks the Codex wire protocol. The app supplies explicit
 //! working directories and prompts, never chat credentials or library tools.
 mod codex;
+pub mod git;
 mod process;
 mod transcript;
 
@@ -23,6 +24,7 @@ pub type Key = u64;
 pub struct Workspace {
     path: PathBuf,
     directory: Arc<File>,
+    pub git_root: Option<PathBuf>,
 }
 
 impl Workspace {
@@ -36,14 +38,18 @@ impl Workspace {
             "Choose a project folder instead of your home or a disk."
         );
         let directory = Arc::new(File::open(&path)?);
-        Ok(Self { path, directory })
+        Ok(Self {
+            git_root: git::root(&path).map(Path::to_owned),
+            path,
+            directory,
+        })
     }
 
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    fn verify(&self) -> Result<()> {
+    pub fn verify(&self) -> Result<()> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
@@ -67,6 +73,34 @@ pub struct Recent {
     pub title: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Attachment {
+    Path(PathBuf),
+    Image(PathBuf),
+    Skill { name: String, path: PathBuf },
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct Options {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub attachments: Vec<Attachment>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Model {
+    pub id: String,
+    pub efforts: Vec<String>,
+    pub default_effort: String,
+}
+
+#[derive(Debug)]
+pub struct Question {
+    pub id: String,
+    pub text: String,
+    pub options: Vec<(String, String)>,
+}
+
 #[derive(Debug)]
 pub enum Action {
     SignIn,
@@ -81,6 +115,50 @@ pub enum Action {
         folder: Workspace,
         id: Option<String>,
         prompt: String,
+        options: Options,
+    },
+    Steer {
+        key: Key,
+        prompt: String,
+        attachments: Vec<Attachment>,
+    },
+    Answer {
+        key: Key,
+        request: u64,
+        answers: Vec<(String, String)>,
+    },
+    Models,
+    Skills {
+        key: Key,
+        folder: Workspace,
+    },
+    Files {
+        key: Key,
+        folder: Workspace,
+        query: String,
+    },
+    Rename {
+        key: Key,
+        name: String,
+    },
+    Archive(Key),
+    Fork {
+        key: Key,
+        folder: Workspace,
+        id: String,
+        last_turn: Option<String>,
+    },
+    Compact {
+        key: Key,
+        folder: Workspace,
+    },
+    Older {
+        key: Key,
+        before: String,
+    },
+    More {
+        folder: Workspace,
+        cursor: String,
     },
     Stop(Key),
     Decide {
@@ -107,6 +185,10 @@ pub enum Event {
     OpenBrowser(String),
     Ready { plan: String, owner: String },
     Recent(PathBuf, Vec<Recent>),
+    More(PathBuf, Vec<Recent>),
+    Cursor(PathBuf, Option<String>),
+    Models(Vec<Model>),
+    Limits(String),
     Notice(String),
     Thread(Key, Update),
 }
@@ -119,6 +201,25 @@ pub enum Update {
         history: Option<Vec<Turn>>,
     },
     Item(Item),
+    TurnId(String),
+    Restored(Vec<Turn>),
+    Earlier(Vec<Turn>),
+    OlderCursor(Option<String>),
+    Plan(Vec<(String, String)>),
+    Question {
+        request: u64,
+        questions: Vec<Question>,
+    },
+    Steered(String),
+    SteerFailed(String),
+    StopFailed(String),
+    Usage(String),
+    Model(String),
+    Notice(String),
+    Files(String, Vec<PathBuf>),
+    Skills(PathBuf, Vec<(String, PathBuf)>),
+    Renamed(String),
+    Archived,
     Text {
         id: String,
         delta: String,

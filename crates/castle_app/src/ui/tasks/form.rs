@@ -393,6 +393,31 @@ impl CastleApp {
         self.start_task_form(task_id, mode, window, cx);
     }
 
+    pub(in crate::ui) fn task_from_code(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.navigate(crate::route::Route::Tasks, cx);
+        if !self.route.is_tasks() || self.tasks.form.is_some() {
+            return;
+        }
+        self.start_task_form(None, FormMode::Full, window, cx);
+        if let Some(form) = self.tasks.form.as_ref() {
+            let title = text
+                .lines()
+                .find(|line| !line.trim().is_empty())
+                .unwrap_or("Review code")
+                .trim_start_matches(['#', ' ', '*', '-'])
+                .chars()
+                .take(100)
+                .collect::<String>();
+            form.inputs[0].set_text(&title, cx);
+            form.inputs[1].set_text(text, cx);
+        }
+    }
+
     fn start_task_form(
         &mut self,
         task_id: Option<&str>,

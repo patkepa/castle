@@ -225,6 +225,7 @@ impl CastleApp {
         .detach();
 
         cx.on_app_quit(|this, cx| {
+            this.flush_code(cx);
             this.coding = coding::Coding::default();
             this.journal_task_form(cx);
             this.save_before_quitting(cx);
@@ -834,6 +835,8 @@ impl CastleApp {
             window.focus(&find_input.focus_handle(cx), cx);
         } else if self.first_note_home(cx) {
             self.toggle_search_palette(&actions::ToggleSearchPalette, window, cx);
+        } else if self.route == Route::Code {
+            self.search_code(window, cx);
         } else if self.route == Route::Canvas {
             self.open_canvas_find(window, cx);
         } else if self.route == Route::RelationshipGraph {

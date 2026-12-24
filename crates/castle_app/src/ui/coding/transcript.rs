@@ -1,9 +1,9 @@
 use gpui::{
     ClipboardItem, Context, Div, FontWeight, SharedString, Stateful, div, prelude::*, px, rgb,
 };
-use gpui_kit::component::text::TextView;
+use gpui_kit::base::TextView;
 
-use super::{Activity, CastleApp, Thread, Turn};
+use super::{Action, Activity, CastleApp, Thread, Turn, view::caption};
 use crate::{
     theme::*,
     ui::{controls::toolbar_button, icons::icon},
@@ -48,6 +48,21 @@ impl CastleApp {
             .min_h_0()
             .overflow_y_scroll()
             .py_2()
+            .when_some(thread.older.clone(), |list, cursor| {
+                let key = thread.key();
+                list.child(
+                    toolbar_button("code-older")
+                        .label("Load earlier messages")
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.coding.current_mut().older = None;
+                            app.coding.send(Action::Older {
+                                key,
+                                before: cursor.clone(),
+                            });
+                            cx.notify();
+                        })),
+                )
+            })
             .children(
                 thread
                     .turns
@@ -55,7 +70,7 @@ impl CastleApp {
                     .enumerate()
                     .map(|(index, turn)| self.code_turn(thread, index, turn, cx)),
             )
-            .when(thread.busy() && thread.approvals.is_empty(), |list| {
+            .when(thread.busy() && !thread.waiting(), |list| {
                 list.child(
                     div()
                         .flex()
@@ -105,26 +120,133 @@ impl CastleApp {
                     .child("Codex"),
             );
 
+        if let Some(duration) = turn.duration_ms {
+            section = section.child(caption(format!(
+                "Worked for {:.1}s",
+                duration as f64 / 1000.
+            )));
+        }
+        if !turn.plan.is_empty() {
+            let done = turn.plan.iter().filter(|(_, s)| s == "completed").count();
+            section = section.child(
+                toolbar_button(("plan", index))
+                    .label(format!("Plan   {done}/{}", turn.plan.len()))
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        let t = app.coding.current_mut();
+                        t.collapsed_plan = !t.collapsed_plan;
+                        cx.notify();
+                    })),
+            );
+            if !thread.collapsed_plan {
+                for (step, status) in &turn.plan {
+                    let (mark, color) = match status.as_str() {
+                        "completed" => ("✓", MUTED),
+                        "inProgress" => ("●", ACCENT_HOVER),
+                        _ => ("○", TEXT_SECONDARY),
+                    };
+                    section =
+                        section.child(caption(format!("{mark}  {step}")).text_color(rgb(color)));
+                }
+            }
+        }
         let mut answer = None;
+        let mut group_end = 0;
         for (i, item) in turn.items.iter().enumerate() {
+            if i < group_end {
+                continue;
+            }
             match &item.content {
                 Content::Message(text) if !text.is_empty() => {
-                    // Model output must not load remote images or open local URLs.
+                    // Only project-local Markdown links may open the internal source preview.
+                    let app = cx.weak_entity();
+                    let key = thread.key();
                     section = section.child(
                         div().text_sm().line_height(px(22.)).child(
                             TextView::markdown(
                                 SharedString::from(format!("answer-{index}-{i}")),
                                 text.clone(),
                             )
+                            .code_block_highlighter(|block| highlight_code(&block.code()))
                             .selectable(true)
                             .scrollable(false)
                             .image_source(|_| "16/media".into())
-                            .link(|_, _| None),
+                            .link(|link, _| file_link(&link.url).map(|_| link.clone()))
+                            .on_link_click(move |url, _, _, cx| {
+                                if let Some((path, line)) = file_link(url) {
+                                    let _ = app.update(cx, |app, cx| {
+                                        if app
+                                            .coding
+                                            .threads
+                                            .get(app.coding.selected)
+                                            .is_some_and(|t| t.key() == key)
+                                        {
+                                            app.preview_code(path, false, line, cx);
+                                        }
+                                    });
+                                }
+                            })
+                            .code_block_actions(|block, _, _| {
+                                let code = block.code().to_string();
+                                toolbar_button("copy-block").label("Copy code").on_click(
+                                    move |_, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            code.clone(),
+                                        ));
+                                    },
+                                )
+                            }),
                         ),
                     );
                     answer = Some(text);
                 }
                 Content::Message(_) => {}
+                Content::User(text) => {
+                    section = section.child(
+                        div()
+                            .bg(rgb(ACTIVE))
+                            .rounded_md()
+                            .p_2()
+                            .text_sm()
+                            .child(text.clone()),
+                    )
+                }
+                Content::Progress(text) => {
+                    section = section.child(caption(text.clone()).text_color(rgb(TEXT_SECONDARY)))
+                }
+                Content::Inspection { label, detail } => {
+                    let group = turn.items[i..]
+                        .iter()
+                        .take_while(|it| matches!(it.content, Content::Inspection { .. }))
+                        .count();
+                    group_end = i + group;
+                    if group == 1 {
+                        section = section.child(self.code_step(
+                            thread,
+                            (index, i),
+                            label,
+                            detail,
+                            false,
+                            cx,
+                        ));
+                    } else {
+                        let text = turn.items[i..group_end]
+                            .iter()
+                            .filter_map(|it| match &it.content {
+                                Content::Inspection { detail, .. } => Some(detail.as_str()),
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n\n");
+                        section = section.child(self.code_step(
+                            thread,
+                            (index, i),
+                            &format!("Explored project · {group} reads and searches"),
+                            &text,
+                            false,
+                            cx,
+                        ));
+                    }
+                }
                 Content::Activity {
                     label,
                     detail,
@@ -154,7 +276,36 @@ impl CastleApp {
             );
         }
         let mut actions = div().flex().gap_2();
+        if !thread.busy() && thread.id.is_some() {
+            actions = actions.child(
+                toolbar_button(("code-edit", index))
+                    .label("Edit in fork")
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        app.fork_code(Some(index), window, cx)
+                    })),
+            );
+        }
         if let Some(answer) = answer {
+            let note = answer.clone();
+            let task = answer.clone();
+            if !thread.busy() {
+                actions = actions
+                    .flex_wrap()
+                    .child(
+                        toolbar_button(("code-note", index))
+                            .label("Save note")
+                            .on_click(cx.listener(move |app, _, window, cx| {
+                                app.save_code_note(note.clone(), window, cx)
+                            })),
+                    )
+                    .child(
+                        toolbar_button(("code-task", index))
+                            .label("New task")
+                            .on_click(cx.listener(move |app, _, window, cx| {
+                                app.task_from_code(&task, window, cx)
+                            })),
+                    );
+            }
             let text = answer.clone();
             actions = actions.child(toolbar_button(("code-copy", index)).label("Copy").on_click(
                 cx.listener(move |this, _, _, cx| {
@@ -238,4 +389,51 @@ impl CastleApp {
         }
         row
     }
+}
+
+fn file_link(url: &str) -> Option<(String, Option<usize>)> {
+    let url = url.strip_prefix("file://").unwrap_or(url);
+    if url.contains("://") || url.starts_with("//") || url.contains('?') {
+        return None;
+    }
+    let (path, line) = url
+        .rsplit_once("#L")
+        .or_else(|| url.rsplit_once(':'))
+        .and_then(|(path, line)| Some((path, Some(line.split('-').next()?.parse().ok()?))))
+        .unwrap_or((url, None));
+    if path.is_empty() || path.contains(':') {
+        return None;
+    }
+    let path = percent_encoding::percent_decode_str(path)
+        .decode_utf8()
+        .ok()?
+        .into_owned();
+    Some((path, line))
+}
+
+// Lightweight highlighting for fenced snippets. The renderer expects UTF-8 byte ranges.
+fn highlight_code(text: &str) -> Vec<(std::ops::Range<usize>, gpui::HighlightStyle)> {
+    static TOKEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+        r#""(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|//[^\n]*|#[ \t][^\n]*|\b(?:async|await|break|case|class|const|continue|def|else|enum|export|false|fn|for|from|func|function|if|impl|import|in|let|match|mod|mut|new|null|pub|return|self|static|struct|switch|trait|true|type|use|var|while|yield)\b|\b[0-9]+(?:\.[0-9]+)?\b"#
+    ).unwrap()
+    });
+    TOKEN
+        .find_iter(text)
+        .map(|token| {
+            let color = match token.as_str().as_bytes()[0] {
+                b'/' | b'#' => MUTED,
+                b'"' | b'\'' => 0x8dd4a4,
+                b'0'..=b'9' => 0xf5c584,
+                _ => ACCENT_HOVER,
+            };
+            (
+                token.range(),
+                gpui::HighlightStyle {
+                    color: Some(rgb(color).into()),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect()
 }

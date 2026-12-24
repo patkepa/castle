@@ -11,6 +11,12 @@ pub struct Item {
 #[derive(Debug)]
 pub enum Content {
     Message(String),
+    Progress(String),
+    Inspection {
+        label: String,
+        detail: String,
+    },
+    User(String),
     Activity {
         label: String,
         detail: String,
@@ -36,6 +42,27 @@ impl Item {
             _ => "Running",
         };
         let content = match item["type"].as_str()? {
+            "agentMessage" if item["phase"] == "commentary" => {
+                Content::Progress(item["text"].as_str()?.into())
+            }
+            "exitedReviewMode" => Content::Message(item["review"].as_str()?.into()),
+            "webSearch" => Content::Activity {
+                label: format!("Search · {}", item["query"].as_str().unwrap_or_default()),
+                detail: String::new(),
+                diff: false,
+            },
+            "subAgentActivity" | "collabAgentToolCall" => Content::Activity {
+                label: format!(
+                    "Agent · {}",
+                    item["tool"]
+                        .as_str()
+                        .or_else(|| item["kind"].as_str())
+                        .unwrap_or("Working")
+                ),
+                detail: item["prompt"].as_str().unwrap_or_default().into(),
+                diff: false,
+            },
+            "contextCompaction" => Content::Progress("Context compacted".into()),
             "agentMessage" | "plan" => Content::Message(item["text"].as_str()?.into()),
             "commandExecution" => {
                 let cmd = item["command"].as_str()?;
@@ -48,10 +75,30 @@ impl Item {
                     .as_i64()
                     .map(|n| format!("\nExit {n}"))
                     .unwrap_or_default();
-                Content::Activity {
-                    label: format!("{status} · {}", cmd.lines().next().unwrap_or_default()),
-                    detail: format!("$ {cmd}\n{output}{exit}"),
-                    diff: false,
+                let label = format!(
+                    "{status}{} · {}",
+                    item["durationMs"]
+                        .as_u64()
+                        .map(|ms| format!(" · {:.1}s", ms as f64 / 1000.))
+                        .unwrap_or_default(),
+                    cmd.lines().next().unwrap_or_default()
+                );
+                let detail = format!("$ {cmd}\n{output}{exit}");
+                if status == "Done"
+                    && item["commandActions"].as_array().is_some_and(|actions| {
+                        !actions.is_empty()
+                            && actions.iter().all(|a| {
+                                matches!(a["type"].as_str(), Some("read" | "listFiles" | "search"))
+                            })
+                    })
+                {
+                    Content::Inspection { label, detail }
+                } else {
+                    Content::Activity {
+                        label,
+                        detail,
+                        diff: false,
+                    }
                 }
             }
             "fileChange" => {
@@ -100,6 +147,9 @@ pub(super) fn patch(changes: &Value) -> String {
 
 #[derive(Debug, Default)]
 pub struct Turn {
+    pub id: Option<String>,
+    pub plan: Vec<(String, String)>,
+    pub duration_ms: Option<u64>,
     pub prompt: String,
     pub items: Vec<Item>,
     pub diff: String,
@@ -107,6 +157,24 @@ pub struct Turn {
 }
 
 impl Turn {
+    pub fn rebuild_diff(&mut self) {
+        if self.diff.is_empty() {
+            self.diff = self
+                .items
+                .iter()
+                .filter_map(|i| match &i.content {
+                    Content::Activity {
+                        label,
+                        detail,
+                        diff: true,
+                    } if label.starts_with("Done") => Some(detail.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+    }
+
     pub fn put(&mut self, item: Item) {
         if let Some(old) = self.items.iter_mut().find(|old| old.id == item.id) {
             *old = item;
@@ -117,7 +185,7 @@ impl Turn {
 
     pub fn text(&mut self, id: String, delta: String) {
         if let Some(item) = self.items.iter_mut().find(|item| item.id == id) {
-            if let Content::Message(text) = &mut item.content {
+            if let Content::Message(text) | Content::Progress(text) = &mut item.content {
                 text.push_str(&delta);
             }
         } else {
@@ -143,20 +211,32 @@ impl Turn {
 
     pub(super) fn read(turn: &Value) -> Self {
         let mut result = Self {
+            id: turn["id"].as_str().map(String::from),
+            duration_ms: turn["durationMs"].as_u64(),
             error: outcome(turn),
             ..Self::default()
         };
         for item in turn["items"].as_array().into_iter().flatten() {
             if item["type"] == "userMessage" {
-                for part in item["content"].as_array().into_iter().flatten() {
-                    if let Some(text) = part["text"].as_str() {
-                        result.prompt.push_str(text);
-                    }
+                let text = item["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|part| part["text"].as_str())
+                    .collect::<String>();
+                if result.prompt.is_empty() {
+                    result.prompt = text;
+                } else {
+                    result.items.push(Item {
+                        id: item["id"].as_str().unwrap_or_default().into(),
+                        content: Content::User(text),
+                    });
                 }
             } else if let Some(item) = Item::read(item) {
                 result.put(item);
             }
         }
+        result.rebuild_diff();
         result
     }
 }

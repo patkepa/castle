@@ -77,9 +77,9 @@ It also lost tool context between messages.
 [OpenCode](https://opencode.ai/docs/providers/#chatgpt) illustrates the
 sign-in experience. [T3 Code’s Codex provider](https://github.com/pingdotgg/t3code/blob/main/apps/server/src/provider/CodexProvider.ts)
 uses the app-server protocol. Castle follows that integration approach.
-Codex owns the coding instructions, model selection, tools, context
-management and stored history. A review, plan or implementation is a prompt
-in the same thread. Asking for a review does not enforce read-only access.
+Codex owns tool execution, context management and stored history.
+Castle requests the chosen model, effort and sandbox policy for each turn.
+Ask for a plan, a review or an implementation in the same conversation.
 
 ### Account and permissions
 
@@ -94,36 +94,71 @@ refreshes credentials. Signing in affects the shared CLI account.
 [ChatGPT plan usage](https://developers.openai.com/codex/auth/) is subject
 to the account’s limits. Castle chat settings do not control Code.
 
-Castle requires an explicit project directory and starts or resumes an
-OpenAI thread there. It requests workspace writes, restricted command
-network access and on-request approvals routed to the user. Codex can make
-edits and run ordinary commands without prompting. Its sandbox can allow
-reads outside the project. Local Codex configuration, trusted project
-instructions, tools, hooks and existing command rules can affect execution.
-Only open projects and use CLI settings you trust. Castle supplies no note
-search tools or library attachments. Files in the checkout, including any
-`.castle` files, may still be accessible.
+Choose a trusted project directory before sending. Castle requests workspace
+writes, restricted command network access and on-request approvals for
+every turn. It checks the permissions returned when opening a thread.
+Codex can edit files and run ordinary commands without a prompt. Asking
+for a plan or review leaves these permissions unchanged.
 
-Castle presents one-time command and network decisions and file approvals
-with a known patch. It declines requests for persistent write grants,
-extra permission profiles and MCP forms. Unsupported callbacks return an
-error. It never grants access based on assistant text.
+The sandbox can allow reads outside the project. Local CLI configuration,
+project instructions, tools, hooks and command rules can affect execution.
+Files in the checkout, including any `.castle` files, may be accessible
+to Codex.
 
-### Threads and extension points
+Code shows one-time command and network decisions and file approvals with
+a known patch. It also supports non-secret questions with suggested or
+typed answers. Persistent write grants, extra permission profiles and MCP
+forms are declined. Unsupported callbacks return an error.
 
-- A new thread starts on first send. Follow-ups send just the new input
-  to `turn/start`. Events, pending approvals and interrupts stay bound to
-  the originating thread and turn while the user switches screens.
-- Threads belong to the window and survive Castle library changes. Closing
-  a thread releases it without deleting Codex history. On folder selection,
-  Castle shows up to 20 matching threads from the latest 100 app-server
-  results for that directory and account. A resumed view displays the last
-  30 returned turns. Codex manages the context available to the model.
-  Drafts are in memory. No transcript is saved to a Castle library.
-- The [runtime interface](../crates/castle_runtime/src/coding.rs) separates
-  GPUI actions and events from transport details. A future OpenCode or
-  ACP integration can translate its own sessions and approvals here.
-  Keep provider-specific requests out of the composer and library chat.
+### Running and reviewing work
+
+- **Return** sends a new turn or queues a follow-up. **⌘Return** steers
+  the running turn. **Stop** interrupts the turn and leaves applied edits
+  in place. After interruption or failure, review the paused queue before
+  choosing **Send next**. Pending requests stay with the originating thread.
+- **Changes** shows Git status for the project, including changes present
+  before the latest turn. Inspect the file or diff and add feedback to the
+  draft. **Draft commit** and **Draft PR** prepare prompts for review.
+  Neither action commits, pushes or publishes.
+- To edit in parallel, choose **New worktree**. Git creates a sibling
+  checkout and a local branch named `castle-…` from HEAD or the chosen
+  branch. Uncommitted edits stay in the original checkout. Closing the
+  thread leaves the worktree and branch in place. Castle prevents two
+  Code threads in the same window from editing the same checkout at once.
+- File undo requires a repository opened at its root, a clean file before
+  the latest turn, unchanged HEAD and branch, and an unstaged patch
+  matching the turn. Castle checks the preview again before reversing it.
+  For other changes, review the diff and use Git directly.
+
+### Threads, projects and context
+
+A new thread starts on first send. The sidebar groups open threads by
+project and shows waiting, working and unread states. Click **Code** in
+the top bar to jump to a thread needing input or an unread result.
+**Thread and projects** offers rename, pin, fork, compact, archive, search
+and recent projects. Search uses loaded messages and thread titles. Load
+earlier turns or older threads to extend the results. Closing a thread
+releases it without deleting Codex history. On a reconnect, Castle reads
+the stored turns before sending a follow-up.
+
+Pinned items, project context, text drafts and queued
+messages are kept in a local JSON cache for the CLI account, outside
+Castle libraries and sync. The cache may contain source or note excerpts.
+Restore drafts from **Recent projects** and review them before sending.
+Clipboard images expire on close. Optional notifications in the packaged
+Mac app report a status without including project or conversation text.
+
+Castle supplies no library search tool to Code. **Implement with Codex…**
+on a task fills a draft. Dropping a note or Canvas tab inserts a bounded
+excerpt, using selected Canvas nodes when available. **Save draft as
+context** stores text for that project. **Insert context** adds it to
+a draft. Review any private material before sending. **Save note** asks
+before storing a response in the current library. **New task** opens an
+editable task form.
+
+The [runtime interface](../crates/castle_runtime/src/coding.rs) separates
+GPUI actions and events from transport details. Keep provider-specific
+requests out of the composer and library chat.
 
 ## Castle chat runtime boundaries
 

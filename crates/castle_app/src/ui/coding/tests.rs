@@ -235,3 +235,270 @@ fn sign_in_send_follow_up_and_approve_in_the_originating_thread(cx: &mut gpui::T
     });
     session.shutdown();
 }
+
+#[gpui::test]
+fn steers_queues_and_recovers_without_replaying_work(cx: &mut gpui::TestAppContext) {
+    #[cfg(target_os = "macos")]
+    let cx = &mut gpui::TestAppContext::build_with_text_system(
+        cx.dispatcher.clone(),
+        None,
+        std::sync::Arc::new(gpui_apple::AppleTextSystem::new()),
+    );
+    cx.update(crate::theme::init_kit);
+    cx.update(crate::ui::bind_keys);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let temp = tempfile::tempdir().unwrap();
+    let (launcher, session, ready) = project(temp.path());
+    let mut handle = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            let mut app =
+                CastleApp::with_layout(launcher, Ok(vec![]), Ok(None), FormFactor::Desktop, cx);
+            app.library_chooser_visible = false;
+            app.library_state.activate(session.epoch());
+            app.library_state.apply(ready);
+            app.client = Some(session.client());
+            app
+        });
+        handle = Some(app.clone());
+        gpui_kit::base::Root::new(app, window, cx)
+    });
+    let app = handle.unwrap();
+    cx.simulate_resize(size(px(1150.), px(820.)));
+    app.update(cx, |app, cx| app.navigate(Route::Code, cx));
+    cx.run_until_parked();
+    app.update(cx, |app, cx| {
+        app.coding.event(
+            Event::Ready {
+                owner: "owner".into(),
+                plan: "plus".into(),
+            },
+            cx,
+        )
+    });
+    click(cx, "code-folder");
+    cx.simulate_path_prompt_response(|_| Some(vec![temp.path().join("Example")]));
+    cx.run_until_parked();
+    cx.simulate_input("Propose improvements");
+    assert!(cx.debug_bounds("code-plan").is_none());
+    assert!(cx.debug_bounds("code-review").is_none());
+    click(cx, "code-send");
+    let key = app.update(cx, |app, cx| {
+        let key = app.coding.current().key();
+        let Some(Action::Send { prompt, .. }) = app.coding.commands.pop() else {
+            panic!()
+        };
+        assert_eq!(prompt, "Propose improvements");
+        let opened = Update::Opened {
+            id: "thread".into(),
+            model: "chosen".into(),
+            history: None,
+        };
+        app.coding.event(Event::Thread(key, opened), cx);
+        let plan = Update::Plan(vec![("Check imports".into(), "inProgress".into())]);
+        app.coding.event(Event::Thread(key, plan), cx);
+        key
+    });
+    click(cx, "code-thread-0");
+    cx.simulate_input("Only review the parser");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    app.update(cx, |app, cx| {
+        let Some(Action::Steer { key: k, prompt, .. }) = app.coding.commands.pop() else {
+            panic!()
+        };
+        assert_eq!(k, key);
+        assert_eq!(prompt, "Only review the parser");
+        assert_eq!(app.coding.current().turns[0].plan[0].0, "Check imports");
+        app.coding
+            .event(Event::Thread(key, Update::Steered(prompt)), cx);
+    });
+    click(cx, "code-thread-0");
+    cx.simulate_input("Describe missing tests");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    app.update(cx, |app, cx| {
+        assert_eq!(app.coding.current().queue.len(), 1);
+        app.coding.event(
+            Event::Thread(
+                key,
+                Update::Question {
+                    request: 55,
+                    questions: vec![Question {
+                        id: "db".into(),
+                        text: "Which database?".into(),
+                        options: vec![("SQLite".into(), "Local".into())],
+                    }],
+                },
+            ),
+            cx,
+        );
+    });
+    click(cx, "code-skip");
+    app.update(cx, |app, cx| {
+        let Some(Action::Answer {
+            request, answers, ..
+        }) = app.coding.commands.pop()
+        else {
+            panic!()
+        };
+        assert_eq!(request, 55);
+        assert!(answers.is_empty());
+        app.coding
+            .event(Event::Thread(key, Update::Resolved(55)), cx);
+        app.coding
+            .event(Event::Thread(key, Update::Finished(None)), cx);
+    });
+    cx.run_until_parked();
+    app.update(cx, |app, cx| {
+        let Some(Action::Send { prompt, id, .. }) = app.coding.commands.pop() else {
+            panic!()
+        };
+        assert_eq!(prompt, "Describe missing tests");
+        assert_eq!(id.as_deref(), Some("thread"));
+        assert_eq!(app.coding.current().turns.len(), 2);
+        app.coding
+            .event(Event::Thread(key, Update::Finished(None)), cx);
+    });
+    for width in [640., 1150.] {
+        cx.simulate_resize(size(px(width), px(720.)));
+        for panel in ["code-changes", "code-manage", "code-settings"] {
+            click(cx, panel);
+            assert!(cx.debug_bounds("code-panel-close").is_some(), "{panel}");
+            click(cx, "code-panel-close");
+        }
+    }
+    click(cx, "code-thread-0");
+    cx.simulate_keystrokes("cmd-f");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("code-panel-close").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("code-panel-close").is_none());
+    click(cx, "code-thread-0");
+    cx.simulate_input("Update the parser");
+    click(cx, "code-send");
+    cx.simulate_keystrokes("cmd-shift-n");
+    cx.run_until_parked();
+    app.update(cx, |app, _| assert_eq!(app.coding.threads.len(), 2));
+    cx.simulate_input("A second change");
+    click(cx, "code-send");
+    app.update(cx, |app, cx| {
+        assert!(
+            app.coding
+                .current()
+                .notice
+                .as_ref()
+                .unwrap()
+                .contains("editing")
+        );
+        assert_eq!(
+            app.coding.current().draft.read(cx).value(),
+            "A second change"
+        );
+        app.flush_code(cx);
+        let path = app.coding.cache.clone().unwrap();
+        let data = fs::read_to_string(path).unwrap();
+        assert!(data.contains("A second change"));
+        assert!(!data.contains("Only review the parser"));
+        app.coding.event(
+            Event::Thread(key, Update::Finished(Some("Stopped".into()))),
+            cx,
+        );
+        assert!(app.coding.threads[0].unread);
+    });
+    click(cx, "code-thread-0");
+    cx.simulate_keystrokes("up");
+    cx.run_until_parked();
+    app.update(cx, |app, cx| {
+        assert_eq!(
+            app.coding.current().draft.read(cx).value(),
+            "Update the parser"
+        );
+        assert!(!app.coding.current().unread);
+    });
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    app.update(cx, |app, cx| {
+        assert!(app.coding.current().draft.read(cx).value().is_empty());
+        app.coding
+            .current_mut()
+            .turns
+            .last_mut()
+            .unwrap()
+            .items
+            .push(Item {
+                id: "answer".into(),
+                content: Content::Message(
+                    "See [source](notes/plan.md:1)\n\n```rust\nlet n = 2;\n```".into(),
+                ),
+            });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.simulate_input("/review inspect");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    app.update(cx, |app, cx| {
+        let Some(Action::Send { prompt, .. }) = app.coding.commands.pop() else {
+            panic!()
+        };
+        assert_eq!(prompt, "/review inspect");
+        let question = Question {
+            id: "db".into(),
+            text: "Which database?".into(),
+            options: vec![("SQLite".into(), "Local".into())],
+        };
+        let request = Update::Question {
+            request: 56,
+            questions: vec![question],
+        };
+        app.coding.event(Event::Thread(key, request), cx);
+    });
+    click(cx, "code-question-option-0");
+    app.update(cx, |app, cx| {
+        let Some(Action::Answer {
+            request, answers, ..
+        }) = app.coding.commands.pop()
+        else {
+            panic!()
+        };
+        assert_eq!(request, 56);
+        assert_eq!(answers[0].1, "SQLite");
+        app.coding
+            .event(Event::Thread(key, Update::Resolved(56)), cx);
+    });
+    click(cx, "code-thread-0");
+    cx.simulate_input("Review again");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-.");
+    cx.run_until_parked();
+    app.update(cx, |app, _| {
+        assert!(app.coding.current().activity == Activity::Stopping)
+    });
+    app.update(cx, |app, cx| {
+        // A natural completion can race an interrupt. Keep the queue paused.
+        app.coding
+            .event(Event::Thread(key, Update::Finished(None)), cx);
+    });
+    cx.run_until_parked();
+    app.update(cx, |app, _| {
+        assert!(app.coding.current().queue_paused);
+        assert_eq!(app.coding.current().queue.len(), 1);
+        assert!(!app.coding.current().busy());
+    });
+    click(cx, "code-clear-queued");
+    click(cx, "code-close");
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.resume_thread("thread", window, cx);
+            assert!(matches!(
+                app.coding.commands.pop(),
+                Some(Action::Resume { id, .. }) if id == "thread"
+            ));
+            assert!(app.coding.current().activity == Activity::Resuming);
+        });
+    });
+    session.shutdown();
+}

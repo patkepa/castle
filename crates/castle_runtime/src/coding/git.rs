@@ -1,0 +1,415 @@
+//! Local Git operations. Paths come from Git, never from assistant commands.
+//! A turn may undo only a complete, verified patch on an initially clean file.
+use super::Workspace;
+use anyhow::{Context, Result, bail, ensure};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+#[derive(Debug, Clone)]
+pub struct Change {
+    pub path: String,
+    pub status: String,
+    pub added: usize,
+    pub removed: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Status {
+    pub branch: String,
+    pub head: String,
+    pub branches: Vec<String>,
+    pub changes: Vec<Change>,
+}
+
+fn command(folder: &Workspace) -> Result<Command> {
+    folder.verify()?;
+    let mut command = Command::new("git");
+    command
+        .current_dir(folder.path())
+        .args([
+            "--no-optional-locks",
+            "--literal-pathspecs",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "color.ui=false",
+        ])
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_WORK_TREE")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null());
+    Ok(command)
+}
+
+fn git(folder: &Workspace, args: &[&str]) -> Result<String> {
+    let out = command(folder)?
+        .args(args)
+        .output()
+        .context("Could not run Git.")?;
+    if !out.status.success() {
+        bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(String::from_utf8(out.stdout)?)
+}
+
+pub fn root(path: &Path) -> Option<&Path> {
+    path.ancestors().find(|p| p.join(".git").exists())
+}
+
+pub fn status(folder: &Workspace) -> Result<Option<Status>> {
+    if root(folder.path()).is_none() {
+        return Ok(None);
+    }
+    let branch = git(folder, &["branch", "--show-current"])?;
+    let head = git(folder, &["rev-parse", "--verify", "HEAD"])
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    let branches = git(
+        folder,
+        &["for-each-ref", "--format=%(refname:short)", "refs/heads/"],
+    )?
+    .lines()
+    .map(String::from)
+    .collect();
+    let porcelain = git(
+        folder,
+        &[
+            "status",
+            "-z",
+            "--porcelain=v1",
+            "--no-renames",
+            "--untracked-files=all",
+            "--",
+            ".",
+        ],
+    )?;
+    let prefix = git(folder, &["rev-parse", "--show-prefix"])?;
+    let prefix = prefix.trim_end_matches('\n');
+    let stats = if head.is_empty() {
+        String::new()
+    } else {
+        git(
+            folder,
+            &[
+                "diff",
+                "--relative",
+                "--numstat",
+                "--no-renames",
+                "--no-ext-diff",
+                "--no-textconv",
+                "-z",
+                "HEAD",
+                "--",
+                ".",
+            ],
+        )?
+    };
+    let counts = stats
+        .split_terminator('\0')
+        .filter_map(|line| {
+            let mut cols = line.splitn(3, '\t');
+            let added = cols.next()?.parse().unwrap_or_default();
+            let removed = cols.next()?.parse().unwrap_or_default();
+            Some((cols.next()?, (added, removed)))
+        })
+        .collect::<std::collections::HashMap<_, _>>();
+    let changes = porcelain
+        .split_terminator('\0')
+        .filter_map(|record| {
+            let path = record.get(3..)?.strip_prefix(prefix)?;
+            let (added, removed) = counts.get(path).copied().unwrap_or_default();
+            Some(Change {
+                path: path.to_owned(),
+                status: record[..2].to_owned(),
+                added,
+                removed,
+            })
+        })
+        .collect();
+    let branch = if branch.trim().is_empty() {
+        format!("Detached {}", head.chars().take(7).collect::<String>())
+    } else {
+        branch.trim().to_owned()
+    };
+    Ok(Some(Status {
+        branch,
+        head,
+        branches,
+        changes,
+    }))
+}
+
+pub fn worktree(folder: &Workspace, base: Option<&str>) -> Result<Workspace> {
+    let root = root(folder.path()).context("Choose a Git repository.")?;
+    let relative = folder.path().strip_prefix(root)?;
+    let status = status(folder)?.context("No Git checkout.")?;
+    let target = if let Some(name) = base {
+        ensure!(
+            status.branches.iter().any(|b| b == name),
+            "The branch has changed. Refresh first."
+        );
+        format!("refs/heads/{name}")
+    } else {
+        "HEAD".into()
+    };
+    let name = format!(
+        "castle-{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..10]
+    );
+    let path = root.with_file_name(&name);
+    ensure!(!path.exists(), "Choose a new worktree location.");
+    git(
+        folder,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            &name,
+            path.to_str().context("Invalid path.")?,
+            &target,
+        ],
+    )?;
+    let checkout = Workspace::open(&path)?;
+    // The chosen branch can replace the original subfolder with a symlink.
+    if !relative.as_os_str().is_empty()
+        && let Ok(subfolder) = Workspace::open(&path.join(relative))
+        && subfolder.path().starts_with(checkout.path())
+    {
+        return Ok(subfolder);
+    }
+    Ok(checkout)
+}
+
+pub fn project_file(folder: &Workspace, path: &Path) -> Result<PathBuf> {
+    folder.verify()?;
+    let file = folder.path().join(path).canonicalize()?;
+    ensure!(
+        file.starts_with(folder.path()) && file.is_file(),
+        "Choose a file inside this project."
+    );
+    Ok(file)
+}
+
+pub fn source(folder: &Workspace, path: &Path) -> Result<String> {
+    let file = project_file(folder, path)?;
+    ensure!(
+        file.metadata()?.len() <= 512 * 1024,
+        "This file is too large to preview."
+    );
+    let text = std::fs::read_to_string(file)?;
+    ensure!(!text.contains('\0'), "Binary file.");
+    Ok(text)
+}
+
+pub fn diff(folder: &Workspace, path: &str) -> Result<String> {
+    let status = status(folder)?.context("No Git checkout.")?;
+    let change = status
+        .changes
+        .iter()
+        .find(|f| f.path == path)
+        .context("The file has changed. Refresh first.")?;
+    if change.status == "??" || status.head.is_empty() {
+        return source(folder, Path::new(path))
+            .map(|text| text.lines().map(|line| format!("+{line}\n")).collect());
+    }
+    let text = git(
+        folder,
+        &[
+            "diff",
+            "--relative",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "HEAD",
+            "--",
+            path,
+        ],
+    )?;
+    ensure!(
+        text.len() <= 1024 * 1024,
+        "This diff is too large to preview."
+    );
+    Ok(text)
+}
+
+// Only accept a normal single-file update whose complete hunks match the
+// server's turn diff. Pre-existing, staged, moved and binary files are excluded.
+pub fn matches_turn(path: &str, patch: &str, turn: &str) -> bool {
+    if path.contains(['\n', '\r']) || patch.len() > 1024 * 1024 {
+        return false;
+    }
+    let header = format!("diff --git a/{path} b/{path}\n");
+    let Some((_, body)) = patch
+        .strip_prefix(&header)
+        .and_then(|p| p.split_once("\n@@ "))
+    else {
+        return false;
+    };
+    if !patch
+        .lines()
+        .any(|l| l.trim_end_matches('\t') == format!("--- a/{path}"))
+        || !patch
+            .lines()
+            .any(|l| l.trim_end_matches('\t') == format!("+++ b/{path}"))
+        || patch.contains("\ndiff --git ")
+        || patch.contains("\nold mode ")
+    {
+        return false;
+    }
+    turn.split_inclusive('\n')
+        .scan(0, |start, line| {
+            let offset = *start;
+            *start += line.len();
+            Some((offset, line))
+        })
+        .any(|(offset, line)| {
+            if line != header {
+                return false;
+            }
+            let entry = turn[offset..]
+                .split("\ndiff --git ")
+                .next()
+                .unwrap_or_default();
+            entry.split_once("\n@@ ").is_some_and(|(_, hunks)| {
+                hunks.trim_end_matches('\n') == body.trim_end_matches('\n')
+            })
+        })
+}
+
+pub fn undo(
+    folder: &Workspace,
+    before: &Status,
+    path: &str,
+    preview: &str,
+    turn: &str,
+) -> Result<()> {
+    ensure!(
+        root(folder.path()) == Some(folder.path()),
+        "Open the repository root to undo changes."
+    );
+    ensure!(
+        !before.head.is_empty() && !before.changes.iter().any(|c| c.path == path),
+        "This file already had changes."
+    );
+    let now = status(folder)?.context("The repository is missing.")?;
+    ensure!(
+        now.head == before.head
+            && now.branch == before.branch
+            && now
+                .changes
+                .iter()
+                .any(|c| c.path == path && c.status == " M"),
+        "Only unstaged edits on the original branch can be undone."
+    );
+    ensure!(
+        matches_turn(path, preview, turn) && diff(folder, path)? == preview,
+        "The file changed or does not match the turn. No changes were made."
+    );
+    let mut child = command(folder)?
+        .args(["apply", "--reverse", "--whitespace=nowarn", "-"])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    child
+        .stdin
+        .take()
+        .context("Git is unavailable.")?
+        .write_all(preview.as_bytes())?;
+    let out = child.wait_with_output()?;
+    ensure!(
+        out.status.success(),
+        "Could not reverse this patch. {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    #[test]
+    fn worktree_uses_the_selected_branch_and_preserves_the_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        let w = Workspace::open(&root).unwrap();
+        git(&w, &["init", "-b", "main"]).unwrap();
+        fs::create_dir(root.join("src")).unwrap();
+        let file = root.join("src/file");
+        fs::write(&file, "base").unwrap();
+        git(&w, &["add", "."]).unwrap();
+        git(
+            &w,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=t@example.org",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-m",
+                "base",
+            ],
+        )
+        .unwrap();
+        fs::write(&file, "my work").unwrap();
+        let sub = Workspace::open(&root.join("src")).unwrap();
+        assert_eq!(status(&sub).unwrap().unwrap().changes[0].path, "file");
+        assert!(worktree(&sub, Some("unknown")).is_err());
+        let next = worktree(&sub, Some("main")).unwrap();
+        assert_ne!(next.git_root, sub.git_root);
+        assert!(next.path().ends_with("src"));
+        assert_eq!(source(&next, Path::new("file")).unwrap(), "base");
+        assert!(source(&next, &file).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "my work");
+    }
+
+    #[test]
+    fn undo_requires_an_exact_clean_baseline_and_leaves_other_work_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = Workspace::open(dir.path()).unwrap();
+        git(&w, &["init", "-b", "main"]).unwrap();
+        let file = w.path().join("hello world.rs");
+        fs::write(&file, "one\n").unwrap();
+        git(&w, &["add", "."]).unwrap();
+        git(
+            &w,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=t@example.org",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-m",
+                "base",
+            ],
+        )
+        .unwrap();
+        let untouched = w.path().join("unsaved.txt");
+        fs::write(&untouched, "mine").unwrap();
+        let before = status(&w).unwrap().unwrap();
+        fs::write(&file, "two\n").unwrap();
+        let changed = status(&w).unwrap().unwrap();
+        assert_eq!(changed.changes[0].added, 1);
+        let path = "hello world.rs";
+        let patch = diff(&w, path).unwrap();
+        assert!(undo(&w, &changed, path, &patch, &patch).is_err());
+        assert!(undo(&w, &before, path, &patch, "").is_err());
+        fs::write(&file, "three\n").unwrap();
+        assert!(undo(&w, &before, path, &patch, &patch).is_err());
+        fs::write(&file, "two\n").unwrap();
+        undo(&w, &before, path, &patch, &patch).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "one\n");
+        assert_eq!(fs::read_to_string(&untouched).unwrap(), "mine");
+    }
+}

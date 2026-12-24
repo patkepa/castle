@@ -34,6 +34,7 @@ fn send(server: &mut Server<'_>, folder: &Workspace, key: Key, id: Option<&str>)
         folder: folder.clone(),
         id: id.map(String::from),
         prompt: "Run cargo xtask check".into(),
+        options: Default::default(),
     });
 }
 
@@ -255,4 +256,155 @@ fn allows_browser_login_after_an_initial_account_error_but_never_sends_a_turn() 
     assert!(server.outbox.is_empty());
     server.action(Action::SignIn);
     assert_eq!(server.outbox[0]["method"], "account/login/start");
+}
+
+#[test]
+fn sends_prompts_verbatim_with_the_same_workspace_permissions_on_followups() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = Workspace::open(temp.path()).unwrap();
+    let mut server = connected(&|_| {}, json!({"type":"chatgpt"}));
+    for (i, prompt) in ["Plan the change", "Review the patch", "Implement it"]
+        .into_iter()
+        .enumerate()
+    {
+        server.action(Action::Send {
+            key: 1,
+            folder: folder.clone(),
+            id: (i > 0).then(|| "thread".into()),
+            prompt: prompt.into(),
+            options: Options {
+                model: Some("chosen".into()),
+                effort: Some("high".into()),
+                ..Default::default()
+            },
+        });
+        if i == 0 {
+            let start = reply(&mut server, "thread/start", opened(&folder, "thread"));
+            assert_eq!(start["sandbox"], "workspace-write");
+            assert_eq!(start["approvalPolicy"], "on-request");
+        }
+        let params = reply(&mut server, "turn/start", json!({"turn":{"id":"a"}}));
+        assert_eq!(params["input"][0]["text"], prompt);
+        assert_eq!(params["sandboxPolicy"]["type"], "workspaceWrite");
+        assert_eq!(params["sandboxPolicy"]["networkAccess"], false);
+        assert_eq!(params["approvalPolicy"], "on-request");
+        assert_eq!(params["approvalsReviewer"], "user");
+        assert_eq!(params["model"], "chosen");
+        assert_eq!(params["effort"], "high");
+        server
+            .message(json!({
+                "method": "turn/completed",
+                "params": {"threadId": "thread", "turn": {"id": "a", "status": "completed"}}
+            }))
+            .unwrap();
+    }
+}
+
+#[test]
+fn stop_failure_keeps_both_turns_connected_and_steering_uses_the_active_id() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = Workspace::open(temp.path()).unwrap();
+    let events = RefCell::new(Vec::new());
+    let emit = |e| events.borrow_mut().push(e);
+    let mut server = connected(&emit, json!({"type":"chatgpt"}));
+    for (key, id) in [(1, "one"), (2, "two")] {
+        send(&mut server, &folder, key, None);
+        reply(&mut server, "thread/start", opened(&folder, id));
+        reply(&mut server, "turn/start", json!({"turn":{"id":"live"}}));
+    }
+    server.action(Action::Stop(1));
+    let rpc = server.outbox.remove(0);
+    server
+        .message(json!({"id":rpc["id"],"error":{"message":"Stop failed"}}))
+        .unwrap();
+    assert!(matches!(
+        events.borrow_mut().pop(),
+        Some(Event::Thread(1, Update::StopFailed(_)))
+    ));
+    assert!(!server.runs[&1].stopping);
+    server.action(Action::Steer {
+        key: 2,
+        prompt: "Start with tests".into(),
+        attachments: vec![],
+    });
+    let params = reply(&mut server, "turn/steer", json!({"turnId":"live"}));
+    assert_eq!(params["threadId"], "two");
+    assert_eq!(params["expectedTurnId"], "live");
+    assert!(matches!(
+        events.borrow_mut().pop(),
+        Some(Event::Thread(2, Update::Steered(_)))
+    ));
+    server.action(Action::Models);
+    for (at, _) in server.pending.values_mut() {
+        *at -= Duration::from_secs(65);
+    }
+    server.check_timeout().unwrap();
+    assert_eq!(server.runs.len(), 2);
+}
+
+#[test]
+fn streams_plan_and_routes_questions_only_to_their_original_turn() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = Workspace::open(temp.path()).unwrap();
+    let events = RefCell::new(Vec::new());
+    let emit = |e| events.borrow_mut().push(e);
+    let mut server = connected(&emit, json!({"type":"chatgpt"}));
+    send(&mut server, &folder, 1, None);
+    reply(&mut server, "thread/start", opened(&folder, "one"));
+    reply(&mut server, "turn/start", json!({"turn":{"id":"a"}}));
+    server.message(json!({"method":"turn/plan/updated","params":{"threadId":"one","turnId":"a","plan":[{"step":"Run tests","status":"inProgress"}]}})).unwrap();
+    assert!(
+        matches!(events.borrow_mut().pop(),Some(Event::Thread(1,Update::Plan(plan))) if plan[0].0=="Run tests")
+    );
+    let question = json!({"id":"req","method":"item/tool/requestUserInput","params":{"threadId":"one","turnId":"a",
+        "questions":[{"id":"db","question":"Which database?","options":[{"label":"SQLite","description":"Local"}]}]}});
+    server.message(question.clone()).unwrap();
+    let Some(Event::Thread(1, Update::Question { request, questions })) = events.borrow_mut().pop()
+    else {
+        panic!()
+    };
+    assert_eq!(questions[0].options[0].0, "SQLite");
+    for key in [2, 1, 1] {
+        server.action(Action::Answer {
+            key,
+            request,
+            answers: vec![("db".into(), "SQLite".into())],
+        });
+    }
+    assert_eq!(
+        server.outbox,
+        vec![json!({"id":"req","result":{"answers":{"db":{"answers":["SQLite"]}}}})]
+    );
+    server.outbox.clear();
+    let mut secret = question;
+    secret["params"]["questions"][0]["isSecret"] = json!(true);
+    server.message(secret).unwrap();
+    assert_eq!(server.outbox[0]["result"]["answers"], json!({}));
+}
+
+#[test]
+fn reconnect_reconciles_paginated_history_before_followup_and_restores_patches() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = Workspace::open(temp.path()).unwrap();
+    let events = RefCell::new(Vec::new());
+    let emit = |e| events.borrow_mut().push(e);
+    let mut server = connected(&emit, json!({"type":"chatgpt"}));
+    send(&mut server, &folder, 1, Some("one"));
+    let mut result = opened(&folder, "one");
+    result["thread"]["historyMode"] = json!("paginated");
+    result["turnsBackwardsCursor"] = json!("newest");
+    reply(&mut server, "thread/resume", result);
+    let params = reply(
+        &mut server,
+        "thread/turns/list",
+        json!({"nextCursor":"older","data":[{"id":"first","status":"completed","items":[
+            {"type":"userMessage","content":[{"type":"text","text":"Earlier"}]},
+            {"type":"fileChange","id":"patch","status":"completed","changes":[{"path":"one.txt","diff":"+added"}]}
+        ]}]}),
+    );
+    assert_eq!(params["cursor"], "newest");
+    assert_eq!(params["itemsView"], "full");
+    let events = events.borrow();
+    assert!(events.iter().any(|e|matches!(e,Event::Thread(1,Update::Restored(turns)) if turns[0].diff.contains("+added")&&turns[0].prompt=="Earlier")));
+    assert_eq!(server.outbox[0]["method"], "turn/start");
 }

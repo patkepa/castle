@@ -1,6 +1,7 @@
 //! Codex app-server v2 over stdio. Request IDs, UI keys and Codex
 //! thread/turn IDs have different lifetimes; never route by the selected tab.
 mod events;
+mod requests;
 #[cfg(test)]
 mod tests;
 
@@ -9,16 +10,27 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
-use super::{Action, Event, Key, Recent, Turn, Update, Workspace};
+use super::{Action, Event, Key, Options, Recent, Turn, Update, Workspace};
 
 enum Pending {
     Initialize,
     Account,
     SignIn,
-    List(Workspace),
+    List(Workspace, bool),
+    Steer(Key, String),
+    Models,
+    Limits,
+    Skills(Key, std::path::PathBuf),
+    Files(Key, String),
+    Rename(Key, String),
+    Archive(Key),
+    Compact(Key),
+    Older(Key, Option<String>),
+    History(Key, String, String),
+
     Open(Key),
     Start(Key),
     Stop(Key),
@@ -31,6 +43,10 @@ struct Run {
     turn: Option<String>,
     // None means a history-only resume until turn/start is dispatched.
     prompt: Option<String>,
+    options: Options,
+    resuming: bool,
+    compacting: bool,
+    questions: HashMap<u64, (Value, Vec<String>)>,
     stopping: bool,
     patches: HashMap<String, String>,
     approvals: HashMap<u64, Value>,
@@ -77,15 +93,19 @@ impl<'a> Server<'a> {
             .push(json!({"id":id,"method":method,"params":params}));
     }
 
-    pub(super) fn check_timeout(&self) -> Result<()> {
+    pub(super) fn check_timeout(&mut self) -> Result<()> {
         // Only time out unanswered RPCs. A turn, including builds or time
         // waiting for human approval, has no arbitrary wall clock limit.
-        ensure!(
-            self.pending
-                .values()
-                .all(|(at, _)| at.elapsed() < Duration::from_secs(60)),
-            "Codex did not respond. Reconnect to continue."
-        );
+        let expired: Vec<_> = self
+            .pending
+            .iter()
+            .filter_map(|(&id, (at, _))| (at.elapsed() >= Duration::from_secs(60)).then_some(id))
+            .collect();
+        for id in expired {
+            if let Some((_, pending)) = self.pending.remove(&id) {
+                self.failed(pending, "Codex did not respond within 60 seconds.")?;
+            }
+        }
         Ok(())
     }
 
@@ -96,7 +116,7 @@ impl<'a> Server<'a> {
     fn finish(&mut self, key: Key, error: Option<String>) {
         if self.runs.remove(&key).is_some() {
             self.pending.retain(
-                |_, (_, op)| !matches!(op, Pending::Start(k) | Pending::Stop(k) if *k == key),
+                |_, (_, op)| !matches!(op, Pending::Start(k) | Pending::Stop(k) | Pending::Compact(k) | Pending::Steer(k,_) if *k == key),
             );
             self.update(key, Update::Finished(error));
         }
@@ -112,20 +132,31 @@ impl<'a> Server<'a> {
                 );
             }
             Action::SignIn => {}
-            Action::List(folder) => {
-                if self.account.is_some() {
-                    let params = json!({"cwd":folder.path(),"currentAccountOnly":true,
-                        "sourceKinds":["appServer"],"modelProviders":["openai"],"limit":100,"sortKey":"updated_at"});
-                    self.call(Pending::List(folder), "thread/list", params);
-                }
+            Action::List(folder) => self.list(folder, None),
+            Action::More { folder, cursor } => self.list(folder, Some(cursor)),
+            Action::Resume { key, folder, id } => {
+                self.open(key, folder, Some(id), None, Options::default(), None)
             }
-            Action::Resume { key, folder, id } => self.open(key, folder, Some(id), None),
+            Action::Fork {
+                key,
+                folder,
+                id,
+                last_turn,
+            } => self.open(
+                key,
+                folder,
+                None,
+                None,
+                Options::default(),
+                Some((id, last_turn)),
+            ),
             Action::Send {
                 key,
                 folder,
                 id,
                 prompt,
-            } => self.open(key, folder, id, Some(prompt)),
+                options,
+            } => self.open(key, folder, id, Some(prompt), options, None),
             Action::Stop(key) => self.stop(key),
             Action::Decide {
                 key,
@@ -152,10 +183,19 @@ impl<'a> Server<'a> {
                     self.call(Pending::Close, "thread/unsubscribe", json!({"threadId":id}));
                 }
             }
+            other => self.extra_action(other),
         }
     }
 
-    fn open(&mut self, key: Key, folder: Workspace, id: Option<String>, prompt: Option<String>) {
+    fn open(
+        &mut self,
+        key: Key,
+        folder: Workspace,
+        id: Option<String>,
+        prompt: Option<String>,
+        options: Options,
+        fork: Option<(String, Option<String>)>,
+    ) {
         if self.runs.contains_key(&key) {
             return;
         }
@@ -172,14 +212,28 @@ impl<'a> Server<'a> {
         }
         let mut params = json!({"cwd":folder.path(), "modelProvider":"openai",
             "sandbox":"workspace-write", "approvalPolicy":"on-request", "approvalsReviewer":"user"});
-        let method = if let Some(id) = &id {
+        if let Some(model) = &options.model {
+            params["model"] = json!(model);
+        }
+        let method = if let Some((parent, last_turn)) = &fork {
+            params["threadId"] = json!(parent);
+            params["threadSource"] = json!("castle");
+            if let Some(last) = last_turn {
+                params["lastTurnId"] = json!(last);
+            }
+            "thread/fork"
+        } else if let Some(id) = &id {
             params["threadId"] = json!(id);
             "thread/resume"
         } else {
             params["threadSource"] = json!("castle");
             "thread/start"
         };
-        let loaded = id.is_some() && self.loaded.get(&key) == id.as_ref();
+        if id.is_some() || fork.is_some() {
+            params["excludeTurns"] = json!(true);
+        }
+        let loaded = prompt.is_some() && id.is_some() && self.loaded.get(&key) == id.as_ref();
+        let resuming = id.is_some() || fork.is_some();
         self.runs.insert(
             key,
             Run {
@@ -187,6 +241,10 @@ impl<'a> Server<'a> {
                 thread: id,
                 turn: None,
                 prompt,
+                options,
+                resuming,
+                compacting: false,
+                questions: HashMap::new(),
                 stopping: false,
                 patches: HashMap::new(),
                 approvals: HashMap::new(),
@@ -206,13 +264,10 @@ impl<'a> Server<'a> {
         } else if let Err(error) = run.folder.verify() {
             self.finish(key, Some(error.to_string()));
         } else if let Some(prompt) = run.prompt.take() {
-            let params = json!({
-                "threadId":run.thread,
-                "input":[{"type":"text","text":prompt,"text_elements":[]}],
-                "sandboxPolicy":{"type":"workspaceWrite","writableRoots":[], "networkAccess":false,
-                    "excludeTmpdirEnvVar":false, "excludeSlashTmp":false},
-                "approvalPolicy":"on-request", "approvalsReviewer":"user"
-            });
+            let params = match requests::turn(run, &prompt) {
+                Ok(params) => params,
+                Err(error) => return self.finish(key, Some(error.to_string())),
+            };
             self.call(Pending::Start(key), "turn/start", params);
         } else {
             self.runs.remove(&key);
@@ -264,20 +319,7 @@ impl<'a> Server<'a> {
             return Ok(());
         };
         if let Some(error) = message["error"]["message"].as_str() {
-            match pending {
-                Pending::Start(key) | Pending::Open(key) => self.finish(key, Some(error.into())),
-                Pending::Account if self.account.is_none() => {
-                    // A stale local session can fail account/read entirely.
-                    // Keep the connection available for managed browser login.
-                    (self.emit)(Event::SignedOut(Some(format!(
-                        "Couldn’t verify your Codex sign-in. {error}"
-                    ))));
-                }
-                Pending::SignIn => (self.emit)(Event::SignedOut(Some(error.into()))),
-                Pending::List(_) | Pending::Close => (self.emit)(Event::Notice(error.into())),
-                _ => bail!("Codex reported an error. {error}"),
-            }
-            return Ok(());
+            return self.failed(pending, error);
         }
         let result = &message["result"];
         match pending {
@@ -332,7 +374,7 @@ impl<'a> Server<'a> {
                 );
                 (self.emit)(Event::OpenBrowser(url.into()));
             }
-            Pending::List(folder) => {
+            Pending::List(folder, more) => {
                 let recent = result["data"]
                     .as_array()
                     .into_iter()
@@ -356,9 +398,16 @@ impl<'a> Server<'a> {
                                 .collect(),
                         })
                     })
-                    .take(20)
                     .collect();
-                (self.emit)(Event::Recent(folder.path, recent));
+                (self.emit)(Event::Cursor(
+                    folder.path.clone(),
+                    result["nextCursor"].as_str().map(String::from),
+                ));
+                (self.emit)(if more {
+                    Event::More(folder.path, recent)
+                } else {
+                    Event::Recent(folder.path, recent)
+                });
             }
             Pending::Open(key) => {
                 if let Err(error) = self.opened(key, result) {
@@ -371,12 +420,15 @@ impl<'a> Server<'a> {
                         .as_str()
                         .context("Missing Codex turn ID.")?;
                     run.turn = Some(id.into());
-                    if run.stopping {
+                    let stopping = run.stopping;
+                    self.update(key, Update::TurnId(id.into()));
+                    if stopping {
                         self.stop(key);
                     }
                 }
             }
             Pending::Stop(_) | Pending::Close => {}
+            extra => self.extra_result(extra, result),
         }
         Ok(())
     }
@@ -395,6 +447,7 @@ impl<'a> Server<'a> {
                 && result["modelProvider"] == "openai"
                 && result["sandbox"]["type"] == "workspaceWrite"
                 && result["approvalPolicy"] == "on-request"
+                && result["sandbox"]["networkAccess"] != true
                 && result["approvalsReviewer"] == "user",
             "Codex could not confirm the project, OpenAI provider or workspace permissions."
         );
@@ -404,25 +457,49 @@ impl<'a> Server<'a> {
         );
         self.loaded.insert(key, id.clone());
         run.thread = Some(id.clone());
-        let history = run.prompt.is_none().then(|| {
+        let model = result["model"].as_str().unwrap_or("Codex").to_owned();
+        if run.resuming && thread["turns"].as_array().is_none_or(Vec::is_empty) {
+            let params = requests::page(&id, result["turnsBackwardsCursor"].as_str());
+            self.call(
+                Pending::History(key, id, model),
+                "thread/turns/list",
+                params,
+            );
+        } else {
             let turns = thread["turns"]
                 .as_array()
                 .map(Vec::as_slice)
                 .unwrap_or_default();
-            turns[turns.len().saturating_sub(30)..]
-                .iter()
-                .map(Turn::read)
-                .collect()
-        });
-        self.update(
-            key,
-            Update::Opened {
-                id,
-                model: result["model"].as_str().unwrap_or("Codex").into(),
-                history,
-            },
-        );
-        self.start(key);
+            let start = turns.len().saturating_sub(30);
+            let history = turns[start..].iter().map(Turn::read).collect();
+            let older = (start > 0).then(String::new);
+            self.ready(key, id, model, history, older);
+        }
         Ok(())
+    }
+
+    fn ready(
+        &mut self,
+        key: Key,
+        id: String,
+        model: String,
+        turns: Vec<Turn>,
+        older: Option<String>,
+    ) {
+        let run = &self.runs[&key];
+        let sending = run.prompt.is_some();
+        if older.is_some() {
+            self.update(key, Update::OlderCursor(older));
+        }
+        let history = if sending {
+            if run.resuming {
+                self.update(key, Update::Restored(turns));
+            }
+            None
+        } else {
+            Some(turns)
+        };
+        self.update(key, Update::Opened { id, model, history });
+        self.start(key);
     }
 }
