@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
-    sync::LazyLock,
+    sync::{Arc, LazyLock},
 };
 
 use regex::Regex;
@@ -38,7 +38,7 @@ pub(crate) struct TransformResult {
 }
 
 pub(crate) fn create_index(
-    notes: &[SourceNote],
+    notes: &[Arc<SourceNote>],
     asset_files: &[std::path::PathBuf],
     library_root: &Path,
 ) -> ObsidianIndex {

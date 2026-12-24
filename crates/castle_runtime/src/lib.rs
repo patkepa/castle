@@ -55,7 +55,7 @@ pub use castle_core::{
     CanvasDocument, CanvasEdge, CanvasElement, CanvasMediaKind, CanvasNode, CanvasNodeKind,
     JsonCanvas, ManagedCanvas, canvas_file_name, resolve_canvas_media,
 };
-use castle_core::{CanvasLibrary, NoteLinkIndex, SheetLibrary};
+use castle_core::{CanvasLibrary, SheetLibrary};
 pub use castle_core::{
     MAX_PREVIEW_COLUMNS, MAX_PREVIEW_ROWS, ManagedSheet, SheetCellKind, SpreadsheetDocument,
     SpreadsheetWorkbook, spreadsheet_column_label,
@@ -144,9 +144,15 @@ pub struct AppSnapshot {
     sequence: u64,
     compilation: Arc<CastleCompilation>,
     relationship_views: OnceLock<Option<RelationshipViews>>,
-    note_links: OnceLock<NoteLinkIndex>,
     normalized_search_entries: OnceLock<Vec<String>>,
+    recent_note_indexes: OnceLock<Vec<usize>>,
     indexes: Arc<SnapshotIndexes>,
+}
+
+#[derive(Debug, Default)]
+struct DirectoryNotes {
+    in_catalog_order: Vec<usize>,
+    by_title: OnceLock<Vec<usize>>,
 }
 
 /// Positions into a compilation. Body edits usually leave every key and
@@ -157,7 +163,7 @@ struct SnapshotIndexes {
     note_indexes_by_route: HashMap<String, usize>,
     note_indexes_by_source: HashMap<String, usize>,
     note_resource_indexes_by_id: HashMap<String, usize>,
-    note_indexes_by_directory: HashMap<DirectoryKey, Vec<usize>>,
+    note_indexes_by_directory: HashMap<DirectoryKey, DirectoryNotes>,
     folder_indexes_by_directory: HashMap<DirectoryKey, Vec<usize>>,
 }
 
@@ -169,6 +175,7 @@ impl SnapshotIndexes {
             && old.notes.len() == new.notes.len()
             && old.notes.iter().zip(&new.notes).all(|(a, b)| {
                 a.id == b.id
+                    && a.title == b.title
                     && a.route == b.route
                     && a.source_file == b.source_file
                     && a.section == b.section
@@ -210,7 +217,7 @@ impl SnapshotIndexes {
             .map(|(index, resource)| (resource.content.id.clone(), index))
             .collect();
 
-        let mut note_indexes_by_directory = HashMap::<DirectoryKey, Vec<usize>>::new();
+        let mut note_indexes_by_directory = HashMap::<DirectoryKey, DirectoryNotes>::new();
         for (index, note) in compilation.knowledge_base.notes.iter().enumerate() {
             if !is_library_section(&note.section) {
                 continue;
@@ -221,6 +228,7 @@ impl SnapshotIndexes {
                     directory: note_directory(note),
                 })
                 .or_default()
+                .in_catalog_order
                 .push(index);
         }
 
@@ -283,8 +291,8 @@ impl AppSnapshot {
             sequence: NEXT_SNAPSHOT_SEQUENCE.fetch_add(1, Ordering::Relaxed),
             compilation,
             relationship_views: OnceLock::new(),
-            note_links: OnceLock::new(),
             normalized_search_entries: OnceLock::new(),
+            recent_note_indexes: OnceLock::new(),
             indexes,
         }
     }
@@ -313,14 +321,14 @@ impl AppSnapshot {
         embed: bool,
         source_file: &str,
     ) -> Option<ResolvedNoteLink> {
-        self.note_links
-            .get_or_init(|| NoteLinkIndex::new(&self.compilation))
+        self.compilation
+            .note_links()
             .resolve(target, embed, source_file)
     }
 
     pub fn is_linked_by_title(&self, note_id: &str) -> bool {
-        self.note_links
-            .get_or_init(|| NoteLinkIndex::new(&self.compilation))
+        self.compilation
+            .note_links()
             .is_linked_by_title(&self.compilation, note_id)
     }
 
@@ -400,22 +408,46 @@ impl AppSnapshot {
                 section: section.to_owned(),
                 directory: directory.to_vec(),
             })
-            .cloned()
+            .map(|notes| notes.in_catalog_order.clone())
             .unwrap_or_default()
     }
 
+    pub fn recent_notes(&self, limit: usize) -> Vec<&CatalogNote> {
+        // Modification times can change even when two snapshots share directory indexes.
+        let recent = self.recent_note_indexes.get_or_init(|| {
+            let mut indices = self
+                .notes
+                .iter()
+                .enumerate()
+                .filter_map(|(i, note)| is_library_section(&note.section).then_some(i))
+                .collect::<Vec<_>>();
+            indices.sort_by(|&a, &b| self.notes[b].modified_at.cmp(&self.notes[a].modified_at));
+            indices
+        });
+        recent.iter().take(limit).map(|&i| &self.notes[i]).collect()
+    }
+
     pub fn adjacent_notes(&self, note_id: &str) -> (Option<&CatalogNote>, Option<&CatalogNote>) {
-        let Some(note) = self.note_by_id(note_id) else {
+        let Some(current) = self.note_index_by_id(note_id) else {
             return (None, None);
         };
-        let mut folder_notes = self.notes_in_directory(&note.section, &note_directory(note));
-        folder_notes.sort_by(|&left, &right| {
-            castle_core::locale_compare(&self.notes[left].title, &self.notes[right].title)
+        let note = &self.notes[current];
+        let Some(directory) = self.indexes.note_indexes_by_directory.get(&DirectoryKey {
+            section: note.section.clone(),
+            directory: note_directory(note),
+        }) else {
+            return (None, None);
+        };
+        // Preserve catalog order for equal titles, including equivalent Unicode spellings.
+        let compare = |&a: &usize, &b: &usize| {
+            locale_compare(&self.notes[a].title, &self.notes[b].title).then(a.cmp(&b))
+        };
+        let folder_notes = directory.by_title.get_or_init(|| {
+            let mut sorted = directory.in_catalog_order.clone();
+            sorted.sort_unstable_by(compare);
+            sorted
         });
-        let Some(index) = folder_notes
-            .iter()
-            .position(|&index| self.notes[index].id == note_id)
-        else {
+        let Ok(index) = folder_notes.binary_search_by(|i| compare(i, &current)) else {
             return (None, None);
         };
         let previous = index
@@ -2268,6 +2300,50 @@ mod tests {
                 .contains("Welcome to the Neighborhood Atlas")
         );
         session.shutdown();
+    }
+
+    #[test]
+    fn title_order_tracks_renames_and_recents_track_edits_with_shared_indexes() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let notes = root.path().join("notes");
+        fs::create_dir(&notes)?;
+        for (file, title) in [("a", "Same"), ("b", "Same"), ("c", "Alpha")] {
+            fs::write(
+                notes.join(format!("{file}.md")),
+                format!("---\nupdated: '2026-01-01'\n---\n# {title}"),
+            )?;
+        }
+        let epoch = SessionEpoch::next();
+        let snapshot = |old: Option<&AppSnapshot>| -> Result<AppSnapshot> {
+            let compilation = compile_library(&CompileOptions::new(root.path(), root.path()))?;
+            Ok(AppSnapshot::new(
+                epoch,
+                Arc::new(compilation),
+                root.path().to_owned(),
+                None,
+                old,
+            ))
+        };
+        let before = snapshot(None)?;
+        let (left, right) = before.adjacent_notes("notes/a");
+        assert_eq!(left.unwrap().id, "notes/c");
+        assert_eq!(right.unwrap().id, "notes/b");
+        assert_eq!(before.recent_notes(1)[0].id, "notes/a");
+        fs::write(
+            notes.join("b.md"),
+            "---\nupdated: '2026-01-02'\n---\n# Same\n\nEdited.",
+        )?;
+        let edited = snapshot(Some(&before))?;
+        assert!(Arc::ptr_eq(&before.indexes, &edited.indexes));
+        assert_eq!(edited.recent_notes(1)[0].id, "notes/b");
+        assert_eq!(before.recent_notes(1)[0].id, "notes/a");
+        fs::write(notes.join("c.md"), "# Zulu")?;
+        let renamed = snapshot(Some(&edited))?;
+        let (left, right) = renamed.adjacent_notes("notes/a");
+        assert!(left.is_none());
+        assert_eq!(right.unwrap().id, "notes/b");
+        assert_eq!(edited.adjacent_notes("notes/a").0.unwrap().id, "notes/c");
+        Ok(())
     }
 
     #[test]

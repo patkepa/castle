@@ -12,7 +12,7 @@ use chrono::{Datelike, Local, NaiveDate};
 use crate::{
     route::{Route, folder_path},
     ui::{
-        library::{recent_notes, title_case},
+        library::title_case,
         preview::{marks, plain_preview},
         tasks::readable_status,
     },
@@ -162,7 +162,8 @@ pub(in crate::ui) fn find(
 
 /// The notes edited most recently, suggested before anything is typed.
 pub(in crate::ui) fn recent(library: &AppSnapshot) -> Vec<Hit> {
-    recent_notes(library, RECENT_NOTES)
+    library
+        .recent_notes(RECENT_NOTES)
         .into_iter()
         .map(|note| note_hit(note, Vec::new(), String::new()))
         .collect()

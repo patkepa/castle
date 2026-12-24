@@ -1,8 +1,9 @@
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
-    sync::LazyLock,
+    sync::{Arc, LazyLock, OnceLock},
     time::{Instant, SystemTime},
 };
 
@@ -15,6 +16,7 @@ use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 
 use crate::{
+    NoteLinkIndex,
     calendar::build_calendar_events,
     configuration::load_castle_configuration,
     frontmatter::parse_markdown,
@@ -165,13 +167,13 @@ pub fn compile_library(options: &CompileOptions) -> Result<CastleCompilation> {
     for section in &sections {
         let section_root = library_root.join(&section.id);
         for source_path in list_markdown_files(&section_root)? {
-            notes.push(read_note(
+            notes.push(Arc::new(read_note(
                 section,
                 &section_root,
                 &source_path,
                 &library_root,
                 &options.source_overrides,
-            )?);
+            )?));
         }
     }
 
@@ -199,7 +201,7 @@ pub fn compile_source_overrides(
 
     let sections = source_sections(&previous.library_root)?;
     let mut source_notes = previous.source_notes.clone();
-    let mut changed_indexes = Vec::with_capacity(source_overrides.len());
+    let mut changed_indexes = HashSet::with_capacity(source_overrides.len());
     let mut obsidian_identity_changed = false;
     for source_path in source_overrides.keys() {
         let source_file = slash_path(source_path.strip_prefix(&previous.library_root)?);
@@ -222,8 +224,8 @@ pub fn compile_source_overrides(
             .with_context(|| format!("Castle could not find source note {source_file}"))?;
         obsidian_identity_changed |=
             obsidian_identity(&source_notes[index]) != obsidian_identity(&replacement);
-        source_notes[index] = replacement;
-        changed_indexes.push(index);
+        source_notes[index] = Arc::new(replacement);
+        changed_indexes.insert(index);
     }
 
     // These fields participate in Obsidian link resolution. When one changes,
@@ -243,36 +245,19 @@ pub fn compile_source_overrides(
     log_compile_phase("incremental_records", records_started);
 
     let transform_started = Instant::now();
-    let obsidian_index =
-        create_obsidian_index(&source_notes, &previous.asset_files, &previous.library_root);
     let mut compiled_notes = previous.compiled_notes.clone();
-    let changed_indexes = changed_indexes.into_iter().collect::<HashSet<_>>();
     for &index in &changed_indexes {
-        let source_note = &source_notes[index];
-        let result = transform_obsidian(
-            &source_note.content,
-            &source_note.source_file,
-            &obsidian_index,
-            source_note.content_line_offset,
-        );
-        let note = &mut compiled_notes[index];
-        *note = source_note.clone();
-        note.content = remove_duplicate_title(result.content.trim(), &note.title);
-        note.obsidian_diagnostics = result.diagnostics;
-        note.obsidian_replacement_count = result.replacement_count;
-        derive_note_fields(note);
+        let mut note = transform_note(&source_notes[index], || previous.note_links());
+        derive_note_fields(&mut note);
+        compiled_notes[index] = Arc::new(note);
     }
-    update_note_connections(&mut compiled_notes, Some(&changed_indexes));
+    update_note_connections(
+        &source_notes,
+        &mut compiled_notes,
+        Some((previous, &changed_indexes)),
+    );
     log_compile_phase("incremental_transform_and_connections", transform_started);
 
-    let obsidian_diagnostics = compiled_notes
-        .iter()
-        .flat_map(|note| note.obsidian_diagnostics.iter().cloned())
-        .collect();
-    let obsidian_replacement_count = compiled_notes
-        .iter()
-        .map(|note| note.obsidian_replacement_count)
-        .sum();
     let compilation = finalize_compilation(
         previous.library_root.clone(),
         previous.repository_root.clone(),
@@ -282,8 +267,8 @@ pub fn compile_source_overrides(
         previous.asset_files.clone(),
         record_count,
         record_warnings,
-        obsidian_diagnostics,
-        obsidian_replacement_count,
+        Arc::clone(&previous.note_links),
+        Some(previous),
     )?;
     log_compile_phase("compile_source_overrides_total", compile_started);
     Ok(compilation)
@@ -308,7 +293,7 @@ fn compile_notes(
     library_root: PathBuf,
     repository_root: PathBuf,
     sections: &[SectionDefinition],
-    mut notes: Vec<SourceNote>,
+    mut source_notes: Vec<Arc<SourceNote>>,
 ) -> Result<CastleCompilation> {
     let compile_started = Instant::now();
     let section_order = sections
@@ -316,7 +301,7 @@ fn compile_notes(
         .enumerate()
         .map(|(index, section)| (section.id.as_str(), index))
         .collect::<HashMap<_, _>>();
-    notes.sort_by(|left, right| {
+    source_notes.sort_by(|left, right| {
         if left.section == "journal" && right.section == "journal" {
             return locale_compare(&right.relative_path, &left.relative_path);
         }
@@ -325,42 +310,33 @@ fn compile_notes(
             .cmp(&section_order.get(right.section.as_str()))
             .then_with(|| locale_compare(&left.relative_path, &right.relative_path))
     });
-    let source_notes = notes.clone();
-
     let records_started = Instant::now();
-    let (record_count, record_warnings) = validate_records(&notes, &library_root)?;
+    let (record_count, record_warnings) = validate_records(&source_notes, &library_root)?;
     let asset_files = list_asset_files(&library_root)?;
     log_compile_phase("records_and_assets", records_started);
     let obsidian_started = Instant::now();
-    let obsidian_index = create_obsidian_index(&notes, &asset_files, &library_root);
-    for note in &mut notes {
-        let result = transform_obsidian(
-            &note.content,
-            &note.source_file,
-            &obsidian_index,
-            note.content_line_offset,
-        );
-        note.content = remove_duplicate_title(result.content.trim(), &note.title);
-        note.obsidian_diagnostics = result.diagnostics;
-        note.obsidian_replacement_count = result.replacement_count;
-    }
-    add_note_connections(&mut notes);
+    let note_links = Arc::new(OnceLock::new());
+    let links = || {
+        note_links.get_or_init(|| {
+            NoteLinkIndex(create_obsidian_index(
+                &source_notes,
+                &asset_files,
+                &library_root,
+            ))
+        })
+    };
+    let mut notes = source_notes
+        .iter()
+        .map(|source| Arc::new(transform_note(source, links)))
+        .collect::<Vec<_>>();
+    update_note_connections(&source_notes, &mut notes, None);
     log_compile_phase("obsidian_and_connections", obsidian_started);
 
     let derived_started = Instant::now();
     for note in &mut notes {
-        derive_note_fields(note);
+        derive_note_fields(Arc::make_mut(note));
     }
     log_compile_phase("note_derived_fields", derived_started);
-
-    let obsidian_diagnostics = notes
-        .iter()
-        .flat_map(|note| note.obsidian_diagnostics.iter().cloned())
-        .collect();
-    let obsidian_replacement_count = notes
-        .iter()
-        .map(|note| note.obsidian_replacement_count)
-        .sum();
 
     let compilation = finalize_compilation(
         library_root,
@@ -371,8 +347,8 @@ fn compile_notes(
         asset_files,
         record_count,
         record_warnings,
-        obsidian_diagnostics,
-        obsidian_replacement_count,
+        note_links,
+        None,
     )?;
     log_compile_phase("compile_notes_total", compile_started);
     Ok(compilation)
@@ -383,23 +359,33 @@ fn finalize_compilation(
     library_root: PathBuf,
     repository_root: PathBuf,
     sections: &[SectionDefinition],
-    source_notes: Vec<SourceNote>,
-    mut notes: Vec<SourceNote>,
+    source_notes: Vec<Arc<SourceNote>>,
+    notes: Vec<Arc<SourceNote>>,
     asset_files: Vec<PathBuf>,
     record_count: usize,
     record_warnings: Vec<String>,
-    obsidian_diagnostics: Vec<Value>,
-    obsidian_replacement_count: usize,
+    note_links: Arc<OnceLock<NoteLinkIndex>>,
+    previous: Option<&CastleCompilation>,
 ) -> Result<CastleCompilation> {
     let domains_started = Instant::now();
+    let obsidian_diagnostics = notes
+        .iter()
+        .flat_map(|note| note.obsidian_diagnostics.iter().cloned())
+        .collect();
+    let obsidian_replacement_count = notes
+        .iter()
+        .map(|note| note.obsidian_replacement_count)
+        .sum();
     let people = notes
         .iter()
         .filter(|note| note.section == "people")
+        .map(AsRef::as_ref)
         .collect::<Vec<_>>();
     let tasks = build_tasks(
         &notes
             .iter()
             .filter(|note| note.section == "tasks")
+            .map(AsRef::as_ref)
             .collect::<Vec<_>>(),
         &people,
     )?;
@@ -407,6 +393,7 @@ fn finalize_compilation(
         &notes
             .iter()
             .filter(|note| note.section == "events")
+            .map(AsRef::as_ref)
             .collect::<Vec<_>>(),
         &people,
     )?;
@@ -416,6 +403,7 @@ fn finalize_compilation(
             notes
                 .iter()
                 .find(|note| note.id == configuration.owner_note_id)
+                .map(AsRef::as_ref)
         })
         .flatten();
     let relationship_graph = build_relationship_graph(
@@ -430,9 +418,26 @@ fn finalize_compilation(
     let resources_started = Instant::now();
     let generated_at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let note_resources = notes
-        .iter_mut()
-        .map(create_note_resource)
+        .iter()
+        .enumerate()
+        .map(|(index, note)| {
+            if let Some(old) = previous
+                && Arc::ptr_eq(note, &old.compiled_notes[index])
+            {
+                return Ok(Arc::clone(&old.note_resources[index]));
+            }
+            create_note_resource(note).map(Arc::new)
+        })
         .collect::<Result<Vec<_>>>()?;
+    // Count each note once for each ancestor, including its collection.
+    let mut counts = HashMap::<&str, usize>::new();
+    for note in &notes {
+        let mut path = note.source_file.as_str();
+        while let Some((parent, _)) = path.rsplit_once('/') {
+            *counts.entry(parent).or_default() += 1;
+            path = parent;
+        }
+    }
     let sections = sections
         .iter()
         .filter_map(|section| {
@@ -445,15 +450,16 @@ fn finalize_compilation(
                 id: section.id.clone(),
                 label: section.label.clone(),
                 icon: icon.to_owned(),
-                count: notes
-                    .iter()
-                    .filter(|note| note.section == section.id)
-                    .count(),
+                count: counts.get(section.id.as_str()).copied().unwrap_or_default(),
             })
         })
         .collect::<Vec<_>>();
-    let folders = collect_library_folders(&library_root, &sections, &notes)?;
-    let catalog_notes = notes.iter().map(to_catalog_note).collect::<Vec<_>>();
+    let folders = collect_library_folders(&library_root, &sections, &counts)?;
+    let catalog_notes = notes
+        .iter()
+        .zip(&note_resources)
+        .map(|(note, resource)| to_catalog_note(note, &resource.content_path))
+        .collect::<Vec<_>>();
     let source_files_by_note_id = notes
         .iter()
         .map(|note| (note.id.clone(), note.source_file.clone()))
@@ -502,8 +508,9 @@ fn finalize_compilation(
             record_warnings,
         },
         stats,
-        compiled_notes: notes.clone(),
+        compiled_notes: notes,
         source_notes,
+        note_links,
     };
     log_compile_phase("resources_and_catalog", resources_started);
     Ok(compilation)
@@ -512,7 +519,7 @@ fn finalize_compilation(
 fn collect_library_folders(
     library_root: &Path,
     sections: &[SectionSummary],
-    notes: &[SourceNote],
+    counts: &HashMap<&str, usize>,
 ) -> Result<Vec<LibraryFolder>> {
     let mut folders = Vec::new();
 
@@ -539,18 +546,8 @@ fn collect_library_folders(
                 continue;
             }
             let entry_count = fs::read_dir(entry.path())?.count();
-            let note_count = notes
-                .iter()
-                .filter(|note| {
-                    note.section == section.id
-                        && note
-                            .source_file
-                            .split('/')
-                            .skip(1)
-                            .take(directory.len())
-                            .eq(directory.iter().map(String::as_str))
-                })
-                .count();
+            let path = slash_path(entry.path().strip_prefix(library_root)?);
+            let note_count = counts.get(path.as_str()).copied().unwrap_or_default();
             folders.push(LibraryFolder {
                 section_id: section.id.to_owned(),
                 directory,
@@ -588,12 +585,33 @@ fn obsidian_identity(note: &SourceNote) -> (&str, &str, &str, &str, &str, &[Stri
     )
 }
 
+fn transform_note<'a>(
+    source: &SourceNote,
+    links: impl FnOnce() -> &'a NoteLinkIndex,
+) -> SourceNote {
+    let mut note = source.clone();
+    if source.content.contains("[[") {
+        let result = transform_obsidian(
+            &source.content,
+            &source.source_file,
+            &links().0,
+            source.content_line_offset,
+        );
+        note.content = result.content;
+        note.obsidian_diagnostics = result.diagnostics;
+        note.obsidian_replacement_count = result.replacement_count;
+    }
+    note.content = remove_duplicate_title(note.content.trim(), &note.title);
+    note
+}
+
 fn derive_note_fields(note: &mut SourceNote) {
     note.headings = extract_headings(&note.content);
     note.excerpt = create_excerpt(&note.content);
-    note.word_count = count_words(&note.content);
+    let plain = strip_markdown(&note.content);
+    note.word_count = plain.split_whitespace().count();
     note.reading_minutes = usize::max(1, note.word_count.div_ceil(220));
-    note.search_text = create_search_text(note);
+    note.search_text = create_search_text(note, plain);
 }
 
 fn list_markdown_files(root: &Path) -> Result<Vec<PathBuf>> {
@@ -629,11 +647,16 @@ fn read_note(
     library_root: &Path,
     source_overrides: &BTreeMap<PathBuf, String>,
 ) -> Result<SourceNote> {
-    let absolute_path = source_path.canonicalize()?;
-    let source = source_overrides.get(&absolute_path).cloned().unwrap_or(
-        fs::read_to_string(source_path)
-            .with_context(|| format!("could not read {}", source_path.display()))?,
-    );
+    let source = if !source_overrides.is_empty()
+        && let Some(markdown) = source_overrides.get(&source_path.canonicalize()?)
+    {
+        Cow::Borrowed(markdown.as_str())
+    } else {
+        Cow::Owned(
+            fs::read_to_string(source_path)
+                .with_context(|| format!("could not read {}", source_path.display()))?,
+        )
+    };
     let mut parsed =
         parse_markdown(&source).with_context(|| format!("{}", source_path.display()))?;
     if section.id == "people" {
@@ -719,7 +742,6 @@ fn read_note(
         backlinks: Vec::new(),
         related_note_ids: Vec::new(),
         content_line_offset,
-        content_path: String::new(),
         frontmatter: parsed.frontmatter,
         search_text: String::new(),
         obsidian_diagnostics: Vec::new(),
@@ -1016,47 +1038,27 @@ fn looks_like_asset(value: &str) -> bool {
             })
 }
 
-fn add_note_connections(notes: &mut [SourceNote]) {
-    update_note_connections(notes, None);
-}
-
-fn update_note_connections(notes: &mut [SourceNote], changed_indexes: Option<&HashSet<usize>>) {
-    let by_route = notes
-        .iter()
-        .enumerate()
-        .map(|(index, note)| (note.route.clone(), index))
-        .collect::<HashMap<_, _>>();
-    let by_source = notes
-        .iter()
-        .enumerate()
-        .map(|(index, note)| (note.source_file.clone(), index))
-        .collect::<HashMap<_, _>>();
-    let by_id = notes
-        .iter()
-        .enumerate()
-        .map(|(index, note)| (note.id.clone(), index))
-        .collect::<HashMap<_, _>>();
-    let mut outgoing = notes
-        .iter()
-        .map(|note| {
-            note.outgoing_note_ids
-                .iter()
-                .filter_map(|id| by_id.get(id).copied())
-                .collect::<Vec<_>>()
-        })
-        .collect::<Vec<_>>();
-    for index in 0..notes.len() {
-        if changed_indexes.is_some_and(|changed_indexes| !changed_indexes.contains(&index)) {
-            continue;
-        }
-        let note = &notes[index];
-        let source_dir = note
-            .source_file
-            .rsplit_once('/')
-            .map(|(dir, _)| dir)
-            .unwrap_or("");
-        let mut seen = HashSet::new();
-        outgoing[index].clear();
+fn update_note_connections(
+    sources: &[Arc<SourceNote>],
+    notes: &mut [Arc<SourceNote>],
+    edits: Option<(&CastleCompilation, &HashSet<usize>)>,
+) {
+    let by_route = std::cell::LazyCell::new(|| {
+        sources
+            .iter()
+            .enumerate()
+            .map(|(index, note)| (note.route.as_str(), index))
+            .collect::<HashMap<_, _>>()
+    });
+    let by_source = std::cell::LazyCell::new(|| {
+        sources
+            .iter()
+            .enumerate()
+            .map(|(index, note)| (note.source_file.as_str(), index))
+            .collect::<HashMap<_, _>>()
+    });
+    let occurrences_for = |index: usize, note: &SourceNote| {
+        let source_dir = note_directory(note);
         let mut occurrences = Vec::new();
         let math = std::cell::LazyCell::new(|| crate::markdown_math::math_ranges(&note.content));
         for captures in MARKDOWN_LINK_PATTERN.captures_iter(&note.content) {
@@ -1088,106 +1090,132 @@ fn update_note_connections(notes: &mut [SourceNote], changed_indexes: Option<&Ha
                 by_route.get(pathname).copied()
             } else if pathname.ends_with(".md") || pathname.ends_with(".mdx") {
                 by_source
-                    .get(&normalize_path(&format!("{source_dir}/{pathname}")))
+                    .get(normalize_path(&format!("{source_dir}/{pathname}")).as_str())
                     .copied()
             } else {
                 None
             };
             if let Some(target) = target.filter(|target| *target != index) {
-                if seen.insert(target) {
-                    outgoing[index].push(target);
-                }
                 occurrences.push(OutgoingLinkOccurrence {
-                    target_note_id: notes[target].id.clone(),
+                    target,
                     anchor_id: link_occurrence_anchor(&note.content, link_match.start()),
                     context: link_sentence_context(&note.content, link_match),
                 });
             }
         }
-        notes[index].outgoing_link_occurrences = occurrences;
-    }
-    let mut backlinks = vec![Vec::<usize>::new(); notes.len()];
-    for (source, targets) in outgoing.iter().enumerate() {
-        for target in targets {
-            backlinks[*target].push(source);
+        occurrences
+    };
+
+    let mut affected = HashSet::new();
+    if let Some((previous, changed)) = edits {
+        for &index in changed {
+            let old = &previous.compiled_notes[index];
+            let note = Arc::make_mut(&mut notes[index]);
+            note.outgoing_link_occurrences = occurrences_for(index, note);
+            if old.outgoing_link_occurrences == note.outgoing_link_occurrences {
+                note.outgoing_note_ids.clone_from(&old.outgoing_note_ids);
+                note.backlink_note_ids.clone_from(&old.backlink_note_ids);
+                note.backlinks.clone_from(&old.backlinks);
+                note.related_note_ids.clone_from(&old.related_note_ids);
+            } else {
+                // Both sets of targets need new backlinks, including links
+                // that kept their target but changed context or anchor.
+                affected.insert(index);
+                affected.extend(old.outgoing_link_occurrences.iter().map(|link| link.target));
+                affected.extend(
+                    note.outgoing_link_occurrences
+                        .iter()
+                        .map(|link| link.target),
+                );
+            }
+        }
+        if affected.is_empty() {
+            return;
+        }
+    } else {
+        for (index, note) in notes.iter_mut().enumerate() {
+            Arc::make_mut(note).outgoing_link_occurrences = occurrences_for(index, note);
         }
     }
-    let mut by_directory = HashMap::<String, Vec<usize>>::new();
-    let mut by_section = HashMap::<String, Vec<usize>>::new();
-    for (index, note) in notes.iter().enumerate() {
+
+    let mut backlinks = vec![Vec::<usize>::new(); notes.len()];
+    for (source, note) in notes.iter().enumerate() {
+        for link in &note.outgoing_link_occurrences {
+            let incoming = &mut backlinks[link.target];
+            if incoming.last() != Some(&source) {
+                incoming.push(source);
+            }
+        }
+    }
+    let mut by_directory = HashMap::<&str, Vec<usize>>::new();
+    let mut by_section = HashMap::<&str, Vec<usize>>::new();
+    for (index, note) in sources.iter().enumerate() {
         by_directory
-            .entry(note_directory(note).to_owned())
+            .entry(note_directory(note))
             .or_default()
             .push(index);
-        by_section
-            .entry(note.section.clone())
-            .or_default()
-            .push(index);
+        by_section.entry(&note.section).or_default().push(index);
     }
     for index in 0..notes.len() {
-        notes[index].outgoing_note_ids = outgoing[index]
+        if edits.is_some() && !affected.contains(&index) {
+            continue;
+        }
+        let mut seen = HashSet::new();
+        let outgoing = notes[index]
+            .outgoing_link_occurrences
+            .iter()
+            .map(|link| link.target)
+            .filter(|&target| seen.insert(target))
+            .collect::<Vec<_>>();
+        let outgoing_note_ids = outgoing
             .iter()
             .map(|target| notes[*target].id.clone())
             .collect();
-        notes[index].backlink_note_ids = backlinks[index]
+        let backlink_note_ids = backlinks[index]
             .iter()
             .map(|source| notes[*source].id.clone())
             .collect();
-        notes[index].backlinks = backlinks[index]
+        let groups = backlinks[index]
             .iter()
             .map(|source| BacklinkGroup {
                 source_note_id: notes[*source].id.clone(),
                 occurrences: notes[*source]
                     .outgoing_link_occurrences
                     .iter()
-                    .filter(|occurrence| occurrence.target_note_id == notes[index].id)
+                    .filter(|occurrence| occurrence.target == index)
                     .map(|occurrence| BacklinkOccurrence {
                         anchor_id: occurrence.anchor_id.clone(),
                         context: occurrence.context.clone(),
                     })
                     .collect(),
             })
-            .filter(|backlink| !backlink.occurrences.is_empty())
             .collect();
-        let mut related = outgoing[index]
+        let mut related = outgoing
             .iter()
             .chain(backlinks[index].iter())
+            .take(6)
             .copied()
             .collect::<Vec<_>>();
-        let mut seen = related.iter().copied().collect::<HashSet<_>>();
-        seen.insert(index);
-        let source_dir = note_directory(&notes[index]);
-        for &candidate in by_directory
-            .get(source_dir)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
+        for &candidate in by_directory[note_directory(&notes[index])]
+            .iter()
+            .chain(&by_section[notes[index].section.as_str()])
         {
             if related.len() >= 6 {
                 break;
             }
-            if !seen.contains(&candidate) {
+            if candidate != index && !related.contains(&candidate) {
                 related.push(candidate);
-                seen.insert(candidate);
             }
         }
-        for &candidate in by_section
-            .get(&notes[index].section)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-        {
-            if related.len() >= 6 {
-                break;
-            }
-            if !seen.contains(&candidate) {
-                related.push(candidate);
-                seen.insert(candidate);
-            }
-        }
-        notes[index].related_note_ids = related
+        let related_note_ids = related
             .into_iter()
-            .take(6)
             .map(|candidate| notes[candidate].id.clone())
             .collect();
+        let note = Arc::make_mut(&mut notes[index]);
+        note.outgoing_note_ids = outgoing_note_ids;
+        note.backlink_note_ids = backlink_note_ids;
+        note.backlinks = groups;
+        note.related_note_ids = related_note_ids;
     }
 }
 
@@ -1272,11 +1300,7 @@ fn note_directory(note: &SourceNote) -> &str {
         .unwrap_or("")
 }
 
-fn count_words(content: &str) -> usize {
-    strip_markdown(content).split_whitespace().count()
-}
-
-fn create_search_text(note: &SourceNote) -> String {
+fn create_search_text(note: &SourceNote, plain: String) -> String {
     let frontmatter = note
         .frontmatter
         .as_object()
@@ -1299,7 +1323,7 @@ fn create_search_text(note: &SourceNote) -> String {
         note.aliases.join(" "),
         note.tags.join(" "),
         frontmatter,
-        strip_markdown(&note.content),
+        plain,
     ]
     .join(" ")
     .split_whitespace()
@@ -1318,7 +1342,7 @@ fn js_string(value: &Value) -> String {
     }
 }
 
-fn create_note_resource(note: &mut SourceNote) -> Result<NoteResource> {
+fn create_note_resource(note: &SourceNote) -> Result<NoteResource> {
     let content = NoteContent {
         id: note.id.clone(),
         content: note.content.clone(),
@@ -1331,14 +1355,13 @@ fn create_note_resource(note: &mut SourceNote) -> Result<NoteResource> {
     let serialized = serde_json::to_vec(&content)?;
     let hash = format!("{:x}", Sha256::digest(serialized));
     let content_path = format!("/generated/notes/{hash}.json");
-    note.content_path = content_path.clone();
     Ok(NoteResource {
         content_path,
         content,
     })
 }
 
-fn to_catalog_note(note: &SourceNote) -> CatalogNote {
+fn to_catalog_note(note: &SourceNote, content_path: &str) -> CatalogNote {
     CatalogNote {
         id: note.id.clone(),
         section: note.section.clone(),
@@ -1353,7 +1376,7 @@ fn to_catalog_note(note: &SourceNote) -> CatalogNote {
         status: note.status.clone(),
         avatar_url: note.avatar_url.clone(),
         modified_at: note.modified_at.clone(),
-        content_path: note.content_path.clone(),
+        content_path: content_path.to_owned(),
         word_count: note.word_count,
         reading_minutes: note.reading_minutes,
         pinned: note.pinned,
@@ -1461,6 +1484,47 @@ mod tests {
     }
 
     #[test]
+    fn folder_totals_include_descendants_and_keep_similar_names_separate() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        for file in [
+            "notes/a/one.md",
+            "notes/a/sub/two.mdx",
+            "notes/ab/three.md",
+            "wiki/a/four.md",
+        ] {
+            let path = root.path().join(file);
+            fs::create_dir_all(path.parent().unwrap())?;
+            fs::write(path, "Body")?;
+        }
+        fs::create_dir(root.path().join("notes/empty"))?;
+        let options = CompileOptions::new(root.path(), root.path());
+        let catalog = compile_library(&options)?.knowledge_base;
+        assert_eq!(
+            catalog
+                .sections
+                .iter()
+                .map(|s| (s.id.as_str(), s.count))
+                .collect::<Vec<_>>(),
+            [("wiki", 1), ("notes", 3)]
+        );
+        assert_eq!(
+            catalog
+                .folders
+                .iter()
+                .map(|f| (f.section_id.as_str(), f.directory.join("/"), f.note_count))
+                .collect::<Vec<_>>(),
+            [
+                ("notes", "a".into(), 2),
+                ("notes", "a/sub".into(), 1),
+                ("notes", "ab".into(), 1),
+                ("notes", "empty".into(), 0),
+                ("wiki", "a".into(), 1),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn includes_playlist_notes_as_an_ordinary_library_section() {
         let root = tempfile::tempdir().unwrap();
         let library = root.path().join("library");
@@ -1563,6 +1627,100 @@ mod tests {
             visible_compilation(&incremental),
             visible_compilation(&full)
         );
+    }
+
+    #[test]
+    fn incremental_compilation_refreshes_link_context_and_shares_unaffected_resources() -> Result<()>
+    {
+        let root = tempfile::tempdir()?;
+        let notes = root.path().join("notes");
+        fs::create_dir(&notes)?;
+        for (file, markdown) in [
+            ("a.md", "# A\n\nSee [[B]]."),
+            ("b.md", "# B\n\nOriginal."),
+            ("c.md", "# C\n\nLinks to [A](a.md)."),
+            ("d.md", "# D\n\nIndependent."),
+        ] {
+            fs::write(notes.join(file), markdown)?;
+        }
+        let mut options = CompileOptions::new(root.path(), root.path());
+        let original = compile_library(&options)?;
+        let before = visible_compilation(&original);
+        let mut previous = original.clone();
+        let a = notes.join("a.md").canonicalize()?;
+        let b = notes.join("b.md").canonicalize()?;
+        for (source, target) in [
+            (
+                "# A\n\nSee [[B]].\n\nAdded a paragraph.",
+                "# B\n\nNew body.",
+            ),
+            (
+                "# A\n\nNow see [[B]] twice and [B](b.md).",
+                "# B\n\nNew body.",
+            ),
+            ("# A\n\nSee [[C]].", "# B\n\nSee [[C]] too."),
+            ("# A\n\nNo more links.", "# B\n\nSee [[C]] too."),
+        ] {
+            options.source_overrides = BTreeMap::from([
+                (a.clone(), source.to_owned()),
+                (b.clone(), target.to_owned()),
+            ]);
+            let next = compile_source_overrides(&previous, &options.source_overrides)?;
+            assert_eq!(
+                visible_compilation(&next),
+                visible_compilation(&compile_library(&options)?)
+            );
+            assert!(Arc::ptr_eq(&original.note_links, &next.note_links));
+            assert!(Arc::ptr_eq(
+                &original.note_resources[3],
+                &next.note_resources[3]
+            ));
+            previous = next;
+        }
+        assert_eq!(visible_compilation(&original), before);
+        Ok(())
+    }
+
+    #[test]
+    fn first_wiki_link_builds_the_index_and_alias_edits_replace_it() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let notes = root.path().join("notes");
+        fs::create_dir(&notes)?;
+        fs::write(notes.join("a.md"), "# A")?;
+        fs::write(notes.join("b.md"), "---\naliases: [Harbor]\n---\n# B")?;
+        let mut options = CompileOptions::new(root.path(), root.path());
+        let plain = compile_library(&options)?;
+        assert!(plain.note_links.get().is_none());
+        options.source_overrides.insert(
+            notes.join("a.md").canonicalize()?,
+            "# A\n\n[[Harbor]]".into(),
+        );
+        let linked = compile_source_overrides(&plain, &options.source_overrides)?;
+        assert_eq!(
+            linked.note_resources[0].content.outgoing_note_ids,
+            ["notes/b"]
+        );
+        assert!(plain.note_resources[1].content.backlinks.is_empty());
+        let path = notes.join("b.md").canonicalize()?;
+        let renamed = compile_source_override(&linked, &path, "# B".into())?;
+        options.source_overrides.insert(path, "# B".into());
+        assert_eq!(
+            visible_compilation(&renamed),
+            visible_compilation(&compile_library(&options)?)
+        );
+        assert!(
+            renamed
+                .note_links()
+                .resolve("Harbor", false, "notes/a.md")
+                .is_none()
+        );
+        assert!(
+            linked
+                .note_links()
+                .resolve("Harbor", false, "notes/a.md")
+                .is_some()
+        );
+        Ok(())
     }
 
     fn visible_compilation(compilation: &CastleCompilation) -> Value {

@@ -1,9 +1,9 @@
 //! The library's pages: its sections, and a section or folder's folders and
 //! notes. The phone draws its rows in `phone/documents.rs`.
 
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
-use castle_runtime::{AppSnapshot, CatalogNote, LibraryFolder, SectionSummary};
+use castle_runtime::{AppSnapshot, CatalogNote, LibraryFolder, SectionSummary, is_library_section};
 use gpui::{
     AnyElement, Context, Div, FontWeight, IntoElement, SharedString, UniformListScrollHandle, div,
     prelude::*, px, rgb, uniform_list,
@@ -27,7 +27,7 @@ impl CastleApp {
     /// beneath the note as it slides in or out.
     pub(in crate::ui) fn render_library(
         &self,
-        library: &AppSnapshot,
+        library: &Arc<AppSnapshot>,
         route: &Route,
         scroll: &UniformListScrollHandle,
         window: &Window,
@@ -58,20 +58,14 @@ impl CastleApp {
                 .map(|value| title_case(value))
                 .or_else(|| section.map(|section| section.label.clone()))
                 .unwrap_or_else(|| title_case(section_id));
-            let folder_indexes = library.folders_in_directory(section_id, directory);
-            let folder_count = folder_indexes.len();
-            let folders = folder_indexes
-                .into_iter()
-                .filter(|index| folder_matches(&library.folders[*index], &query))
-                .collect::<Vec<_>>();
-            let note_indexes = library.notes_in_directory(section_id, directory);
-            let note_count = note_indexes.len();
-            let notes = note_indexes
-                .into_iter()
-                .filter(|index| {
-                    query.is_empty() || note_search_text(&library.notes[*index]).contains(&query)
-                })
-                .collect::<Vec<_>>();
+            let mut folders = library.folders_in_directory(section_id, directory);
+            let mut notes = library.notes_in_directory(section_id, directory);
+            let folder_count = folders.len();
+            let note_count = notes.len();
+            if !query.is_empty() {
+                folders.retain(|&index| folder_matches(&library.folders[index], &query));
+                notes.retain(|&index| note_search_text(&library.notes[index]).contains(&query));
+            }
             // The phone names the place in its top bar instead.
             if !self.on_phone() {
                 let total = folder_count + note_count;
@@ -121,7 +115,7 @@ impl CastleApp {
             } else {
                 page = page
                     .pb_0()
-                    .child(self.render_entries(library, section_id, &folders, &notes, scroll, cx));
+                    .child(self.render_entries(library, section_id, folders, notes, scroll, cx));
             }
         } else {
             let sections = library
@@ -214,7 +208,7 @@ impl CastleApp {
             .take(limit)
             .collect::<Vec<_>>();
         let heading = if notes.is_empty() {
-            notes = recent_notes(library, limit);
+            notes = library.recent_notes(limit);
             "Recently edited"
         } else {
             "Continue reading"
@@ -405,30 +399,24 @@ impl CastleApp {
 
     fn render_entries(
         &self,
-        library: &AppSnapshot,
+        library: &Arc<AppSnapshot>,
         section_id: &str,
-        folders: &[usize],
-        notes: &[usize],
+        folders: Vec<usize>,
+        notes: Vec<usize>,
         scroll: &UniformListScrollHandle,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let mut entries = folders
-            .iter()
-            .map(|index| LibraryEntry::Folder(library.folders[*index].clone()))
-            .collect::<Vec<_>>();
-        entries.extend(
-            notes
-                .iter()
-                .map(|index| LibraryEntry::Note(Box::new(library.notes[*index].clone()))),
-        );
+        // Keep the snapshot that owns these indices for as long as GPUI draws the list.
+        let library = Arc::clone(library);
+        let count = folders.len() + notes.len();
         let section_id = section_id.to_owned();
         let columns = if self.view_mode() == ViewMode::Grid {
             3
         } else {
             1
         };
-        let row_count = entries.len().div_ceil(columns);
-        let selected = self.library_selection.min(entries.len().saturating_sub(1));
+        let row_count = count.div_ceil(columns);
+        let selected = self.library_selection.min(count.saturating_sub(1));
         let list_id = SharedString::from(format!("library-entry-rows-{section_id}-{columns}"));
         uniform_list(
             list_id,
@@ -445,19 +433,19 @@ impl CastleApp {
                         })
                         .when(columns == 3, |row| row.grid().grid_cols(3))
                         .when(columns == 1, |row| row.flex());
-                    for (index, entry) in entries
-                        .iter()
-                        .enumerate()
-                        .take(((row + 1) * columns).min(entries.len()))
-                        .skip(row * columns)
-                    {
-                        let tile = match entry {
-                            LibraryEntry::Folder(folder) => this
-                                .folder_tile(&section_id, folder, index == selected, cx)
-                                .into_any_element(),
-                            LibraryEntry::Note(note) => this
-                                .note_tile(note, index == selected, cx)
-                                .into_any_element(),
+                    for index in row * columns..((row + 1) * columns).min(count) {
+                        let tile = if let Some(&folder) = folders.get(index) {
+                            this.folder_tile(
+                                &section_id,
+                                &library.folders[folder],
+                                index == selected,
+                                cx,
+                            )
+                            .into_any_element()
+                        } else {
+                            let note = &library.notes[notes[index - folders.len()]];
+                            this.note_tile(note, index == selected, cx)
+                                .into_any_element()
                         };
                         container = container.child(this.framed_tile(
                             tile,

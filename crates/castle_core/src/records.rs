@@ -1,4 +1,8 @@
-use std::{collections::HashMap, path::Path, sync::LazyLock};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{Arc, LazyLock},
+};
 
 use anyhow::{Result, bail};
 use regex::Regex;
@@ -40,12 +44,12 @@ static RECORD_VALIDATORS: LazyLock<HashMap<&'static str, (&'static str, jsonsche
     });
 
 pub(crate) fn validate_records(
-    notes: &[SourceNote],
+    notes: &[Arc<SourceNote>],
     library_root: &Path,
 ) -> Result<(usize, Vec<String>)> {
     let notes_by_source = notes
         .iter()
-        .map(|note| (without_extension(&note.source_file), note))
+        .map(|note| (without_extension(&note.source_file), note.as_ref()))
         .collect::<HashMap<_, _>>();
     validate_required_locations(&notes_by_source)?;
     let mut ids = HashMap::<String, String>::new();

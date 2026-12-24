@@ -49,7 +49,7 @@ pub(crate) fn note_link_spans(source: &str) -> impl Iterator<Item = NoteLinkSpan
 
 /// Finds what `[[links]]` lead to, like the compiler does.
 #[derive(Debug)]
-pub struct NoteLinkIndex(ObsidianIndex);
+pub struct NoteLinkIndex(pub(crate) ObsidianIndex);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResolvedNoteLink {

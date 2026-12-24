@@ -1,4 +1,10 @@
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+};
+
+use crate::NoteLinkIndex;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -29,7 +35,9 @@ pub struct BacklinkGroup {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OutgoingLinkOccurrence {
-    pub target_note_id: String,
+    /// Incremental compilations retain source positions. A change to a link
+    /// identity always rebuilds occurrences from the original Markdown.
+    pub target: usize,
     pub anchor_id: String,
     pub context: String,
 }
@@ -93,7 +101,6 @@ pub(crate) struct SourceNote {
     pub backlinks: Vec<BacklinkGroup>,
     pub related_note_ids: Vec<String>,
     pub content_line_offset: usize,
-    pub content_path: String,
     pub frontmatter: Value,
     pub search_text: String,
     pub obsidian_diagnostics: Vec<Value>,
@@ -122,7 +129,7 @@ pub struct CompilationDiagnostics {
 #[derive(Debug, Clone)]
 pub struct CastleCompilation {
     pub knowledge_base: KnowledgeBase,
-    pub note_resources: Vec<NoteResource>,
+    pub note_resources: Vec<Arc<NoteResource>>,
     pub relationship_graph: Value,
     pub search_index: SearchIndex,
     pub library_root: PathBuf,
@@ -131,11 +138,16 @@ pub struct CastleCompilation {
     pub source_files_by_note_id: BTreeMap<String, String>,
     pub diagnostics: CompilationDiagnostics,
     pub stats: CompilationStats,
-    pub(crate) source_notes: Vec<SourceNote>,
-    pub(crate) compiled_notes: Vec<SourceNote>,
+    pub(crate) source_notes: Vec<Arc<SourceNote>>,
+    pub(crate) compiled_notes: Vec<Arc<SourceNote>>,
+    pub(crate) note_links: Arc<OnceLock<NoteLinkIndex>>,
 }
 
 impl CastleCompilation {
+    pub fn note_links(&self) -> &NoteLinkIndex {
+        self.note_links.get_or_init(|| NoteLinkIndex::new(self))
+    }
+
     pub fn task_source_revision(&self, note_id: &str) -> Option<&str> {
         self.source_notes
             .iter()

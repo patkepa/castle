@@ -1224,6 +1224,7 @@ impl CastleService {
                 .source_notes
                 .iter()
                 .filter(|note| note.section == "tasks")
+                .map(AsRef::as_ref)
                 .collect::<Vec<_>>();
             let references = TaskReferences::new(&task_notes);
             let names_other = |reference: &String| references.resolve(reference) == Some(&other_id);

@@ -6,7 +6,7 @@ use castle_runtime::{
 
 use gpui::SharedString;
 
-use super::super::library::{recent_notes, title_case};
+use super::super::library::title_case;
 use super::commands::PaletteAction;
 use super::diagnostics::SearchComparison;
 use crate::route::{Route, folder_path};
@@ -138,7 +138,8 @@ pub(super) fn find(client: &LibraryClient, library: &AppSnapshot, query: &str) -
         let rows = folders
             .into_iter()
             .chain(
-                recent_notes(library, 6)
+                library
+                    .recent_notes(6)
                     .into_iter()
                     .map(|note| ResultRow::note(library, note, &note.excerpt)),
             )
