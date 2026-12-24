@@ -50,7 +50,11 @@ compiler. A successful transaction commits a live edit. If the following
 checkpoint fails, the app and daemon report that the edit was saved and
 retry only the checkpoint. Replaying a committed command could duplicate
 a task or toggle a checkbox twice. Keep the project and its journal together
-while a checkpoint is pending.
+while a [checkpoint is pending](docs/screenshots/pending-checkpoint.png).
+
+A [source conflict](docs/screenshots/source-conflict.png) means the file
+changed since the editor loaded it. The draft stays open so the user can
+copy their changes before reloading the current revision.
 
 **Save a copy** requires a successful checkpoint before publishing the copy.
 Media can be streamed through a session-scoped loopback endpoint.
