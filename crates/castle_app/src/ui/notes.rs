@@ -1011,6 +1011,12 @@ impl CastleApp {
         let Some(library) = self.library_state.snapshot() else {
             return;
         };
+        if !self.on_phone()
+            && let Some(document) = super::document_tabs::Document::from_address(target)
+        {
+            self.open_document(document, window, cx);
+            return;
+        }
         match resolve_reader_link(library, source_id, target) {
             ReaderLink::Attachment(route, label) => {
                 self.open_note_attachment(&route, label, false, cx);

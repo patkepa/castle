@@ -63,6 +63,26 @@ impl PartialEq for CalendarPeriod {
 }
 
 impl CalendarPeriod {
+    pub(super) fn address(self) -> String {
+        format!(
+            "/calendar?date={}&view={}",
+            self.anchor,
+            self.view.label().to_ascii_lowercase()
+        )
+    }
+
+    pub(super) fn from_address(address: &str) -> Option<Self> {
+        let (date, view) = address
+            .strip_prefix("/calendar?date=")?
+            .split_once("&view=")?;
+        Some(Self {
+            anchor: date.parse().ok()?,
+            view: View::ALL
+                .into_iter()
+                .find(|item| item.label().eq_ignore_ascii_case(view))?,
+        })
+    }
+
     pub(super) fn label(self) -> String {
         match self.view {
             View::Day => self.anchor.format("%a %-d %b %Y").to_string(),
@@ -111,8 +131,17 @@ impl CalendarState {
         self.tab_return.get_or_insert(self.period());
     }
 
-    pub(super) fn show_period_tab(&mut self, period: CalendarPeriod, cx: &mut Context<CastleApp>) {
-        self.mark_tab();
+    pub(super) fn show_period(
+        &mut self,
+        period: CalendarPeriod,
+        in_tab: bool,
+        cx: &mut Context<CastleApp>,
+    ) {
+        if in_tab {
+            self.mark_tab();
+        } else {
+            self.tab_return = None;
+        }
         self.anchor = period.anchor;
         self.view = period.view;
         self.browsed = None;

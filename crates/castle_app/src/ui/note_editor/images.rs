@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Result, ensure};
-use castle_runtime::{Atom, LibraryClient, MarkKind, Selection};
+use castle_runtime::{Atom, LibraryClient, Selection};
 use gpui::{
     ClipboardEntry, ClipboardItem, Context, Div, ExternalPaths, Image, PathPromptOptions, Window,
     div, prelude::*, rgb,
@@ -79,27 +79,9 @@ fn add(source: Source, client: &LibraryClient) -> Result<Atom> {
 }
 
 impl NoteEditor {
-    fn accepts_image(&self, selection: Selection) -> bool {
-        let (a, b) = (selection.anchor, selection.head);
-        if a.block != b.block || a.cell != b.cell {
-            return false;
-        }
-        let Some(index) = self.document().index_of(a.block) else {
-            return false;
-        };
-        let Some(text) = self.document().blocks()[index].text_at(a.cell) else {
-            return false;
-        };
-        !text.marks.iter().any(|mark| {
-            mark.kind == MarkKind::Code
-                && mark.range.start < a.offset.max(b.offset)
-                && mark.range.end > a.offset.min(b.offset)
-        })
-    }
-
     pub(super) fn paste_image(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) -> bool {
         let selected = self.state.selection();
-        if !self.accepts_image(selected) {
+        if !self.accepts_inline_object(selected) {
             return false;
         }
         for entry in item.entries() {
@@ -149,7 +131,7 @@ impl NoteEditor {
         if self.images.busy || !self.images.pending.is_empty() {
             return;
         }
-        if !self.accepts_image(selection) {
+        if !self.accepts_inline_object(selection) {
             self.images.problem =
                 Some("Place the cursor in a paragraph or table cell to add an image.".into());
             cx.notify();
@@ -213,7 +195,7 @@ impl NoteEditor {
     }
 
     fn insert_images(&mut self, selection: Selection, cx: &mut Context<Self>) {
-        if !self.accepts_image(selection) {
+        if !self.accepts_inline_object(selection) {
             return;
         }
         let images = std::mem::take(&mut self.images.pending);

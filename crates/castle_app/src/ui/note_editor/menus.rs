@@ -1,9 +1,7 @@
 //! Commands that keep the keyboard in the text. A query is ordinary text
 //! until a choice replaces it. Escape leaves exactly what was typed.
 
-use castle_runtime::{
-    ATOM, Alignment, Atom, BlockKind, Content, MarkKind, Position, ResolvedNoteLink, Selection,
-};
+use castle_runtime::{ATOM, Alignment, Atom, BlockKind, Content, MarkKind, Position, Selection};
 use gpui::{
     Anchor, AnyElement, Bounds, Context, Div, FontWeight, MouseButton, Pixels, Role, ScrollHandle,
     Window, anchored, deferred, div, point, prelude::*, px, rgb, size,
@@ -155,21 +153,7 @@ impl NoteEditor {
         notes
             .into_iter()
             .filter_map(|(_, _, note)| {
-                // Prefer a stable path to an ambiguous title. Check the exact
-                // destination with the same resolver used when following it.
-                let file = note
-                    .source_file
-                    .strip_suffix(".md")
-                    .unwrap_or(&note.source_file);
-                let target = [file, &note.id, &note.title]
-                    .into_iter()
-                    .find(|candidate| {
-                        !candidate.contains(['[', ']', '|', '#', '\n'])
-                            && matches!(
-                                self.host.resolve(candidate, false),
-                                Some(ResolvedNoteLink::Note { route, .. }) if route == note.route
-                            )
-                    })?;
+                let target = self.note_link_target(note)?;
                 Some(Choice::new(
                     &note.title,
                     &note.source_file,

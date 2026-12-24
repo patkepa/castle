@@ -2,7 +2,9 @@
 
 use std::{collections::HashMap, ops::Range, rc::Rc, sync::Arc, time::Instant};
 
-use castle_runtime::{AppSnapshot, Block, BlockId, EditorState, MarkKind, NoteDocument, Unit};
+use castle_runtime::{
+    AppSnapshot, Block, BlockId, EditorState, MarkKind, NoteDocument, Selection, Unit,
+};
 use gpui::{
     Action, AnyElement, AnyWindowHandle, App, ClipboardItem, Context, CursorStyle, EventEmitter,
     FocusHandle, Focusable, IntoElement, KeyBinding, ListAlignment, ListOffset, ListState,
@@ -365,6 +367,24 @@ impl NoteEditor {
         cx.notify();
     }
 
+    fn accepts_inline_object(&self, selection: Selection) -> bool {
+        let (a, b) = (selection.anchor, selection.head);
+        if a.block != b.block || a.cell != b.cell {
+            return false;
+        }
+        let Some(index) = self.document().index_of(a.block) else {
+            return false;
+        };
+        let Some(text) = self.document().blocks()[index].text_at(a.cell) else {
+            return false;
+        };
+        !text.marks.iter().any(|mark| {
+            mark.kind == MarkKind::Code
+                && mark.range.start < a.offset.max(b.offset)
+                && mark.range.end > a.offset.min(b.offset)
+        })
+    }
+
     fn after_edit(&mut self, cx: &mut Context<Self>) {
         self.upstream = false;
         self.goal_x = None;
@@ -652,6 +672,7 @@ impl Render for NoteEditor {
             .on_action(cx.listener(|this, _: &Undo, _, cx| this.undo(true, cx)))
             .on_action(cx.listener(|this, _: &Redo, _, cx| this.undo(false, cx)))
             .on_action(cx.listener(|this, _: &Cancel, window, cx| this.cancel_tools(window, cx)))
+            .on_drop(cx.listener(Self::drop_tab_link))
             .on_drop(
                 cx.listener(|view, paths: &gpui::ExternalPaths, window, cx| {
                     view.drop_images(paths, window, cx)

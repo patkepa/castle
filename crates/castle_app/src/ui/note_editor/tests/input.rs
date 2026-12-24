@@ -692,3 +692,70 @@ fn random_input_keeps_the_view_in_step_with_the_note(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+fn dropping_a_note_tab_inserts_an_undoable_wiki_link_at_the_pointer(cx: &mut TestAppContext) {
+    use crate::ui::top_bar::tests::{drag_first_tab_to, drag_into_tabs};
+    let (library, cx) = open_in_app("# Walk\n\nSee here.\n", cx);
+    library.app.update(cx, |app, cx| {
+        app.navigate(Route::Note("notes/harbor".into()), cx)
+    });
+    library.settle(cx);
+    drag_into_tabs(cx, "note-toolbar");
+    let walk = Route::Note("notes/walk".into());
+    library
+        .app
+        .update(cx, |app, cx| app.navigate(walk.clone(), cx));
+    library.settle(cx);
+    let editor = library.editor(cx);
+    let before = written(&editor, cx);
+    let at = point_at(&editor, "here", cx) - point(px(2.), px(0.));
+    drag_first_tab_to(cx, at);
+    assert_eq!(library.app.read_with(cx, |app, _| app.route.clone()), walk);
+    assert_eq!(
+        written(&editor, cx),
+        before.replace("here", "[[notes/harbor]]here")
+    );
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(written(&editor, cx), before);
+    library.session.shutdown();
+}
+
+#[gpui::test]
+fn dropped_calendar_link_reopens_its_week_after_closing_the_tab(cx: &mut TestAppContext) {
+    use crate::ui::top_bar::tests::{drag_first_tab_to, drag_into_tabs};
+    let (library, cx) = open_in_app("# Walk\n\nSee here.\n", cx);
+    let calendar = |day| Route::Calendar {
+        date: chrono::NaiveDate::from_ymd_opt(2026, 12, day),
+        event: None,
+    };
+    library
+        .app
+        .update(cx, |app, cx| app.navigate(calendar(23), cx));
+    library.settle(cx);
+    drag_into_tabs(cx, "calendar-toolbar");
+    library
+        .app
+        .update(cx, |app, cx| app.navigate(calendar(1), cx));
+    library.app.update(cx, |app, cx| {
+        app.navigate(Route::Note("notes/walk".into()), cx)
+    });
+    library.settle(cx);
+    let editor = library.editor(cx);
+    let at = point_at(&editor, "here", cx);
+    drag_first_tab_to(cx, at);
+    let close = cx.debug_bounds("close-document-0").unwrap().center();
+    cx.simulate_click(close, Modifiers::default());
+    library.settle(cx);
+    assert!(cx.debug_bounds("document-tab-0").is_none());
+    let label = "21–27 December 2026";
+    assert!(written(&editor, cx).contains("/calendar?date=2026-12-23&view=week"));
+    click(point_at(&editor, label, cx), 1, Modifiers::default(), cx);
+    library.settle(cx);
+    library.app.read_with(cx, |app, _| {
+        assert!(matches!(app.route, Route::Calendar { .. }));
+        assert_eq!(app.calendar.period().label(), label);
+        assert!(!app.calendar.viewing_tab());
+    });
+    library.session.shutdown();
+}
