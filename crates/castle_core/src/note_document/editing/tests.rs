@@ -1035,6 +1035,31 @@ fn converts_block_markdown_after_its_space() {
 }
 
 #[test]
+fn the_third_dash_makes_a_divider_and_leaves_one_paragraph_below() {
+    for finish in ["", " ", "\n"] {
+        let mut editor = state("Before|");
+        type_out(&mut editor, "\n---");
+        assert_eq!(editor.document.blocks[1].shape(), Shape::Divider);
+        assert_eq!(editor.selection.head, start_of(&editor.document.blocks[2]));
+        type_out(&mut editor, finish);
+        type_out(&mut editor, "After");
+        let written = editor.document.try_write().unwrap();
+        assert_eq!(written.trim_end(), "Before\n\n---\n\nAfter");
+        assert!(editor.document.same_content(&NoteDocument::read(&written)));
+    }
+}
+
+#[test]
+fn three_dashes_stay_literal_in_text_and_code() {
+    for source in ["Before |", "|after", "```\n|\n```", "- [ ] |task"] {
+        let mut editor = state(source);
+        type_out(&mut editor, "---");
+        assert_eq!(editor.document.blocks.len(), 1);
+        assert!(editor.text_of(editor.selection.head).contains("---"));
+    }
+}
+
+#[test]
 fn converts_a_fence_and_a_divider_on_enter() {
     for (source, typed, expected, literal) in [
         ("a\n\nb|", "```rust\n", None, None),

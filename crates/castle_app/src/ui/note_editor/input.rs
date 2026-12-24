@@ -241,7 +241,7 @@ impl EntityInputHandler for NoteEditor {
         match self.replaced(range) {
             Some(range) if was_composing => {
                 // A symbol can complete some Markdown, as if it was typed.
-                let is_symbol = matches!(text, "*" | "_" | "~" | "`" | ")" | "]");
+                let is_symbol = matches!(text, "-" | "---" | "*" | "_" | "~" | "`" | ")" | "]");
                 self.state
                     .compose(range, if is_symbol { "" } else { text }, now);
                 if is_symbol {

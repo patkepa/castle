@@ -4,9 +4,9 @@ use std::{path::PathBuf, time::Duration};
 
 use castle_runtime::{AppSnapshot, CatalogNote, NoteContent, github_slug};
 use gpui::{
-    Anchor, AnyElement, App, Context, Div, FocusHandle, FontWeight, ScrollAnchor, ScrollHandle,
-    SharedString, Stateful, Task, Window, anchored, canvas, deferred, div, fill, point, prelude::*,
-    px, rgb,
+    Anchor, AnyElement, App, Context, Div, FocusHandle, FontWeight, Pixels, ScrollAnchor,
+    ScrollHandle, SharedString, Stateful, Task, Window, anchored, canvas, deferred, div, fill,
+    point, prelude::*, px, rgb,
 };
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 
@@ -34,14 +34,37 @@ impl TableAlignment {
 /// The narrowest page that fits the outline beside a note.
 const OUTLINE_MIN_WIDTH: f32 = 760.;
 
+pub(super) const LIST_MARGIN: f32 = 12.;
+pub(super) const LIST_ITEM_GAP: f32 = 4.;
+pub(super) const BULLET_INDENT: f32 = 16.;
+
+/// Center the bullet in the first part of the hanging indent.
+pub(super) fn bullet_column(indent: Pixels) -> Div {
+    div()
+        .flex_none()
+        .w(indent)
+        .pr(indent * 0.25)
+        .text_center()
+        .text_color(rgb(MUTED))
+}
+
+pub(super) fn horizontal_rule() -> Div {
+    div()
+        .debug_selector(|| "note-horizontal-rule".into())
+        .w_full()
+        .h(px(1.))
+        .bg(rgb(MUTED).opacity(0.4))
+}
+
 struct MentionTarget<'a> {
     position: LinkPosition,
     scroll: &'a ScrollHandle,
 }
 
-struct ReaderAnchors<'a> {
+struct ReaderLayout<'a> {
     heading: Option<ScrollAnchor>,
     inline: InlineNavigation<'a>,
+    after_list: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -184,6 +207,7 @@ impl CastleApp {
                 LinkPosition::from_anchor(anchor).map(|position| (position, *color))
             }),
         };
+        let mut after_list = false;
         for (index, mut block) in blocks.into_iter().enumerate() {
             let mut anchor = None;
             let mut background = None;
@@ -204,6 +228,7 @@ impl CastleApp {
                     requested_heading = None;
                 }
             }
+            let is_list = matches!(block, Block::List { .. });
             article = article.child(
                 div()
                     .id(("markdown-block", index))
@@ -211,15 +236,17 @@ impl CastleApp {
                     .child(self.render_reader_block(
                         block,
                         index,
-                        ReaderAnchors {
+                        ReaderLayout {
                             heading: anchor,
                             inline,
+                            after_list,
                         },
                         note_id,
                         library,
                         cx,
                     )),
             );
+            after_list = is_list;
         }
 
         // Without room beside the note, its connections go below it. The phone
@@ -317,9 +344,10 @@ impl CastleApp {
         self.render_reader_block(
             block,
             index,
-            ReaderAnchors {
+            ReaderLayout {
                 heading,
                 inline: InlineNavigation::default(),
+                after_list: false,
             },
             source_id,
             library,
@@ -331,7 +359,7 @@ impl CastleApp {
         &self,
         block: Block,
         index: usize,
-        anchors: ReaderAnchors<'_>,
+        layout: ReaderLayout<'_>,
         source_id: &str,
         library: &AppSnapshot,
         cx: &mut Context<Self>,
@@ -341,7 +369,7 @@ impl CastleApp {
                 level, id, parts, ..
             } => div()
                 .id(SharedString::from(format!("heading-{id}-{index}")))
-                .anchor_scroll(anchors.heading)
+                .anchor_scroll(layout.heading)
                 .mt(px(if level == 1 { 38.0 } else { 28.0 }))
                 .mb_3()
                 .text_size(px(match level {
@@ -358,13 +386,13 @@ impl CastleApp {
                 .font_weight(FontWeight::BOLD)
                 .text_color(rgb(TEXT))
                 .child(
-                    self.inline_row(parts, source_id, anchors.inline, cx)
+                    self.inline_row(parts, source_id, layout.inline, cx)
                         .text_color(rgb(TEXT)),
                 )
                 .into_any_element(),
             Block::Paragraph(parts) => self
-                .inline_row(parts, source_id, anchors.inline, cx)
-                .mt_5()
+                .inline_row(parts, source_id, layout.inline, cx)
+                .mt(px(if layout.after_list { LIST_MARGIN } else { 20. }))
                 .text_base()
                 .line_height(px(28.0))
                 .into_any_element(),
@@ -379,13 +407,14 @@ impl CastleApp {
                     blocks,
                     source_id,
                     library,
-                    anchors.inline,
+                    layout.inline,
                     cx,
                 ))
                 .into_any_element(),
-            Block::List { start, items } => {
-                self.render_markdown_list(items, start, source_id, library, anchors.inline, cx)
-            }
+            Block::List { start, items } => self
+                .render_markdown_list(items, start, source_id, library, layout.inline, cx)
+                .mt(px(LIST_MARGIN))
+                .into_any_element(),
             Block::Code { language, code } => div()
                 .mt_6()
                 .border_1()
@@ -429,7 +458,7 @@ impl CastleApp {
                         &alignments,
                         index,
                         source_id,
-                        anchors.inline,
+                        layout.inline,
                         cx,
                     ));
                 }
@@ -439,16 +468,12 @@ impl CastleApp {
                 self.render_note_asset(library, source_id, &source, &alt, cx)
             }
             Block::Footnotes(notes) => {
-                footnotes::render_section(notes, anchors.inline.footnotes, false, |blocks| {
-                    self.render_markdown_children(blocks, source_id, library, anchors.inline, cx)
+                footnotes::render_section(notes, layout.inline.footnotes, false, |blocks| {
+                    self.render_markdown_children(blocks, source_id, library, layout.inline, cx)
                 })
                 .into_any_element()
             }
-            Block::Rule => div()
-                .mt_8()
-                .border_t_1()
-                .border_color(rgb(LINE))
-                .into_any_element(),
+            Block::Rule => horizontal_rule().mt_5().into_any_element(),
         }
     }
 
@@ -628,30 +653,36 @@ impl CastleApp {
         library: &AppSnapshot,
         inline: InlineNavigation<'_>,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let mut list = div().mt_5().flex().flex_col().gap_2();
+    ) -> Div {
+        let mut list = div().flex().flex_col().gap(px(LIST_ITEM_GAP));
         for (item_index, item) in items.into_iter().enumerate() {
+            let marker = if start.is_none() && item.checked.is_none() {
+                bullet_column(px(BULLET_INDENT))
+            } else {
+                div()
+                    .w(px(22.))
+                    .mr_3()
+                    .flex_none()
+                    .text_color(rgb(ACCENT_HOVER))
+            };
             list = list.child(
                 div()
                     .id(("list-item", item_index))
                     .flex()
                     .items_start()
-                    .gap_3()
                     .text_base()
                     .line_height(px(26.0))
-                    .child(
-                        div()
-                            .w(px(22.0))
-                            .flex_none()
-                            .text_color(rgb(ACCENT_HOVER))
-                            .child(markdown::list_marker_label(start, item_index, item.checked)),
-                    )
+                    .child(marker.child(markdown::list_marker_label(
+                        start,
+                        item_index,
+                        item.checked,
+                    )))
                     .child(div().min_w_0().flex_1().flex().flex_col().gap_1().children(
                         self.render_markdown_children(item.blocks, source_id, library, inline, cx),
                     )),
             );
         }
-        list.into_any_element()
+        list
     }
 
     /// Descriptions in record details use the same reader as other embedded notes.
@@ -695,12 +726,16 @@ impl CastleApp {
                     Block::Paragraph(parts) => self
                         .inline_row(parts, source_id, inline, cx)
                         .into_any_element(),
+                    Block::List { start, items } => self
+                        .render_markdown_list(items, start, source_id, library, inline, cx)
+                        .into_any_element(),
                     other => self.render_reader_block(
                         other,
                         index,
-                        ReaderAnchors {
+                        ReaderLayout {
                             heading: None,
                             inline,
+                            after_list: false,
                         },
                         source_id,
                         library,

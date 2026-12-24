@@ -114,6 +114,7 @@ impl EditorState {
         if self.history.is_open {
             return edit(self);
         }
+        self.just_typed_divider = false;
         let caret = self.selection.head;
         let goes_on = (self.selection.is_caret() || matches!(kind, Some((RunKind::Title, _))))
             && self.history.run.is_some_and(|run| {
@@ -227,6 +228,7 @@ impl EditorState {
     }
 
     fn restore(&mut self, selection: Selection) {
+        self.just_typed_divider = false;
         self.selection = selection;
         self.pending = None;
         self.history.end_run();

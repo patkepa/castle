@@ -24,6 +24,7 @@ use gpui_kit::{
 pub(super) use self::objects::Host;
 use super::{NoteEditor, accessibility::AccessibleRow, field::Field};
 use crate::theme::*;
+use crate::ui::notes::{BULLET_INDENT, LIST_ITEM_GAP, LIST_MARGIN, bullet_column, horizontal_rule};
 
 pub(super) type Cell = Option<(usize, usize)>;
 
@@ -311,12 +312,24 @@ impl Room {
     }
 }
 
+fn is_bullet(container: &Container) -> bool {
+    matches!(
+        container,
+        Container::Item {
+            marker: Marker::Bullet(_),
+            checked: None,
+            ..
+        }
+    )
+}
+
 fn room(block: &Block, metrics: RowMetrics) -> Room {
     let inset = block
         .containers()
         .iter()
         .fold(px(0.), |inset, container| match container {
             Container::Quote { .. } => inset + metrics.quote_inset + metrics.quote_border,
+            _ if is_bullet(container) => inset + metrics.bullet_indent,
             _ => inset + metrics.marker_width + metrics.marker_gap,
         });
     let columns = match block.content() {
@@ -344,6 +357,10 @@ fn gap(block: &Block, previous: Option<&Block>) -> Pixels {
     let containers = block.containers();
     let after_heading =
         previous.is_some_and(|previous| matches!(previous.content(), Content::Heading { .. }));
+    let after_list = matches!(
+        previous.and_then(|block| block.containers().first()),
+        Some(Container::Item { .. })
+    );
     let above = match (containers.get(level), block.content()) {
         (Some(Container::Item { .. }), _) => {
             let previous = previous.and_then(|previous| previous.containers().get(level));
@@ -351,7 +368,11 @@ fn gap(block: &Block, previous: Option<&Block>) -> Pixels {
             let is_nested = containers[..level]
                 .iter()
                 .any(|container| matches!(container, Container::Item { .. }));
-            if is_later || is_nested { 8. } else { 20. }
+            if is_later || is_nested {
+                LIST_ITEM_GAP
+            } else {
+                LIST_MARGIN
+            }
         }
         (Some(Container::Footnote { .. }), _) if begins_footnotes(block, previous) => 20.,
         (Some(Container::Footnote { .. }), _) => 12.,
@@ -359,10 +380,11 @@ fn gap(block: &Block, previous: Option<&Block>) -> Pixels {
         (None, Content::Heading { level: 1, .. }) => 38.,
         (None, Content::Heading { .. }) => 28.,
         (None, Content::Code { .. } | Content::Table(_)) => 24.,
-        (None, Content::Divider) => 32.,
+        (None, Content::Divider) => 20.,
         (None, Content::Paragraph(_) | Content::Raw { .. }) => match containers.last() {
             Some(Container::Item { .. } | Container::Footnote { .. }) => 4.,
             Some(Container::Quote { .. }) => 12.,
+            None if after_list => LIST_MARGIN,
             None => 20.,
         },
     };
@@ -408,6 +430,7 @@ pub(super) struct RowMetrics {
     text_size: Pixels,
     heading_weight: FontWeight,
     gap: Pixels,
+    bullet_indent: Pixels,
     marker_width: Pixels,
     marker_gap: Pixels,
     quote_inset: Pixels,
@@ -424,6 +447,7 @@ impl RowMetrics {
                 text_size,
                 heading_weight: FontWeight::BOLD,
                 gap: gap(block, previous),
+                bullet_indent: px(BULLET_INDENT),
                 marker_width: px(22.),
                 marker_gap: px(12.),
                 quote_inset: px(20.),
@@ -450,6 +474,7 @@ impl RowMetrics {
                 FontWeight::BOLD
             },
             gap: px(if previous.is_some() { 6. * zoom } else { 0. }),
+            bullet_indent: px(BULLET_INDENT * zoom),
             marker_width: px(22. * zoom),
             marker_gap: px(4. * zoom),
             quote_inset: px(7. * zoom),
@@ -571,22 +596,27 @@ pub(super) fn row(
             }
             Container::Item { .. } | Container::Footnote { .. } => {
                 let is_footnote = matches!(container, Container::Footnote { .. });
+                let column = if is_bullet(container) {
+                    bullet_column(metrics.bullet_indent)
+                } else {
+                    div()
+                        .w(metrics.marker_width)
+                        .mr(metrics.marker_gap)
+                        .flex_none()
+                        .text_color(rgb(if is_footnote { MUTED } else { ACCENT_HOVER }))
+                };
                 div()
                     .w_full()
                     .flex()
                     .items_start()
-                    .gap(metrics.marker_gap)
                     .child(
-                        div()
-                            .w(metrics.marker_width)
-                            .flex_none()
+                        column
                             .text_size(if metrics.compact {
                                 text_size
                             } else {
                                 px(if is_footnote { 14. } else { 16. })
                             })
                             .line_height(line_height)
-                            .text_color(rgb(if is_footnote { MUTED } else { ACCENT_HOVER }))
                             .when(container.is_first(), |marker| {
                                 marker.child(self::marker(
                                     block,
@@ -745,10 +775,7 @@ fn content(
             }
             drawn.child(grid).text_color(rgb(TEXT_SECONDARY))
         }
-        Content::Divider => row
-            .role(Role::Splitter)
-            .border_t_1()
-            .border_color(rgb(LINE)),
+        Content::Divider => row.role(Role::Splitter).child(horizontal_rule()),
         Content::Paragraph(_) | Content::Raw { .. } => row
             .role(Role::Paragraph)
             .aria_label(label)

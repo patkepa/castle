@@ -25,6 +25,9 @@ pub enum BlockKind {
 impl EditorState {
     /// Starts a new line, paragraph or item.
     pub fn enter(&mut self) {
+        if std::mem::take(&mut self.just_typed_divider) {
+            return;
+        }
         // One that was undone stays as it was typed.
         let is_declined = self.declined.take() == Some(self.selection.head.block);
         if !is_declined && self.convert_line() {

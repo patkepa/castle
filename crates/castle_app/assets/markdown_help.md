@@ -22,6 +22,12 @@ Use `##` through `####` for sections below a document title. Add **bold**, *ital
 Write ordinary paragraphs here.
 ```
 
+Type a hyphen followed by a space to start a bulleted list. Press Enter twice to end the list.
+
+Type `---` on an empty line to insert a horizontal rule and continue writing below it. Undo once to keep the three hyphens as text.
+
+---
+
 ## Links
 
 Standard Markdown links work for the web and for Castle routes.
