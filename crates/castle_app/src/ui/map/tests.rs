@@ -132,10 +132,10 @@ fn eviction_preserves_visible_and_loading_tiles(cx: &mut gpui::TestAppContext) {
 fn panning_a_pin_inverts_the_tile_projection_and_wraps_longitude() {
     let start = Coordinate::new(Some(52.23), Some(179.99)).unwrap();
     for (width, height) in [(478., 318.), (6000., 3000.)] {
-        let map = PinnedMap::new(start, 5, (width, height));
+        let map = PinnedMap::new(start, 5.25, (width, height));
         let end = map.pan(-0.1, 0.05);
         assert!(end.lat > start.lat && end.lon < 0.);
-        let restored = PinnedMap::new(end, 5, (width, height)).pan(0.1, -0.05);
+        let restored = PinnedMap::new(end, 5.25, (width, height)).pan(0.1, -0.05);
         assert!((restored.lat - start.lat).abs() < 1e-10);
         assert!((restored.lon - start.lon).abs() < 1e-10);
         for dy in [-100., 100.] {
@@ -151,7 +151,7 @@ fn canvas_zoom_keeps_the_same_tiles_and_projects_the_pin_to_the_current_center()
     let location = Coordinate::new(Some(52.23), Some(21.01)).unwrap();
     let mut previous = None;
     for scale in [1., 0.41, 0.39, 0.2, 0.05, 0.8, 2., 1.] {
-        map.pin(location, 16, (478., 318.), scale, true);
+        map.pin(location, 16., (478., 318.), scale, true);
         let camera = map.camera.unwrap();
         let viewport = map.pinned_viewport.unwrap();
         let positions = visible_tiles(camera, viewport, camera.level());
@@ -188,7 +188,7 @@ fn canvas_zoom_keeps_the_same_tiles_and_projects_the_pin_to_the_current_center()
 fn selecting_a_canvas_map_retries_missing_tiles_and_keeps_loaded_images() {
     let mut map = MapView::default();
     let point = Coordinate::new(Some(0.), Some(0.)).unwrap();
-    map.pin(point, 12, (478., 318.), 1., true);
+    map.pin(point, 12., (478., 318.), 1., true);
     let loaded = Tile {
         z: 12,
         x: 2048,
@@ -202,8 +202,8 @@ fn selecting_a_canvas_map_retries_missing_tiles_and_keeps_loaded_images() {
         )]))),
     );
     map.tiles.insert(missing, TileStatus::Failed);
-    map.pin(point, 12, (478., 318.), 0.2, false);
+    map.pin(point, 12., (478., 318.), 0.2, false);
     assert!(!map.tiles.contains_key(&missing));
-    map.pin(point, 12, (478., 318.), 1., true);
+    map.pin(point, 12., (478., 318.), 1., true);
     assert!(matches!(map.tiles.get(&loaded), Some(TileStatus::Ready(_))));
 }

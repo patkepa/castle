@@ -115,6 +115,7 @@ impl CastleApp {
                                             active.space_pan = false;
                                             active.drag = None;
                                             active.gesture = None;
+                                            active.map_zoom = Default::default();
                                             active.connection = Default::default();
                                             cx.notify();
                                         }
@@ -170,13 +171,45 @@ impl CastleApp {
                     );
                 }
                 let board = hitbox.clone();
-                // Normal wheel input zooms the board, even over long notes.
+                let pinch_owner = zoom_owner.clone();
+                window.on_mouse_event(move |event: &gpui::PinchEvent, phase, _, cx| {
+                    if phase == gpui::DispatchPhase::Capture {
+                        let _ = pinch_owner.update(cx, |this, cx| {
+                            if this.pinch_canvas(
+                                event.position,
+                                f64::from(event.delta),
+                                event.phase == gpui::TouchPhase::Started,
+                                matches!(
+                                    event.phase,
+                                    gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled
+                                ),
+                                cx,
+                            ) {
+                                cx.stop_propagation();
+                            }
+                        });
+                    }
+                });
+                // A selected map or the dialog preview owns wheel zoom over
+                // its bounds. Elsewhere the board keeps its usual shortcuts.
                 window.on_mouse_event(move |event: &gpui::ScrollEvent, phase, window, cx| {
-                    if phase != gpui::DispatchPhase::Capture || !hitbox.should_handle_scroll(window)
-                    {
+                    if phase != gpui::DispatchPhase::Capture {
                         return;
                     }
+                    let on_board = hitbox.should_handle_scroll(window);
                     let _ = zoom_owner.update(cx, |this, cx| {
+                        let dialog = this
+                            .canvas
+                            .active
+                            .as_ref()
+                            .is_some_and(|active| active.card_dialog.is_some());
+                        if (on_board || dialog) && this.scroll_canvas_map(event, cx) {
+                            cx.stop_propagation();
+                            return;
+                        }
+                        if !on_board || dialog {
+                            return;
+                        }
                         if let Some(active) = &mut this.canvas.active {
                             // GPUI locks a finger's scroll to one axis, so
                             // fingers pan and pinch the board through UIKit,
