@@ -78,6 +78,14 @@ fn wheel_and_precise_scrolling_zoom_only_the_focused_map(cx: &mut gpui::TestAppC
     cx.simulate_event(wheel(outside, 1.));
     assert!(zooms(cx).1 > board);
     assert_eq!(zooms(cx).0, 9.);
+
+    let (_, board, undo) = zooms(cx);
+    cx.simulate_keystrokes("escape");
+    assert!(cx.debug_bounds("canvas-map-move").is_none());
+    cx.simulate_event(wheel(center, 1.));
+    let (map, zoom, edits) = zooms(cx);
+    assert!(zoom > board);
+    assert_eq!((map, edits), (9., undo));
 }
 
 #[gpui::test]
@@ -225,6 +233,8 @@ fn map_card_move_resize_zoom_and_cancel_keep_their_own_gestures(cx: &mut gpui::T
     cx.simulate_mouse_move(center + delta, MouseButton::Left, Modifiers::default());
     cx.simulate_keystrokes("escape");
     cx.simulate_mouse_up(center + delta, MouseButton::Left, Modifiers::default());
+    assert!(cx.debug_bounds("map-zoom-1").is_none());
+    cx.simulate_click(center, Modifiers::default());
     let zoom = cx.debug_bounds("map-zoom-1").unwrap().center();
     cx.simulate_click(zoom, Modifiers::default());
     cx.read(|cx| {

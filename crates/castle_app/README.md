@@ -69,8 +69,9 @@ after sending. See [agent and data access](../../docs/gpui-agent-panel.md).
 
 Double-click empty space and start typing, or right-click to place a card.
 Press **F** to place a note or file, then search by title or path. Use the
-arrow keys to highlight a result and **Return** to add it. **Esc** cancels
-placement or reverts an unapplied inspector edit.
+arrow keys to highlight a result and **Return** to add it. **Esc** clears
+the selection and returns focus to the board. It also cancels placement
+or reverts an unapplied inspector edit.
 
 Double-click a text card to edit it in place. Markdown turns into formatting as
 you type, just as it does in Notes. In **Card properties**, choose **Apply** to
@@ -164,9 +165,11 @@ you place an element there.
   and **Subtract** change its count. A duplicate keeps an independent count.
 
 Choose **Interact** or double-click to use a widget. Drag its header to move
-the card. **Done** returns to the board. **Esc** first cancels any in-progress
-action. Change the caption through **Card properties**. Panning and zooming
-the **Map** widget leave the document and its undo history unchanged.
+the card. **Done** keeps the card selected. **Esc** leaves the widget and
+clears the selection, even during a drag. If a pin form is open, **Esc**
+closes the form first. Change the caption through **Card properties**.
+Panning and zooming the **Map** widget leave the document and its undo
+history unchanged.
 
 On desktop, press **L** to place a web link. Double-click a link card or
 choose **Browse in Canvas** in its inspector to interact with the page.

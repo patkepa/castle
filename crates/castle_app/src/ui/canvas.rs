@@ -673,8 +673,17 @@ impl CastleApp {
         cx.notify();
     }
 
-    pub(super) fn cancel_canvas_action(
+    pub(super) fn escape_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.cancel_canvas(true, window, cx)
+    }
+
+    fn cancel_canvas_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_canvas(false, window, cx);
+    }
+
+    fn cancel_canvas(
         &mut self,
+        deselect: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -706,6 +715,9 @@ impl CastleApp {
             };
             active.after_save = None;
             active.cancel_gesture();
+            if deselect {
+                active.clear_selection();
+            }
             active.focus.focus(window, cx);
         }
         cx.notify();
@@ -987,9 +999,7 @@ impl CastleApp {
         let drawing_tool = active.drawing.tool;
         active.cancel_gesture();
         active.drawing.tool = drawing_tool;
-        active.selected.clear();
-        active.selected_edge = None;
-        active.value = None;
+        active.clear_selection();
         self.change_canvas(cx);
         // Relations live on the tasks, so the board's history can't bring an
         // arrow back without one.

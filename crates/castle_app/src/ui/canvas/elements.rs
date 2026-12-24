@@ -398,14 +398,6 @@ impl CastleApp {
             if let Some(live) = &active.live {
                 live.focus.focus(window, cx);
             }
-        } else if let Some(live) = &active.live {
-            if active.drag.is_none() && !live.view.cancel(cx) {
-                active.live = None;
-                active.focus.focus(window, cx);
-            }
-            active.drag = None;
-            active.gesture = None;
-            active.connection = Default::default();
         } else {
             return false;
         }
