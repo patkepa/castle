@@ -47,14 +47,14 @@ pub(super) struct TrashedEvent {
 }
 
 enum Mutation {
-    Resize(Box<CalendarEvent>, CalendarEventFields),
+    Reschedule(Box<CalendarEvent>, CalendarEventFields),
     Save(CalendarEventFields, Option<CalendarEventEdit>),
     Delete(DeleteSourceInput, String),
     Restore(RestoreSourceInput),
 }
 
 enum MutationResult {
-    Resized,
+    Rescheduled,
     Saved(NaiveDate),
     Deleted(TrashedEvent),
     Restored,
@@ -320,12 +320,12 @@ impl CastleApp {
         );
     }
 
-    pub(super) fn save_calendar_resize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(drag) = &self.calendar.resize else {
+    pub(super) fn save_calendar_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = &self.calendar.event_drag else {
             return;
         };
         // Keep showing the preview while the library writes the change.
-        let mutation = Mutation::Resize(
+        let mutation = Mutation::Reschedule(
             Box::new(drag.original.clone()),
             CalendarEventFields::from(&drag.preview),
         );
@@ -348,19 +348,19 @@ impl CastleApp {
             let result: anyhow::Result<MutationResult> = background
                 .spawn(async move {
                     match mutation {
-                        Mutation::Resize(original, fields) => {
+                        Mutation::Reschedule(original, fields) => {
                             let (current, source) =
                                 client.read_calendar_event(original.note_id.clone())?;
                             anyhow::ensure!(
                                 current == *original,
-                                "This event changed. Try resizing it again."
+                                "This event changed. Try dragging it again."
                             );
                             let edit = CalendarEventEdit {
                                 note_id: source.note_id,
                                 expected_revision: source.revision,
                             };
                             client.save_calendar_event(fields, Some(edit))?;
-                            Ok(MutationResult::Resized)
+                            Ok(MutationResult::Rescheduled)
                         }
                         Mutation::Save(values, edit) => {
                             let date = NaiveDate::parse_from_str(&values.date, "%Y-%m-%d")?;
@@ -383,9 +383,9 @@ impl CastleApp {
                     return;
                 }
                 this.calendar.saving = false;
-                this.calendar.resize = None;
+                this.calendar.event_drag = None;
                 match result {
-                    Ok(MutationResult::Resized) => {
+                    Ok(MutationResult::Rescheduled) => {
                         this.dismiss_calendar_details(window, cx);
                     }
                     Ok(MutationResult::Saved(date)) => {

@@ -24,7 +24,7 @@ impl From<&CanvasNode> for Rect {
     }
 }
 
-const SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+pub(super) const SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
 pub(super) fn canvas_coordinate(value: f64) -> i64 {
     (value.round() as i64).clamp(-SAFE_INTEGER, SAFE_INTEGER)
@@ -80,6 +80,23 @@ impl Handle {
 }
 
 impl Rect {
+    pub fn around((x, y): (f64, f64), radius: f64) -> Self {
+        let side = (2. * radius).ceil() as i64 + 1;
+        Self {
+            x: canvas_coordinate((x - radius).floor()),
+            y: canvas_coordinate((y - radius).floor()),
+            width: side,
+            height: side,
+        }
+    }
+
+    pub fn intersects(self, other: Self) -> bool {
+        self.x <= other.x + other.width
+            && self.x + self.width >= other.x
+            && self.y <= other.y + other.height
+            && self.y + self.height >= other.y
+    }
+
     pub fn contains(self, other: Self) -> bool {
         other.x >= self.x
             && other.y >= self.y

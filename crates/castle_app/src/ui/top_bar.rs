@@ -1569,6 +1569,92 @@ mod tests {
         })
     }
 
+    fn open_calendar_trip(cx: &mut TestAppContext) -> (&mut VisualTestContext, Fixture, String) {
+        let (app, cx, fixture) = open_with(cx, |library| {
+            fs::create_dir_all(library.join("events/2026")).unwrap();
+            fs::write(
+                library.join("events/2026/trip.md"),
+                "---\ntype: calendar_event\nschema_version: 1\nid: event_trip\n\
+                 title: Trip\ndate: \"2026-12-22\"\nstart: \"09:00\"\n\
+                 end_date: \"2026-12-24\"\nend: \"12:00\"\nkind: work\n---\n\n# Trip\n",
+            )
+            .unwrap();
+        });
+        let note = app.update(cx, |app, cx| {
+            let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 23);
+            app.navigate(Route::Calendar { date, event: None }, cx);
+            app.library_state.snapshot().unwrap().calendar_events[0]
+                .note_id
+                .clone()
+        });
+        cx.simulate_resize(size(px(1240.), px(1700.)));
+        cx.run_until_parked();
+        (cx, fixture, note)
+    }
+
+    #[gpui::test]
+    fn moving_a_multi_day_event_from_the_middle_saves_both_dates(cx: &mut TestAppContext) {
+        let (cx, fixture, note) = open_calendar_trip(cx);
+        let wed = format!("calendar-entry-2026-12-23-{note}").leak();
+        press(cx, wed);
+        let to = cx.debug_bounds("calendar-slot-2026-12-24-720").unwrap();
+        // The middle segment fills Wednesday, so its center is noon.
+        let noon = gpui::point(to.center().x, to.top());
+        cx.simulate_mouse_move(noon, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        cx.simulate_mouse_up(noon, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("calendar-date").is_none());
+        let (saved, _) = fixture.session.client().read_calendar_event(note).unwrap();
+        assert_eq!(saved.date, "2026-12-23");
+        assert_eq!(saved.start_time, "09:00");
+        assert_eq!(saved.end_date.as_deref(), Some("2026-12-25"));
+        assert_eq!(saved.end_time.as_deref(), Some("12:00"));
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn a_multi_day_event_can_be_dragged_between_week_columns(cx: &mut TestAppContext) {
+        let (cx, fixture, note) = open_calendar_trip(cx);
+        let entry = |day| -> &'static str { format!("calendar-entry-2026-12-{day}-{note}").leak() };
+        let (tue, wed, thu, fri) = (entry(22), entry(23), entry(24), entry(25));
+        let modifiers = Modifiers::default();
+        let wednesday = cx.debug_bounds(wed).unwrap();
+        let thursday = cx.debug_bounds(thu).unwrap();
+        let width = thursday.center().x - wednesday.center().x;
+
+        // Grab the middle day and move the entire span one column right.
+        press(cx, wed);
+        let over = wednesday.center() + gpui::point(width, px(0.));
+        cx.simulate_mouse_move(over, MouseButton::Left, modifiers);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds(tue).is_none());
+        assert_eq!(cx.debug_bounds(fri).unwrap().bottom(), thursday.bottom());
+        cx.simulate_keystrokes("escape");
+        cx.simulate_mouse_up(over, MouseButton::Left, modifiers);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds(fri).is_none());
+        assert!(cx.debug_bounds("calendar-date").is_none());
+
+        // Pull the end back over the already occupied middle column.
+        let end = gpui::point(thursday.center().x, thursday.bottom() - px(2.));
+        let earlier = end - gpui::point(width, px(0.));
+        cx.simulate_mouse_down(end, MouseButton::Left, modifiers);
+        cx.run_until_parked();
+        cx.simulate_mouse_move(earlier, MouseButton::Left, modifiers);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds(thu).is_none());
+        assert_eq!(cx.debug_bounds(wed).unwrap().bottom(), thursday.bottom());
+        cx.simulate_mouse_up(earlier, MouseButton::Left, modifiers);
+        cx.run_until_parked();
+        let (saved, _) = fixture.session.client().read_calendar_event(note).unwrap();
+        assert_eq!(saved.date, "2026-12-22");
+        assert_eq!(saved.start_time, "09:00");
+        assert_eq!(saved.end_date.as_deref(), Some("2026-12-23"));
+        assert_eq!(saved.end_time.as_deref(), Some("12:00"));
+        fixture.session.shutdown();
+    }
+
     #[gpui::test]
     fn resizing_a_calendar_event_previews_cancels_and_saves(cx: &mut TestAppContext) {
         let (app, cx, fixture) = open_december(cx);

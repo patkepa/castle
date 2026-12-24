@@ -37,6 +37,7 @@ impl OpenCanvas {
     /// Whether an arrow can be started now, with nothing else under way.
     fn ports_ready(&self) -> bool {
         self.tool.is_none()
+            && self.drawing.tool.is_none()
             && self.drag.is_none()
             && self.gesture.is_none()
             && self.connection.idle()

@@ -90,7 +90,7 @@ pub(super) struct CalendarState {
     error: Option<String>,
     /// What a press or drag on the calendar covers until it is released.
     selection: Option<Selection>,
-    resize: Option<Box<resize::Resize>>,
+    event_drag: Option<Box<resize::EventDrag>>,
     hovered_slot: Option<Spot>,
     browsed: Option<sidebar::BrowsedMonth>,
 }
@@ -166,7 +166,7 @@ impl CalendarState {
             saving: false,
             error: None,
             selection: None,
-            resize: None,
+            event_drag: None,
             hovered_slot: None,
             browsed: None,
         }
@@ -212,7 +212,7 @@ impl CalendarState {
     pub(super) fn resume(&mut self, cx: &mut Context<CastleApp>) {
         self.form = None;
         self.selection = None;
-        self.resize = None;
+        self.event_drag = None;
         self.hovered_slot = None;
         self.open_linked_event = false;
         self.selected_event = None;
@@ -344,7 +344,7 @@ impl CastleApp {
                     library
                         .calendar_events
                         .iter()
-                        .map(|event| match &self.calendar.resize {
+                        .map(|event| match &self.calendar.event_drag {
                             Some(drag) if drag.original.note_id == event.note_id => &drag.preview,
                             _ => event,
                         }),
@@ -760,15 +760,16 @@ impl CastleApp {
                         )
                     }))
             });
-        let dragging = self.calendar.selection.is_some() || self.calendar.resize.is_some();
+        let dragging = self.calendar.selection.is_some() || self.calendar.event_drag.is_some();
         let tracks = self
-            .ends_selection(self.resize_tracks(cx), cx)
+            .ends_selection(div(), cx)
             .flex()
             .child(labels)
             .children(days.into_iter().map(|day| {
                 let is_today = day.date == today;
                 let date = day.date;
-                let mut timeline = div()
+                let mut timeline = self
+                    .event_track(date, cx)
                     .id(SharedString::from(format!("calendar-track-{date}")))
                     .relative()
                     .h(px(HOUR_HEIGHT * 24.0))
@@ -884,7 +885,7 @@ impl CastleApp {
     /// Keeps presses on what lies over a day from starting an event beneath
     /// it. A drag already under way passes through.
     fn covers_spots<E: InteractiveElement>(&self, element: E) -> E {
-        if self.calendar.selection.is_some() || self.calendar.resize.is_some() {
+        if self.calendar.selection.is_some() || self.calendar.event_drag.is_some() {
             element
         } else {
             element.block_mouse_except_scroll()
@@ -916,7 +917,13 @@ impl CastleApp {
                     && (item.kind == ItemKind::Draft || self.shows_event(&item)),
                 |entry| entry.relative().child(self.calendar.popover.measure()),
             );
-        if item.kind == ItemKind::Draft || self.calendar.resize.is_some() {
+        if item.kind == ItemKind::Draft
+            || self
+                .calendar
+                .event_drag
+                .as_ref()
+                .is_some_and(|drag| !drag.pending_click())
+        {
             return entry;
         }
         entry
@@ -929,6 +936,12 @@ impl CastleApp {
             .focus(|style| style.bg(rgb(HOVER)))
             .on_click(cx.listener(move |this, _, window, cx| {
                 if is_event {
+                    if let Some(drag) = &this.calendar.event_drag {
+                        if !drag.pending_click() {
+                            return;
+                        }
+                        this.calendar.event_drag = None;
+                    }
                     this.edit_calendar_event(note_id.clone(), day, window, cx);
                 } else {
                     this.show_task_in_tasks(&note_id, window, cx);
@@ -943,9 +956,9 @@ impl CastleApp {
         height: Option<Pixels>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let resizing = self
+        let dragging = self
             .calendar
-            .resize
+            .event_drag
             .as_ref()
             .is_some_and(|drag| drag.original.note_id == item.note_id);
         let short = height.is_some_and(|height| height < px(38.));
@@ -967,7 +980,7 @@ impl CastleApp {
                     .font_weight(FontWeight::SEMIBOLD)
                     .truncate()
                     .line_height(px(14.))
-                    .child(if short && (item.kind == ItemKind::Draft || resizing) {
+                    .child(if short && (item.kind == ItemKind::Draft || dragging) {
                         format!("{} · {}", item.time(), item.title)
                     } else if short {
                         format!("{} · {}", minutes_label(item.start), item.title)
@@ -987,7 +1000,7 @@ impl CastleApp {
         let entry = if let Some(height) = height
             && item.kind == ItemKind::Event
         {
-            self.event_resize_handles(entry, item, height, cx)
+            self.event_drag_targets(entry, item, day, height, cx)
         } else {
             entry
         };

@@ -181,7 +181,6 @@ impl NoteEditor {
         let note = library.and_then(|library| library.note_by_id(&self.host.note_id));
         let title = header.title.clone();
         let title_row = div()
-            .mt_3()
             .w_full()
             .text_size(metrics.note_title_size)
             .line_height(metrics.note_title_line_height)
@@ -269,22 +268,8 @@ impl NoteEditor {
                 cx.stop_propagation();
                 window.focus_prev(cx);
             }))
-            .when_some(note, |row, note| {
-                row.child(
-                    div()
-                        .text_size(gpui::px(11.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(ACCENT_HOVER))
-                        .child(note.section_label.to_uppercase()),
-                )
-            })
             .child(title_input)
-            .when_some(
-                note.and_then(crate::ui::notes::note_summary),
-                |row, summary| {
-                    row.child(div().mt_3().text_xs().text_color(rgb(MUTED)).child(summary))
-                },
-            )
+            .children(note.and_then(crate::ui::notes::note_reading_time))
             .child(header.fields.render(&self.state, &self.host, window, cx))
             .when_some(header.problem.clone(), |row, problem| {
                 row.child(

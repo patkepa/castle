@@ -1,5 +1,5 @@
-use super::PlacementTool;
 use super::{CastleApp, OpenCanvas, canvas_button, canvas_file_name};
+use super::{PlacementTool, drawing::Tool};
 use crate::{
     theme::*,
     ui::{
@@ -86,7 +86,14 @@ impl CastleApp {
                         }
                         cx.notify();
                     }
-                    _ => return,
+                    key => {
+                        let Some(tool) = Tool::shortcut(key) else {
+                            return;
+                        };
+                        if active.drawing.tool != Some(tool) {
+                            this.choose_drawing_tool(tool, window, cx);
+                        }
+                    }
                 }
                 cx.stop_propagation();
             }))
@@ -464,6 +471,7 @@ impl CastleApp {
                     .overflow_hidden()
                     .child(self.render_canvas_surface(library, active, window, cx))
                     .child(self.render_canvas_tools(active, cx))
+                    .child(self.render_drawing_tools(active, cx))
                     .when_some(active.tool, |stage, tool| {
                         let target = match tool {
                             PlacementTool::Map => "a map",
@@ -643,10 +651,11 @@ impl CastleApp {
                             || active.local_path.is_none()
                     })
                     .map(|(name, label, tool)| {
-                        icon_button(name, name, label, active.tool == tool, size)
-                            .aria_toggled((active.tool == tool).into())
+                        let selected = active.tool == tool && active.drawing.tool.is_none();
+                        icon_button(name, name, label, selected, size)
+                            .aria_toggled(selected.into())
                             .border_r_1()
-                            .border_color(rgb(if active.tool == tool { ACCENT } else { LINE }))
+                            .border_color(rgb(if selected { ACCENT } else { LINE }))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if tool == Some(PlacementTool::Media) {
                                     this.toggle_canvas_media_placement(cx)

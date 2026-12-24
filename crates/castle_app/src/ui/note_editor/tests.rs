@@ -22,6 +22,7 @@ mod menus;
 mod records;
 mod saving;
 mod touch;
+include!("/private/tmp/castle-lists.YzQHMfDe/preview.rs");
 
 fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")

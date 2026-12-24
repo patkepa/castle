@@ -29,6 +29,8 @@ pub(super) struct Browser {
     location: Rc<RefCell<String>>,
     #[cfg(target_os = "macos")]
     pub(super) committed: Rc<Cell<bool>>,
+    #[cfg(target_os = "macos")]
+    drawing_preview: RefCell<Option<mac::DrawingPreview>>,
     pub(super) view: WebView,
     frame: Cell<Option<Placement>>,
     blocked: Cell<bool>,
@@ -102,6 +104,7 @@ impl CastleApp {
             || active.find.is_some()
             || active.card_dialog.is_some()
             || active.tool.is_some()
+            || active.drawing.tool.is_some()
             || active.space_pan
             || active.connection.picking()
             || active.connection.drop_menu().is_some();
@@ -114,6 +117,7 @@ impl CastleApp {
                     .is_some_and(|index| {
                         let r = active.rect_for(&data[nodes[index]]);
                         active.visible_rect(r)
+                            && !active.drawing.covers(r)
                             && !nodes[index + 1..].iter().any(|&i| {
                                 let other = active.rect_for(&data[i]);
                                 data[i].kind != CanvasNodeKind::Group
@@ -133,6 +137,12 @@ impl CastleApp {
 
 // These insets correspond to the floating tools, inspector and selection bar.
 fn page_area(mut area: Bounds<Pixels>, details: bool, selected: bool) -> Bounds<Pixels> {
+    // Native child windows would otherwise cover the drawing tools, which
+    // wrap into several columns on a short board.
+    let action = crate::ui::form_factor::FormFactor::current()
+        .metrics()
+        .canvas_action;
+    let tools = super::drawing::Drawing::toolbar_layout(area.size, action);
     area.size.height -= if area.size.width < px(440.) {
         px(112.)
     } else {
@@ -140,6 +150,8 @@ fn page_area(mut area: Bounds<Pixels>, details: bool, selected: bool) -> Bounds<
     };
     if details {
         area.size.width -= px(244.);
+    } else {
+        area.size.width -= tools.width + px(16.);
     }
     if selected {
         area.origin.y += px(48.);
@@ -227,6 +239,8 @@ impl Browser {
             source: url.clone(),
             #[cfg(target_os = "macos")]
             committed,
+            #[cfg(target_os = "macos")]
+            drawing_preview: RefCell::default(),
             location,
             view,
             frame: Cell::new(None),
@@ -341,62 +355,119 @@ impl Browser {
                 })),
             );
         }
-        let page = Rc::downgrade(self);
-        let scroll = active.scroll.clone();
-        let details = active.details_open;
-        let selected = !active.selected.is_empty() || active.selected_edge.is_some();
-        div()
+        let card = div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
             .overflow_hidden()
-            .child(bar)
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .justify_center()
-                            .items_center()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child(if self.blocked.get() {
-                                "Page hidden while covered"
-                            } else {
-                                "Resize or zoom in to view page"
-                            }),
+            .child(bar);
+        #[cfg(target_os = "macos")]
+        if let Some(image) = self.drawing_preview(active, rect, cx) {
+            use gpui::StyledImage;
+            return card.child(
+                div().flex_1().min_h_0().overflow_hidden().child(
+                    gpui::img(image)
+                        .size_full()
+                        .object_fit(gpui::ObjectFit::Fill),
+                ),
+            );
+        }
+        let page = Rc::downgrade(self);
+        let scroll = active.scroll.clone();
+        let details = active.details_open;
+        let selected = !active.selected.is_empty() || active.selected_edge.is_some();
+        card.child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .justify_center()
+                        .items_center()
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .child(if self.blocked.get() {
+                            "Page hidden while covered"
+                        } else {
+                            "Resize or zoom in to view page"
+                        }),
+                )
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, (), window, _| {
+                            let Some(page) = page.upgrade() else { return };
+                            let area = page_area(scroll.bounds(), details, selected);
+                            page.place(
+                                bounds,
+                                area.intersect(&window.content_mask().bounds),
+                                viewport,
+                            );
+                        },
                     )
-                    .child(
-                        canvas(
-                            |_, _, _| (),
-                            move |bounds, (), window, _| {
-                                let Some(page) = page.upgrade() else { return };
-                                let area = page_area(scroll.bounds(), details, selected);
-                                page.place(
-                                    bounds,
-                                    area.intersect(&window.content_mask().bounds),
-                                    viewport,
-                                );
-                            },
-                        )
-                        .size_full(),
-                    ),
-            )
+                    .size_full(),
+                ),
+        )
     }
 }
 
 #[cfg(target_os = "macos")]
 mod mac {
     use super::*;
-    use std::ffi::c_void;
+    use std::{ffi::c_void, sync::Arc};
     use wry::WebViewExtMacOS;
+
+    pub(super) struct DrawingPreview {
+        _capture: gpui::Task<()>,
+        image: Option<Arc<gpui::RenderImage>>,
+    }
+
+    impl Browser {
+        // WKWebView sits above GPUI. Keep one still of the current page and
+        // scroll position under the ink, without reloading the URL or saving
+        // any web content into the board.
+        pub(super) fn drawing_preview(
+            self: &Rc<Self>,
+            active: &OpenCanvas,
+            rect: Rect,
+            cx: &mut Context<CastleApp>,
+        ) -> Option<Arc<gpui::RenderImage>> {
+            if active.drawing.tool.is_none() && !active.drawing.covers(rect) {
+                self.drawing_preview.take();
+                return None;
+            }
+            if let Some(preview) = &*self.drawing_preview.borrow() {
+                return preview.image.clone();
+            }
+            // WebKit captures the full page viewport at device scale.
+            if !self.committed.get() || rect.width.saturating_mul(rect.height) > 2_500_000 {
+                return None;
+            }
+            let job = crate::ui::media::web_snapshot::Job::browser(&self.view)?;
+            let background = cx.background_executor().clone();
+            let page = Rc::downgrade(self);
+            let capture = cx.spawn(async move |this, cx| {
+                if let Some(image) = job.frame(&background).await
+                    && let Some(page) = page.upgrade()
+                    && let Some(preview) = page.drawing_preview.borrow_mut().as_mut()
+                {
+                    preview.image = Some(image);
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                }
+            });
+            self.drawing_preview.replace(Some(DrawingPreview {
+                _capture: capture,
+                image: None,
+            }));
+            None
+        }
+    }
 
     unsafe extern "C" {
         fn castle_browser_place(
@@ -495,7 +566,7 @@ mod tests {
         assert_eq!(visible.size, size(px(716.), px(250.)));
         assert_eq!(
             page_area(board, false, false).size,
-            size(px(960.), px(626.))
+            size(px(896.), px(626.))
         );
     }
 
@@ -503,6 +574,8 @@ mod tests {
     fn compact_board_keeps_both_tool_rows_accessible() {
         let board = Bounds::new(point(px(0.), px(0.)), size(px(400.), px(520.)));
         assert_eq!(page_area(board, false, false).size.height, px(408.));
+        let short = Bounds::new(point(px(0.), px(0.)), size(px(600.), px(240.)));
+        assert_eq!(page_area(short, false, false).size.width, px(496.));
         let tiny = Bounds::new(point(px(0.), px(0.)), size(px(200.), px(80.)));
         assert!(page_area(tiny, true, true).is_empty());
     }

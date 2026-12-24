@@ -86,7 +86,9 @@ impl CastleApp {
         self.set_canvas_selection(ids, cx);
     }
     pub(super) fn select_all_canvas_nodes(&mut self, cx: &mut Context<Self>) {
-        if let Some(active) = &self.canvas.active {
+        if let Some(active) = &self.canvas.active
+            && active.drawing.tool.is_none()
+        {
             self.set_canvas_selection(
                 active
                     .document

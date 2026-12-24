@@ -88,9 +88,15 @@ impl CastleApp {
             .data
             .nodes
             .iter()
-            .filter(|node| !selection || active.selected.contains(&node.id));
+            .filter(|node| !selection || active.selected.contains(&node.id))
+            .map(super::geometry::Rect::from);
+        let drawings = if selection {
+            None
+        } else {
+            active.drawing.bounds()
+        };
         let target = CanvasViewport::fit_to(
-            nodes,
+            nodes.chain(drawings),
             f64::from(f32::from(room.width)),
             f64::from(f32::from(room.height)),
         );

@@ -34,6 +34,9 @@ castle_app (GPUI) ──► castle_runtime ──► castle_core
   under its cache directory and sends changes to clients over stdout.
   `crates/castle_mcp` exposes local knowledge tools.
 
+See the [Canvas elements proposal](docs/canvas-elements-plan.md) for the
+planned separation of board interactions, card content and portable widget data.
+
 ## Portable storage
 
 `crates/castle_project` owns the versioned Turso database, incremental writes,

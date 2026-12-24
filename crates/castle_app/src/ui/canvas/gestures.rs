@@ -61,6 +61,7 @@ pub(super) enum Click {
 }
 
 pub(super) enum SurfaceGesture {
+    Drawing(super::drawing::Draft),
     Pan {
         previous: Point<Pixels>,
         button: MouseButton,
@@ -142,6 +143,11 @@ impl CastleApp {
         }
         if multiple_fingers {
             return Some(PanKind::Surface);
+        }
+        // GPUI delivers unfiltered finger and stylus samples to the drawing
+        // layer. Leave two-finger pan and pinch to UIKit.
+        if active.drawing.tool.is_some() {
+            return None;
         }
 
         if let Some((id, corner)) = active.touched_corner(start) {
@@ -281,6 +287,12 @@ impl CastleApp {
         };
         let end = active.canvas_world_point(Some(event.position));
         active.gesture = match gesture {
+            SurfaceGesture::Drawing(mut draft)
+                if event.pressed_button == Some(MouseButton::Left) =>
+            {
+                draft.update(active, end, false);
+                Some(SurfaceGesture::Drawing(draft))
+            }
             SurfaceGesture::Pan {
                 previous,
                 button,
@@ -323,7 +335,11 @@ impl CastleApp {
         let Some(gesture) = active.gesture.take() else {
             return;
         };
-        if let SurfaceGesture::Pan {
+        if let SurfaceGesture::Drawing(draft) = gesture {
+            if event.button == MouseButton::Left {
+                self.finish_drawing(draft, event.position, cx);
+            }
+        } else if let SurfaceGesture::Pan {
             button,
             click: Some(click),
             ..

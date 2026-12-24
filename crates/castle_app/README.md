@@ -52,6 +52,18 @@ commit a draft or **Revert field** to restore the card.
   ten units. Dragging a group moves cards fully inside its frame when the
   drag begins. Resizing the frame leaves its contents in place.
 
+Use the tools on the right edge to draw over the board. Choose **Pen (P)**,
+**Highlighter (H)** or **Arrow (A)**, then drag across empty space, cards or
+connections. The color dot opens the ink and thickness controls. Use
+**Eraser (E)** to remove whole strokes. Each stroke or eraser swipe undoes
+in one step. Press **V** or **Esc** to return to selection.
+
+Hold **Space** and drag to pan while drawing. On a touch screen, draw with
+one finger and use two fingers to pan or zoom. Drawings stay at their board
+positions when cards move. **Shift+1** fits both cards and drawings.
+Castle saves drawings in the `castleDrawings` extension of the `.canvas`
+file. Other readers may ignore or discard that extension.
+
 Select a card to resize it. Drag one of its corners, or any point along a
 side. Hold **Shift** on a corner to keep the card's proportions. **Esc**
 abandons the resize. On iPhone and iPad, drag a corner.
@@ -83,6 +95,11 @@ and the arrows to navigate. **Close** returns to the saved preview.
 Navigation is temporary. To change the saved link, edit its URL in the
 inspector and click **Apply**. Changing the link or leaving the board ends
 the session. **Open link** still opens the saved URL externally.
+
+Castle hides the live browser while a drawing tool is active or a stroke
+covers the page. On macOS, it shows a still of the current page when
+available. To browse again, erase the overlapping strokes and press **V**,
+or switch to selection and move the card clear of the drawing.
 
 The browser uses Wry with the system WebView. The desktop backends target
 macOS WebKit, Windows WebView2, and Linux X11 with GTK 3 and WebKitGTK 4.1.

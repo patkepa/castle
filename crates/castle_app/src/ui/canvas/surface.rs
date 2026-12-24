@@ -131,6 +131,7 @@ impl CastleApp {
                                     active.motion.stop_camera();
                                     active.viewport = active.viewport.resized(
                                         &active.document.data.nodes,
+                                        active.drawing.bounds(),
                                         room,
                                         size,
                                     );
@@ -152,24 +153,17 @@ impl CastleApp {
             move |bounds, hitbox, window, _| {
                 // Every touch passes here first, even one a control over the
                 // board claims, so a pan never starts from a control.
-                #[cfg(target_os = "ios")]
                 {
                     let touch_owner = zoom_owner.clone();
                     let hitbox = hitbox.clone();
                     window.on_mouse_event(
                         move |event: &gpui::TouchDragEvent, phase, window, cx| {
-                            if phase != gpui::DispatchPhase::Capture
-                                || event.phase != gpui::TouchPhase::Started
-                            {
+                            if phase != gpui::DispatchPhase::Capture {
                                 return;
                             }
                             let on_board = hitbox.should_handle_scroll(window);
-                            let _ = touch_owner.update(cx, |this, _| {
-                                if let Some(active) = &mut this.canvas.active {
-                                    active
-                                        .touch
-                                        .touch_started(on_board.then_some(event.start_position));
-                                }
+                            let _ = touch_owner.update(cx, |this, cx| {
+                                this.touch_canvas(event, on_board, window, cx);
                             });
                         },
                     );
@@ -240,7 +234,7 @@ impl CastleApp {
                         )
                     }),
             )
-            .when(data.nodes.is_empty() && active.tool.is_none(), |stage| {
+            .when(data.nodes.is_empty() && active.tool.is_none() && active.drawing.tool.is_none() && active.drawing.is_empty(), |stage| {
                 stage.child(
                     div()
                         .absolute()
@@ -266,7 +260,7 @@ impl CastleApp {
                                     div()
                                         .text_size(px(12.))
                                         .text_color(rgb(TEXT))
-                                        .child("Start with a card"),
+                                        .child("Start with a card or drawing"),
                                 )
                                 .text_size(px(10.))
                                 .child(if active.local_path.is_none() {
@@ -302,6 +296,8 @@ impl CastleApp {
                         )
                     }),
             )
+            .child(active.render_drawings())
+            .when(active.drawing.tool.is_some(), |stage| stage.child(self.drawing_input(cx)))
             .children(active.drag_guides(&nodes))
             .children(self.render_resize_handles(active, cx))
             .children(self.render_port(active, cx))

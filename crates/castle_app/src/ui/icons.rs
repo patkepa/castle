@@ -48,6 +48,8 @@ fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
         .map(|index| ICONS[index])
 }
 
+gpui_kit::assets::icon_assets!(DrawingIcons, [Pencil, Highlighter, MoveUpRight, Eraser]);
+
 pub(crate) struct IconAssets;
 
 impl AssetSource for IconAssets {
@@ -55,11 +57,15 @@ impl AssetSource for IconAssets {
         if let Some((_, svg)) = asset(path) {
             return Ok(Some(Cow::Borrowed(svg)));
         }
+        if let Some(svg) = DrawingIcons.load(path)? {
+            return Ok(Some(svg));
+        }
         gpui_kit::assets::Assets.load(path)
     }
 
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
         let mut paths = gpui_kit::assets::Assets.list(path)?;
+        paths.extend(DrawingIcons.list(path)?);
         let path = path.trim_end_matches('/');
         paths.extend(
             ICONS

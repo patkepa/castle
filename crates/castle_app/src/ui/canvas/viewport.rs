@@ -1,4 +1,7 @@
-use super::{CastleApp, OpenCanvas, geometry::display};
+use super::{
+    CastleApp, OpenCanvas,
+    geometry::{Rect, display},
+};
 use castle_runtime::CanvasNode;
 use gpui::{Context, Pixels, Point, point, px};
 use std::path::PathBuf;
@@ -77,6 +80,7 @@ impl CanvasViewport {
     pub(super) fn resized(
         self,
         nodes: &[CanvasNode],
+        drawings: Option<Rect>,
         old: gpui::Size<Pixels>,
         new: gpui::Size<Pixels>,
     ) -> Self {
@@ -90,7 +94,7 @@ impl CanvasViewport {
         }
         let fit = |size: gpui::Size<Pixels>| {
             Self::fit_to(
-                nodes.iter(),
+                nodes.iter().map(Rect::from).chain(drawings),
                 f32::from(size.width) as f64,
                 f32::from(size.height) as f64,
             )
@@ -105,40 +109,20 @@ impl CanvasViewport {
         }
     }
 
-    pub fn fit(nodes: &[CanvasNode]) -> Self {
-        Self::fit_to(nodes.iter(), 740., 510.)
-    }
-
-    pub(super) fn fit_to<'a>(
-        mut nodes: impl Iterator<Item = &'a CanvasNode>,
-        w: f64,
-        h: f64,
-    ) -> Self {
-        let Some(first) = nodes.next() else {
+    pub(super) fn fit_to(items: impl Iterator<Item = Rect>, w: f64, h: f64) -> Self {
+        let Some(bounds) = items.reduce(Rect::union) else {
             return Self {
                 x: -w / 2.,
                 y: -h / 2.,
                 zoom: 1.,
             };
         };
-        let (mut x, mut y, mut right, mut bottom) = (
-            first.x,
-            first.y,
-            first.x + first.width,
-            first.y + first.height,
-        );
-        for n in nodes {
-            x = x.min(n.x);
-            y = y.min(n.y);
-            right = right.max(n.x + n.width);
-            bottom = bottom.max(n.y + n.height);
-        }
-        let zoom = (((w - 220.).max(40.) / (right - x).max(1) as f64)
-            .min((h - 220.).max(40.) / (bottom - y).max(1) as f64))
+        let zoom = (((w - 220.).max(40.) / bounds.width.max(1) as f64)
+            .min((h - 220.).max(40.) / bounds.height.max(1) as f64))
         .clamp(0.00001, 1.2);
         Self {
-            x: (right + x) as f64 / 2. - w / (2. * zoom),
-            y: (bottom + y) as f64 / 2. - h / (2. * zoom),
+            x: bounds.x as f64 + bounds.width as f64 / 2. - w / (2. * zoom),
+            y: bounds.y as f64 + bounds.height as f64 / 2. - h / (2. * zoom),
             zoom,
         }
     }
@@ -192,14 +176,14 @@ mod resize_tests {
             y: -290.,
             zoom: 0.75,
         };
-        let resized = view.resized(&[], old, new);
+        let resized = view.resized(&[], None, old, new);
         let before = view.world_at(point(old.width / 2., old.height / 2.));
         let after = resized.world_at(point(new.width / 2., new.height / 2.));
         assert!((before.0 - after.0).abs() < 1e-9 && (before.1 - after.1).abs() < 1e-9);
-        let fit = CanvasViewport::fit_to([].iter(), 960., 760.);
+        let fit = CanvasViewport::fit_to([].into_iter(), 960., 760.);
         assert_eq!(
-            fit.resized(&[], old, new),
-            CanvasViewport::fit_to([].iter(), 540., 480.)
+            fit.resized(&[], None, old, new),
+            CanvasViewport::fit_to([].into_iter(), 540., 480.)
         );
     }
 }

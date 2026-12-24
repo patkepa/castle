@@ -21,20 +21,14 @@ use super::{
 };
 use crate::{route::Route, theme::*};
 
-pub(super) fn note_summary(note: &CatalogNote) -> Option<String> {
-    let count = note.word_count;
-    if count == 0 {
-        return None;
-    }
-    let mut label = if count == 1 {
-        "1 word".to_owned()
-    } else {
-        format!("{count} words")
-    };
-    if note.reading_minutes > 1 {
-        label.push_str(&format!("  ·  {} min read", note.reading_minutes));
-    }
-    Some(label)
+pub(super) fn note_reading_time(note: &CatalogNote) -> Option<Div> {
+    (note.reading_minutes > 1).then(|| {
+        div()
+            .mt_3()
+            .text_xs()
+            .text_color(rgb(MUTED))
+            .child(format!("{} min read", note.reading_minutes))
+    })
 }
 
 impl TableAlignment {
@@ -317,23 +311,13 @@ impl CastleApp {
             .border_color(rgb(LINE))
             .child(
                 div()
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(ACCENT_HOVER))
-                    .child(note.section_label.to_uppercase()),
-            )
-            .child(
-                div()
-                    .mt_3()
                     .text_size(self.metrics().note_title_size)
                     .line_height(self.metrics().note_title_line_height)
                     .font_weight(FontWeight::BOLD)
                     .text_color(rgb(TEXT))
                     .child(note.title.clone()),
             )
-            .when_some(note_summary(note), |header, summary| {
-                header.child(div().mt_3().text_xs().text_color(rgb(MUTED)).child(summary))
-            })
+            .children(note_reading_time(note))
     }
 
     pub(super) fn render_markdown_block(

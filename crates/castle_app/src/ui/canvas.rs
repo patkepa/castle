@@ -14,6 +14,7 @@ mod card_view;
 mod cards;
 mod connections;
 mod context_menu;
+mod drawing;
 mod edge_path;
 mod edges;
 mod find;
@@ -111,6 +112,7 @@ struct OpenCanvas {
     drag: Option<Drag>,
     gesture: Option<gestures::SurfaceGesture>,
     tool: Option<PlacementTool>,
+    drawing: drawing::Drawing,
     connection: connections::Connection,
     /// The point by a card's side that the pointer came close to.
     port: Option<connections::Source>,
@@ -209,8 +211,19 @@ impl OpenCanvas {
         local_path: Option<PathBuf>,
         focus: gpui::FocusHandle,
     ) -> Self {
-        let viewport = CanvasViewport::fit(&document.data.nodes);
+        let drawing = drawing::Drawing::new(&document.data);
+        let viewport = CanvasViewport::fit_to(
+            document
+                .data
+                .nodes
+                .iter()
+                .map(geometry::Rect::from)
+                .chain(drawing.bounds()),
+            740.,
+            510.,
+        );
         Self {
+            drawing,
             document,
             local_path,
             focus,
@@ -259,13 +272,17 @@ impl OpenCanvas {
     }
 
     fn remember(&mut self) {
+        self.remember_version(self.document.data.clone());
+    }
+
+    fn remember_version(&mut self, version: JsonCanvas) {
         self.typing_batch = None;
         let capacity = ((32 * 1024 * 1024) / self.document.file.size.max(1)).clamp(1, 50) as usize;
         while self.undo.len() >= capacity {
             self.undo.pop_front();
         }
         self.redo.clear();
-        self.undo.push_back(self.document.data.clone());
+        self.undo.push_back(version);
     }
 
     fn step_history(&mut self, redo: bool) -> bool {
@@ -276,6 +293,7 @@ impl OpenCanvas {
         };
         let Some(version) = version else { return false };
         let previous = std::mem::replace(&mut self.document.data, version);
+        self.drawing.restore(&self.document.data);
         if redo {
             self.undo.push_back(previous);
         } else {
@@ -903,10 +921,17 @@ impl CastleApp {
             cx.notify();
             return;
         }
+        if matches!(active.gesture, Some(gestures::SurfaceGesture::Drawing(_))) {
+            active.gesture = None;
+            cx.notify();
+            return;
+        }
         if !active.step_history(redo) {
             return;
         }
+        let drawing_tool = active.drawing.tool;
         active.cancel_gesture();
+        active.drawing.tool = drawing_tool;
         active.selected.clear();
         active.selected_edge = None;
         active.value = None;
@@ -1022,6 +1047,7 @@ impl OpenCanvas {
         self.task_menu = None;
         self.relation_menu = None;
         self.tool = None;
+        self.drawing.close();
         self.card_dialog = None;
         self.document_menu = false;
         self.details_open = false;

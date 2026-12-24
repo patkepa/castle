@@ -143,7 +143,7 @@ impl CastleApp {
         spot: Spot,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        if self.calendar.resize.is_some() {
+        if self.calendar.event_drag.is_some() {
             return area;
         }
         area.cursor_pointer()
@@ -185,6 +185,9 @@ impl CastleApp {
                 if let Some(selection) = this.calendar.selection.take() {
                     this.new_calendar_event(selection, window, cx);
                     cx.notify();
+                } else if this.calendar.event_drag.is_some() {
+                    // A release over the hour labels missed every day column.
+                    this.cancel_calendar_selection(cx);
                 }
             }),
         )
@@ -201,7 +204,7 @@ impl CastleApp {
             return false;
         }
         let cancelled =
-            self.calendar.selection.take().is_some() || self.calendar.resize.take().is_some();
+            self.calendar.selection.take().is_some() || self.calendar.event_drag.take().is_some();
         if cancelled {
             cx.notify();
         }
