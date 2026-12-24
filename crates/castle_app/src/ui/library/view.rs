@@ -62,13 +62,7 @@ impl CastleApp {
             let folder_count = folder_indexes.len();
             let folders = folder_indexes
                 .into_iter()
-                .filter(|index| {
-                    query.is_empty()
-                        || library.folders[*index]
-                            .directory
-                            .last()
-                            .is_some_and(|name| title_case(name).to_lowercase().contains(&query))
-                })
+                .filter(|index| folder_matches(&library.folders[*index], &query))
                 .collect::<Vec<_>>();
             let note_indexes = library.notes_in_directory(section_id, directory);
             let note_count = note_indexes.len();
@@ -142,7 +136,7 @@ impl CastleApp {
                 .cloned()
                 .collect::<Vec<_>>();
             if self.first_note_home(cx) {
-                return page.when(self.can_create_library_entry(), |page| {
+                return page.when(self.can_create_library_entry(EntryKind::Note), |page| {
                     page.child(
                         div()
                             .flex_1()
@@ -665,7 +659,8 @@ impl CastleApp {
                     .child("This folder is empty"),
             )
             .when(
-                self.policy().library_creation_buttons && self.can_create_library_entry(),
+                self.policy().library_creation_buttons
+                    && self.can_create_library_entry(EntryKind::Note),
                 |empty| {
                     empty.child(button("create-in-empty-folder", "Create a note").on_click(
                         cx.listener(|this, _, window, cx| {

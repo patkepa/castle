@@ -79,7 +79,7 @@ impl Render for CastleApp {
             .key_context(self.playlist_key_context())
             .track_focus(&self.shell_focus)
             .on_action(cx.listener(|this, _: &NewNote, window, cx| {
-                if this.can_create_library_entry()
+                if this.can_create_library_entry(EntryKind::Note)
                     && this.search_palette.is_none()
                     && !this.chat_visible()
                 {

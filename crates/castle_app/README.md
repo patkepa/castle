@@ -8,7 +8,14 @@ Browse notes and folders in **Library** (**Documents** on iPhone). Open
 The former Shortcuts collection is ignored. Its files remain in existing
 projects and can be retrieved with `castle project export`.
 
-On Mac and iPad, click or tap a name in the path above a folder or note
+On Mac and iPad, choose **Add → New folder** on Library home to create a
+collection. Inside a collection, the same command creates a subfolder.
+Use lowercase names like `field_notes`. Search finds empty folders too,
+including folders saved under **Notes** by earlier versions.
+If you edit an exported project, keep the hidden `.castle-collection.toml`
+file in each custom collection so Castle recognizes it on import.
+
+Click or tap a name in the path above a folder or note
 to browse other items at that level. With a menu open, hover over another
 name to switch levels. Choose **Open** to go up to that folder, or
 **Shift-click** its name to go there directly. **Esc** closes the menu.
@@ -44,6 +51,11 @@ placement or reverts an unapplied inspector edit.
 Double-click a text card to edit it in place. Markdown turns into formatting as
 you type, just as it does in Notes. In **Card properties**, choose **Apply** to
 commit a draft or **Revert field** to restore the card.
+
+On a library board, press **⌘V** to add a copied image at the center of the
+view, or right-click empty space and choose **Paste image** to place it there.
+You can also choose **Paste image** from the board menu. While you edit a
+text card, pasting inserts the image at the cursor.
 
 - **⌘F** finds cards on the current board. **Return** or **↓** moves to the
   next match, **↑** to the previous one.
@@ -265,6 +277,10 @@ Use ⌘S to save immediately. Built-in help and MDX files open in the reader.
 Task and event descriptions and profile notes use the same formatting tools.
 Select text to format it, type `/` to insert a block or `[[` to link a note.
 Save the form to keep your changes. Task notes on iPhone save automatically.
+
+Choose **Copy Image** in a browser, then press **⌘V** or tap **Paste** in the
+editor. Castle saves the image in the project so you can view it offline.
+Use **Copy Image Address** to paste just the URL.
 
 See the [device checks](../../docs/superpowers/specs/2026-12-22-unified-note-editor-design.md#device-checks)
 for keyboard, selection and VoiceOver scenarios.

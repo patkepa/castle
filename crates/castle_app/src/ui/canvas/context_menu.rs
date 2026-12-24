@@ -91,6 +91,18 @@ impl CastleApp {
                         }
                     }));
                 }
+                if managed {
+                    menu = menu.separator().item(popup_item(
+                        &app,
+                        cx,
+                        "Paste image",
+                        move |this, window, cx| {
+                            if current(this) {
+                                this.paste_canvas_image(Some(point), window, cx);
+                            }
+                        },
+                    ));
+                }
                 return menu;
             }
             let item = |label, action: fn(&mut Self, &mut Context<Self>)| {

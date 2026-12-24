@@ -276,14 +276,21 @@ fn pasting_an_image_stores_its_bytes_and_editing_the_caption_undoes_separately(
         .unwrap();
     let bytes = buffer.into_inner();
     let image = Image::from_bytes(ImageFormat::Png, bytes.clone());
+    let url = "https://example.test/garden.png";
     cx.update(|window, cx| {
         window.focus(&editor.focus_handle(cx), cx);
-        cx.write_to_clipboard(ClipboardItem::new_image(&image));
+        cx.write_to_clipboard(ClipboardItem {
+            entries: vec![url.to_owned().into(), image.into()],
+        });
     });
     place(&editor, "See|", cx);
+    cx.simulate_keystrokes("shift-cmd-v");
+    assert_eq!(shown(&editor, cx), format!("See{url}|"));
+    cx.simulate_keystrokes("cmd-z");
     cx.simulate_keystrokes("cmd-v");
     library.settle(cx);
     let pasted = written(&editor, cx);
+    assert!(!pasted.contains(url));
     let path = pasted
         .split_once("![](/")
         .unwrap_or_else(|| panic!("{pasted}"))

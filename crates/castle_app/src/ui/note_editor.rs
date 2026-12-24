@@ -22,6 +22,7 @@ use self::{
 use super::{
     actions::{Cancel, FindNext, FindPrevious, FocusSearch, ToggleSearchPalette},
     form_factor::FormFactor,
+    media::clipboard,
     text_input::{Copy, Cut, Newline, Paste, Redo, SelectAll, Undo},
 };
 use crate::theme::*;
@@ -133,6 +134,7 @@ pub(super) fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-c", Copy, Some(CONTEXT)),
         KeyBinding::new("cmd-x", Cut, Some(CONTEXT)),
         KeyBinding::new("cmd-v", Paste, Some(CONTEXT)),
+        KeyBinding::new("ctrl-v", Paste, Some(CONTEXT)),
         KeyBinding::new("shift-cmd-v", PasteLiteral, Some(CONTEXT)),
         KeyBinding::new("cmd-z", Undo, Some(CONTEXT)),
         KeyBinding::new("shift-cmd-z", Redo, Some(CONTEXT)),
@@ -458,22 +460,21 @@ impl NoteEditor {
     }
 
     fn paste(&mut self, is_literal: bool, cx: &mut Context<Self>) {
-        let Some(item) = cx.read_from_clipboard() else {
+        let selection = self.state.selection();
+        let allow_images = !is_literal && self.accepts_inline_object(selection);
+        let Some(paste) = clipboard::read(cx, allow_images) else {
             return;
         };
-        if !is_literal && self.paste_image(&item, cx) {
-            return;
+        match paste {
+            clipboard::Paste::Images(sources) => self.import_images(selection, Some(sources), cx),
+            clipboard::Paste::Text(text) => self.edit(cx, |state| {
+                if is_literal {
+                    state.paste_literal(&text);
+                } else {
+                    state.paste(&text);
+                }
+            }),
         }
-        let Some(text) = item.text() else {
-            return;
-        };
-        self.edit(cx, |state| {
-            if is_literal {
-                state.paste_literal(&text);
-            } else {
-                state.paste(&text);
-            }
-        });
     }
 
     /// Gives the keyboard back to the rest of the app.

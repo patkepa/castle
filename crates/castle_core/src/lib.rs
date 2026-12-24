@@ -36,13 +36,14 @@ pub use canvas_media::{CanvasMediaKind, import_canvas_media, resolve_canvas_medi
 pub use castle_actions::{CastleCreation, CastleCreationResult};
 pub use compiler::{
     CompileOptions, NO_EXCERPT, TitleSource, compile_changed_sources, compile_library,
-    compile_source_overrides, is_library_section,
+    compile_source_overrides, is_custom_collection, is_library_section,
 };
 pub use configuration::{CastleConfiguration, load_castle_configuration};
 pub use index_projection::{
     INDEX_PROJECTION_SCHEMA_VERSION, IndexDomainData, IndexEntity, IndexEntityKind, IndexLink,
     IndexLinkKind, IndexNote, IndexProjection, build_index_projection, normalize_search_text,
 };
+pub use library_creation::folder_label;
 pub use markdown_math::parse_markdown_ast;
 pub use migrations::{
     CURRENT_RECORD_SCHEMA_VERSION, MigrationChange, MigrationDiagnostic, MigrationOptions,

@@ -22,6 +22,7 @@ pinned_note_ids = []
 pinned_folder_routes = []
 library_view_mode = "list"
 task_view_mode = "list"
+show_empty_task_columns = true
 reading_progress = true
 table_of_contents = true
 
@@ -67,6 +68,8 @@ pub struct ViewPreferences {
     pub library_view_mode: LibraryViewMode,
     #[serde(default)]
     pub task_view_mode: TaskViewMode,
+    #[serde(default = "enabled_by_default")]
+    pub show_empty_task_columns: bool,
     #[serde(default)]
     pub task_groups: BTreeMap<String, Vec<String>>,
     pub sidebar_note_view: SidebarNoteView,
@@ -92,6 +95,7 @@ impl Default for ViewPreferences {
             last_opened_canvas: String::new(),
             library_view_mode: LibraryViewMode::default(),
             task_view_mode: TaskViewMode::default(),
+            show_empty_task_columns: enabled_by_default(),
             task_groups: BTreeMap::new(),
             sidebar_note_view: SidebarNoteView::default(),
             pinned_note_ids: Vec::new(),
@@ -112,6 +116,7 @@ pub enum UpdateViewPreference {
     ToggleTableOfContents,
     LibraryMode(LibraryViewMode),
     TaskMode(TaskViewMode),
+    ToggleEmptyTaskColumns,
     AddTaskGroup { workspace: String, name: String },
     SidebarNotes(SidebarNoteView),
     ToggleNotePin(String),
@@ -189,6 +194,10 @@ fn top_level_update(
             ("library_view_mode", serde_json::to_string(&mode)?)
         }
         UpdateViewPreference::TaskMode(mode) => ("task_view_mode", serde_json::to_string(&mode)?),
+        UpdateViewPreference::ToggleEmptyTaskColumns => (
+            "show_empty_task_columns",
+            serde_json::to_string(&!current.show_empty_task_columns)?,
+        ),
         UpdateViewPreference::SidebarNotes(view) => {
             ("sidebar_note_view", serde_json::to_string(&view)?)
         }
@@ -360,6 +369,7 @@ fn parse(source: &str) -> Result<ViewPreferences> {
                 | "last_opened_canvas"
                 | "library_view_mode"
                 | "task_view_mode"
+                | "show_empty_task_columns"
                 | "sidebar_note_view"
                 | "pinned_note_ids"
                 | "pinned_folder_routes"
@@ -448,6 +458,26 @@ mod tests {
         .unwrap();
         assert_eq!(read(library.path()).unwrap().last_opened_canvas, path);
         assert!(read(other.path()).unwrap().last_opened_canvas.is_empty());
+    }
+
+    #[test]
+    fn empty_task_columns_default_to_visible_and_toggle_per_project() {
+        let library = tempfile::tempdir().unwrap();
+        let settings = library.path().join(".castle/settings.toml");
+        fs::create_dir(settings.parent().unwrap()).unwrap();
+        fs::write(
+            &settings,
+            DEFAULT_SETTINGS.replace("show_empty_task_columns = true\n", ""),
+        )
+        .unwrap();
+        assert!(read(library.path()).unwrap().show_empty_task_columns);
+        for expected in [false, true] {
+            update(library.path(), UpdateViewPreference::ToggleEmptyTaskColumns).unwrap();
+            assert_eq!(
+                read(library.path()).unwrap().show_empty_task_columns,
+                expected
+            );
+        }
     }
 
     #[test]

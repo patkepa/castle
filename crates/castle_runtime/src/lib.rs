@@ -61,7 +61,8 @@ pub use castle_core::{
 };
 pub use castle_core::{NoteForm, Property, PropertyValue};
 pub use castle_core::{
-    is_library_section, locale_compare, normalize_search_text, read_person_fields,
+    folder_label, is_custom_collection, is_library_section, locale_compare, normalize_search_text,
+    read_person_fields,
 };
 pub use castle_index::{EmbeddingRuntimeState, SearchRequest, SearchResponse};
 pub use chat::{
@@ -1724,6 +1725,79 @@ mod tests {
         assert_eq!(reopened.data.nodes[0].text("file"), Some(file.as_str()));
         let resolved = resolve_canvas_media(snapshot.library_root(), &file).unwrap();
         assert_eq!(fs::read(resolved).unwrap(), b"%PDF-1.7");
+    }
+
+    #[test]
+    fn empty_collections_survive_reopening_and_support_folder_and_note_edits() -> Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let project = temporary.path().join("Library.castle");
+        create_project_file(&project)?;
+        let open = || {
+            LibrarySession::spawn(LibrarySessionOptions::new(
+                &project,
+                repository_root(),
+                temporary.path().join("cache"),
+            ))
+        };
+        let (session, events) = open();
+        receive_ready(&events);
+        let folder = session
+            .client()
+            .create_named_folder(String::new(), "field_work".into())?;
+        assert_eq!(folder.source_directory, "field_work");
+        let snapshot = receive_change(&session, &events);
+        let section = snapshot.section("field_work").unwrap();
+        assert_eq!(section.label, "Field work");
+        assert_eq!(section.count, 0);
+        session.shutdown();
+
+        let (session, events) = open();
+        assert_eq!(
+            receive_ready(&events).section("field_work").unwrap().count,
+            0
+        );
+        let client = session.client();
+        let folder = client.create_named_folder("field_work".into(), "summer".into())?;
+        let snapshot = receive_change(&session, &events);
+        assert_eq!(snapshot.folders_in_directory("field_work", &[]).len(), 1);
+        assert!(snapshot.section("summer").is_none());
+        let note = client.create_titled_note(folder.source_directory, "Trip".into())?;
+        let snapshot = receive_change(&session, &events);
+        assert_eq!(snapshot.section("field_work").unwrap().count, 1);
+        assert_eq!(
+            snapshot
+                .notes_in_directory("field_work", &["summer".into()])
+                .len(),
+            1
+        );
+        client.save_source(SaveSourceInput {
+            note_id: note.note_id.clone(),
+            source_file: note.source_file,
+            expected_revision: note.revision,
+            markdown: "# Trip\n\nUpdated.\n".into(),
+        })?;
+        let snapshot = receive_change(&session, &events);
+        assert_eq!(
+            snapshot.note_content(&note.note_id).unwrap().content,
+            "Updated."
+        );
+        let removed = client.delete_folder(DeleteFolderInput {
+            source_directory: "field_work".into(),
+            recursive: true,
+        })?;
+        assert!(
+            receive_change(&session, &events)
+                .section("field_work")
+                .is_none()
+        );
+        client.restore_trash_item(removed.trash_id.unwrap())?;
+        let snapshot = receive_change(&session, &events);
+        assert_eq!(
+            snapshot.note_content(&note.note_id).unwrap().content,
+            "Updated."
+        );
+        session.shutdown();
+        Ok(())
     }
 
     #[test]

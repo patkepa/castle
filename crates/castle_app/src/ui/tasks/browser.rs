@@ -195,6 +195,56 @@ impl CastleApp {
         }
     }
 
+    pub(super) fn empty_tasks(&self, cx: &App) -> Div {
+        let query = self.task_search_input.read(cx).text().trim();
+        let (title, hint) = if !query.is_empty() {
+            (
+                "No matching tasks".to_owned(),
+                "Try a different search or clear the filter.",
+            )
+        } else if self.tasks.filter.is_some() {
+            (
+                "No tasks with this status".to_owned(),
+                "Choose another status to see more tasks.",
+            )
+        } else if self.tasks.form.is_some() {
+            (
+                "No tasks here yet".to_owned(),
+                "Save your task to see it here.",
+            )
+        } else if self.tasks.group == TaskGroup::All
+            && self
+                .library_state
+                .snapshot()
+                .is_some_and(|library| library.tasks.is_empty())
+        {
+            (
+                "No tasks yet".to_owned(),
+                "Choose New task to add your first one.",
+            )
+        } else {
+            let hint = match self.tasks.group {
+                TaskGroup::Completed => "Tasks you finish will appear here.",
+                TaskGroup::Today | TaskGroup::Upcoming => "Set a due date to see tasks here.",
+                TaskGroup::All => "You have no open tasks.",
+                _ => "Choose New task to add one here.",
+            };
+            (self.tasks.group.empty_title(), hint)
+        };
+        div()
+            .debug_selector(|| "task-empty-state".into())
+            .py_12()
+            .px_4()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_2()
+            .text_sm()
+            .text_color(rgb(TEXT))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(div().text_color(rgb(MUTED)).child(hint))
+    }
+
     pub(super) fn render_task_list(
         &self,
         tasks: Vec<&Task>,
@@ -235,58 +285,7 @@ impl CastleApp {
                 this.move_task_list_selection(ListMove::Last, window, cx)
             }));
         self.task_order_keys(list, cx)
-            .when(rows.is_empty(), |list| {
-                let query = self.task_search_input.read(cx).text().trim();
-                let (title, hint) = if !query.is_empty() {
-                    (
-                        "No matching tasks".to_owned(),
-                        "Try a different search or clear the filter.",
-                    )
-                } else if self.tasks.filter.is_some() {
-                    (
-                        "No tasks with this status".to_owned(),
-                        "Choose another status to see more tasks.",
-                    )
-                } else if self.tasks.form.is_some() {
-                    (
-                        "No tasks here yet".to_owned(),
-                        "Save your task to see it here.",
-                    )
-                } else if self.tasks.group == TaskGroup::All
-                    && self
-                        .library_state
-                        .snapshot()
-                        .is_some_and(|library| library.tasks.is_empty())
-                {
-                    (
-                        "No tasks yet".to_owned(),
-                        "Choose New task to add your first one.",
-                    )
-                } else {
-                    let hint = match self.tasks.group {
-                        TaskGroup::Completed => "Tasks you finish will appear here.",
-                        TaskGroup::Today | TaskGroup::Upcoming => {
-                            "Set a due date to see tasks here."
-                        }
-                        TaskGroup::All => "You have no open tasks.",
-                        _ => "Choose New task to add one here.",
-                    };
-                    (self.tasks.group.empty_title(), hint)
-                };
-                list.child(
-                    div()
-                        .py_12()
-                        .px_4()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap_2()
-                        .text_sm()
-                        .text_color(rgb(TEXT))
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                        .child(div().text_color(rgb(MUTED)).child(hint)),
-                )
-            })
+            .when(rows.is_empty(), |list| list.child(self.empty_tasks(cx)))
             .children(rows.into_iter().map(|row| {
                 match row {
                     ListRow::Header(group, remaining) => div()

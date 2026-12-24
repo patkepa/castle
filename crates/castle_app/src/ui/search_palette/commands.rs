@@ -15,6 +15,7 @@ use crate::{
         controls::{button, form_input},
         file_dialog::ProjectSave,
         library::title_case,
+        library_creation::EntryKind,
         phone::PhoneTab,
     },
 };
@@ -246,7 +247,7 @@ impl CastleApp {
     }
 
     fn current_folder_action(&self, library: &AppSnapshot) -> Option<PaletteAction> {
-        let parent = self.new_entry_directory(&self.route)?;
+        let parent = self.new_entry_directory(&self.route, EntryKind::Note)?;
         let mut path = parent.split('/');
         let section = library.section(path.next()?)?;
         let label = std::iter::once(section.label.clone())

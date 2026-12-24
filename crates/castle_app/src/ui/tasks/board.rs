@@ -44,12 +44,19 @@ impl CastleApp {
             .px_4()
             .py_3()
             .overflow_x_scroll();
-        self.task_order_keys(board, cx).children(
+        // Keep every status available as a drop target while moving a card.
+        let show_empty = self.library_state.preferences().show_empty_task_columns
+            || self.tasks.card_drag.is_some();
+        let board = self.task_order_keys(board, cx);
+        if !show_empty && tasks.is_empty() {
+            return board.child(self.empty_tasks(cx).w_full());
+        }
+        board.children(
             TASK_STATUSES
                 .into_iter()
                 .zip(&self.tasks.board_scroll)
                 .filter(|(status, _)| self.tasks.filter.is_none_or(|filter| filter == *status))
-                .map(|(status, scroll)| {
+                .filter_map(|(status, scroll)| {
                     let mut column = tasks
                         .iter()
                         .copied()
@@ -58,7 +65,8 @@ impl CastleApp {
                     if let Some(drag) = &self.tasks.card_drag {
                         drag.project(status, &mut column);
                     }
-                    self.task_column(status, scroll, &column, today, cx)
+                    (show_empty || !column.is_empty())
+                        .then(|| self.task_column(status, scroll, &column, today, cx))
                 }),
         )
     }
@@ -72,6 +80,7 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> Div {
         let list = div()
+            .debug_selector(|| format!("task-column-{}", status.as_str()))
             .id(SharedString::from(format!(
                 "task-column-{}",
                 status.as_str()

@@ -101,6 +101,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-=", ZoomInPeopleGraph, Some("CastlePeopleGraph")),
         KeyBinding::new("-", ZoomOutPeopleGraph, Some("CastlePeopleGraph")),
         KeyBinding::new("cmd-a", SelectAll, Some("CastleCanvas && !CastleTextInput")),
+        KeyBinding::new("cmd-v", Paste, Some("CastleCanvas && !CastleTextInput")),
+        KeyBinding::new("ctrl-v", Paste, Some("CastleCanvas && !CastleTextInput")),
         KeyBinding::new(
             "ctrl-a",
             SelectAll,

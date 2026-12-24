@@ -5,7 +5,7 @@ use crate::{
     ui::{
         actions::*,
         icons::icon,
-        text_input::{Redo, SelectAll, Undo},
+        text_input::{Paste, Redo, SelectAll, Undo},
     },
 };
 use castle_runtime::{AppSnapshot, CanvasNodeKind};
@@ -109,6 +109,13 @@ impl CastleApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all_canvas_nodes(cx)))
+            .on_action(cx.listener(|this, _: &Paste, window, cx| {
+                if let Some(active) = &this.canvas.active
+                    && active.focus.is_focused(window)
+                {
+                    this.paste_canvas_image(None, window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, nudge: &CanvasNudge, _, cx| {
                 this.nudge_canvas_selection(nudge.0, nudge.1, cx)
             }))
@@ -569,6 +576,14 @@ impl CastleApp {
                             this.pick_canvas_media(None, cx);
                         },
                     )),
+                )
+                .child(
+                    canvas_button("canvas-paste-image", "Paste image", false).on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.close_canvas_menu(cx);
+                            this.paste_canvas_image(None, window, cx);
+                        }),
+                    ),
                 )
             })
             .child(

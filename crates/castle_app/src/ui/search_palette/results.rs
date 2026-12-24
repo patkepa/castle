@@ -244,7 +244,7 @@ fn folder_rows(library: &AppSnapshot, search: Option<(&str, &[&str])>) -> Vec<Re
     let folders = library
         .folders
         .iter()
-        .filter(|folder| search.is_some() && folder.note_count > 0)
+        .filter(|_| search.is_some())
         .filter_map(|folder| {
             let label = library.section(&folder.section_id)?.label.as_str();
             Some((
@@ -266,10 +266,11 @@ fn folder_rows(library: &AppSnapshot, search: Option<(&str, &[&str])>) -> Vec<Re
                 .collect::<Vec<_>>()
                 .join(" / ");
             let score = if let Some((query, tokens)) = search {
-                if !matches(&normalize_search_text(&trail), tokens) {
+                let name = directory.last().map_or(section, String::as_str);
+                if !matches(&normalize_search_text(&format!("{trail} {name}")), tokens) {
                     return None;
                 }
-                label_score(&label, query, tokens)
+                label_score(&label, query, tokens).max(label_score(name, query, tokens))
             } else {
                 0
             };
@@ -351,6 +352,24 @@ mod tests {
             }
         };
         (session, snapshot)
+    }
+
+    #[test]
+    fn finds_empty_folders_including_those_already_in_notes() {
+        let temporary = tempfile::tempdir().unwrap();
+        fs::create_dir_all(temporary.path().join("library/notes/field_work")).unwrap();
+        let (session, library) = open(temporary.path());
+        for query in ["field work", "field_work"] {
+            let tokens = query.split_whitespace().collect::<Vec<_>>();
+            let rows = folder_rows(&library, Some((query, &tokens)));
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].label, "Field work");
+            assert!(
+                rows[0].target
+                    == PaletteTarget::Route(Route::browse("notes", vec!["field_work".into()]))
+            );
+        }
+        session.shutdown();
     }
 
     #[test]

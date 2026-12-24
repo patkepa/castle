@@ -73,7 +73,7 @@ impl Route {
     }
 
     pub(crate) fn from_library_path(path: &str, library: &AppSnapshot) -> Self {
-        Self::from_path(path, |path| {
+        let route = Self::from_path(path, |path| {
             library
                 .note_by_route(path)
                 .or_else(|| {
@@ -81,7 +81,15 @@ impl Route {
                     library.note_by_route(&decoded)
                 })
                 .map(|note| note.id.clone())
-        })
+        });
+        if let Self::Library {
+            section: Some(id), ..
+        } = &route
+            && library.section(id).is_none()
+        {
+            return Self::NotFound;
+        }
+        route
     }
 
     pub(crate) fn from_path(path: &str, note_id: impl FnOnce(&str) -> Option<String>) -> Self {
