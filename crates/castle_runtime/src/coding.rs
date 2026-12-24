@@ -188,6 +188,7 @@ pub enum Event {
     More(PathBuf, Vec<Recent>),
     Cursor(PathBuf, Option<String>),
     Models(Vec<Model>),
+    ModelsFailed(String),
     Limits(String),
     Notice(String),
     Thread(Key, Update),

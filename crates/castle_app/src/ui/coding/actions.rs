@@ -12,11 +12,6 @@ impl Thread {
         });
     }
 
-    pub(super) fn reset_field(&self, window: &mut Window, cx: &mut Context<CastleApp>) {
-        self.field
-            .update(cx, |field, cx| field.set_value("", window, cx));
-    }
-
     pub(super) fn writing(&self) -> bool {
         matches!(
             self.activity,
@@ -60,6 +55,24 @@ impl Thread {
 }
 
 impl CastleApp {
+    pub(in crate::ui) fn escape_code(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.route == Route::Code
+            && self
+                .coding
+                .threads
+                .get(self.coding.selected)
+                .is_some_and(|t| t.panel != Panel::None)
+        {
+            self.set_code_panel(Panel::None, window, cx);
+            return true;
+        }
+        false
+    }
+
     pub(super) fn code_suggest(&mut self, input: Entity<TextareaState>, cx: &mut Context<Self>) {
         let Some(t) = self.coding.threads.iter_mut().find(|t| t.draft == input) else {
             return;
@@ -96,18 +109,32 @@ impl CastleApp {
     ) {
         let t = self.coding.current_mut();
         t.panel = if t.panel == panel { Panel::None } else { panel };
-        t.reset_field(window, cx);
+        window.focus(&t.page_focus, cx);
         match t.panel {
-            Panel::Settings => {
-                self.coding.send(Action::Models);
-            }
             Panel::Changes => {
                 t.repo.refresh = true;
                 t.repo.preview = None;
             }
-            Panel::Manage | Panel::Find => window.focus(&t.field.focus_handle(cx), cx),
-            Panel::None => window.focus(&t.draft.focus_handle(cx), cx),
-            Panel::Projects => {}
+            Panel::Manage | Panel::Find if t.panel == Panel::Find || t.id.is_some() => {
+                let search = t.panel == Panel::Find;
+                let value = if search { String::new() } else { t.title() };
+                t.field.update(cx, |field, cx| {
+                    field.set_placeholder(
+                        if search {
+                            "Search loaded messages and thread titles…"
+                        } else {
+                            "Thread title"
+                        },
+                        window,
+                        cx,
+                    );
+                    field.set_value(value.clone(), window, cx);
+                    field.set_selected_range(0..value.len(), cx);
+                });
+                window.focus(&t.field.focus_handle(cx), cx);
+            }
+            Panel::None if t.folder.is_some() => window.focus(&t.draft.focus_handle(cx), cx),
+            _ => {}
         }
         cx.notify();
     }
@@ -388,11 +415,15 @@ impl CastleApp {
             return;
         };
         let prompt = index.map(|i| t.turns[i].prompt.clone());
+        let model = t.options.model.clone();
+        let effort = t.options.effort.clone();
         let last_turn = index
             .and_then(|i| i.checked_sub(1))
             .and_then(|i| t.turns[i].id.clone());
         self.new_thread(window, cx);
         let t = self.coding.current_mut();
+        t.options.model = model;
+        t.options.effort = effort;
         if let Some(prompt) = prompt {
             t.set_draft(prompt, window, cx);
         }
@@ -599,9 +630,6 @@ impl CastleApp {
             }
             "f" if command => self.search_code(window, cx),
             "." if command => self.stop_code(key, window, cx),
-            "escape" if self.coding.current().panel != Panel::None => {
-                self.set_code_panel(Panel::None, window, cx)
-            }
             "enter" if command && focused && self.coding.current().busy() => {
                 self.code_followup(true, window, cx)
             }

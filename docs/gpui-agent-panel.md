@@ -112,10 +112,20 @@ forms are declined. Unsupported callbacks return an error.
 
 ### Running and reviewing work
 
-- **Return** sends a new turn or queues a follow-up. **⌘Return** steers
-  the running turn. **Stop** interrupts the turn and leaves applied edits
-  in place. After interruption or failure, review the paused queue before
-  choosing **Send next**. Pending requests stay with the originating thread.
+- The gear opens **Code settings** after sign-in. **New threads** sets this
+  account’s defaults on this device. Choose **Codex default** to leave the
+  model to the CLI. Select a model to see the reasoning efforts it offers.
+  **This thread** and the composer menus change only the selected thread.
+  Existing queued messages retain their original options. **Refresh**
+  requests available models and usage again.
+- By default, **Return** sends a new turn or queues a follow-up.
+  **Shift-Return** adds a line. Turn off **Send with Return** to add
+  a line with Return and send with **⌘Return** while idle. During a
+  turn, **Queue** schedules a follow-up and **⌘Return** steers the
+  current turn with either setting.
+- **Stop** interrupts the turn and leaves applied edits in place. After
+  interruption or failure, review the paused queue before choosing
+  **Send next**. Pending requests stay with the originating thread.
 - **Changes** shows Git status for the project, including changes present
   before the latest turn. Inspect the file or diff and add feedback to the
   draft. **Draft commit** and **Draft PR** prepare prompts for review.
@@ -135,15 +145,17 @@ forms are declined. Unsupported callbacks return an error.
 A new thread starts on first send. The sidebar groups open threads by
 project and shows waiting, working and unread states. Click **Code** in
 the top bar to jump to a thread needing input or an unread result.
-**Thread and projects** offers rename, pin, fork, compact, archive, search
-and recent projects. Search uses loaded messages and thread titles. Load
-earlier turns or older threads to extend the results. Closing a thread
-releases it without deleting Codex history. On a reconnect, Castle reads
-the stored turns before sending a follow-up.
+The folder menu switches projects and keeps unfinished drafts in their
+original threads. **Thread and projects** (…) offers rename, pin, fork,
+compact, archive, search and recent projects. Search uses loaded messages
+and thread titles. Load earlier turns or older threads to extend the
+results. Closing a thread releases it without deleting Codex history.
+On a reconnect, Castle reads the stored turns before sending a follow-up.
 
-Pinned items, project context, text drafts and queued
-messages are kept in a local JSON cache for the CLI account, outside
-Castle libraries and sync. The cache may contain source or note excerpts.
+Castle keeps Code settings, thread model choices, pinned items, project
+context, text drafts and queued messages in a local JSON cache for the
+CLI account, outside Castle libraries and sync. The cache may contain
+source or note excerpts.
 Restore drafts from **Recent projects** and review them before sending.
 Clipboard images expire on close. Optional notifications in the packaged
 Mac app report a status without including project or conversation text.
@@ -151,8 +163,9 @@ Mac app report a status without including project or conversation text.
 Castle supplies no library search tool to Code. **Implement with Codex…**
 on a task fills a draft. Dropping a note or Canvas tab inserts a bounded
 excerpt, using selected Canvas nodes when available. **Save draft as
-context** stores text for that project. **Insert context** adds it to
-a draft. Review any private material before sending. **Save note** asks
+context** in Code settings stores text for that project. Use **Insert
+context** or the composer’s **+** menu to add it to a draft.
+Review any private material before sending. **Save note** asks
 before storing a response in the current library. **New task** opens an
 editable task form.
 

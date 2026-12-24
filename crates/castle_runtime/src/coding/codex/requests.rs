@@ -265,9 +265,8 @@ impl Server<'_> {
             Pending::SignIn => (self.emit)(Event::SignedOut(Some(error.into()))),
             Pending::Initialize | Pending::Account => bail!("Codex reported an error. {error}"),
             Pending::Limits => (self.emit)(Event::Limits("Usage unavailable".into())),
-            Pending::List(..) | Pending::Close | Pending::Models => {
-                (self.emit)(Event::Notice(error.into()))
-            }
+            Pending::Models => (self.emit)(Event::ModelsFailed(error.into())),
+            Pending::List(..) | Pending::Close => (self.emit)(Event::Notice(error.into())),
         }
         Ok(())
     }

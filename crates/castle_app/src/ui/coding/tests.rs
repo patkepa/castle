@@ -43,20 +43,15 @@ fn click(cx: &mut VisualTestContext, id: &'static str) {
     cx.run_until_parked();
 }
 
-#[gpui::test]
-fn sign_in_send_follow_up_and_approve_in_the_originating_thread(cx: &mut gpui::TestAppContext) {
-    #[cfg(target_os = "macos")]
-    let cx = &mut gpui::TestAppContext::build_with_text_system(
-        cx.dispatcher.clone(),
-        None,
-        std::sync::Arc::new(gpui_apple::AppleTextSystem::new()),
-    );
+fn code_window<'a>(
+    cx: &'a mut gpui::TestAppContext,
+    root: &Path,
+) -> (Entity<CastleApp>, &'a mut VisualTestContext, LibrarySession) {
     cx.update(crate::theme::init_kit);
     cx.update(crate::ui::bind_keys);
     cx.update(|cx| cx.set_reduce_motion(true));
     let layout = FormFactor::Desktop;
-    let temp = tempfile::tempdir().unwrap();
-    let (launcher, session, ready) = project(temp.path());
+    let (launcher, session, ready) = project(root);
     let mut handle = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
         let app = cx.new(|cx| {
@@ -75,6 +70,19 @@ fn sign_in_send_follow_up_and_approve_in_the_originating_thread(cx: &mut gpui::T
     app.update(cx, |app, cx| app.navigate(Route::Code, cx));
     cx.run_until_parked();
     assert!(cx.debug_bounds("code-page").is_some());
+    (app, cx, session)
+}
+
+#[gpui::test]
+fn sign_in_send_follow_up_and_approve_in_the_originating_thread(cx: &mut gpui::TestAppContext) {
+    #[cfg(target_os = "macos")]
+    let cx = &mut gpui::TestAppContext::build_with_text_system(
+        cx.dispatcher.clone(),
+        None,
+        std::sync::Arc::new(gpui_apple::AppleTextSystem::new()),
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let (app, cx, session) = code_window(cx, temp.path());
     app.update(cx, |app, cx| app.coding.event(Event::SignedOut(None), cx));
     click(cx, "code-sign-in");
     app.update(cx, |app, cx| {
@@ -244,29 +252,8 @@ fn steers_queues_and_recovers_without_replaying_work(cx: &mut gpui::TestAppConte
         None,
         std::sync::Arc::new(gpui_apple::AppleTextSystem::new()),
     );
-    cx.update(crate::theme::init_kit);
-    cx.update(crate::ui::bind_keys);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let temp = tempfile::tempdir().unwrap();
-    let (launcher, session, ready) = project(temp.path());
-    let mut handle = None;
-    let (_, cx) = cx.add_window_view(|window, cx| {
-        let app = cx.new(|cx| {
-            let mut app =
-                CastleApp::with_layout(launcher, Ok(vec![]), Ok(None), FormFactor::Desktop, cx);
-            app.library_chooser_visible = false;
-            app.library_state.activate(session.epoch());
-            app.library_state.apply(ready);
-            app.client = Some(session.client());
-            app
-        });
-        handle = Some(app.clone());
-        gpui_kit::base::Root::new(app, window, cx)
-    });
-    let app = handle.unwrap();
-    cx.simulate_resize(size(px(1150.), px(820.)));
-    app.update(cx, |app, cx| app.navigate(Route::Code, cx));
-    cx.run_until_parked();
+    let (app, cx, session) = code_window(cx, temp.path());
     app.update(cx, |app, cx| {
         app.coding.event(
             Event::Ready {
@@ -499,6 +486,320 @@ fn steers_queues_and_recovers_without_replaying_work(cx: &mut gpui::TestAppConte
             ));
             assert!(app.coding.current().activity == Activity::Resuming);
         });
+    });
+    session.shutdown();
+}
+
+fn choose_menu_item(cx: &mut VisualTestContext, button: &'static str, label: &str) {
+    use gpui_kit::test::TestWindowExt;
+    click(cx, button);
+    let point = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .within("popup-menu")
+            .find_by_label(label)
+            .bounds()
+            .center()
+    });
+    cx.simulate_click(point, Modifiers::default());
+    cx.run_until_parked();
+}
+
+fn check_menu_selection(cx: &mut VisualTestContext, button: &'static str, label: &str) {
+    use gpui_kit::test::TestWindowExt;
+    click(cx, button);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.within("popup-menu").find_by_label(label).checked(),
+            Some(true)
+        );
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("popup-menu").is_none());
+    });
+}
+
+#[gpui::test]
+fn separates_thread_options_from_defaults_and_keeps_drafts_when_switching(
+    cx: &mut gpui::TestAppContext,
+) {
+    #[cfg(target_os = "macos")]
+    let cx = &mut gpui::TestAppContext::build_with_text_system(
+        cx.dispatcher.clone(),
+        None,
+        std::sync::Arc::new(gpui_apple::AppleTextSystem::new()),
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let (app, cx, session) = code_window(cx, temp.path());
+    cx.simulate_resize(size(px(540.), px(740.)));
+    let ready = |owner: &str| Event::Ready {
+        owner: owner.to_string(),
+        plan: "plus".into(),
+    };
+    app.update(cx, |app, cx| {
+        app.coding.event(ready("one"), cx);
+        assert!(matches!(app.coding.commands.pop(), Some(Action::Models)));
+        app.coding
+            .event(Event::ModelsFailed("Try again".into()), cx);
+    });
+    click(cx, "code-settings");
+    assert!(cx.debug_bounds("code-thread-model").is_none());
+    click(cx, "code-refresh-models");
+    app.update(cx, |app, cx| {
+        assert!(matches!(app.coding.commands.pop(), Some(Action::Models)));
+        app.coding.event(
+            Event::Models(vec![
+                Model {
+                    id: "model-a".into(),
+                    efforts: vec!["medium".into(), "xhigh".into()],
+                    default_effort: "medium".into(),
+                },
+                Model {
+                    id: "model-b".into(),
+                    efforts: vec![],
+                    default_effort: String::new(),
+                },
+            ]),
+            cx,
+        );
+        assert!(app.coding.model_error.is_none());
+    });
+    choose_menu_item(cx, "code-default-model", "model-a");
+    choose_menu_item(cx, "code-default-effort", "Extra high");
+    check_menu_selection(cx, "code-default-effort", "Extra high");
+    assert!(cx.debug_bounds("code-panel-close").is_some());
+    cx.update(|window, cx| {
+        use gpui_kit::test::TestWindowExt;
+        window.click("code-send-on-enter", cx);
+    });
+    click(cx, "code-panel-close");
+    click(cx, "code-folder");
+    cx.simulate_path_prompt_response(|_| Some(vec![temp.path().join("Example")]));
+    cx.run_until_parked();
+    cx.simulate_input("Original draft");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    app.update(cx, |app, cx| {
+        let t = app.coding.current();
+        assert_eq!(t.options.model.as_deref(), Some("model-a"));
+        assert_eq!(t.options.effort.as_deref(), Some("xhigh"));
+        assert_eq!(t.draft.read(cx).value(), "Original draft\n");
+    });
+    choose_menu_item(cx, "code-model", "model-b");
+    assert!(cx.debug_bounds("code-effort").is_none());
+    cx.update(|window, cx| {
+        assert!(
+            app.read(cx)
+                .coding
+                .current()
+                .draft
+                .focus_handle(cx)
+                .is_focused(window)
+        );
+    });
+    click(cx, "code-project");
+    click(cx, "code-open-other");
+    cx.simulate_path_prompt_response(|_| None);
+    cx.run_until_parked();
+    app.update(cx, |app, cx| {
+        assert_eq!(app.coding.threads.len(), 1);
+        assert_eq!(
+            app.coding.current().draft.read(cx).value(),
+            "Original draft\n"
+        );
+    });
+    click(cx, "code-open-other");
+    let other = temp.path().join("Other");
+    fs::create_dir(&other).unwrap();
+    cx.simulate_path_prompt_response(|_| Some(vec![other]));
+    cx.run_until_parked();
+    app.update(cx, |app, cx| {
+        assert_eq!(app.coding.threads.len(), 2);
+        let t = app.coding.current();
+        assert!(t.draft.read(cx).value().is_empty());
+        assert_eq!(t.options.model.as_deref(), Some("model-a"));
+        assert_eq!(t.options.effort.as_deref(), Some("xhigh"));
+    });
+    // In a narrow window the folder menu still provides a way back to a draft.
+    click(cx, "code-project");
+    click(cx, "code-active-0");
+    cx.simulate_keystrokes("cmd-shift-]");
+    cx.run_until_parked();
+    app.update(cx, |app, _| assert_eq!(app.coding.selected, 1));
+    cx.simulate_keystrokes("cmd-shift-[");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    app.update(cx, |app, cx| {
+        let coding = &mut app.coding;
+        let Some(Action::Send {
+            key,
+            prompt,
+            options,
+            ..
+        }) = coding.commands.pop()
+        else {
+            panic!("⌘Return should send the original draft")
+        };
+        assert_eq!(prompt, "Original draft");
+        assert_eq!(options.model.as_deref(), Some("model-b"));
+        assert!(options.effort.is_none());
+        coding.event(
+            Event::Thread(
+                key,
+                Update::Opened {
+                    id: "saved".into(),
+                    model: "model-b".into(),
+                    history: None,
+                },
+            ),
+            cx,
+        );
+        coding.event(Event::Thread(key, Update::Finished(None)), cx);
+    });
+    app.update(cx, |app, cx| {
+        app.coding.current_mut().repo.status = Some(castle_runtime::coding::git::Status {
+            head: "abc".into(),
+            branch: "feature".into(),
+            branches: vec!["main".into(), "feature".into()],
+            ..Default::default()
+        });
+        cx.notify();
+    });
+    click(cx, "code-changes");
+    choose_menu_item(cx, "code-base", "main");
+    check_menu_selection(cx, "code-base", "main");
+    click(cx, "code-manage");
+    cx.simulate_input("Renamed");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    app.update(cx, |app, cx| {
+        assert!(
+            matches!(app.coding.commands.pop(), Some(Action::Rename {name,..}) if name == "Renamed")
+        );
+        app.coding.event(ready("two"), cx);
+    });
+    cx.run_until_parked();
+    app.update(cx, |app, cx| {
+        assert!(app.coding.preferences.selections.is_empty());
+        assert!(app.coding.preferences.defaults.options().model.is_none());
+        assert!(!app.coding.preferences.newline_on_enter);
+        assert!(app.coding.models.is_empty());
+        assert!(matches!(app.coding.commands.pop(), Some(Action::Models)));
+        app.coding.event(ready("one"), cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            assert!(app.coding.preferences.newline_on_enter);
+            app.open_code_project(temp.path().join("Example"), None, window, cx);
+            assert_eq!(
+                app.coding.current().options.effort.as_deref(),
+                Some("xhigh")
+            );
+            app.resume_thread("saved", window, cx);
+            assert_eq!(
+                app.coding.current().options.model.as_deref(),
+                Some("model-b")
+            );
+            assert!(app.coding.current().options.effort.is_none());
+        });
+    });
+    app.update(cx, |app, cx| {
+        let key = app.coding.current().key();
+        app.coding.event(
+            Event::Thread(
+                key,
+                Update::Opened {
+                    id: "saved".into(),
+                    model: "model-b".into(),
+                    history: Some(vec![]),
+                },
+            ),
+            cx,
+        );
+    });
+    // A refresh may remove the previously chosen effort. Selecting the
+    // same model should repair the default without changing this thread.
+    app.update(cx, |app, cx| {
+        app.coding.event(
+            Event::Models(vec![Model {
+                id: "model-a".into(),
+                efforts: vec!["low".into()],
+                default_effort: "low".into(),
+            }]),
+            cx,
+        );
+    });
+    click(cx, "code-settings");
+    choose_menu_item(cx, "code-default-model", "model-a");
+    check_menu_selection(cx, "code-default-effort", "Low");
+    app.update(cx, |app, _| {
+        assert_eq!(
+            app.coding.current().options.model.as_deref(),
+            Some("model-b")
+        );
+        assert_eq!(
+            app.coding.preferences.defaults.options().effort.as_deref(),
+            Some("low")
+        );
+    });
+    session.shutdown();
+}
+
+#[gpui::test]
+fn attachments_and_saved_context_stay_with_the_project(cx: &mut gpui::TestAppContext) {
+    #[cfg(target_os = "macos")]
+    let cx = &mut gpui::TestAppContext::build_with_text_system(
+        cx.dispatcher.clone(),
+        None,
+        std::sync::Arc::new(gpui_apple::AppleTextSystem::new()),
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let (app, cx, session) = code_window(cx, temp.path());
+    app.update(cx, |app, cx| {
+        app.coding.event(
+            Event::Ready {
+                owner: "test".into(),
+                plan: "plus".into(),
+            },
+            cx,
+        );
+    });
+    click(cx, "code-folder");
+    let folder = temp.path().join("Example").canonicalize().unwrap();
+    cx.simulate_path_prompt_response(|_| Some(vec![folder.clone()]));
+    cx.run_until_parked();
+    cx.simulate_input("Run the formatter first.");
+    choose_menu_item(cx, "code-attach", "Project folder…");
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.directories && !options.files);
+        Some(vec![folder.join("notes")])
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("code-remove-attachment-0").is_some());
+    click(cx, "code-settings");
+    click(cx, "code-memorize");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("code-panel-close").is_none());
+    assert!(cx.debug_bounds("code-remove-attachment-0").is_some());
+    click(cx, "code-new");
+    assert!(cx.debug_bounds("code-remove-attachment-0").is_none());
+    choose_menu_item(cx, "code-attach", "Insert project context");
+    app.update(cx, |app, cx| {
+        let t = app.coding.current();
+        assert_eq!(t.draft.read(cx).value(), "Run the formatter first.");
+        assert!(t.options.attachments.is_empty());
+    });
+    click(cx, "code-thread-0");
+    click(cx, "code-remove-attachment-0");
+    app.update(cx, |app, _| {
+        assert!(app.coding.current().options.attachments.is_empty());
     });
     session.shutdown();
 }

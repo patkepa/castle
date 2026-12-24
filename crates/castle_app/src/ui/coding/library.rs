@@ -101,62 +101,77 @@ impl CastleApp {
         .detach();
     }
 
+    pub(super) fn insert_code_context(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let t = self.coding.current();
+        let Some(text) = t
+            .folder
+            .as_ref()
+            .and_then(|f| self.coding.preferences.memory.get(f.path()))
+        else {
+            return;
+        };
+        let old = t.draft.read(cx).value();
+        t.set_draft(
+            if old.is_empty() {
+                text.clone()
+            } else {
+                format!("{old}\n\n{text}")
+            },
+            window,
+            cx,
+        );
+        window.focus(&t.draft.focus_handle(cx), cx);
+        self.coding.current_mut().panel = Panel::None;
+        cx.notify();
+    }
+
     pub(super) fn code_memory(&self, t: &Thread, cx: &mut Context<Self>) -> Div {
-        let path = t.folder.as_ref().unwrap().path();
-        let help = "Drop a note or Canvas tab onto your draft. Save an excerpt locally to reuse it in this project.";
-        let mut view = column().child(caption(help));
+        let Some(folder) = &t.folder else {
+            return column();
+        };
+        let path = folder.path().to_owned();
+        let saved = self.coding.preferences.memory.get(&path);
+        let mut view = column().child(caption(
+            "Save text on this device. Insert it into a message to share it with Codex.",
+        ));
+        let label = if saved.is_some() {
+            "Replace with draft"
+        } else {
+            "Save draft as context"
+        };
+        let target = path.clone();
         let mut actions = row().flex_wrap().child(
-            button("code-memorize", "Save draft as context")
+            button("code-memorize", label)
                 .disabled(t.draft.read(cx).value().trim().is_empty())
-                .on_click(cx.listener(|app, _, _, cx| {
-                    let t = app.coding.current();
-                    let path = t.folder.as_ref().unwrap().path().to_owned();
-                    let text = t.draft.read(cx).value().to_string();
-                    app.coding.preferences.memory.insert(path, text);
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    let text = app.coding.current().draft.read(cx).value().to_string();
+                    app.coding.preferences.memory.insert(target.clone(), text);
                     app.coding.dirty = true;
                     cx.notify();
                 })),
         );
-        if let Some(saved) = self.coding.preferences.memory.get(path) {
-            let text = saved.clone();
+        if let Some(saved) = saved {
             view = view.child(
-                caption(
-                    saved
-                        .lines()
-                        .find(|l| !l.trim().is_empty())
-                        .unwrap_or_default()
-                        .to_owned(),
-                )
-                .truncate(),
+                gpui::div()
+                    .id("code-context-preview")
+                    .max_h(px(100.))
+                    .overflow_y_scroll()
+                    .rounded_md()
+                    .p_2()
+                    .bg(gpui::rgb(crate::theme::PANEL))
+                    .child(caption(saved.clone())),
             );
             actions = actions
-                .child(
-                    button("code-recall", "Insert context").on_click(cx.listener(
-                        move |app, _, window, cx| {
-                            let t = app.coding.current_mut();
-                            let old = t.draft.read(cx).value();
-                            t.set_draft(format!("{old}\n\n{text}"), window, cx);
-                            t.panel = Panel::None;
-                            window.focus(&t.draft.focus_handle(cx), cx);
-                            cx.notify();
-                        },
-                    )),
-                )
-                .child(
-                    button("code-forget", "Forget").on_click(cx.listener(|app, _, _, cx| {
-                        let path = app
-                            .coding
-                            .current()
-                            .folder
-                            .as_ref()
-                            .unwrap()
-                            .path()
-                            .to_owned();
+                .child(button("code-recall", "Insert context").on_click(
+                    cx.listener(|app, _, window, cx| app.insert_code_context(window, cx)),
+                ))
+                .child(button("code-forget", "Forget").on_click(cx.listener(
+                    move |app, _, _, cx| {
                         app.coding.preferences.memory.remove(&path);
                         app.coding.dirty = true;
                         cx.notify();
-                    })),
-                );
+                    },
+                )));
         }
         view.child(actions)
     }

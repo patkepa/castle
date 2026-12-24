@@ -13,6 +13,9 @@ pub(super) struct Preferences {
     pub pins: HashSet<String>,
     pub names: HashMap<String, String>,
     pub drafts: Vec<Draft>,
+    pub defaults: settings::Selection,
+    pub selections: HashMap<String, settings::Selection>,
+    pub newline_on_enter: bool,
     pub notify: bool,
     pub memory: HashMap<PathBuf, String>,
 }
@@ -86,6 +89,8 @@ impl Coding {
         self.journal = None;
         self.preferences = Preferences::default();
         self.models.clear();
+        self.models_loading = false;
+        self.model_error = None;
         self.limits.clear();
         self.cursors.clear();
         self.pending_prompt = None;
@@ -135,6 +140,7 @@ impl CastleApp {
                 }
             }
             self.coding.cache = Some(file);
+            self.coding.sync_send_key(cx);
         }
         if self.coding.dirty && self.coding.cache.is_some() {
             self.coding.dirty = false;
@@ -184,7 +190,9 @@ impl CastleApp {
             let folder = self.coding.current().folder.clone();
             self.coding.threads.retain(|t| !t.archived);
             if self.coding.threads.is_empty() {
-                self.coding.threads.push(Thread::new(folder, window, cx));
+                self.coding
+                    .threads
+                    .push(Thread::new(folder, &self.coding.preferences, window, cx));
             }
             self.coding.selected = self
                 .coding
@@ -278,53 +286,64 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) {
         match Workspace::open(&path) {
-            Ok(folder) => {
-                let saved = draft.and_then(|i| self.coding.preferences.drafts.get(i).cloned());
-                if let Some(id) = saved.as_ref().and_then(|d| d.id.as_ref())
-                    && let Some(index) = self
-                        .coding
-                        .threads
-                        .iter()
-                        .position(|t| t.id.as_ref() == Some(id))
-                {
-                    self.select_thread(index, window, cx);
-                } else {
-                    let t = self.coding.current();
-                    // A task can fill the first draft before a project is chosen.
-                    if (t.has_draft(cx) && (t.folder.is_some() || saved.is_some()))
-                        || t.id.is_some()
-                        || t.busy()
-                        || t.repo.action
-                        || !t.turns.is_empty()
-                    {
-                        self.new_thread(window, cx);
-                    }
-                    let t = self.coding.current_mut();
-                    t.set_folder(folder.clone());
-                    self.coding.remember(&folder);
-                    self.coding.send(Action::List(folder));
-                    if let Some(id) = saved.as_ref().and_then(|d| d.id.as_ref()) {
-                        self.resume_thread(id, window, cx);
-                    }
-                }
-                if let Some(saved) = saved {
-                    let t = self.coding.current_mut();
-                    if t.has_draft(cx) {
-                        t.queue_paused = true;
-                        t.queue.push_back(saved.message);
-                    } else {
-                        t.options = saved.message.options;
-                        t.set_draft(saved.message.prompt, window, cx);
-                    }
-                    self.coding.preferences.drafts.remove(draft.unwrap());
-                    self.coding.dirty = true;
-                }
-                window.focus(&self.coding.current().draft.focus_handle(cx), cx);
-            }
+            Ok(folder) => self.open_code_workspace(folder, draft, window, cx),
             Err(error) => {
-                self.coding.current_mut().notice = Some(format!("Couldn’t reopen project. {error}"))
+                self.coding.current_mut().notice =
+                    Some(format!("Couldn’t reopen project. {error}"));
+                cx.notify();
             }
         }
+    }
+
+    pub(super) fn open_code_workspace(
+        &mut self,
+        folder: Workspace,
+        draft: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let saved = draft.and_then(|i| self.coding.preferences.drafts.get(i).cloned());
+        if let Some(id) = saved.as_ref().and_then(|d| d.id.as_ref())
+            && let Some(index) = self
+                .coding
+                .threads
+                .iter()
+                .position(|t| t.id.as_ref() == Some(id))
+        {
+            self.select_thread(index, window, cx);
+        } else {
+            let t = self.coding.current();
+            // A task can fill the first draft before a project is chosen.
+            if (t.has_draft(cx) && (t.folder.is_some() || saved.is_some()))
+                || t.id.is_some()
+                || t.busy()
+                || t.repo.action
+                || !t.turns.is_empty()
+            {
+                self.new_thread(window, cx);
+            }
+            let coding = &mut self.coding;
+            coding.threads[coding.selected]
+                .set_folder(folder.clone(), &coding.preferences.defaults);
+            self.coding.remember(&folder);
+            self.coding.send(Action::List(folder));
+            if let Some(id) = saved.as_ref().and_then(|d| d.id.as_ref()) {
+                self.resume_thread(id, window, cx);
+            }
+        }
+        if let Some(saved) = saved {
+            let t = self.coding.current_mut();
+            if t.has_draft(cx) {
+                t.queue_paused = true;
+                t.queue.push_back(saved.message);
+            } else {
+                t.options = saved.message.options;
+                t.set_draft(saved.message.prompt, window, cx);
+            }
+            self.coding.preferences.drafts.remove(draft.unwrap());
+            self.coding.dirty = true;
+        }
+        window.focus(&self.coding.current().draft.focus_handle(cx), cx);
         cx.notify();
     }
 }

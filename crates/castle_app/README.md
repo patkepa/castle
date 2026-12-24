@@ -54,22 +54,30 @@ in the same thread. Codex can edit files, run commands and send source
 and command output to OpenAI. Inspect requests for additional access
 before choosing **Allow once**.
 
+Open **Code settings** with the gear, even before choosing a folder.
+Set the model and reasoning effort for **New threads** or change **This
+thread** from the composer. The effort menu appears for models that offer
+reasoning choices. **Refresh** reloads available models and usage.
+Turn off **Send with Return** to write multiple lines with Return. In that
+case, ⌘Return sends an idle draft and **Queue** schedules a follow-up.
+
 | Shortcut | Action |
 | --- | --- |
-| Return / Shift-Return | Send or queue a follow-up / insert a line break |
+| Return / Shift-Return | Send or queue by default / insert a line break |
 | ⌘Return / ⌘. | Steer the running turn / stop it |
 | ↑ / ↓ in an empty composer | Recall earlier prompts or return to an empty draft |
 | ⌘F / Escape | Search loaded messages and threads / close the panel |
 | ⌘⇧N / ⌘⇧[ / ⌘⇧] | Start a thread / select the previous or next open thread |
 
-Use `@` for project files, `$` for skills, or paste an image. Drop a note or
-Canvas tab onto the composer to include an excerpt. Check the draft before
-sending it. Open the model label to choose effort and inspect usage.
+Use the composer’s **+** menu for files, folders and images. Type `@` for
+project files or `$` for skills. Drop a note or Canvas tab onto the
+composer to include an excerpt. Check the draft before sending it.
+Save reusable text under **Project context** in Code settings.
 Try `/diff`, `/model` or `/compact`.
 
 Open **Changes** to inspect Git diffs, comment on a hunk or start a
 separate worktree from a local branch or HEAD. **Stop** leaves
-applied edits in place and pauses the queue. Use **Thread and projects**
+applied edits in place and pauses the queue. Use **Thread and projects** (…)
 to pin, rename, fork or archive a thread and recover local text drafts.
 See [coding sessions](../../docs/gpui-agent-panel.md#code) for permissions,
 storage and undo limits.

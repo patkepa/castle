@@ -5,6 +5,7 @@ mod library;
 mod panels;
 mod recovery;
 mod repository;
+mod settings;
 mod transcript;
 mod view;
 
@@ -29,6 +30,8 @@ pub(super) struct Coding {
     generation: u64,
     cursors: HashMap<PathBuf, String>,
     models: Vec<Model>,
+    models_loading: bool,
+    model_error: Option<String>,
     limits: String,
     preferences: recovery::Preferences,
     cache: Option<PathBuf>,
@@ -83,6 +86,7 @@ struct Questions {
 }
 
 struct Thread {
+    page_focus: gpui::FocusHandle,
     draft: Entity<TextareaState>,
     field: Entity<TextareaState>,
     answer: Entity<TextareaState>,
@@ -132,12 +136,17 @@ enum Activity {
 }
 
 impl Thread {
-    fn new(folder: Option<Workspace>, window: &mut Window, cx: &mut Context<CastleApp>) -> Self {
+    fn new(
+        folder: Option<Workspace>,
+        prefs: &recovery::Preferences,
+        window: &mut Window,
+        cx: &mut Context<CastleApp>,
+    ) -> Self {
         let draft = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 5)
                 .soft_wrap(true)
-                .submit_on_enter(true)
+                .submit_on_enter(!prefs.newline_on_enter)
                 .placeholder("Ask Codex to make a change or explain the code…")
         });
         let field = cx.new(|cx| {
@@ -168,12 +177,13 @@ impl Thread {
         })
         .detach();
         Self {
+            page_focus: cx.focus_handle(),
             draft,
             field,
             answer,
             panel: Panel::None,
             title: None,
-            options: Options::default(),
+            options: prefs.defaults.options(),
             repo: Default::default(),
             queue: VecDeque::new(),
             steering: None,
@@ -206,10 +216,10 @@ impl Thread {
         }
     }
 
-    fn set_folder(&mut self, folder: Workspace) {
+    fn set_folder(&mut self, folder: Workspace, defaults: &settings::Selection) {
         self.folder = Some(folder);
         self.repo = Default::default();
-        self.options = Options::default();
+        self.options = defaults.options();
         self.panel = Panel::None;
         self.notice = None;
         self.query = None;
@@ -296,6 +306,7 @@ impl Thread {
             Update::Model(model) => {
                 self.model = model;
                 self.options.model = None;
+                self.options.effort = None;
             }
             Update::Usage(label) => self.usage = label,
             Update::Skills(path, skills) => {
@@ -463,6 +474,7 @@ impl Coding {
             }
             Event::Disconnected(error) => {
                 self.client = None;
+                self.models_loading = false;
                 self.notice = Some(error);
                 self.connection = Connection::Failed;
                 for thread in self.threads.iter_mut().filter(|t| t.busy()) {
@@ -473,11 +485,11 @@ impl Coding {
             }
             Event::OpenBrowser(url) => cx.open_url(&url),
             Event::Ready { plan, owner } => {
-                if self
+                let changed = self
                     .owner
                     .as_ref()
-                    .is_some_and(|previous| *previous != owner)
-                {
+                    .is_some_and(|previous| *previous != owner);
+                if changed {
                     // A reconnect may have picked up a different CLI login.
                     // Never attach a previous account's threads to it.
                     self.reset_account(cx);
@@ -486,8 +498,11 @@ impl Coding {
                     self.selected = 0;
                 }
                 self.owner = Some(owner);
-                let first = !matches!(self.connection, Connection::Ready(_));
+                let first = changed || !matches!(self.connection, Connection::Ready(_));
                 self.connection = Connection::Ready(plan);
+                if first {
+                    self.refresh_models();
+                }
                 if first
                     && let Some(folder) = self
                         .threads
@@ -497,7 +512,15 @@ impl Coding {
                     self.send(Action::List(folder));
                 }
             }
-            Event::Models(models) => self.models = models,
+            Event::Models(models) => {
+                self.models_loading = false;
+                self.model_error = None;
+                self.models = models;
+            }
+            Event::ModelsFailed(error) => {
+                self.models_loading = false;
+                self.model_error = Some(error);
+            }
             Event::Limits(label) => self.limits = label,
             Event::More(path, threads) => self.recent.entry(path).or_default().extend(threads),
             Event::Cursor(path, cursor) => {
@@ -558,7 +581,14 @@ impl Coding {
                             recent.retain(|r| r.id != *id);
                         }
                     }
+                    let model_changed = matches!(
+                        update,
+                        Update::Opened { .. } | Update::Model(_) | Update::Archived
+                    );
                     thread.update(update);
+                    if model_changed {
+                        self.remember_model(index);
+                    }
                 }
             }
         }
@@ -573,7 +603,9 @@ impl CastleApp {
             && self.coding.threads.is_empty()
             && self.library_state.snapshot().is_some()
         {
-            self.coding.threads.push(Thread::new(None, window, cx));
+            self.coding
+                .threads
+                .push(Thread::new(None, &self.coding.preferences, window, cx));
             // Headless shell navigation tests must never launch a real CLI.
             if self.coding.generation == 0 && !cfg!(test) {
                 self.connect_code(cx);
@@ -656,13 +688,14 @@ impl CastleApp {
         } else if self.coding.current().folder.is_some()
             && matches!(self.coding.connection, Connection::Ready(_))
         {
-            window.focus(&self.coding.current().draft.focus_handle(cx), cx);
+            self.set_code_panel(Panel::None, window, cx);
         }
     }
 
     fn select_thread(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.coding.selected = index;
         self.coding.current_mut().unread = false;
+        self.coding.current_mut().panel = Panel::None;
         window.focus(&self.coding.current().draft.focus_handle(cx), cx);
         self.close_sidebar_overlay(cx);
         cx.notify();
@@ -670,7 +703,7 @@ impl CastleApp {
 
     fn new_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let folder = self.coding.current().folder.clone();
-        let thread = Thread::new(folder, window, cx);
+        let thread = Thread::new(folder, &self.coding.preferences, window, cx);
         self.coding.threads.push(thread);
         self.select_thread(self.coding.threads.len() - 1, window, cx);
     }
@@ -686,9 +719,12 @@ impl CastleApp {
         self.coding.threads.remove(self.coding.selected);
         self.coding.dirty = true;
         if self.coding.threads.is_empty() {
-            self.coding
-                .threads
-                .push(Thread::new(folder.clone(), window, cx));
+            self.coding.threads.push(Thread::new(
+                folder.clone(),
+                &self.coding.preferences,
+                window,
+                cx,
+            ));
         }
         if let Some(folder) = folder {
             self.coding.send(Action::List(folder));
@@ -729,7 +765,15 @@ impl CastleApp {
                 .flatten()
                 .find(|r| r.id == id)
                 .map(|r| r.title.clone());
+            let selection = self
+                .coding
+                .preferences
+                .selections
+                .get(id)
+                .cloned()
+                .unwrap_or_default();
             let thread = self.coding.current_mut();
+            thread.options = selection.options();
             thread.id = Some(id.to_owned());
             thread.activity = Activity::Resuming;
             thread.title = title;
@@ -740,12 +784,7 @@ impl CastleApp {
 
     fn choose_code_folder(&mut self, checkout: bool, window: &mut Window, cx: &mut Context<Self>) {
         let thread = self.coding.current();
-        if self.chooser_open
-            || thread.id.is_some()
-            || thread.busy()
-            || thread.repo.action
-            || !thread.turns.is_empty()
-        {
+        if self.chooser_open || !matches!(self.coding.connection, Connection::Ready(_)) {
             return;
         }
         let key = thread.key();
@@ -777,25 +816,23 @@ impl CastleApp {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.chooser_open = false;
                 cx.notify();
-                let Some(thread) = this
-                    .coding
-                    .threads
-                    .iter_mut()
-                    .find(|t| t.key() == key && t.id.is_none() && !t.busy())
-                else {
+                if this.route != Route::Code
+                    || !matches!(this.coding.connection, Connection::Ready(_))
+                    || this
+                        .coding
+                        .threads
+                        .get(this.coding.selected)
+                        .is_none_or(|t| t.key() != key)
+                {
                     return;
-                };
+                }
                 match result {
-                    Ok(Some(folder)) => {
-                        thread.set_folder(folder.clone());
-                        this.coding.remember(&folder);
-                        this.coding.send(Action::List(folder));
-                        if this.route == Route::Code && this.coding.current().key() == key {
-                            window.focus(&this.coding.current().draft.focus_handle(cx), cx);
-                        }
-                    }
+                    Ok(Some(folder)) => this.open_code_workspace(folder, None, window, cx),
                     Ok(None) => {}
-                    Err(error) => thread.notice = Some(format!("Couldn’t open project. {error}")),
+                    Err(error) => {
+                        this.coding.current_mut().notice =
+                            Some(format!("Couldn’t open project. {error}"))
+                    }
                 }
             });
         })

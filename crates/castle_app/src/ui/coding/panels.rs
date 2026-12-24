@@ -1,11 +1,15 @@
 use super::*;
 use super::{
     actions::attachment_label,
+    settings::section,
     view::{caption, column, row},
 };
 use crate::{
     theme::*,
-    ui::controls::{button, icon_button, primary_action, toolbar_button},
+    ui::{
+        controls::{button, icon_button, primary_action, toolbar_button},
+        icons::icon,
+    },
 };
 use gpui::{Div, FontWeight, div, rgb};
 use gpui_kit::component::{Disableable, input::Textarea};
@@ -13,41 +17,60 @@ use gpui_kit::component::{Disableable, input::Textarea};
 impl CastleApp {
     pub(super) fn code_panel(&self, t: &Thread, cx: &mut Context<Self>) -> Div {
         let title = match t.panel {
-            Panel::Manage => "Thread",
+            Panel::Manage => "Thread and projects",
             Panel::Changes => "Changes",
-            Panel::Settings => "Model and context",
+            Panel::Settings => "Code settings",
             Panel::Projects => "Projects",
-            Panel::Find => "Search",
+            Panel::Find => "Search threads and messages",
             Panel::None => return column(),
         };
         let mut view = column().flex_1().min_h_0().child(
             row()
                 .child(
                     div()
+                        .text_size(px(18.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .flex_1()
+                        .min_w_0()
                         .child(title),
                 )
+                .when(t.panel == Panel::Settings && t.busy(), |r| {
+                    r.child(self.code_stop(t, cx))
+                })
                 .child(
-                    icon_button("code-panel-close", "small-cross", "Back to thread", false)
-                        .on_click(cx.listener(|app, _, window, cx| {
+                    icon_button("code-panel-close", "small-cross", "Close panel", false).on_click(
+                        cx.listener(|app, _, window, cx| {
                             app.set_code_panel(Panel::None, window, cx)
-                        })),
+                        }),
+                    ),
                 ),
         );
-        if matches!(t.panel, Panel::Find | Panel::Manage) {
+        if t.panel == Panel::Find || (t.panel == Panel::Manage && t.id.is_some()) {
+            if t.panel == Panel::Manage {
+                view = view.child(caption("Thread title"));
+            }
             view = view.child(
-                div().key_context("CastleTextInput").child(
-                    Textarea::new(&t.field)
-                        .aria_label(if t.panel == Panel::Find {
-                            "Search messages and threads"
-                        } else {
-                            "New thread title"
-                        })
-                        .accessibility_id("code-field")
-                        .w_full()
-                        .text_sm(),
-                ),
+                div()
+                    .key_context("CastleTextInput")
+                    .on_action(cx.listener(
+                        |app, _: &gpui_kit::component::input::Enter, window, cx| {
+                            cx.stop_propagation();
+                            if app.coding.current().panel == Panel::Manage {
+                                app.rename_code_thread(window, cx);
+                            }
+                        },
+                    ))
+                    .child(
+                        Textarea::new(&t.field)
+                            .aria_label(if t.panel == Panel::Find {
+                                "Search messages and threads"
+                            } else {
+                                "New thread title"
+                            })
+                            .accessibility_id("code-field")
+                            .w_full()
+                            .text_sm(),
+                    ),
             );
         }
         let contents = match t.panel {
@@ -68,6 +91,20 @@ impl CastleApp {
         )
     }
 
+    fn rename_code_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let t = self.coding.current();
+        let name = t.field.read(cx).value().trim().to_owned();
+        if t.id.is_some()
+            && !t.busy()
+            && !t.repo.action
+            && !name.is_empty()
+            && name != t.title()
+            && self.coding.send(Action::Rename { key: t.key(), name })
+        {
+            self.set_code_panel(Panel::None, window, cx);
+        }
+    }
+
     fn code_manage(&self, t: &Thread, cx: &mut Context<Self>) -> Div {
         let key = t.key();
         let name = t.field.read(cx).value().trim().to_owned();
@@ -79,17 +116,12 @@ impl CastleApp {
             .flex_wrap()
             .child(
                 button("code-rename", "Rename")
-                    .disabled(!allow || name.is_empty())
-                    .on_click(cx.listener(move |app, _, window, cx| {
-                        app.coding.send(Action::Rename {
-                            key,
-                            name: name.clone(),
-                        });
-                        app.set_code_panel(Panel::None, window, cx);
-                    })),
+                    .disabled(!allow || name.is_empty() || name == t.title())
+                    .on_click(cx.listener(|app, _, window, cx| app.rename_code_thread(window, cx))),
             )
             .child(
                 button("code-pin", if pin { "Unpin" } else { "Pin" })
+                    .child(icon("pin", 14, MUTED))
                     .disabled(t.id.is_none())
                     .on_click(cx.listener(|app, _, _, cx| {
                         if let Some(id) = app.coding.current().id.clone() {
@@ -122,74 +154,87 @@ impl CastleApp {
                         }
                     })),
             );
-        let mut navigation = row().flex_wrap();
-        for (id, label, panel) in [
-            ("code-find", "Search", Panel::Find),
-            ("code-projects", "Recent projects", Panel::Projects),
-            ("code-model", "Model and context", Panel::Settings),
-        ] {
-            navigation = navigation.child(button(id, label).on_click(
-                cx.listener(move |app, _, window, cx| app.set_code_panel(panel, window, cx)),
+        let mut view = column().gap_3();
+        if t.id.is_some() {
+            view = view.child(manage);
+        } else {
+            view = view.child(caption(
+                "Send the first message to name, pin or fork this thread.",
             ));
         }
-        if cfg!(target_os = "macos") {
-            let label = if self.coding.preferences.notify {
-                "Notifications on"
-            } else {
-                "Notifications off"
-            };
-            navigation = navigation.child(button("code-notify", label).on_click(cx.listener(
-                |app, _, _, cx| {
-                    app.coding.preferences.notify = !app.coding.preferences.notify;
-                    if app.coding.preferences.notify {
-                        recovery::notify(-1);
-                    }
-                    app.coding.dirty = true;
-                    cx.notify();
-                },
-            )));
+        let mut navigation = row().flex_wrap();
+        for (id, label, glyph, panel) in [
+            ("code-find", "Search threads", "search", Panel::Find),
+            (
+                "code-projects",
+                "Recent projects",
+                "folder-open",
+                Panel::Projects,
+            ),
+            (
+                "code-manage-settings",
+                "Code settings",
+                "cog",
+                Panel::Settings,
+            ),
+        ] {
+            navigation =
+                navigation.child(button(id, label).child(icon(glyph, 14, MUTED)).on_click(
+                    cx.listener(move |app, _, window, cx| app.set_code_panel(panel, window, cx)),
+                ));
         }
-        let keys = "Enter queues a follow-up. ⌘Enter steers the current turn. ⌘. stops it. ⌘⇧N opens a new thread.";
-        let commands = "Use @ for files, $ for skills, or /diff, /model and /compact.";
-        let mut view = column()
-            .child(manage)
-            .child(navigation)
-            .child(caption(keys))
-            .child(caption(commands));
-        let mut active: Vec<_> = self
-            .coding
+        view = view.child(navigation);
+        let mut keys = section("Shortcuts");
+        for (action, shortcut) in [
+            ("New thread", "⌘⇧N"),
+            ("Search threads and messages", "⌘F"),
+            ("Steer a running turn", "⌘Return"),
+            ("Stop a turn", "⌘."),
+            ("Files and skills", "@ and $"),
+            (
+                "Changes, settings and compaction",
+                "/diff   /model   /compact",
+            ),
+        ] {
+            keys = keys.child(
+                row()
+                    .flex_wrap()
+                    .justify_between()
+                    .child(caption(action))
+                    .child(caption(shortcut).text_color(rgb(TEXT_SECONDARY))),
+            );
+        }
+        if self.coding.threads.len() > 1 {
+            view = view.child(self.other_code_threads(cx));
+        }
+        view.child(keys)
+    }
+
+    fn other_code_threads(&self, cx: &Context<Self>) -> Div {
+        let coding = &self.coding;
+        let mut threads: Vec<_> = coding
             .threads
             .iter()
             .enumerate()
-            .filter(|(_, other)| {
-                other.key() != key && (other.waiting() || other.busy() || other.unread)
-            })
+            .rev()
+            .filter(|(i, _)| *i != coding.selected)
             .collect();
-        active.sort_by_key(|(_, other)| (!other.waiting(), !other.unread));
-        if !active.is_empty() {
-            view = view.child(caption("Activity in other threads"));
-        }
-        for (i, other) in active {
-            let label = if other.waiting() {
-                "Input needed"
-            } else if other.busy() {
-                "Working"
-            } else {
-                other.last_result.unwrap_or("Unread")
-            };
-            let folder = other.folder_name().unwrap_or_default();
-            let title = format!("{label} · {folder} · {}", other.title());
+        threads.sort_by_key(|(_, t)| (!t.waiting(), !t.unread, !t.busy()));
+        let mut view = section("Other open threads");
+        for (i, t) in threads {
+            let (status, color) = t.status(cx);
+            let folder = t.folder_name().unwrap_or_default();
+            let title = format!("{folder} · {}", t.list_title(cx));
             view = view.child(
                 toolbar_button(("code-active", i))
-                    .child(div().truncate().child(title))
+                    .debug_selector(move || format!("code-active-{i}"))
+                    .accessibility_label(format!("{title} {status}"))
+                    .child(div().min_w_0().flex_1().truncate().child(title))
+                    .child(caption(status).text_color(rgb(color)))
                     .on_click(cx.listener(move |app, _, window, cx| {
-                        app.coding.current_mut().panel = Panel::None;
                         app.select_thread(i, window, cx);
                     })),
             );
-        }
-        if let Some(folder) = &t.folder {
-            view = view.child(caption(folder.path().display().to_string()));
         }
         view
     }
@@ -197,15 +242,21 @@ impl CastleApp {
     pub(super) fn code_projects(&self, cx: &mut Context<Self>) -> Div {
         let prefs = &self.coding.preferences;
         let mut view = column();
-        if self.coding.current().folder.is_some() {
-            view = view.child(
-                button("code-open-other", "Choose another project…").on_click(cx.listener(
-                    |app, _, window, cx| {
-                        app.new_thread(window, cx);
-                        app.choose_code_folder(false, window, cx);
-                    },
-                )),
-            );
+        if let Some(folder) = &self.coding.current().folder {
+            view = view
+                .child(caption(folder.path().display().to_string()))
+                .child(
+                    row().child(
+                        primary_action("code-open-other", "Choose another project…", cx)
+                            .disabled(self.chooser_open)
+                            .on_click(cx.listener(|app, _, window, cx| {
+                                app.choose_code_folder(false, window, cx);
+                            })),
+                    ),
+                );
+        }
+        if self.coding.threads.len() > 1 {
+            view = view.child(self.other_code_threads(cx));
         }
         if !prefs.drafts.is_empty() {
             view = view.child(caption("Unfinished drafts · review before sending"));
@@ -263,6 +314,11 @@ impl CastleApp {
         for (i, path) in projects.into_iter().enumerate() {
             let folder = path.clone();
             let favorite = prefs.favorites.contains(&path);
+            let name = path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned();
             view = view.child(
                 row()
                     .child(
@@ -270,7 +326,13 @@ impl CastleApp {
                             .min_w_0()
                             .flex_1()
                             .tooltip(path.display().to_string())
-                            .child(div().truncate().child(path.display().to_string()))
+                            .child(div().truncate().child(name))
+                            .child(
+                                caption(path.display().to_string())
+                                    .min_w_0()
+                                    .flex_1()
+                                    .truncate(),
+                            )
                             .on_click(cx.listener(move |app, _, window, cx| {
                                 app.open_code_project(folder.clone(), None, window, cx)
                             })),
@@ -295,15 +357,20 @@ impl CastleApp {
     fn code_find(&self, t: &Thread, cx: &mut Context<Self>) -> Div {
         let query = t.field.read(cx).value().trim().to_lowercase();
         let mut list = column().child(caption("Open threads and recent threads in this project"));
+        let mut matches = 0;
         for (i, thread) in self.coding.threads.iter().enumerate() {
-            let title = thread.title();
+            let folder = thread.folder_name().unwrap_or_default();
+            let title = format!("{folder} · {}", thread.list_title(cx));
             if title.to_lowercase().contains(&query) {
-                list = list.child(toolbar_button(("code-match", i)).label(title).on_click(
-                    cx.listener(move |app, _, window, cx| {
-                        app.coding.current_mut().panel = Panel::None;
-                        app.select_thread(i, window, cx);
-                    }),
-                ));
+                matches += 1;
+                list = list.child(
+                    toolbar_button(("code-match", i))
+                        .child(div().min_w_0().flex_1().truncate().child(title))
+                        .on_click(cx.listener(move |app, _, window, cx| {
+                            app.coding.current_mut().panel = Panel::None;
+                            app.select_thread(i, window, cx);
+                        })),
+                );
             }
         }
         if let Some(recent) = t
@@ -319,18 +386,23 @@ impl CastleApp {
                         .iter()
                         .any(|t| t.id.as_ref() == Some(&r.id))
             }) {
+                matches += 1;
                 let id = r.id.clone();
                 list = list.child(
                     toolbar_button(("code-match-recent", i))
-                        .label(r.title.clone())
+                        .child(div().min_w_0().flex_1().truncate().child(r.title.clone()))
                         .on_click(cx.listener(move |app, _, window, cx| {
                             app.resume_thread(&id, window, cx)
                         })),
                 );
             }
         }
+        if matches == 0 {
+            list = list.child(caption("No matching threads."));
+        }
         if !query.is_empty() {
-            list = list.child(caption("In this conversation"));
+            matches = 0;
+            list = list.child(section("In this conversation"));
             for (i, turn) in t.turns.iter().enumerate() {
                 let text = std::iter::once(&turn.prompt).chain(turn.items.iter().map(|item| {
                     match &item.content {
@@ -346,6 +418,7 @@ impl CastleApp {
                     .flat_map(|s| s.lines())
                     .find(|s| s.to_lowercase().contains(&query))
                 {
+                    matches += 1;
                     list = list.child(
                         toolbar_button(("code-hit", i))
                             .child(
@@ -363,94 +436,49 @@ impl CastleApp {
                     );
                 }
             }
+            if matches == 0 {
+                list = list.child(caption("No matches in loaded messages."));
+            }
         }
         list
     }
 
-    fn code_settings(&self, t: &Thread, cx: &mut Context<Self>) -> Div {
-        let mut panel = column().child(caption(format!("{}    {}", self.coding.limits, t.usage)));
-        let current = t.options.model.as_ref().unwrap_or(&t.model);
-        let mut models = row().flex_wrap();
-        for (i, m) in self.coding.models.iter().enumerate() {
-            let id = m.id.clone();
-            let effort = m.default_effort.clone();
-            models = models.child(
-                toolbar_button(("code-model", i))
-                    .label(id.clone())
-                    .disabled(t.busy())
-                    .when(*current == id, |b| b.bg(rgb(ACTIVE)))
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        let options = &mut app.coding.current_mut().options;
-                        options.model = Some(id.clone());
-                        options.effort = (!effort.is_empty()).then(|| effort.clone());
-                        app.coding.dirty = true;
-                        cx.notify();
+    pub(super) fn code_extras(&self, t: &Thread, cx: &mut Context<Self>) -> Div {
+        let mut view = column().gap_1().max_h(px(160.));
+        if !t.options.attachments.is_empty() {
+            view = view.child(
+                div()
+                    .id("code-attachments")
+                    .flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .min_h_0()
+                    .max_h(px(96.))
+                    .overflow_y_scroll()
+                    .children(t.options.attachments.iter().enumerate().map(|(i, a)| {
+                        let label = attachment_label(a);
+                        let (glyph, path) = match a {
+                            Attachment::Skill { path, .. } => ("input", path),
+                            Attachment::Path(path) => ("document", path),
+                            Attachment::Image(path) => ("media", path),
+                        };
+                        toolbar_button(("code-remove-attachment", i))
+                            .debug_selector(move || format!("code-remove-attachment-{i}"))
+                            .max_w(px(210.))
+                            .bg(rgb(ACTIVE))
+                            .accessibility_label(format!("Remove {label}"))
+                            .tooltip(format!("Remove {}", path.display()))
+                            .child(icon(glyph, 14, MUTED))
+                            .child(div().min_w_0().truncate().text_xs().child(label))
+                            .child(icon("small-cross", 14, MUTED))
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                app.coding.current_mut().options.attachments.remove(i);
+                                app.coding.dirty = true;
+                                cx.notify();
+                            }))
                     })),
             );
         }
-        panel = panel.child(caption("Model")).child(models);
-        if let Some(model) = self.coding.models.iter().find(|m| m.id == *current) {
-            let mut efforts = row().flex_wrap();
-            for (i, effort) in model.efforts.iter().cloned().enumerate() {
-                efforts = efforts.child(
-                    toolbar_button(("code-effort", i))
-                        .label(effort.clone())
-                        .disabled(t.busy())
-                        .when(
-                            *t.options.effort.as_ref().unwrap_or(&model.default_effort) == effort,
-                            |b| b.bg(rgb(ACTIVE)),
-                        )
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            app.coding.current_mut().options.effort = Some(effort.clone());
-                            cx.notify();
-                        })),
-                );
-            }
-            panel = panel.child(caption("Reasoning effort")).child(efforts);
-        }
-        panel = panel.child(
-            row()
-                .flex_wrap()
-                .child(button("code-files", "Files or images").on_click(
-                    cx.listener(|app, _, window, cx| app.pick_code_paths(false, window, cx)),
-                ))
-                .child(button("code-directory", "Folder").on_click(
-                    cx.listener(|app, _, window, cx| app.pick_code_paths(true, window, cx)),
-                ))
-                .child(button("code-paste", "Paste image").on_click(cx.listener(
-                    |app, _, _, cx| {
-                        if !app.paste_code_image(cx) {
-                            app.coding.current_mut().notice = Some("Copy an image first.".into());
-                            cx.notify();
-                        }
-                    },
-                ))),
-        );
-        panel.child(self.code_memory(t, cx))
-    }
-
-    pub(super) fn code_extras(&self, t: &Thread, cx: &mut Context<Self>) -> Div {
-        let mut view = column().gap_1().max_h(px(144.)).child(
-            div()
-                .id("code-attachments")
-                .max_h(px(125.))
-                .overflow_y_scroll()
-                .children(t.options.attachments.iter().enumerate().map(|(i, a)| {
-                    let label = attachment_label(a);
-                    toolbar_button(("code-remove-attachment", i))
-                        .label(format!("{label}  ×"))
-                        .tooltip(match a {
-                            Attachment::Skill { path, .. }
-                            | Attachment::Path(path)
-                            | Attachment::Image(path) => path.display().to_string(),
-                        })
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            app.coding.current_mut().options.attachments.remove(i);
-                            app.coding.dirty = true;
-                            cx.notify();
-                        }))
-                })),
-        );
         if t.steering.is_some() {
             view = view.child(caption("Sending correction…"));
         }
@@ -541,7 +569,8 @@ impl CastleApp {
                 };
                 choices = choices.child(
                     toolbar_button(("code-suggestion", i))
-                        .label(label)
+                        .tooltip(label.clone())
+                        .child(div().min_w_0().flex_1().truncate().child(label))
                         .on_click(cx.listener(move |app, _, window, cx| {
                             let t = app.coding.current_mut();
                             if !t.options.attachments.contains(&a) {

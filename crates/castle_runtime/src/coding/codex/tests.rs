@@ -343,6 +343,49 @@ fn stop_failure_keeps_both_turns_connected_and_steering_uses_the_active_id() {
 }
 
 #[test]
+fn refreshes_visible_models_and_reports_model_failures_separately_from_usage() {
+    let events = RefCell::new(Vec::new());
+    let emit = |e| events.borrow_mut().push(e);
+    let mut server = connected(&emit, json!({"type": "chatgpt"}));
+    server.action(Action::Models);
+    let request = server.outbox.remove(0);
+    assert_eq!(request["method"], "model/list");
+    server
+        .message(json!({"id":request["id"], "error":{"message":"Offline"}}))
+        .unwrap();
+    assert!(
+        matches!(events.borrow_mut().pop(), Some(Event::ModelsFailed(error)) if error == "Offline")
+    );
+    reply(
+        &mut server,
+        "account/rateLimits/read",
+        json!({
+            "rateLimits":{"primary":{"usedPercent":17,"windowDurationMins":300}}
+        }),
+    );
+    assert!(
+        matches!(events.borrow_mut().pop(), Some(Event::Limits(label)) if label == "5h · 83% left")
+    );
+    server.action(Action::Models);
+    reply(
+        &mut server,
+        "model/list",
+        json!({"data":[
+            {"model":"internal", "hidden":true},
+            {"model":"example","defaultReasoningEffort":"high",
+             "supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]}
+        ]}),
+    );
+    let Some(Event::Models(models)) = events.borrow_mut().pop() else {
+        panic!("expected refreshed models");
+    };
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0].id, "example");
+    assert_eq!(models[0].efforts, ["low", "high"]);
+    assert_eq!(models[0].default_effort, "high");
+}
+
+#[test]
 fn streams_plan_and_routes_questions_only_to_their_original_turn() {
     let temp = tempfile::tempdir().unwrap();
     let folder = Workspace::open(temp.path()).unwrap();

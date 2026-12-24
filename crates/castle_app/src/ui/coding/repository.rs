@@ -2,11 +2,14 @@ use super::view::{caption, column, row};
 use super::*;
 use crate::{
     theme::*,
-    ui::controls::{button, toolbar_button},
+    ui::{
+        controls::{button, toolbar_button},
+        icons::icon,
+    },
 };
 use castle_runtime::coding::git;
 use gpui::{Div, SharedString, div, rgb};
-use gpui_kit::component::Disableable;
+use gpui_kit::component::{Disableable, menu::DropdownMenu};
 
 pub(super) struct Repository {
     pub refresh: bool,
@@ -94,7 +97,8 @@ impl CastleApp {
                 match result {
                     Ok(folder) => {
                         let focused = app.coding.current().key() == key;
-                        let mut thread = Thread::new(Some(folder.clone()), window, cx);
+                        let mut thread =
+                            Thread::new(Some(folder.clone()), &app.coding.preferences, window, cx);
                         thread.notice = Some(CREATED.into());
                         app.coding.remember(&folder);
                         app.coding.threads.push(thread);
@@ -332,13 +336,16 @@ impl CastleApp {
                 "No Git status available. Turn patches are shown in the conversation."
             }));
         };
+        let count = status.changes.len();
+        let noun = if count == 1 { "change" } else { "changes" };
         let mut controls = row()
             .flex_wrap()
-            .child(caption(format!(
-                "{} · {} changes",
-                status.branch,
-                status.changes.len()
-            )))
+            .child(
+                caption(format!("{} · {count} {noun}", status.branch))
+                    .min_w_0()
+                    .flex_1()
+                    .truncate(),
+            )
             .child(
                 button("code-refresh", "Refresh")
                     .disabled(t.repo.loading)
@@ -346,11 +353,6 @@ impl CastleApp {
                         app.coding.current_mut().repo.refresh = true;
                         cx.notify();
                     })),
-            )
-            .child(
-                button("code-worktree", "New worktree")
-                    .disabled(t.repo.action || status.head.is_empty())
-                    .on_click(cx.listener(|app, _, window, cx| app.code_worktree(window, cx))),
             );
         for (id, label, text) in [
             (
@@ -377,28 +379,7 @@ impl CastleApp {
                     })),
             );
         }
-        view = view.child(controls).child(caption(
-            "Choose a starting branch for a new worktree. Only committed files are included.",
-        ));
-        let mut bases = row().flex_wrap();
-        for (i, base) in std::iter::once(None)
-            .chain(status.branches.iter().map(Some))
-            .enumerate()
-        {
-            let name = base.cloned();
-            let label = name.clone().unwrap_or_else(|| "Current HEAD".into());
-            bases = bases.child(
-                toolbar_button(("code-base", i))
-                    .label(label)
-                    .disabled(t.busy())
-                    .when(t.repo.worktree_base == name, |b| b.bg(rgb(ACTIVE)))
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.coding.current_mut().repo.worktree_base = name.clone();
-                        cx.notify();
-                    })),
-            );
-        }
-        view = view.child(bases);
+        view = view.child(controls);
         if status.changes.is_empty() {
             view = view.child(caption("Working tree clean"));
         }
@@ -424,6 +405,8 @@ impl CastleApp {
                             .tooltip(path.clone())
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .truncate()
                                     .child(SharedString::from(format!("{path}{label}"))),
                             )
@@ -431,10 +414,71 @@ impl CastleApp {
                                 app.preview_code(path.clone(), true, None, cx)
                             })),
                     )
-                    .child(caption(format!("+{}  −{}", change.added, change.removed))),
+                    .child(caption(format!("+{}", change.added)).text_color(rgb(0x8dd4a4)))
+                    .child(caption(format!("−{}", change.removed)).text_color(rgb(0xf39898))),
             );
         }
-        view
+        let base = t
+            .repo
+            .worktree_base
+            .as_deref()
+            .unwrap_or("Current HEAD")
+            .to_owned();
+        let app = cx.weak_entity();
+        let key = t.key();
+        let picker = toolbar_button("code-base")
+            .debug_selector(|| "code-base".into())
+            .max_w(px(210.))
+            .tooltip(base.clone())
+            .accessibility_label(format!("Starting branch · {base}"))
+            .child(div().truncate().min_w_0().child(base))
+            .child(icon("chevron-down", 12, MUTED))
+            .disabled(t.repo.action || status.head.is_empty())
+            .dropdown_menu(move |mut menu, _, cx| {
+                let Some(view) = app.upgrade() else {
+                    return menu;
+                };
+                let thread = view.read(cx).coding.current();
+                let Some(status) = &thread.repo.status else {
+                    return menu;
+                };
+                menu = menu.min_w(px(200.)).max_h(px(280.)).scrollable(true);
+                for name in std::iter::once(None).chain(status.branches.iter().cloned().map(Some)) {
+                    let label = name.clone().unwrap_or_else(|| "Current HEAD".into());
+                    let checked = thread.repo.worktree_base == name;
+                    menu = menu.item(
+                        super::view::thread_item(&app, key, label, move |app, _, cx| {
+                            let t = app.coding.current_mut();
+                            if !t.repo.action {
+                                t.repo.worktree_base = name.clone();
+                                cx.notify();
+                            }
+                        })
+                        .checked(checked),
+                    );
+                }
+                menu
+            });
+        view.child(
+            super::settings::section("Worktree")
+                .child(
+                    row()
+                        .flex_wrap()
+                        .child(caption("Start from"))
+                        .child(picker)
+                        .child(div().flex_1())
+                        .child(
+                            button("code-worktree", "New worktree")
+                                .disabled(t.repo.action || status.head.is_empty())
+                                .on_click(
+                                    cx.listener(|app, _, window, cx| app.code_worktree(window, cx)),
+                                ),
+                        ),
+                )
+                .child(caption(
+                    "A new worktree includes committed files. Local edits stay in this checkout.",
+                )),
+        )
     }
 
     fn add_code_feedback(
