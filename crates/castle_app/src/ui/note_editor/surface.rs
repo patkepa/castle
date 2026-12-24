@@ -141,7 +141,7 @@ impl NoteEditor {
         self.touch.cancel();
         self.touch.virtual_input |= window.last_input_was_touch();
         let extends = event.modifiers.shift;
-        if !extends && event.click_count == 1 && self.select_image(at, window, cx) {
+        if !extends && event.click_count == 1 && self.select_object(at, window, cx) {
             return;
         }
         if event.click_count == 1

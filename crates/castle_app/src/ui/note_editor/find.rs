@@ -101,6 +101,7 @@ impl Find {
                     visible.push_str(&text[from..offset]);
                     let start = visible.len();
                     match atom {
+                        Atom::Math { latex, .. } => visible.push_str(latex),
                         Atom::Image { alt, .. } if !alt.is_empty() => visible.push_str(alt),
                         Atom::NoteLink {
                             target,

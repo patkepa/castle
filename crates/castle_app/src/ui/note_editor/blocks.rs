@@ -187,7 +187,8 @@ pub(super) fn leaves(
     metrics: RowMetrics,
     composing: Option<(Cell, &Range<usize>)>,
 ) -> Vec<BlockNode> {
-    let is_alone = matches!(block.content(), Content::Paragraph(text) if is_lone_asset(text));
+    let is_alone =
+        matches!(block.content(), Content::Paragraph(text) if text.text.trim() == ATOM.to_string());
     block
         .leaves()
         .map(|(cell, shown)| {

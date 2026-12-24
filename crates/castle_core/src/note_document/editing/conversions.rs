@@ -8,6 +8,7 @@ use super::{EditorState, FORMATS, Position, Selection, start_of};
 use crate::note_document::{
     ATOM, Atom, Container, Content, MarkKind, Marker, Text, write::footnote_key,
 };
+use crate::note_links::is_escaped;
 
 static LINK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\[([^\[\]\n]+)\]\(([^\s()<>]*(?:\([^\s()<>]*\)[^\s()<>]*)*)\)$").unwrap()
@@ -30,7 +31,18 @@ impl EditorState {
             return;
         }
         self.insert(text, now);
-        match text.chars().next_back() {
+        let last = text.chars().next_back();
+        if last == Some('$') {
+            return self.convert_math();
+        }
+        if matches!(last, Some('*' | '_' | '~' | ')' | ']'))
+            && let Some(text) = self.text_with_marks(self.selection.head)
+            && let Some(start) = math_open(text, self.selection.head.offset)
+            && !looks_like_price(&text.text[start..self.selection.head.offset])
+        {
+            return;
+        }
+        match last {
             Some('-')
                 if self.selection.head.offset == 3
                     && self.text_of(self.selection.head) == "---" =>
@@ -43,6 +55,44 @@ impl EditorState {
             Some(']') => self.convert_footnote(),
             _ => {}
         }
+    }
+
+    fn convert_math(&mut self) {
+        let caret = self.selection.head;
+        let Some(text) = self.text_with_marks(caret) else {
+            return;
+        };
+        let before = &text.text[..caret.offset];
+        let close = before.trim_end_matches('$').len();
+        let close = close + usize::from(is_escaped(before, close));
+        if close >= caret.offset {
+            return;
+        }
+        let Some(start) = math_open(text, close) else {
+            return;
+        };
+        let range = start..caret.offset;
+        // A partly formatted span may be prose after a price. Never erase
+        // formatting already applied to only part of the prospective math.
+        if is_code(text, &range)
+            || text.marks.iter().any(|mark| {
+                (range.start < mark.range.start && mark.range.start < range.end)
+                    || (range.start < mark.range.end && mark.range.end < range.end)
+            })
+        {
+            return;
+        }
+        // Use the same delimiter rules for typing, paste and opening a file.
+        let Some(math) = Atom::read_math(&before[start..]) else {
+            return;
+        };
+        self.convert(|state| {
+            state.change_text(caret, |text| text.replace_with_atom(range, math));
+            state.selection = Selection::caret(Position {
+                offset: start + ATOM.len_utf8(),
+                ..caret
+            });
+        });
     }
 
     /// Symbols at the start of a paragraph.
@@ -91,7 +141,7 @@ impl EditorState {
         });
     }
 
-    /// A complete divider or opening code fence.
+    /// A complete divider or an opening fence.
     pub(super) fn convert_line(&mut self) -> bool {
         let caret = self.selection.head;
         let index = self.caret_index();
@@ -119,6 +169,16 @@ impl EditorState {
                 state.change(index, |block| block.set_content(Content::Divider));
                 state.paragraph_after(index);
             });
+            return true;
+        }
+        if (text.text == "$$" || text.text.starts_with("$$\n"))
+            && !text
+                .spellings
+                .0
+                .iter()
+                .any(|spelling| spelling.range.start < 2)
+        {
+            self.line_break();
             return true;
         }
         let Some(fence) = FENCE.captures(&text.text) else {
@@ -284,6 +344,45 @@ impl EditorState {
         let index = self.document.index_of(at.block)?;
         self.document.blocks[index].text_at(at.cell)
     }
+}
+
+/// Unfinished formulas are still plain text. Leave their underscores,
+/// asterisks and brackets alone while the user is typing.
+fn math_open(text: &Text, end: usize) -> Option<usize> {
+    let before = &text.text[..end];
+    let (at, _) = before
+        .rmatch_indices('$')
+        .find(|(i, _)| !is_escaped(before, *i))?;
+    let start = before[..at].trim_end_matches('$').len();
+    let body = &before[at + 1..];
+    if body.contains([ATOM, '`'])
+        || (start == at && (body.starts_with(char::is_whitespace) || body.contains('\n')))
+    {
+        return None;
+    }
+    if is_escaped(before, start)
+        || text
+            .spellings
+            .0
+            .iter()
+            .any(|spelling| spelling.range.start == start)
+        || is_code(text, &(start..at + 1))
+    {
+        return None;
+    }
+    Some(start)
+}
+
+fn looks_like_price(value: &str) -> bool {
+    value
+        .strip_prefix('$')
+        .and_then(|s| s.split_once(char::is_whitespace))
+        .is_some_and(|(amount, _)| {
+            amount.starts_with(|c: char| c.is_ascii_digit())
+                && amount
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || matches!(c, ',' | '.'))
+        })
 }
 
 impl Start {

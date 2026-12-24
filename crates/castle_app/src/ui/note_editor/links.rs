@@ -1,4 +1,4 @@
-//! Editing a destination, its label, or a code block's language. The small
+//! Editing an equation, a link, a caption or a code block's language. The
 //! form is a draft. Only Apply (or Enter) changes the note.
 
 use super::{Cancel, NoteEditor, menus::panel, movement::Hit};
@@ -14,13 +14,14 @@ use gpui::{
 use gpui_kit::component::{
     Sizable,
     button::{Button, ButtonVariants},
-    input::{self, Input, InputEvent, InputState},
+    input::{self, Input, InputEvent, InputState, Textarea, TextareaState},
 };
 
 mod preview;
 pub(super) use preview::Hover;
 
 enum Target {
+    Math { display: bool },
     Address { linked: bool },
     Note { embed: bool },
     Image { title: Option<String> },
@@ -34,10 +35,15 @@ struct Draft {
     selection: Selection,
 }
 
+enum Value {
+    Line(Entity<InputState>),
+    Math(Entity<TextareaState>),
+}
+
 pub(super) struct Form {
     pub(super) anchor: Bounds<Pixels>,
     draft: Draft,
-    value: Entity<InputState>,
+    value: Value,
     label: Option<Entity<InputState>>,
     error: Option<&'static str>,
     _listeners: Vec<Subscription>,
@@ -134,6 +140,12 @@ impl NoteEditor {
             },
         };
         Some(match self.atom_at(at)? {
+            Atom::Math { latex, display } => Draft {
+                target: Target::Math { display: *display },
+                address: latex.clone(),
+                label: None,
+                selection,
+            },
             Atom::Footnote { .. } => return None,
             Atom::NoteLink {
                 target,
@@ -215,7 +227,7 @@ impl NoteEditor {
         })
     }
 
-    pub(super) fn select_image(
+    pub(super) fn select_object(
         &mut self,
         point: Point<Pixels>,
         window: &mut Window,
@@ -226,6 +238,7 @@ impl NoteEditor {
         };
         // Audio and video have their own click actions.
         match self.atom_at(at) {
+            Some(Atom::Math { .. }) => {}
             Some(Atom::Image { address, .. })
                 if !matches!(
                     NoteAssetKind::from_path(address),
@@ -257,6 +270,27 @@ impl NoteEditor {
         };
         self.open_form(draft, window, cx);
         true
+    }
+
+    pub(super) fn insert_math(
+        &mut self,
+        selection: Selection,
+        display: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.accepts_inline_object(selection) {
+            self.open_form(
+                Draft {
+                    target: Target::Math { display },
+                    address: String::new(),
+                    label: None,
+                    selection,
+                },
+                window,
+                cx,
+            );
+        }
     }
 
     pub(super) fn code_language(
@@ -322,14 +356,6 @@ impl NoteEditor {
             );
             input
         };
-        let value = field(
-            &draft.address,
-            match draft.target {
-                Target::Language => "Plain text",
-                Target::Note { .. } => "Note name or path",
-                _ => "Address",
-            },
-        );
         let label = draft.label.as_deref().map(|text| {
             field(
                 text,
@@ -340,18 +366,51 @@ impl NoteEditor {
                 },
             )
         });
-        let focus = if matches!(
-            draft.target,
-            Target::Image { .. } | Target::Note { embed: true }
-        ) {
-            label.as_ref().unwrap_or(&value)
-        } else {
-            &value
-        };
-        focus.update(cx, |field, cx| {
-            field.set_selected_range(0..field.value().len(), cx);
-            window.focus(&field.focus_handle(cx), cx);
-        });
+        let value =
+            if matches!(draft.target, Target::Math { .. }) {
+                let input = cx.new(|cx| {
+                    TextareaState::new(window, cx)
+                        .auto_grow(1, 5)
+                        .soft_wrap(true)
+                        .submit_on_enter(true)
+                        .placeholder(r"\frac{a}{b}")
+                        .default_value(draft.address.clone())
+                });
+                listeners.push(
+                    cx.subscribe_in(&input, window, |view, _, event, window, cx| match event {
+                        InputEvent::PressEnter { .. } => view.apply_form(false, window, cx),
+                        InputEvent::Change => cx.notify(),
+                        _ => {}
+                    }),
+                );
+                input.update(cx, |field, cx| {
+                    field.set_selected_range(0..field.value().len(), cx);
+                    window.focus(&field.focus_handle(cx), cx);
+                });
+                Value::Math(input)
+            } else {
+                let value = field(
+                    &draft.address,
+                    match draft.target {
+                        Target::Language => "Plain text",
+                        Target::Note { .. } => "Note name or path",
+                        _ => "Address",
+                    },
+                );
+                let focus = if matches!(
+                    draft.target,
+                    Target::Image { .. } | Target::Note { embed: true }
+                ) {
+                    label.as_ref().unwrap_or(&value)
+                } else {
+                    &value
+                };
+                focus.update(cx, |field, cx| {
+                    field.set_selected_range(0..field.value().len(), cx);
+                    window.focus(&field.focus_handle(cx), cx);
+                });
+                Value::Line(value)
+            };
         self.form = Some(Form {
             anchor,
             draft,
@@ -374,7 +433,12 @@ impl NoteEditor {
             return;
         };
         let target = &form.draft.target;
-        let address = form.value.read(cx).value().trim().to_owned();
+        let address = match &form.value {
+            Value::Line(value) => value.read(cx).value(),
+            Value::Math(value) => value.read(cx).value(),
+        }
+        .trim()
+        .to_owned();
         let label = form
             .label
             .as_ref()
@@ -382,6 +446,15 @@ impl NoteEditor {
         let name = label.as_deref().unwrap_or_default();
         form.error = match target {
             _ if remove => None,
+            Target::Math { .. } if address.is_empty() => Some("Enter a LaTeX expression."),
+            Target::Math { display: false } if address.contains('\n') => {
+                Some("Use one line for inline math.")
+            }
+            Target::Math { display }
+                if address.contains(ATOM) || Atom::math(&address, *display).is_none() =>
+            {
+                Some("Enter the formula without delimiters. Use \\$ for a dollar sign.")
+            }
             Target::Language if address.contains(char::is_whitespace) => {
                 Some("Enter a single language name.")
             }
@@ -406,6 +479,13 @@ impl NoteEditor {
         }
         self.state.select(form.draft.selection);
         match target {
+            Target::Math { display: true } if form.draft.address.is_empty() => {
+                self.state.insert_display_math(address);
+            }
+            Target::Math { display } => self.state.replace_with_atom(Atom::Math {
+                latex: address,
+                display: *display,
+            }),
             Target::Language => {
                 if !self.state.set_code_language(&address) {
                     form.error = Some("Keep a language name before this block’s extra settings.");
@@ -443,6 +523,8 @@ impl NoteEditor {
 
     pub(super) fn render_form(&self, form: &Form, cx: &mut Context<Self>) -> Div {
         let (title, field, unlink) = match &form.draft.target {
+            Target::Math { display: false } => ("Inline math · LaTeX", "", false),
+            Target::Math { display: true } => ("Block math · LaTeX", "", false),
             Target::Address { linked } => ("Link address", "Link text", *linked),
             Target::Note { embed: false } => ("Note destination", "Link label", true),
             Target::Note { embed: true } => ("Embed source", "Caption", false),
@@ -468,7 +550,33 @@ impl NoteEditor {
             .on_action(cx.listener(|view, _: &Cancel, window, cx| view.close_form(window, cx)))
             .on_action(|_: &input::Enter, _, _| {})
             .child(div().text_xs().text_color(rgb(MUTED)).child(title))
-            .child(Input::new(&form.value).small().aria_label(title))
+            .child(match &form.value {
+                Value::Line(input) => Input::new(input)
+                    .small()
+                    .aria_label(title)
+                    .into_any_element(),
+                Value::Math(input) => {
+                    let latex = input.read(cx).value();
+                    let display = matches!(form.draft.target, Target::Math { display: true });
+                    div()
+                        .debug_selector(|| "note-equation-form".into())
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(Textarea::new(input).small().w_full().aria_label(title))
+                        .when(!latex.trim().is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .flex()
+                                    .justify_center()
+                                    .max_h(px(100.))
+                                    .overflow_hidden()
+                                    .child(crate::ui::markdown::math::Formula { latex, display }),
+                            )
+                        })
+                        .into_any_element()
+                }
+            })
             .when_some(form.label.as_ref(), |el, label| {
                 el.child(div().text_xs().text_color(rgb(MUTED)).child(field))
                     .child(Input::new(label).small().aria_label(field))

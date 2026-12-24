@@ -8,6 +8,7 @@ mod configuration;
 mod frontmatter;
 mod index_projection;
 mod library_creation;
+mod markdown_math;
 mod migrations;
 mod model;
 mod normalization;
@@ -42,6 +43,7 @@ pub use index_projection::{
     INDEX_PROJECTION_SCHEMA_VERSION, IndexDomainData, IndexEntity, IndexEntityKind, IndexLink,
     IndexLinkKind, IndexNote, IndexProjection, build_index_projection, normalize_search_text,
 };
+pub use markdown_math::parse_markdown_ast;
 pub use migrations::{
     CURRENT_RECORD_SCHEMA_VERSION, MigrationChange, MigrationDiagnostic, MigrationOptions,
     MigrationOutcome, MigrationPlan, MigrationSeverity, apply_record_migrations,

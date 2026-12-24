@@ -51,6 +51,7 @@ impl NoteEditor {
                     label.push_str(&text[from..at]);
                     let before = label.len() - start;
                     match atom {
+                        Atom::Math { latex, .. } => label.push_str(latex),
                         Atom::Image { alt, .. } => {
                             label.push_str(if alt.is_empty() { "Image" } else { alt })
                         }

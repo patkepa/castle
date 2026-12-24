@@ -61,6 +61,24 @@ You can also use Obsidian links such as `[[wiki/my_note]]` in library files. Cas
 
 Fenced code blocks keep formatting and are horizontally scrollable when needed.
 
+## LaTeX math
+
+Put single dollar signs around an inline formula. For example, `$E=mc^2$` gives $E=mc^2$.
+
+Use double dollar signs for a centered equation. You can put the delimiters on separate lines.
+
+```md
+$$
+x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}
+$$
+```
+
+$$
+x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}
+$$
+
+Type `/math` to insert an equation with a live preview. Select a formula and choose **Edit equation** to change it. Unsupported expressions stay visible as LaTeX. Use `\$` for a literal dollar sign or backticks to show the source.
+
 ## Built-in documents and overrides
 
 Castle ships this help page with the application. It is always available, even in a new library. Choose **Customize** to make an editable copy in your library. Castle opens that copy the next time you visit this page.
