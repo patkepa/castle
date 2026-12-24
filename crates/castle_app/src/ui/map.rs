@@ -11,7 +11,7 @@ use gpui::{
 };
 use gpui_kit::component::button::{Button, ButtonVariants};
 use model::{Camera, MapViewport, Point, Tile, visible_tiles};
-pub(super) use model::{Coordinate, Precision};
+pub(super) use model::{Coordinate, PinnedMap, Precision};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -78,27 +78,19 @@ impl MapView {
         &mut self,
         location: Coordinate,
         level: u8,
-        (width, height): (f64, f64),
+        size: (f64, f64),
         scale: f64,
         cached_only: bool,
     ) {
-        // Compute coverage in canvas units. Board zoom only changes the final paint bounds.
-        // Bound tile enumeration even for oversized imported cards.
-        let reduction = (2048. / width.max(height)).min(1.);
-        self.pinned_viewport = Some(MapViewport {
-            width: width * reduction,
-            height: height * reduction,
-        });
+        let map = PinnedMap::new(location, level, size);
+        self.pinned_viewport = Some(map.viewport);
+        self.camera = Some(map.camera);
         self.pin_scale = scale.min(1.) as f32;
         if self.cached_only && !cached_only {
             self.tiles
                 .retain(|_, status| !matches!(status, TileStatus::Failed));
         }
         self.cached_only = cached_only;
-        self.camera = Some(Camera {
-            center: location.project(),
-            zoom: (f64::from(level) + reduction.log2()).max(2.),
-        });
     }
 
     pub fn set_markers(&mut self, markers: Vec<Marker>, cx: &mut Context<Self>) {
@@ -242,7 +234,7 @@ impl Render for MapView {
                     map.child(
                         div()
                             .absolute()
-                            .top_1()
+                            .bottom_1()
                             .left_1()
                             .bg(rgb(NAV))
                             .px_1()
@@ -254,25 +246,6 @@ impl Render for MapView {
                             }),
                     )
                 })
-                .child(
-                    div()
-                        .absolute()
-                        .bottom_0()
-                        .right_0()
-                        .px(px(4. * self.pin_scale))
-                        .bg(rgb(NAV))
-                        .text_size(px(11. * self.pin_scale))
-                        .line_height(px(15. * self.pin_scale))
-                        .text_color(rgb(TEXT_SECONDARY))
-                        .id("pinned-map-attribution")
-                        .cursor_pointer()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(|_, _, cx| {
-                            cx.stop_propagation();
-                            cx.open_url("https://www.openstreetmap.org/copyright");
-                        })
-                        .child("© OpenStreetMap contributors"),
-                )
                 .into_any_element();
         }
         surface

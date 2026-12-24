@@ -206,6 +206,12 @@ impl CastleApp {
         .top_0()
         .left_0()
         .size_full();
+        let map_visible = nodes.iter().any(|&i| {
+            let node = &data.nodes[i];
+            node.properties.contains_key("castleElement")
+                && active.visible_rect(active.rect_for(node))
+                && super::map_card::Location::read(node).is_some()
+        });
         let stage = div()
             .relative()
             .flex_none()
@@ -301,6 +307,18 @@ impl CastleApp {
             .children(active.drag_guides(&nodes))
             .children(self.render_resize_handles(active, cx))
             .children(self.render_port(active, cx))
+            .when(map_visible, |stage| {
+                // One readable credit under the board controls, independent of card zoom.
+                stage.child(
+                    super::map_card::map_credit("canvas-map-credit")
+                        .absolute()
+                        .right(px(14.))
+                        .bottom_0()
+                        .px_1()
+                        .bg(rgb(CANVAS))
+                        .occlude(),
+                )
+            })
             .children(active.relation_menu.as_ref().map(|menu| menu.render(active)))
             .when_some(active.connection.drop_menu(), |stage, (source, x, y)| {
                 let mut position = viewport.position(x, y);
