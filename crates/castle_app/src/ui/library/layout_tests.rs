@@ -12,6 +12,19 @@ fn open<'a>(
     cx: &'a mut gpui::TestAppContext,
     temp: &Path,
 ) -> (Entity<CastleApp>, &'a mut VisualTestContext, LibrarySession) {
+    let (app, cx, session, _) = open_with_events(cx, temp);
+    (app, cx, session)
+}
+
+fn open_with_events<'a>(
+    cx: &'a mut gpui::TestAppContext,
+    temp: &Path,
+) -> (
+    Entity<CastleApp>,
+    &'a mut VisualTestContext,
+    LibrarySession,
+    std::sync::mpsc::Receiver<RuntimeEvent>,
+) {
     let library = temp.join("library");
     let cache = temp.join("cache");
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -45,7 +58,7 @@ fn open<'a>(
         gpui_kit::base::Root::new(app, window, cx)
     });
     cx.simulate_resize(gpui::size(px(1240.), px(1000.)));
-    (content.unwrap(), cx, session)
+    (content.unwrap(), cx, session, events)
 }
 
 #[gpui::test]
@@ -596,13 +609,28 @@ fn the_new_note_field_cancels_or_creates_and_opens_only_the_new_note(
 fn add_and_context_menus_create_folders_in_the_target_directory(cx: &mut gpui::TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     fs::create_dir_all(temp.path().join("library/notes/trips")).unwrap();
-    let (app, cx, session) = open(cx, temp.path());
+    let (app, cx, session, events) = open_with_events(cx, temp.path());
+    let show_change = |cx: &mut VisualTestContext| {
+        loop {
+            let event = events.recv_timeout(Duration::from_secs(8)).unwrap();
+            if matches!(event, RuntimeEvent::ContentChanged { .. }) {
+                app.update(cx, |app, cx| app.apply_runtime_event(event, cx));
+                break;
+            }
+        }
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+    };
     let root = app.read_with(cx, |app, _| {
         app.library_state
             .snapshot()
             .unwrap()
             .library_root()
             .to_owned()
+    });
+    app.update(cx, |app, cx| {
+        app.search_input
+            .update(cx, |input, cx| input.set_text("notes", cx));
     });
     cx.update(|window, cx| {
         window.render_frame(cx);
@@ -614,7 +642,24 @@ fn add_and_context_menus_create_folders_in_the_target_directory(cx: &mut gpui::T
     cx.simulate_input("archive");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    assert!(root.join("notes/archive").is_dir());
+    show_change(cx);
+    assert!(root.join("archive").is_dir());
+    assert!(!root.join("notes/archive").exists());
+    assert!(cx.debug_bounds("section-tile-archive").is_some());
+    assert!(cx.debug_bounds("sidebar-section-archive").is_some());
+    let archive = Route::browse("archive", vec![]);
+    app.read_with(cx, |app, cx| {
+        assert_eq!(app.route, Route::library_root());
+        assert_eq!(app.selected_library_route(cx), Some(archive.clone()));
+        assert!(app.removable_folder(&archive).is_some());
+        assert!(
+            app.removable_folder(&Route::browse("notes", vec![]))
+                .is_none()
+        );
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(app.read_with(cx, |app, _| app.route.clone()), archive);
 
     app.update(cx, |app, cx| {
         app.navigate(Route::browse("notes", vec!["trips".into()]), cx)
@@ -644,7 +689,28 @@ fn add_and_context_menus_create_folders_in_the_target_directory(cx: &mut gpui::T
         cx.simulate_input(name);
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
+        show_change(cx);
         assert!(root.join(path).is_dir(), "{path}");
+        let tile = match name {
+            "summer" => "folder-notes-trips-summer",
+            "winter" => "folder-notes-trips-winter",
+            _ => "folder-notes-photos",
+        };
+        assert!(cx.debug_bounds(tile).is_some(), "{tile}");
+        app.read_with(cx, |app, cx| {
+            let parts = path.split('/').skip(1).map(str::to_owned).collect();
+            assert_eq!(
+                app.selected_library_route(cx),
+                Some(Route::browse("notes", parts))
+            );
+            assert!(
+                app.library_state
+                    .snapshot()
+                    .unwrap()
+                    .section(name)
+                    .is_none()
+            );
+        });
     }
     session.shutdown();
 }

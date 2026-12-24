@@ -20,7 +20,7 @@ impl CastleApp {
     ) -> Div {
         let today = Local::now().date_naive();
         div()
-            .child(sidebar_label("Groups").child(self.task_options(false, cx)))
+            .child(sidebar_label("Groups"))
             .children(self.task_groups().enumerate().map(|(index, group)| {
                 let count = library
                     .tasks

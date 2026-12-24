@@ -96,6 +96,65 @@ fn exercise_with_events(
 }
 
 #[gpui::test]
+fn task_view_menu_hides_only_empty_board_columns(cx: &mut gpui::TestAppContext) {
+    exercise_with_events(cx, |app, cx, _, events| {
+        let receive_settings = |cx: &mut gpui::VisualTestContext| {
+            loop {
+                let event = events.recv_timeout(Duration::from_secs(8)).unwrap();
+                if matches!(event, RuntimeEvent::ViewPreferencesChanged { .. }) {
+                    app.update(cx, |app, cx| app.apply_runtime_event(event, cx));
+                    break;
+                }
+            }
+            cx.update(|window, cx| window.render_frame(cx));
+        };
+        cx.update(|window, cx| {
+            assert!(
+                window.find("new-task").bounds().right()
+                    <= window.find("task-view-options").bounds().left()
+            );
+            window.click("Board", cx);
+        });
+        receive_settings(cx);
+        for shown in [true, false] {
+            assert!(cx.debug_bounds("task-column-todo").is_some());
+            assert_eq!(cx.debug_bounds("task-column-in_progress").is_some(), shown);
+            let toggle = cx.update(|window, cx| {
+                window.click("task-view-options", cx);
+                window.render_frame(cx);
+                let menu = window.within("popup-menu");
+                assert_eq!(menu.find_by_label("Show completed").checked(), Some(true));
+                let item = menu.find_by_label("Show empty categories");
+                assert_eq!(item.checked() == Some(true), shown);
+                item.bounds().center()
+            });
+            cx.simulate_click(toggle, Default::default());
+            cx.run_until_parked();
+            receive_settings(cx);
+            if shown {
+                for query in ["no matches", ""] {
+                    app.update(cx, |app, cx| {
+                        app.task_search_input
+                            .update(cx, |input, cx| input.set_text(query, cx));
+                    });
+                    cx.run_until_parked();
+                    cx.update(|window, cx| window.render_frame(cx));
+                    assert_eq!(
+                        cx.debug_bounds("task-empty-state").is_some(),
+                        !query.is_empty()
+                    );
+                    assert_eq!(
+                        cx.debug_bounds("task-column-todo").is_some(),
+                        query.is_empty()
+                    );
+                }
+            }
+        }
+        assert!(cx.debug_bounds("task-column-in_progress").is_some());
+    });
+}
+
+#[gpui::test]
 fn status_picker_cancels_confirms_and_saves_on_reopen(cx: &mut gpui::TestAppContext) {
     let snapshot = exercise_tasks(cx, |app, cx, session| {
         cx.simulate_keystrokes("shift-f10");

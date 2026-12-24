@@ -1,4 +1,4 @@
-use std::sync::LazyLock;
+use std::{path::Path, sync::LazyLock};
 
 use anyhow::{Result, ensure};
 use castle_contracts::{CreateFolderInput, CreateSourceInput};
@@ -10,6 +10,17 @@ use crate::source_storage::validate_new_source_file;
 static STEM_SEPARATOR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^\p{L}\p{N}]+").unwrap());
 static FOLDER_NAME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[\p{Ll}\p{N}]+(?:_[\p{Ll}\p{N}]+)*$").unwrap());
+
+// A hidden, empty file travels with the collection through export and Trash.
+// Unrelated directories in imported projects stay outside the Library.
+pub(crate) const COLLECTION_MARKER: &str = ".castle-collection.toml";
+
+pub(crate) fn has_collection_marker(directory: &Path) -> bool {
+    directory
+        .join(COLLECTION_MARKER)
+        .symlink_metadata()
+        .is_ok_and(|metadata| metadata.is_file())
+}
 
 pub(crate) fn note_input(
     directory: &str,
@@ -61,14 +72,36 @@ pub(crate) fn note_stem(value: &str, limit: usize) -> String {
         .collect::<String>();
     truncated.trim_end_matches('_').to_owned()
 }
+
+pub(crate) fn valid_folder_name(name: &str) -> bool {
+    FOLDER_NAME.is_match(name)
+}
+
+pub fn folder_label(value: &str) -> String {
+    let normalized = value.replace(['_', '-'], " ");
+    let mut characters = normalized.chars();
+    match characters.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + characters.as_str(),
+        None => normalized,
+    }
+}
+
 pub(crate) fn folder_input(directory: &str, name: &str) -> Result<CreateFolderInput> {
     let name = name.trim();
     ensure!(
-        FOLDER_NAME.is_match(name),
+        valid_folder_name(name),
         "Use lowercase snake_case, without spaces or path separators."
     );
     Ok(CreateFolderInput {
-        source_directory: format!("{directory}/{name}"),
+        source_directory: if directory.is_empty() {
+            ensure!(
+                crate::is_library_section(name),
+                "Castle reserves that collection name."
+            );
+            name.to_owned()
+        } else {
+            format!("{directory}/{name}")
+        },
     })
 }
 

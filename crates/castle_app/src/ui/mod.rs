@@ -123,6 +123,7 @@ pub struct CastleApp {
     pending_heading: Option<String>,
     pending_open: Option<open_request::OpenRequest>,
     library_creation: Option<library_creation::LibraryCreation>,
+    pending_library_folder: Option<Route>,
     library_context: Option<library_context::LibraryContextMenu>,
     library_context_focus: FocusHandle,
     library_context_feedback: Option<SharedString>,
@@ -282,6 +283,7 @@ impl CastleApp {
             pending_heading: None,
             pending_open: None,
             library_creation: None,
+            pending_library_folder: None,
             library_context: None,
             library_context_focus: cx.focus_handle(),
             library_context_feedback: None,
@@ -366,6 +368,7 @@ impl CastleApp {
             }
             if content_changed {
                 self.check_open_note(cx);
+                self.select_created_folder(cx);
                 self.refresh_palette_search(cx);
                 self.reconcile_task_selection(cx);
                 self.sync_canvas_task_relations(cx);
@@ -583,6 +586,7 @@ impl CastleApp {
         self.note_scroll = ScrollHandle::new();
         self.pending_heading = None;
         self.library_creation = None;
+        self.pending_library_folder = None;
         self.library_context = None;
         self.library_context_feedback = None;
         self.library_context_timer = None;
@@ -755,6 +759,7 @@ impl CastleApp {
         self.note_scroll = ScrollHandle::new();
         self.pending_heading = heading;
         self.library_creation = None;
+        self.pending_library_folder = None;
         self.folder_removal_error = None;
         if let Route::Note(note_id) = &route {
             self.note_history.record(note_id);

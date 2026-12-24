@@ -182,12 +182,19 @@ impl CastleApp {
         let library = self.library_state.snapshot()?;
         let creation_items = || {
             EntryKind::ALL
+                .into_iter()
+                .filter(|kind| self.new_entry_directory(destination, *kind).is_some())
                 .map(|kind| MenuItem::new(kind.new_label(), Create(kind, destination.clone())))
         };
         if contents {
             self.client.as_ref()?;
-            let directory = self.new_entry_directory(destination)?;
-            return Some((directory, creation_items().into()));
+            let directory = self.new_entry_directory(destination, EntryKind::Folder)?;
+            let subject = if directory.is_empty() {
+                "Library".into()
+            } else {
+                directory
+            };
+            return Some((subject, creation_items().collect()));
         }
         match destination {
             Route::Note(id) => {
@@ -249,7 +256,7 @@ impl CastleApp {
                 ));
                 if can_create {
                     items.extend(creation_items());
-                    if self.nested_folder(destination).is_some() {
+                    if self.removable_folder(destination).is_some() {
                         items.push(MenuItem::new("Remove folder…", Remove(destination.clone())));
                     }
                 }

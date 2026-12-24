@@ -409,19 +409,15 @@ fn folders(library: &AppSnapshot, query: &Query) -> Vec<Hit> {
             section.count,
         )
     });
-    let folders = library
-        .folders
-        .iter()
-        .filter(|folder| folder.note_count > 0)
-        .filter_map(|folder| {
-            let label = library.section(&folder.section_id)?.label.as_str();
-            Some((
-                folder.section_id.as_str(),
-                label,
-                folder.directory.as_slice(),
-                folder.note_count,
-            ))
-        });
+    let folders = library.folders.iter().filter_map(|folder| {
+        let label = library.section(&folder.section_id)?.label.as_str();
+        Some((
+            folder.section_id.as_str(),
+            label,
+            folder.directory.as_slice(),
+            folder.note_count,
+        ))
+    });
     let mut found = sections
         .chain(folders)
         .filter_map(|(section, section_label, directory, count)| {
@@ -432,7 +428,8 @@ fn folders(library: &AppSnapshot, query: &Query) -> Vec<Hit> {
                 .chain(directory.iter().map(|segment| title_case(segment)))
                 .collect::<Vec<_>>();
             let parent = trail[..trail.len() - 1].join(" / ");
-            let score = query.score(&label, &[&parent])?;
+            let name = directory.last().map_or(section, String::as_str);
+            let score = query.score(&label, &[&parent, name])?;
             let notes = if count == 1 { "note" } else { "notes" };
             Some((
                 score,

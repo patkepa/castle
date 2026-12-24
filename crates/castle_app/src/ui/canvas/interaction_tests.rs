@@ -4,6 +4,7 @@ use castle_runtime::{LibrarySession, LibrarySessionOptions, RuntimeEvent};
 use gpui::{Modifiers, MouseButton, TestAppContext, point, px};
 use std::{fs, path::Path};
 
+mod clipboard;
 mod drawing;
 mod pan;
 mod ports;

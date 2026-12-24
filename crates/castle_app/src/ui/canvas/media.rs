@@ -6,9 +6,9 @@ use gpui::{App, Context, PathPromptOptions, SharedString, Window};
 use super::{
     CastleApp,
     geometry::{Rect, snap},
+    gestures::PlacementTool,
 };
-
-use super::gestures::PlacementTool;
+use crate::ui::media::clipboard::{self, Source};
 
 #[derive(Clone)]
 pub(super) enum CanvasImage {
@@ -118,7 +118,7 @@ impl CastleApp {
                 }
                 this.canvas.importing = false;
                 match selected {
-                    Ok(Some(paths)) => this.import_canvas_media(paths, bounds, cx),
+                    Ok(Some(paths)) => this.import_canvas_files(paths, bounds, cx),
                     Ok(None) => {}
                     Err(error) => this.canvas.error = Some(error),
                 }
@@ -139,13 +139,45 @@ impl CastleApp {
             return;
         };
         let center = active.canvas_world_point(Some(window.mouse_position()));
-        self.import_canvas_media(paths, placement_bounds(center, center), cx);
+        self.import_canvas_files(paths, placement_bounds(center, center), cx);
     }
 
-    fn import_canvas_media(&mut self, paths: Vec<PathBuf>, bounds: Rect, cx: &mut Context<Self>) {
+    pub(super) fn paste_canvas_image(
+        &mut self,
+        point: Option<(f64, f64)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.canvas.creating || !self.can_import_canvas_media(cx) {
+            return;
+        }
+        let Some(active) = &self.canvas.active else {
+            return;
+        };
+        if active.card_dialog.is_some()
+            || active.menu_open()
+            || active.drag.is_some()
+            || active.gesture.is_some()
+        {
+            return;
+        }
+        let Some(clipboard::Paste::Images(sources)) = clipboard::read(cx, true) else {
+            self.show_context_feedback("No image on the clipboard.", cx);
+            return;
+        };
+        let center = point.unwrap_or_else(|| active.canvas_world_point(None));
+        active.focus.focus(window, cx);
+        self.import_canvas_media(sources, placement_bounds(center, center), cx);
+    }
+
+    fn import_canvas_files(&mut self, paths: Vec<PathBuf>, bounds: Rect, cx: &mut Context<Self>) {
         if paths.is_empty() || !self.can_import_canvas_media(cx) {
             return;
         }
+        self.import_canvas_media(paths.into_iter().map(Source::File).collect(), bounds, cx);
+    }
+
+    fn import_canvas_media(&mut self, sources: Vec<Source>, bounds: Rect, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else {
             return;
         };
@@ -157,16 +189,19 @@ impl CastleApp {
         cx.spawn(async move |this, cx| {
             let results = background
                 .spawn(async move {
-                    paths
+                    sources
                         .into_iter()
-                        .map(|path| {
-                            let name = path
-                                .file_name()
-                                .unwrap_or(path.as_os_str())
-                                .to_string_lossy()
-                                .into_owned();
-                            client
-                                .import_canvas_media(path)
+                        .map(|source| {
+                            let name = match &source {
+                                Source::File(path) => path
+                                    .file_name()
+                                    .unwrap_or(path.as_os_str())
+                                    .to_string_lossy()
+                                    .into_owned(),
+                                Source::Clipboard(_) => "Clipboard image".to_owned(),
+                            };
+                            source
+                                .import(|path| client.import_canvas_media(path))
                                 .map_err(|error| format!("{name}: {error:#}"))
                         })
                         .collect::<Vec<_>>()

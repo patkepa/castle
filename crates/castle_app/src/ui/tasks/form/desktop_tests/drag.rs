@@ -226,6 +226,34 @@ fn a_card_dropped_into_cancelled_is_filterable_and_stays_cancelled_on_reopen(
 }
 
 #[gpui::test]
+fn hidden_categories_accept_a_card_and_stay_visible_once_occupied(cx: &mut gpui::TestAppContext) {
+    exercise_with_events(cx, |app, cx, session, events| {
+        app.update(cx, |app, _| {
+            let mut preferences = app.library_state.preferences().clone();
+            preferences.show_empty_task_columns = false;
+            app.library_state
+                .apply(RuntimeEvent::ViewPreferencesChanged {
+                    epoch: session.epoch(),
+                    preferences: Ok(preferences),
+                });
+        });
+        show_board(&app, cx, session);
+        assert!(cx.debug_bounds("task-column-in_progress").is_none());
+        let source = cx.debug_bounds(CARD).unwrap();
+        drag(cx, source, source.center() + point(px(0.), px(12.)));
+        let target = cx.debug_bounds("task-column-in_progress").unwrap().center();
+        cx.simulate_mouse_move(target, Left, Default::default());
+        advance_frame(cx, 16);
+        release(cx, target);
+        publish_move(&app, cx, events);
+        advance_frame(cx, 350);
+        let column = cx.debug_bounds("task-column-in_progress").unwrap();
+        assert!(column.contains(&cx.debug_bounds(CARD).unwrap().center()));
+        assert!(cx.debug_bounds("task-column-blocked").is_none());
+    });
+}
+
+#[gpui::test]
 fn empty_column_previews_the_first_slot_even_with_reduced_motion(cx: &mut gpui::TestAppContext) {
     let saved = exercise_tasks(cx, |app, cx, session| {
         show_board(&app, cx, session);

@@ -1,10 +1,12 @@
 pub(super) use castle_runtime::LibraryViewMode as ViewMode;
+pub(super) use castle_runtime::folder_label as title_case;
 use castle_runtime::{AppSnapshot, CatalogNote, LibraryFolder, is_library_section};
 use gpui::{Context, ScrollStrategy, Window};
 
 use super::{
     CastleApp,
     actions::{LibraryDown, LibraryLeft, LibraryRight, LibraryUp, OpenSelected},
+    library_creation::EntryKind,
 };
 use crate::route::Route;
 
@@ -47,13 +49,7 @@ impl CastleApp {
             let folders = library
                 .folders_in_directory(section_id, directory)
                 .into_iter()
-                .filter(|index| {
-                    query.is_empty()
-                        || library.folders[*index]
-                            .directory
-                            .last()
-                            .is_some_and(|name| title_case(name).to_lowercase().contains(&query))
-                })
+                .filter(|index| folder_matches(&library.folders[*index], &query))
                 .map(|index| Route::Library {
                     section: Some(section_id.clone()),
                     directory: library.folders[index].directory.clone(),
@@ -90,11 +86,16 @@ impl CastleApp {
             self.library_selection = 0;
             return;
         }
-        self.library_selection = self
+        let index = self
             .library_selection
             .min(count - 1)
             .saturating_add_signed(delta)
             .min(count - 1);
+        self.select_library_item(index, cx);
+    }
+
+    pub(super) fn select_library_item(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.library_selection = index;
         let columns = if self.view_mode() == ViewMode::Grid {
             3
         } else {
@@ -142,8 +143,8 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.first_note_home(cx) && self.can_create_library_entry() {
-            self.open_library_creation(super::library_creation::EntryKind::Note, window, cx);
+        if self.first_note_home(cx) && self.can_create_library_entry(EntryKind::Note) {
+            self.open_library_creation(EntryKind::Note, window, cx);
             return;
         }
         if let Some(route) = self.selected_library_route(cx) {
@@ -170,13 +171,11 @@ pub(super) fn recent_notes(library: &AppSnapshot, limit: usize) -> Vec<&CatalogN
     notes
 }
 
-pub(super) fn title_case(value: &str) -> String {
-    let normalized = value.replace(['_', '-'], " ");
-    let mut characters = normalized.chars();
-    match characters.next() {
-        Some(first) => first.to_uppercase().collect::<String>() + characters.as_str(),
-        None => normalized,
-    }
+fn folder_matches(folder: &LibraryFolder, query: &str) -> bool {
+    query.is_empty()
+        || folder.directory.last().is_some_and(|name| {
+            name.to_lowercase().contains(query) || title_case(name).to_lowercase().contains(query)
+        })
 }
 
 pub(super) fn note_directory(note: &CatalogNote) -> Vec<String> {

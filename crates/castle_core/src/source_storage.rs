@@ -209,34 +209,23 @@ pub(crate) fn validate_new_source_file(source_file: &str) -> Result<()> {
 
 pub(crate) fn validate_source_directory(source_directory: &str) -> Result<()> {
     let path = Path::new(source_directory);
-    let segments = source_directory.split('/').collect::<Vec<_>>();
+    let supported = match source_directory.split_once('/') {
+        Some((section, _)) => crate::compiler::is_source_section(section),
+        None => crate::is_custom_collection(source_directory),
+    };
     if source_directory.is_empty()
         || source_directory.len() > 2048
         || source_directory.contains('\\')
         || path.is_absolute()
-        || segments.len() < 2
-        || segments.iter().any(|segment| {
-            segment.is_empty() || *segment == "." || *segment == ".." || segment.starts_with('.')
-        })
+        || !supported
+        || source_directory
+            .split('/')
+            .any(|segment| segment.is_empty() || segment.starts_with('.'))
         || path
             .components()
             .any(|component| !matches!(component, Component::Normal(_)))
-        || !matches!(
-            segments.first().copied(),
-            Some(
-                "personal"
-                    | "people"
-                    | "wiki"
-                    | "journal"
-                    | "events"
-                    | "notes"
-                    | "playlists"
-                    | "projects"
-                    | "tasks"
-            )
-        )
     {
-        bail!("Castle can only manage folders inside a supported library section.");
+        bail!("Castle can only manage custom collections and folders inside library sections.");
     }
     Ok(())
 }
@@ -432,14 +421,24 @@ pub(crate) fn library_fingerprint(library_root: &Path) -> Result<Vec<u8>> {
         .follow_links(false)
         .into_iter()
         .filter_entry(|entry| {
-            entry.path() == library_root || !entry.file_name().to_string_lossy().starts_with('.')
+            entry.depth() == 0
+                || !entry.file_name().to_string_lossy().starts_with('.')
+                || (entry.depth() == 2
+                    && entry.file_type().is_file()
+                    && entry.file_name() == crate::library_creation::COLLECTION_MARKER)
         })
     {
         let entry = entry?;
-        if entry.path() != library_root && entry.file_name().to_string_lossy().starts_with('.') {
-            continue;
-        }
         if !entry.file_type().is_file() {
+            if entry.path() != library_root && entry.file_type().is_dir() {
+                // Empty folders also change the catalog. Ignore directory
+                // timestamps, which change for temporary files during a save.
+                entries.push((
+                    format!("{}/", entry.path().strip_prefix(library_root)?.display()),
+                    0,
+                    0,
+                ));
+            }
             continue;
         }
         let metadata = entry.metadata()?;

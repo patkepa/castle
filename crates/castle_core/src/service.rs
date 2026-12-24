@@ -618,36 +618,48 @@ impl CastleService {
     }
 
     pub fn create_folder(&mut self, input: CreateFolderInput) -> Result<CreateFolderResult> {
-        self.refresh_if_changed()?;
-        let (folder_path, source_directory) = self.resolve_new_folder(&input.source_directory)?;
-        fs::create_dir(&folder_path)?;
-        sync_directory(folder_path.parent().unwrap_or(&self.library_root));
-
-        let compilation = match compile_library(&CompileOptions::for_library(
-            &self.project_library,
-            &self.repository_root,
-        )) {
-            Ok(compilation) => compilation,
-            Err(reason) => {
-                let _ = fs::remove_dir(&folder_path);
-                sync_directory(folder_path.parent().unwrap_or(&self.library_root));
-                return Err(reason);
-            }
-        };
-        self.record_folder(folder_path);
-        self.install(compilation)?;
-        Ok(CreateFolderResult {
-            source_directory,
-            generated_at: self.compilation.knowledge_base.generated_at.clone(),
-        })
+        self.create_folder_impl(input, true)
     }
 
     pub fn commit_create_folder(&mut self, input: CreateFolderInput) -> Result<CreateFolderResult> {
+        self.create_folder_impl(input, false)
+    }
+
+    fn create_folder_impl(
+        &mut self,
+        input: CreateFolderInput,
+        publish: bool,
+    ) -> Result<CreateFolderResult> {
         self.refresh_if_changed()?;
         let (folder_path, source_directory) = self.resolve_new_folder(&input.source_directory)?;
         fs::create_dir(&folder_path)?;
         sync_directory(folder_path.parent().unwrap_or(&self.library_root));
+
+        let mut marker = None;
+        if let Err(reason) = (|| -> Result<()> {
+            if crate::is_custom_collection(&source_directory) {
+                let path = folder_path.join(library_creation::COLLECTION_MARKER);
+                let file = open_new_private(&path)?;
+                marker = Some(path);
+                file.sync_all()?;
+                sync_directory(&folder_path);
+            }
+            if publish {
+                self.refresh()?;
+            }
+            Ok(())
+        })() {
+            if let Some(marker) = marker {
+                let _ = fs::remove_file(marker);
+            }
+            let _ = fs::remove_dir(&folder_path);
+            sync_directory(folder_path.parent().unwrap_or(&self.library_root));
+            return Err(reason);
+        }
         self.record_folder(folder_path);
+        if let Some(marker) = marker {
+            self.record_source(marker, None, source_revision(""));
+        }
         Ok(CreateFolderResult {
             source_directory,
             generated_at: self.compilation.knowledge_base.generated_at.clone(),
@@ -824,7 +836,15 @@ impl CastleService {
     ) -> Result<DeleteFolderResult> {
         self.refresh_if_changed()?;
         let (folder_path, source_directory) = self.resolve_folder(&input.source_directory)?;
-        let entry_count = fs::read_dir(&folder_path)?.count();
+        let collection = crate::is_custom_collection(&source_directory);
+        let entry_count = fs::read_dir(&folder_path)?
+            .filter(|entry| {
+                !collection
+                    || !entry
+                        .as_ref()
+                        .is_ok_and(|entry| entry.file_name() == library_creation::COLLECTION_MARKER)
+            })
+            .count();
         if entry_count > 0 && !input.recursive {
             bail!("Castle will not remove a folder containing content without confirmation.");
         }
@@ -1358,15 +1378,28 @@ impl CastleService {
         Ok((candidate, source_file.replace('\\', "/")))
     }
 
+    fn ensure_collection_exists(&self, path: &str) -> Result<()> {
+        let section = path.split('/').next().unwrap_or_default();
+        if crate::is_custom_collection(section)
+            && !library_creation::has_collection_marker(&self.library_root.join(section))
+        {
+            bail!("The collection “{section}” is missing. Create or restore it first.");
+        }
+        Ok(())
+    }
+
     fn resolve_new_folder(&self, source_directory: &str) -> Result<(PathBuf, String)> {
-        validate_source_directory(source_directory)?;
         let candidate = self.library_root.join(source_directory);
         assert_contained(&self.library_root, &candidate)?;
-        let parent = candidate
-            .parent()
-            .ok_or_else(|| anyhow!("Castle rejected an invalid folder path."))?
-            .canonicalize()?;
-        assert_contained(&self.library_root, &parent)?;
+        if !crate::is_library_section(source_directory) {
+            validate_source_directory(source_directory)?;
+            self.ensure_collection_exists(source_directory)?;
+            let parent = candidate
+                .parent()
+                .ok_or_else(|| anyhow!("Castle rejected an invalid folder path."))?
+                .canonicalize()?;
+            assert_contained(&self.library_root, &parent)?;
+        }
         if candidate.exists() {
             bail!("A folder with that name already exists.");
         }
@@ -1375,6 +1408,7 @@ impl CastleService {
 
     fn resolve_folder(&self, source_directory: &str) -> Result<(PathBuf, String)> {
         validate_source_directory(source_directory)?;
+        self.ensure_collection_exists(source_directory)?;
         let candidate = self.library_root.join(source_directory);
         assert_contained(&self.library_root, &candidate)?;
         if fs::symlink_metadata(&candidate)?.file_type().is_symlink() {
@@ -1941,6 +1975,99 @@ mod tests {
                 .is_file()
         );
         assert_eq!(restored.revision, source_revision("# New note\n"));
+    }
+
+    #[test]
+    fn collection_creation_and_removal_protect_reserved_roots() {
+        let (_root, mut service) = service_fixture();
+        for name in [
+            "people",
+            "tasks",
+            "events",
+            "assets",
+            "sheets",
+            "canvas",
+            "shortcuts",
+            "folders",
+            ".castle",
+            "../outside",
+            "notes/child",
+            "notes",
+        ] {
+            assert!(service.create_named_folder("", name).is_err(), "{name}");
+            assert!(
+                service
+                    .delete_folder(DeleteFolderInput {
+                        source_directory: name.to_owned(),
+                        recursive: true,
+                    })
+                    .is_err(),
+                "{name}"
+            );
+        }
+        assert!(service.read_source("notes/hello").is_ok());
+        assert!(service.read_source("task_dependent").is_ok());
+    }
+
+    #[test]
+    fn detects_empty_folders_when_refreshing_a_library() {
+        let (_root, mut service) = service_fixture();
+        service.create_named_folder("", "field_work").unwrap();
+        fs::create_dir(service.library_root.join("field_work/maps")).unwrap();
+        assert!(service.refresh_if_changed().unwrap());
+        assert!(
+            service
+                .compilation
+                .knowledge_base
+                .folders
+                .iter()
+                .any(|folder| {
+                    folder.section_id == "field_work" && folder.directory == ["maps"]
+                })
+        );
+    }
+
+    #[test]
+    fn leaves_unregistered_directories_out_of_the_library_and_trash() -> Result<()> {
+        let (_root, mut service) = service_fixture();
+        let other = service.library_root.join("other");
+        fs::create_dir_all(other.join("nested"))?;
+        fs::write(other.join("data.md"), "# Data")?;
+        service.refresh()?;
+        assert!(service.read_source("other/data").is_err());
+        assert!(service.create_named_folder("other", "child").is_err());
+        for path in ["other", "other/nested"] {
+            assert!(
+                service
+                    .delete_folder(DeleteFolderInput {
+                        source_directory: path.into(),
+                        recursive: true,
+                    })
+                    .is_err()
+            );
+        }
+        assert_eq!(fs::read_to_string(other.join("data.md"))?, "# Data");
+        Ok(())
+    }
+
+    #[test]
+    fn empty_collection_metadata_does_not_prevent_rollback_or_removal() -> Result<()> {
+        let (_root, mut service) = service_fixture();
+        let aborted: Result<()> = service.commit_write(|service| {
+            service.create_named_folder("", "archive")?;
+            bail!("cancel this transaction")
+        });
+        assert!(aborted.is_err());
+        assert!(!service.library_root.join("archive").exists());
+        let folder = service.create_named_folder("", "archive")?;
+        let removed = service.delete_folder(DeleteFolderInput {
+            source_directory: folder.source_directory,
+            recursive: false,
+        })?;
+        assert_eq!(removed.entry_count, 0);
+        service.restore_trash_item(&removed.trash_id.unwrap())?;
+        service.create_named_folder("archive", "child")?;
+        Ok(())
     }
 
     #[test]
