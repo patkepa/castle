@@ -440,14 +440,25 @@ impl Element for Surface {
             ));
         }
         let focus = view.focus.clone();
-        if focus.is_focused(window)
-            && view.state.selection().is_caret()
-            && let Some(geometry) = view.geometry_of(view.state.selection().head)
-        {
+        let drop_hit = if cx.has_active_drag() && hitbox.is_hovered(window) {
+            view.tab_link_hit(window, cx)
+        } else {
+            None
+        };
+        let caret = if let Some(hit) = drop_hit {
+            Some((hit.position, view.caret_at(hit)))
+        } else if focus.is_focused(window) && view.state.selection().is_caret() {
             let caret = match &view.composing {
                 Some(composing) => Caret::new(composing.caret),
                 None => view.caret_at(view.head()),
             };
+            Some((view.state.selection().head, caret))
+        } else {
+            None
+        };
+        if let Some((at, caret)) = caret
+            && let Some(geometry) = view.geometry_of(at)
+        {
             let height = geometry.caret_height();
             let mut origin = geometry.position_for_caret(caret);
             origin.y += (geometry.line_height() - height) / 2.;

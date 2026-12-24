@@ -2,6 +2,7 @@ use super::{
     CastleApp, FieldInput, TextInput, TextInputKind, canvas_button, connections::Source, field_for,
     geometry::Rect,
 };
+use crate::ui::document_tabs::Document;
 use crate::{
     theme::*,
     ui::actions::{OpenSearchResult, SearchNext, SearchPrevious},
@@ -225,6 +226,44 @@ impl CastleApp {
         self.insert_canvas_card(dialog.kind, dialog.bounds, dialog.source, value, window, cx);
     }
 
+    pub(super) fn drop_canvas_tab(
+        &mut self,
+        item: &Document,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.document_tabs.dragging_link()
+            || self.canvas.opening
+            || self.canvas.importing
+            || self.canvas.confirm_reload
+        {
+            return;
+        }
+        let Some(active) = &self.canvas.active else {
+            return;
+        };
+        if active.card_dialog.is_some() {
+            return;
+        }
+        let (kind, value) = if let Some(note) = self
+            .library_state
+            .snapshot()
+            .and_then(|library| item.note(library))
+        {
+            (CanvasNodeKind::File, note.source_file.clone())
+        } else if let Some(address) = item.address() {
+            (CanvasNodeKind::Link, address)
+        } else {
+            return;
+        };
+        let center = active.canvas_world_point(Some(window.mouse_position()));
+        // Internal links use a compact card, with no embedded browser.
+        let bounds = super::PlacementTool::Card(CanvasNodeKind::File).bounds(center, center);
+        if self.apply_canvas_value(cx) {
+            self.insert_canvas_card(kind, bounds, None, value, window, cx);
+        }
+    }
+
     fn insert_canvas_card(
         &mut self,
         kind: CanvasNodeKind,
@@ -386,6 +425,9 @@ impl CastleApp {
 
 pub(super) fn canvas_web_url(raw: &str) -> Option<Url> {
     let raw = raw.trim();
+    if raw.starts_with('/') {
+        return None;
+    }
     let has_scheme = raw.split_once("://").is_some_and(|(prefix, _)| {
         let mut bytes = prefix.bytes();
         bytes

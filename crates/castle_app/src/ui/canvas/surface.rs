@@ -437,8 +437,10 @@ impl CastleApp {
                         .bg(rgba((ACCENT << 8) | 0x26)),
                 )
             });
+        let app = cx.weak_entity();
         div()
             .id("canvas-scroll")
+            .debug_selector(|| "canvas-scroll".into())
             .flex_1()
             .min_h_0()
             .min_w_0()
@@ -484,6 +486,19 @@ impl CastleApp {
                 }),
             )
             .track_scroll(&active.scroll)
+            .drag_over(
+                move |style, _: &crate::ui::document_tabs::Document, _, cx| {
+                    if app
+                        .upgrade()
+                        .is_some_and(|app| app.read(cx).document_tabs.dragging_link())
+                    {
+                        style.border_2().border_color(rgb(ACCENT))
+                    } else {
+                        style
+                    }
+                },
+            )
+            .on_drop(cx.listener(Self::drop_canvas_tab))
             .when(active.local_path.is_none(), |surface| {
                 surface
                     .drag_over(|style, _: &ExternalPaths, _, _| {

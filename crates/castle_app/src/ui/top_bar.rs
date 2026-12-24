@@ -332,7 +332,7 @@ fn window_drag_area() -> Div {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::{fs, path::Path, time::Duration};
 
     use castle_app::SessionLauncher;
@@ -687,7 +687,20 @@ mod tests {
         );
     }
 
-    fn drag_into_tabs(cx: &mut VisualTestContext, source: &'static str) {
+    pub(in crate::ui) fn drag_first_tab_to(
+        cx: &mut VisualTestContext,
+        to: gpui::Point<gpui::Pixels>,
+    ) {
+        let from = cx.debug_bounds("document-tab-0").unwrap().center();
+        cx.simulate_mouse_down(from, MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(to, MouseButton::Left, Default::default());
+        assert_tab_preview_follows_cursor(cx);
+        cx.simulate_mouse_up(to, MouseButton::Left, Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("document-tab-0").is_some());
+    }
+
+    pub(in crate::ui) fn drag_into_tabs(cx: &mut VisualTestContext, source: &'static str) {
         cx.run_until_parked();
         let from = cx.debug_bounds(source).unwrap().center();
         cx.simulate_mouse_down(from, MouseButton::Left, Default::default());
@@ -769,13 +782,8 @@ mod tests {
         assert!(cx.debug_bounds("document-tab-2").is_none());
         click(cx, "document-tab-1");
         assert_eq!(current(cx), home);
-        let from = cx.debug_bounds("document-tab-0").unwrap().center();
         let to = cx.debug_bounds("close-document-1").unwrap().center();
-        cx.simulate_mouse_down(from, MouseButton::Left, Default::default());
-        cx.simulate_mouse_move(to, MouseButton::Left, Default::default());
-        assert_tab_preview_follows_cursor(cx);
-        cx.simulate_mouse_up(to, MouseButton::Left, Default::default());
-        cx.run_until_parked();
+        drag_first_tab_to(cx, to);
         assert_eq!(current(cx), home);
         click(cx, "document-tab-1");
         assert_eq!(current(cx), trip);
@@ -829,6 +837,103 @@ mod tests {
         assert_eq!(
             app.read_with(cx, |app, _| app.route.clone()),
             Route::RelationshipGraph
+        );
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn dropping_a_note_tab_on_canvas_targets_the_board_or_its_text_editor(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open(cx);
+        app.update(cx, |app, cx| {
+            app.navigate(Route::Note("notes/trip".into()), cx)
+        });
+        drag_into_tabs(cx, "note-toolbar");
+        let client = fixture.session.client();
+        let path = client
+            .create_canvas("Roadmap".into())
+            .unwrap()
+            .file
+            .relative_path;
+        click(cx, "app-canvas");
+        app.update(cx, |app, cx| {
+            app.open_canvas_file(Default::default(), Some(path.clone()), cx)
+        });
+        cx.run_until_parked();
+        let to = cx.debug_bounds("canvas-scroll").unwrap().center();
+        drag_first_tab_to(cx, to);
+        app.update(cx, |app, cx| {
+            assert_eq!(app.route, Route::Canvas);
+            app.save_canvas_action(cx);
+        });
+        cx.run_until_parked();
+        let board = client.open_canvas(path.clone()).unwrap();
+        assert_eq!(board.data.nodes.len(), 1);
+        assert_eq!(board.data.nodes[0].text("file"), Some("notes/trip.md"));
+
+        // An inline Markdown editor gets first chance at the same drop.
+        cx.simulate_keystrokes("cmd-z t");
+        cx.simulate_click(to, Modifiers::default());
+        cx.run_until_parked();
+        let text = cx.debug_bounds("note-editor").unwrap().center();
+        drag_first_tab_to(cx, text);
+        app.update(cx, |app, cx| app.save_canvas_action(cx));
+        cx.run_until_parked();
+        let board = client.open_canvas(path).unwrap();
+        assert_eq!(board.data.nodes.len(), 1);
+        assert_eq!(
+            board.data.nodes[0].text("text").unwrap().trim(),
+            "[[notes/trip]]"
+        );
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn dropping_a_board_tab_creates_an_internal_link_on_another_board(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open(cx);
+        let client = fixture.session.client();
+        let [one, two] = ["One", "Two"].map(|name| {
+            client
+                .create_canvas(name.into())
+                .unwrap()
+                .file
+                .relative_path
+        });
+        click(cx, "app-canvas");
+        app.update(cx, |app, cx| {
+            app.open_canvas_file(Default::default(), Some(one.clone()), cx)
+        });
+        drag_into_tabs(cx, "board-toolbar");
+        app.update(cx, |app, cx| {
+            app.open_canvas_file(Default::default(), Some(two.clone()), cx)
+        });
+        cx.run_until_parked();
+        let to = cx.debug_bounds("canvas-scroll").unwrap().center();
+        drag_first_tab_to(cx, to);
+        click(cx, "close-document-0");
+        cx.simulate_event(gpui::MouseDownEvent {
+            position: to,
+            modifiers: Modifiers::default(),
+            button: MouseButton::Left,
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            position: to,
+            modifiers: Modifiers::default(),
+            button: MouseButton::Left,
+            click_count: 2,
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            app.read_with(cx, |app, _| app.current_board()),
+            Some(crate::ui::canvas::Board::Managed(one))
+        );
+        let board = client.open_canvas(two).unwrap();
+        assert!(
+            board.data.nodes[0]
+                .text("url")
+                .unwrap()
+                .starts_with("/canvas?file=")
         );
         fixture.session.shutdown();
     }

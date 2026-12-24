@@ -1,9 +1,12 @@
 //! Editing a destination, its label, or a code block's language. The small
 //! form is a draft. Only Apply (or Enter) changes the note.
 
-use super::{Cancel, NoteEditor, menus::panel};
+use super::{Cancel, NoteEditor, menus::panel, movement::Hit};
+use crate::ui::document_tabs::Document;
 use crate::{theme::*, ui::media::NoteAssetKind};
-use castle_runtime::{ATOM, Atom, BlockId, Content, MarkKind, Position, Selection};
+use castle_runtime::{
+    ATOM, Atom, BlockId, CatalogNote, Content, MarkKind, Position, ResolvedNoteLink, Selection,
+};
 use gpui::{
     Bounds, Context, Div, Entity, Focusable, Pixels, Point, Subscription, Window, div, prelude::*,
     px, rgb, size,
@@ -41,6 +44,78 @@ pub(super) struct Form {
 }
 
 impl NoteEditor {
+    pub(super) fn note_link_target<'a>(&self, note: &'a CatalogNote) -> Option<&'a str> {
+        // Prefer a stable path to an ambiguous title. Check the exact
+        // destination with the same resolver used when following it.
+        let file = note
+            .source_file
+            .strip_suffix(".md")
+            .unwrap_or(&note.source_file);
+        [file, &note.id, &note.title].into_iter().find(|candidate| {
+            !candidate.contains(['[', ']', '|', '#', '\n'])
+                && matches!(
+                    self.host.resolve(candidate, false),
+                    Some(ResolvedNoteLink::Note { route, .. }) if route == note.route
+                )
+        })
+    }
+
+    pub(super) fn tab_link_hit(&self, window: &Window, cx: &gpui::App) -> Option<Hit> {
+        let app = self.host.app.upgrade()?;
+        let at = window.mouse_position();
+        if !app.read(cx).document_tabs.dragging_link()
+            || (self.field.is_none()
+                && self
+                    .list
+                    .bounds_for_item(0)
+                    .is_some_and(|header| at.y < header.bottom()))
+        {
+            return None;
+        }
+        let hit = self.hit(at)?;
+        self.accepts_inline_object(Selection::caret(hit.position))
+            .then_some(hit)
+    }
+
+    pub(super) fn drop_tab_link(
+        &mut self,
+        item: &Document,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(hit) = self.tab_link_hit(window, cx) else {
+            return;
+        };
+        let Some(app) = self.host.app.upgrade() else {
+            return;
+        };
+        let Some(library) = app.read(cx).library_state.snapshot().cloned() else {
+            return;
+        };
+        self.set_snapshot(&library, cx);
+        let note = item.note(&library);
+        let target = note.and_then(|note| self.note_link_target(note));
+        let link = note
+            .map(|note| (note.title.clone(), note.route.clone()))
+            .or_else(|| Some((item.label(app.read(cx)).1, item.address()?)));
+        let Some((label, address)) = link else { return };
+        window.focus(&self.focus, cx);
+        self.menu = None;
+        self.stop_composing();
+        self.edit(cx, |state| {
+            state.select(Selection::caret(hit.position));
+            if let Some(target) = target {
+                state.replace_with_atom(Atom::NoteLink {
+                    target: target.to_owned(),
+                    label: None,
+                    embed: false,
+                });
+            } else {
+                state.edit_link(Some(&label), &address);
+            }
+        });
+    }
+
     fn atom_at(&self, at: Position) -> Option<&Atom> {
         let block = &self.document().blocks()[self.document().index_of(at.block)?];
         let text = block.text_at(at.cell)?;

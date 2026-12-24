@@ -1,5 +1,6 @@
 //! Open documents are scoped to a project. History still owns back/forward
 //! and reading positions; a tab identifies an item independent of its heading.
+use castle_runtime::{AppSnapshot, CatalogNote};
 use gpui::{Context, Div, MouseButton, Render, ScrollHandle, Window, div, prelude::*, px, rgb};
 use gpui_kit::component::Selectable;
 
@@ -37,7 +38,59 @@ impl Document {
         }
     }
 
-    fn label(&self, app: &CastleApp) -> (&'static str, String) {
+    pub(super) fn note<'a>(&self, library: &'a AppSnapshot) -> Option<&'a CatalogNote> {
+        match self {
+            Self::Note(id) | Self::Person(id) => reader_note(library, id),
+            _ => None,
+        }
+    }
+
+    // Only store project-relative destinations. A standalone canvas belongs
+    // to this machine and its absolute path must not enter a shared note.
+    pub(super) fn address(&self) -> Option<String> {
+        use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+        const PART: &percent_encoding::AsciiSet =
+            &NON_ALPHANUMERIC.remove(b'.').remove(b'-').remove(b'_');
+        let encode = |part: &str| utf8_percent_encode(part, PART).to_string();
+        Some(match self {
+            Self::Canvas(Board::Managed(path)) => format!("/canvas?file={}", encode(path)),
+            Self::Calendar(period) => period.address(),
+            Self::Sheet(path) => format!(
+                "/sheet/{}",
+                path.iter()
+                    .map(|part| encode(part))
+                    .collect::<Vec<_>>()
+                    .join("/")
+            ),
+            _ => return None,
+        })
+    }
+
+    pub(super) fn from_address(address: &str) -> Option<Self> {
+        if let Some(file) = address.strip_prefix("/canvas?file=") {
+            let path = percent_encoding::percent_decode_str(file)
+                .decode_utf8()
+                .ok()?;
+            if !path.ends_with(".canvas")
+                || path.contains('\\')
+                || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+            {
+                return None;
+            }
+            return Some(Self::Canvas(Board::Managed(path.into_owned())));
+        }
+        if let Some(period) = CalendarPeriod::from_address(address) {
+            return Some(Self::Calendar(period));
+        }
+        if address.starts_with("/sheet/")
+            && let Route::Sheet(path) = Route::from_path(address, |_| None)
+        {
+            return Some(Self::Sheet(path));
+        }
+        None
+    }
+
+    pub(super) fn label(&self, app: &CastleApp) -> (&'static str, String) {
         match self {
             Self::Note(id) | Self::Person(id) => {
                 let icon = if matches!(self, Self::Person(_)) {
@@ -79,11 +132,17 @@ pub(super) struct TabChange {
     close: Option<Document>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DragOrigin {
+    Toolbar,
+    Tab,
+}
+
 #[derive(Default)]
 pub(super) struct DocumentTabs {
     items: Vec<Document>,
     scroll: ScrollHandle,
-    drag: Option<gpui::WeakEntity<TabPreview>>,
+    drag: Option<(DragOrigin, gpui::WeakEntity<TabPreview>)>,
 }
 
 impl DocumentTabs {
@@ -100,16 +159,19 @@ impl DocumentTabs {
     }
 
     fn dragging(&self, cx: &gpui::App) -> bool {
-        cx.has_active_drag() && self.drag_from_toolbar()
+        cx.has_active_drag() && self.drag_origin() == Some(DragOrigin::Toolbar)
     }
 
     // GPUI takes the active drag before dispatching the drop, but keeps
-    // the toolbar preview alive until the handler returns.
-    fn drag_from_toolbar(&self) -> bool {
-        self.drag
-            .as_ref()
-            .and_then(|preview| preview.upgrade())
-            .is_some()
+    // its preview alive until the handler returns.
+    fn drag_origin(&self) -> Option<DragOrigin> {
+        let (origin, preview) = self.drag.as_ref()?;
+        preview.upgrade()?;
+        Some(*origin)
+    }
+
+    pub(super) fn dragging_link(&self) -> bool {
+        self.drag_origin() == Some(DragOrigin::Tab)
     }
 
     fn drop_at(&mut self, item: &Document, mut index: usize) {
@@ -207,7 +269,13 @@ impl CastleApp {
     ) {
         if let Some(TabChange { target, close, .. }) = change {
             match target {
-                Some(Document::Calendar(period)) => self.calendar.show_period_tab(period, cx),
+                Some(Document::Calendar(period)) => {
+                    let in_tab = self
+                        .document_tabs
+                        .index(&Document::Calendar(period))
+                        .is_some();
+                    self.calendar.show_period(period, in_tab, cx);
+                }
                 None if matches!(self.route, Route::Calendar { .. }) => {
                     self.calendar.return_to_calendar(cx)
                 }
@@ -230,6 +298,15 @@ impl CastleApp {
             }
         }
         self.track_current_document();
+    }
+
+    pub(super) fn open_document(
+        &mut self,
+        item: Document,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.visit_document(Some(item), None, window, cx);
     }
 
     fn visit_document(
@@ -278,7 +355,7 @@ impl CastleApp {
             None if step < 0 => count - 1,
             None => 0,
         };
-        self.visit_document(Some(tabs.items[next].clone()), None, window, cx);
+        self.open_document(tabs.items[next].clone(), window, cx);
     }
 
     pub(super) fn close_current_document(
@@ -314,7 +391,9 @@ impl CastleApp {
     }
 
     fn drop_document_tab(&mut self, item: &Document, index: usize, cx: &mut Context<Self>) {
-        if matches!(item, Document::Calendar(_)) && self.document_tabs.drag_from_toolbar() {
+        if matches!(item, Document::Calendar(_))
+            && self.document_tabs.drag_origin() == Some(DragOrigin::Toolbar)
+        {
             self.calendar.mark_tab();
         }
         self.document_tabs.drop_at(item, index);
@@ -335,7 +414,7 @@ impl CastleApp {
             .on_drag(item, move |_, _, _, cx| {
                 let preview = cx.new(|_| TabPreview(title.clone()));
                 app.update(cx, |app, cx| {
-                    app.document_tabs.drag = Some(preview.downgrade());
+                    app.document_tabs.drag = Some((DragOrigin::Toolbar, preview.downgrade()));
                     cx.notify();
                 });
                 preview
@@ -421,6 +500,7 @@ impl CastleApp {
         let close = item.clone();
         let middle = item.clone();
         let preview = name.clone();
+        let app = cx.weak_entity();
         div()
             .id(("document-tab", index))
             .relative()
@@ -437,8 +517,14 @@ impl CastleApp {
                     app.close_document(&middle, window, cx);
                 }),
             )
-            .on_drag(item.clone(), move |_, _, _, cx| {
-                cx.new(|_| TabPreview(preview.clone()))
+            .on_drag(item.clone(), move |item, _, _, cx| {
+                let preview = cx.new(|_| TabPreview(preview.clone()));
+                if !matches!(item, Document::Canvas(Board::Local(_))) {
+                    let _ = app.update(cx, |app, _| {
+                        app.document_tabs.drag = Some((DragOrigin::Tab, preview.downgrade()));
+                    });
+                }
+                preview
             })
             .child(
                 toolbar_button("activate")
@@ -459,7 +545,7 @@ impl CastleApp {
                     )
                     .on_click(cx.listener(move |app, _, window, cx| {
                         if !active || matches!(target, Document::Person(_)) {
-                            app.visit_document(Some(target.clone()), None, window, cx);
+                            app.open_document(target.clone(), window, cx);
                         }
                     })),
             )
@@ -524,5 +610,27 @@ impl Render for TabPreview {
                     .truncate()
                     .child(self.0.clone()),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tab_links_round_trip_project_paths_and_keep_local_paths_private() {
+        for item in [
+            Document::Canvas(Board::Managed("boards/München #1 (a+b).canvas".into())),
+            Document::Sheet(vec!["FY & forecasts".into(), "Q1 #1.ods".into()]),
+        ] {
+            let address = item.address().unwrap();
+            assert_eq!(Document::from_address(&address), Some(item));
+        }
+        assert!(
+            Document::Canvas(Board::Local("/tmp/private.canvas".into()))
+                .address()
+                .is_none()
+        );
+        assert!(Document::from_address("/canvas?file=..%2Fprivate.canvas").is_none());
     }
 }

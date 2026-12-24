@@ -7,7 +7,7 @@ use super::{
     gestures::Click,
     web_preview::PreviewKey,
 };
-use crate::{route::Route, theme::*};
+use crate::{route::Route, theme::*, ui::document_tabs::Document};
 use castle_runtime::{AppSnapshot, CanvasMediaKind, CanvasNode, CanvasNodeKind};
 use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, MouseButton, MouseDownEvent, ObjectFit,
@@ -39,7 +39,11 @@ impl CastleApp {
         let id = node.id.clone();
         let drag_id = id.clone();
         let group = node.kind == CanvasNodeKind::Group;
-        let web = node.kind == CanvasNodeKind::Link;
+        let link = (node.kind == CanvasNodeKind::Link)
+            .then(|| node.text("url"))
+            .flatten();
+        let document = link.and_then(Document::from_address);
+        let web = node.kind == CanvasNodeKind::Link && document.is_none();
         let file = (node.kind == CanvasNodeKind::File)
             .then(|| node.text("file"))
             .flatten();
@@ -57,7 +61,6 @@ impl CastleApp {
             .filter(|_| media.is_none())
             .and_then(|path| library.note_by_source(path.trim_start_matches('/')));
         let task = super::task_cards::task_for_node(library, node);
-        let link = web.then(|| node.text("url")).flatten();
         #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
         let current = active.browsers.get(&node.id).map(|page| page.location());
         #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -66,13 +69,21 @@ impl CastleApp {
             url.host_str()
                 .map(|host| host.trim_start_matches("www.").to_owned())
         });
+        let (glyph, document_title) = document.map_or(("document", None), |item| {
+            let (glyph, title) = item.label(self);
+            (glyph, Some(title))
+        });
         let title = match node.kind {
             CanvasNodeKind::Text => "",
             CanvasNodeKind::File => note
                 .map(|note| note.title.as_str())
                 .or_else(|| file.and_then(|path| Path::new(path).file_stem()?.to_str()))
                 .unwrap_or_default(),
-            CanvasNodeKind::Link => link_host.as_deref().or(link).unwrap_or_default(),
+            CanvasNodeKind::Link => document_title
+                .as_deref()
+                .or(link_host.as_deref())
+                .or(link)
+                .unwrap_or_default(),
             CanvasNodeKind::Group => node.text("label").unwrap_or("Group"),
         };
         let media_name = file
@@ -203,9 +214,8 @@ impl CastleApp {
                             .gap(scale(8.))
                             .flex_none()
                             .when(!group, |header| {
-                                header.child(
-                                    crate::ui::icons::icon("document", 16, TEXT).size(scale(16.)),
-                                )
+                                header
+                                    .child(crate::ui::icons::icon(glyph, 16, TEXT).size(scale(16.)))
                             })
                             .child(
                                 div()
@@ -554,6 +564,20 @@ impl CastleApp {
                     .on_click(cx.listener(move |this, _, _, cx| this.open_canvas_asset(&file, cx))),
                 )
             })
+            .when_some(
+                node.text("url")
+                    .filter(|_| node.kind == CanvasNodeKind::Link)
+                    .and_then(Document::from_address),
+                |pane, document| {
+                    pane.child(
+                        canvas_button("canvas-open-document", "Open link", false).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                this.open_document(document.clone(), window, cx);
+                            }),
+                        ),
+                    )
+                },
+            )
             .when_some(link, |pane, url| {
                 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
                 let pane = {
@@ -666,6 +690,10 @@ impl CastleApp {
                 }
             }
             CanvasNodeKind::Link => {
+                if let Some(document) = node.text("url").and_then(Document::from_address) {
+                    self.open_document(document, window, cx);
+                    return;
+                }
                 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
                 self.toggle_browser(id, window, cx);
                 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
