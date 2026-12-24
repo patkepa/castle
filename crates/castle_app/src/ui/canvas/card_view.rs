@@ -314,7 +314,10 @@ impl CastleApp {
                             blocks,
                             source_id,
                             library,
-                            rect.width as f64 - 2. * CARD_BORDER,
+                            (
+                                rect.width as f64 - 2. * CARD_BORDER,
+                                active.drawing.note_layout(node),
+                            ),
                             window,
                             cx,
                         )
@@ -429,6 +432,7 @@ impl CastleApp {
                     )
                 },
             )
+            .children(active.widget_drawings(node))
             // The extra selection stroke must not change the space available to the content.
             .when(highlighted && !web && task.is_none(), |card| {
                 card.child(

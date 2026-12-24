@@ -27,6 +27,7 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         active.markdown.borrow_mut().begin_frame();
+        active.drawing.begin_frame();
         let viewport = active.viewport;
 
         let placing = active.tool.is_some();
@@ -169,7 +170,7 @@ impl CastleApp {
                     );
                 }
                 let board = hitbox.clone();
-                // Wheel zoom owns this gesture, including over scrollable card content.
+                // Normal wheel input zooms the board, even over long notes.
                 window.on_mouse_event(move |event: &gpui::ScrollEvent, phase, window, cx| {
                     if phase != gpui::DispatchPhase::Capture || !hitbox.should_handle_scroll(window)
                     {
@@ -183,6 +184,20 @@ impl CastleApp {
                             #[cfg(target_os = "ios")]
                             if event.source == gpui::ScrollSource::Touch {
                                 cx.stop_propagation();
+                                return;
+                            }
+                            // Leave Option-wheel to scrollable card content.
+                            if event.modifiers.alt
+                                && active.gesture.is_none()
+                                && active
+                                    .widget_at(active.canvas_world_point(Some(event.position)))
+                                    .is_some_and(|node| {
+                                        matches!(
+                                            node.kind,
+                                            CanvasNodeKind::Text | CanvasNodeKind::File
+                                        )
+                                    })
+                            {
                                 return;
                             }
                             let delta = f64::from(f32::from(event.delta.pixel_delta(px(16.)).y));

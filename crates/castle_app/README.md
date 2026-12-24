@@ -58,11 +58,22 @@ connections. The color dot opens the ink and thickness controls. Use
 **Eraser (E)** to remove whole strokes. Each stroke or eraser swipe undoes
 in one step. Press **V** or **Esc** to return to selection.
 
-Hold **Space** and drag to pan while drawing. On a touch screen, draw with
-one finger and use two fingers to pan or zoom. Drawings stay at their board
-positions when cards move. **Shift+1** fits both cards and drawings.
-Castle saves drawings in the `castleDrawings` extension of the `.canvas`
-file. Other readers may ignore or discard that extension.
+Start and finish a stroke on the same card to attach it. The drawing moves,
+copies and deletes with that card. Where cards overlap, the front card
+takes the stroke. If either end lands on empty canvas or the ends land on
+different cards, the stroke stays on the board above the cards.
+
+- Underline a paragraph on a note or text card. Hold **Option** while
+  scrolling to read the rest of the card. The underline follows the
+  paragraph as you scroll. The source note stays unchanged.
+- Draw a route on a map, then press **V**, select the map and drag inside
+  it. The route follows the same geographic locations as you pan and zoom.
+  Use **+** and **−** to zoom the map or drag **Move card** to move it.
+
+Hold **Space** and drag to pan the board while drawing. On a touch screen,
+draw with one finger and use two fingers to pan or zoom. **Shift+1** fits
+the board. Castle saves ink in the `castleDrawings` extension on the
+document or its cards. Other readers may ignore or discard this extension.
 
 Select a card to resize it. Drag one of its corners, or any point along a
 side. Hold **Shift** on a corner to keep the card's proportions. **Esc**
@@ -96,10 +107,16 @@ Navigation is temporary. To change the saved link, edit its URL in the
 inspector and click **Apply**. Changing the link or leaving the board ends
 the session. **Open link** still opens the saved URL externally.
 
-Castle hides the live browser while a drawing tool is active or a stroke
-covers the page. On macOS, it shows a still of the current page when
-available. To browse again, erase the overlapping strokes and press **V**,
-or switch to selection and move the card clear of the drawing.
+On macOS, draw on a web page at its current scroll position. Castle shows
+a still of the page while drawing when one is available. Press **V** to
+browse again. Ink follows the page as you scroll. It hides when you
+navigate to another page and returns when you go back. Links to sections
+of the same page share ink. Castle keeps the ink outside the website.
+
+Note and page drawings use positions within the content. Text that
+rewraps, a changed page layout or a separate scrolling pane can move
+content away from the ink. A board stroke crossing a browser still hides
+the live page until you erase it or move the card clear.
 
 The browser uses Wry with the system WebView. The desktop backends target
 macOS WebKit, Windows WebView2, and Linux X11 with GTK 3 and WebKitGTK 4.1.

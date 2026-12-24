@@ -115,6 +115,7 @@ impl CastleApp {
         active.remember();
         let ids = std::mem::take(&mut active.selected);
         active.document.data.nodes.retain(|n| !ids.contains(&n.id));
+        active.drawing.restore(&active.document.data);
         active
             .document
             .data
@@ -179,6 +180,7 @@ impl CastleApp {
         }
         active.remember();
         active.document.data.nodes.extend(copies);
+        active.drawing.restore(&active.document.data);
         active.document.data.edges.extend(edges);
         self.change_canvas(cx);
         self.set_canvas_selection(ids.into_values().collect(), cx);
