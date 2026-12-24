@@ -51,8 +51,8 @@ pub use castle_core::{
     CalendarEventEdit, CalendarEventFields, CastleCreation, CastleCreationResult,
 };
 pub use castle_core::{
-    CanvasDocument, CanvasEdge, CanvasMediaKind, CanvasNode, CanvasNodeKind, JsonCanvas,
-    ManagedCanvas, canvas_file_name, resolve_canvas_media,
+    CanvasDocument, CanvasEdge, CanvasElement, CanvasMediaKind, CanvasNode, CanvasNodeKind,
+    JsonCanvas, ManagedCanvas, canvas_file_name, resolve_canvas_media,
 };
 use castle_core::{CanvasLibrary, NoteLinkIndex, SheetLibrary};
 pub use castle_core::{
@@ -67,8 +67,8 @@ pub use castle_core::{
 pub use castle_index::{EmbeddingRuntimeState, SearchRequest, SearchResponse};
 pub use chat::{
     CHAT_AUDIT_RETENTION, ChatAnswer, ChatAudit, ChatAuditEntry, ChatCitation, ChatOutcome,
-    ChatProviderKind, ChatRequest, ChatRun, CodexProvider, ExternalConsent, MAX_CHAT_CONTEXT_BYTES,
-    MAX_CHAT_SOURCES,
+    ChatProviderKind, ChatRequest, ChatRun, ChatUpdate, ExternalConsent, MAX_CHAT_CONTEXT_BYTES,
+    MAX_CHAT_SOURCES, RigProvider, WebCitation, chatgpt,
 };
 pub use library_registry::{LibraryRegistry, RecentLibrary};
 pub use playlist_state::{PlaylistFolderState, PlaylistProgress, PlaylistState, PlaylistStore};

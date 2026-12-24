@@ -1,4 +1,4 @@
-use super::{CastleApp, PlacementTool};
+use super::{CastleApp, elements::tools};
 use crate::{route::Route, ui::library_context::popup_item};
 use castle_runtime::CanvasNodeKind;
 use gpui::{Context, Div, IntoElement, Stateful};
@@ -23,6 +23,7 @@ impl CastleApp {
                 || view.canvas.creating
                 || view.canvas.opening
                 || active.card_dialog.is_some()
+                || active.menu_open()
             {
                 return menu;
             }
@@ -72,18 +73,8 @@ impl CastleApp {
             };
             if hit.is_none() {
                 let mut menu = menu;
-                for (label, tool) in [
-                    ("Text card", PlacementTool::Card(CanvasNodeKind::Text)),
-                    ("Note or file…", PlacementTool::Card(CanvasNodeKind::File)),
-                    ("Map…", PlacementTool::Map),
-                    ("Task…", PlacementTool::Task),
-                    ("Image, PDF, or 3D model…", PlacementTool::Media),
-                    ("Web link…", PlacementTool::Card(CanvasNodeKind::Link)),
-                    ("Group", PlacementTool::Card(CanvasNodeKind::Group)),
-                ] {
-                    if !managed && matches!(tool, PlacementTool::Task | PlacementTool::Media) {
-                        continue;
-                    }
+                for spec in tools(managed) {
+                    let (label, tool) = (spec.label, spec.tool);
                     let current = current.clone();
                     menu = menu.item(popup_item(&app, cx, label, move |this, window, cx| {
                         if current(this) {

@@ -41,6 +41,30 @@ Outside text fields, **⌘⇧←** and **⌘⇧→** also cycle through tabs.
 On Mac, **⌘W** closes the current tab when the item has one. Otherwise
 it closes the window.
 
+## Castle chat
+
+Open Castle chat in the top bar or **Agents Chat** on iPhone. You can
+retrieve local excerpts and follow note citations without an account.
+
+Open **AI settings** to choose how the built-in Rig agent connects.
+
+- **Continue with ChatGPT** opens the browser for sign-in. Eligible requests
+  use your ChatGPT plan or credits. Use **Manage usage** to review limits.
+- **OpenAI API key** uses your OpenAI API billing account.
+- **Anthropic API key** connects to Claude through the Anthropic API. A Claude
+  subscription alone does not provide API access.
+
+For either API, paste the key and choose **Save key**. API charges can
+include web searches. Castle keeps credentials in Apple Keychain.
+**Use local retrieval** switches back to offline search. You can sign
+out of ChatGPT or forget an API key independently.
+
+Each question starts fresh. Add notes with `@`, enable **Library search**
+for read-only lookups, or enable **Web search** for public sources.
+Review the scope and choose **Send question**. If both switches are on,
+details from your library could appear in web queries. The switches reset
+after sending. See [agent and data access](../../docs/gpui-agent-panel.md).
+
 ## Canvas
 
 Double-click empty space and start typing, or right-click to place a card.
@@ -65,8 +89,9 @@ text card, pasting inserts the image at the cursor.
   drag begins. Resizing the frame leaves its contents in place.
 
 Use the tools on the right edge to draw over the board. Choose **Pen (P)**,
-**Highlighter (H)** or **Arrow (A)**, then drag across empty space, cards or
-connections. The color dot opens the ink and thickness controls. Use
+**Highlighter (H)** or **Arrow**, then drag across empty space, cards or
+connections. While drawing, press **A** to switch to arrows.
+The color dot opens the ink and thickness controls. Use
 **Eraser (E)** to remove whole strokes. Each stroke or eraser swipe undoes
 in one step. Press **V** or **Esc** to return to selection.
 
@@ -78,7 +103,8 @@ different cards, the stroke stays on the board above the cards.
 - Underline a paragraph on a note or text card. Hold **Option** while
   scrolling to read the rest of the card. The underline follows the
   paragraph as you scroll. The source note stays unchanged.
-- Draw a route on a map, then press **V**, select the map and drag inside
+- Choose **Pinned location** to search for an address or enter coordinates.
+  Draw a route on the map, then press **V**, select the map and drag inside
   it. The route follows the same geographic locations as you pan and zoom.
   Use **+** and **−** to zoom the map or drag **Move card** to move it.
 
@@ -119,6 +145,28 @@ pages, drag the scrollbar, or use the arrows beside the page number.
 **Option-scroll** works without selecting the card. On iPad, swipe inside
 the selected PDF to scroll and drag its header to move it. Ink follows the
 document as you scroll. Double-click the card to open the original file.
+
+Try the standalone [Field visits board](../../examples/canvas/field_visits.canvas)
+with **Open .canvas**. It contains three sample locations and a tally.
+
+Use **+** or press **A** in selection mode to search for an element and add
+it at the center of the view. To connect it to another card, drag a connector into empty
+space and choose **Add element**. Right-clicking empty space also lets
+you place an element there.
+
+- **Map** starts with no locations. Use **Drop pin** and click the map,
+  or choose **Coordinates** to enter a label, latitude and longitude.
+  Drag a marker to move it. **Pins** lets you focus, edit or remove a
+  location. **⌘F** searches pin labels. The active map requests background
+  tiles as needed. Pins and coordinates remain available offline.
+  **Exporting the board includes exact coordinates.**
+- **Field tally** uses the bundled declarative widget example. **Add**
+  and **Subtract** change its count. A duplicate keeps an independent count.
+
+Choose **Interact** or double-click to use a widget. Drag its header to move
+the card. **Done** returns to the board. **Esc** first cancels any in-progress
+action. Change the caption through **Card properties**. Panning and zooming
+the **Map** widget leave the document and its undo history unchanged.
 
 On desktop, press **L** to place a web link. Double-click a link card or
 choose **Browse in Canvas** in its inspector to interact with the page.
@@ -226,7 +274,7 @@ does not matter.
 
 On iPhone, the bottom tabs open Todo, Calendar, Documents, People, and
 Agents Chat.
-The chat tab uses on-device library retrieval and opens citations in Documents.
+The chat tab opens note citations in Documents.
 
 In **Switch Project**, **Open a copy from Files** imports a project into
 Castle’s Documents folder. New and recovered projects also live there.

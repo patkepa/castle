@@ -11,6 +11,7 @@ mod ports;
 mod quality;
 mod resize;
 mod tasks;
+mod widgets;
 
 pub(super) fn canvas_window(
     cx: &mut TestAppContext,
@@ -550,7 +551,7 @@ fn canvas_zoom_draw_times(cx: &mut TestAppContext) {
         image,
     )
     .unwrap();
-    for scene in ["empty", "cards", "long-notes", "edges", "dense-pan"] {
+    for scene in ["empty", "cards", "long-notes", "edges", "dense-pan", "maps"] {
         app.update(cx, |this, cx| {
             let active = this.canvas.active.as_mut().unwrap();
             active.initial_fit = false;
@@ -561,6 +562,7 @@ fn canvas_zoom_draw_times(cx: &mut TestAppContext) {
             data.edges.clear();
             let count = match scene {
                 "cards" | "long-notes" => 36,
+                "maps" => 100,
                 "edges" => 1000,
                 "dense-pan" => 5000,
                 _ => 0,
@@ -580,7 +582,12 @@ fn canvas_zoom_draw_times(cx: &mut TestAppContext) {
                     height: 110,
                     properties: Default::default(),
                 };
-                if !matches!(scene, "edges" | "dense-pan") && index % 4 == 0 {
+                if scene == "maps" {
+                    node.set_text("text", format!("Site {index}"));
+                    node.attach_element("castle.map", 1, serde_json::json!({"pins": [{
+                        "id": "p1", "label": "Market", "latitude": 52.23, "longitude": 21.01
+                    }]})).unwrap();
+                } else if !matches!(scene, "edges" | "dense-pan") && index % 4 == 0 {
                     node.kind = CanvasNodeKind::File;
                     node.set_text("file", "perf.png");
                 } else {

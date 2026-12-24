@@ -65,6 +65,7 @@ impl CastleApp {
         active.details_open = false;
         active.inline_text = false;
         active.value = None;
+        active.live = None;
         active.selected.clear();
         active.selected_edge = None;
         active.connection = Default::default();
@@ -113,6 +114,8 @@ impl CastleApp {
             return;
         }
         active.remember();
+        active.live = None;
+        active.form = None;
         let ids = std::mem::take(&mut active.selected);
         active.document.data.nodes.retain(|n| !ids.contains(&n.id));
         active.drawing.restore(&active.document.data);
@@ -178,10 +181,15 @@ impl CastleApp {
         for e in &mut edges {
             e.id = active.new_edge_id("edge");
         }
-        active.remember();
+        let previous = active.document.data.clone();
         active.document.data.nodes.extend(copies);
-        active.drawing.restore(&active.document.data);
         active.document.data.edges.extend(edges);
+        if let Err(error) = active.validate_edit(previous) {
+            self.canvas.error = Some(error.to_string());
+            cx.notify();
+            return;
+        }
+        active.drawing.restore(&active.document.data);
         self.change_canvas(cx);
         self.set_canvas_selection(ids.into_values().collect(), cx);
         if reveal {
@@ -217,8 +225,13 @@ impl CastleApp {
             properties: Default::default(),
         };
         node.set_text("label", "New group");
-        active.remember();
+        let previous = active.document.data.clone();
         active.document.data.nodes.insert(0, node);
+        if let Err(error) = active.validate_edit(previous) {
+            self.canvas.error = Some(error.to_string());
+            cx.notify();
+            return;
+        }
         self.change_canvas(cx);
         self.select_canvas_node(&id, cx);
     }
@@ -336,6 +349,7 @@ impl CastleApp {
                             return;
                         }
                         if let Some(active) = &mut this.canvas.active {
+                            active.live = None;
                             active.details_open = !active.details_open;
                             if active.details_open
                                 && let Some(input) = &active.value

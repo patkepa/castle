@@ -224,7 +224,7 @@ impl CastleApp {
                     }
                 }
                 if !files.is_empty() {
-                    active.remember();
+                    let previous = active.document.data.clone();
                     let mut ids = std::collections::HashSet::new();
                     for (index, file) in files {
                         let id = active.unique_id("node");
@@ -242,10 +242,14 @@ impl CastleApp {
                         node.set_text("file", file);
                         active.document.data.nodes.push(node);
                     }
-                    let select = !active.has_draft(cx);
-                    this.change_canvas(cx);
-                    if select {
-                        this.set_canvas_selection(ids, cx);
+                    if let Err(error) = active.validate_edit(previous) {
+                        errors.push(error.to_string());
+                    } else {
+                        let select = !active.has_draft(cx);
+                        this.change_canvas(cx);
+                        if select {
+                            this.set_canvas_selection(ids, cx);
+                        }
                     }
                 }
                 if let Some(first) = errors.first() {

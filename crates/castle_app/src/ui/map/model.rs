@@ -195,6 +195,20 @@ impl Camera {
         }
     }
 
+    pub fn coordinate_at(self, point: Point, viewport: MapViewport) -> Option<Coordinate> {
+        let origin = self.origin(viewport);
+        let x = (origin.x + point.x) / self.world();
+        let y = (origin.y + point.y) / self.world();
+        if !(0.0..=1.0).contains(&y) {
+            return None;
+        }
+        let latitude = (std::f64::consts::PI * (1. - 2. * y))
+            .sinh()
+            .atan()
+            .to_degrees();
+        Coordinate::new(Some(latitude), Some(x.rem_euclid(1.) * 360. - 180.))
+    }
+
     pub fn pan(self, dx: f64, dy: f64) -> Self {
         Self {
             center: Point {
@@ -278,6 +292,22 @@ mod tests {
             coordinate: Coordinate::new(Some(lat), Some(lon)).unwrap(),
             color: 0,
             count: 1,
+        }
+    }
+
+    #[test]
+    fn marker_position_round_trips_across_the_date_line() {
+        let sites = [location(12.5, 179.91), location(12.55, -179.92)];
+        let view = MapViewport {
+            width: 512.,
+            height: 240.,
+        };
+        let camera = Camera::fit(&sites, view);
+        for site in sites {
+            let p = camera.marker(site.coordinate, view);
+            let restored = camera.coordinate_at(p, view).unwrap();
+            assert!((site.coordinate.lat - restored.lat).abs() < 1e-8);
+            assert!((site.coordinate.lon - restored.lon).abs() < 1e-8);
         }
     }
 

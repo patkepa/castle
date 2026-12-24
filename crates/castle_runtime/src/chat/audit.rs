@@ -12,21 +12,27 @@ pub const CHAT_AUDIT_RETENTION: usize = 100;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ChatProviderKind {
     Local,
-    Codex,
+    Rig,
+    ChatGpt,
+    Anthropic,
 }
 
 impl ChatProviderKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::Local => "Castle local retrieval",
-            Self::Codex => "OpenAI Codex",
+            Self::Rig => "OpenAI API",
+            Self::ChatGpt => "ChatGPT",
+            Self::Anthropic => "Anthropic API",
         }
     }
 
     pub fn model(self) -> &'static str {
         match self {
             Self::Local => "castle-retrieval-v1",
-            Self::Codex => "account default",
+            Self::Rig => super::agent::MODEL,
+            Self::ChatGpt => "ChatGPT plan",
+            Self::Anthropic => super::agent::CLAUDE_MODEL,
         }
     }
 }
@@ -57,6 +63,7 @@ pub struct ChatAuditEntry {
     pub finished_at: Option<SystemTime>,
     pub duration: Option<Duration>,
     pub provider: ChatProviderKind,
+    pub model: String,
     pub outcome: ChatOutcome,
     pub external_dispatch: bool,
     pub source_count: usize,
@@ -65,6 +72,7 @@ pub struct ChatAuditEntry {
     pub unsupported_citation_count: usize,
     pub search_calls: usize,
     pub read_calls: usize,
+    pub web_enabled: bool,
 }
 
 #[derive(Clone, Default)]
@@ -83,6 +91,7 @@ struct AuditState {
 pub struct ChatRun {
     id: u64,
     cancelled: Arc<AtomicBool>,
+    cancellation: Arc<tokio::sync::Notify>,
     audit: ChatAudit,
 }
 
@@ -101,6 +110,7 @@ impl ChatAudit {
                     finished_at: None,
                     duration: None,
                     provider,
+                    model: provider.model().into(),
                     outcome: ChatOutcome::Active,
                     external_dispatch: false,
                     source_count: 0,
@@ -109,12 +119,14 @@ impl ChatAudit {
                     unsupported_citation_count: 0,
                     search_calls: 0,
                     read_calls: 0,
+                    web_enabled: false,
                 },
             ),
         );
         ChatRun {
             id,
             cancelled: Arc::new(AtomicBool::new(false)),
+            cancellation: Arc::default(),
             audit: self.clone(),
         }
     }
@@ -151,8 +163,15 @@ impl ChatRun {
         self.cancelled.load(Ordering::Acquire)
     }
 
+    pub(super) async fn cancelled(&self) {
+        if !self.is_cancelled() {
+            self.cancellation.notified().await;
+        }
+    }
+
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
+        self.cancellation.notify_one();
         self.finish(ChatOutcome::Cancelled, 0, 0);
     }
 
@@ -180,9 +199,17 @@ impl ChatRun {
         else {
             anyhow::bail!("Castle chat was cancelled.");
         };
-        let child = spawn()?;
+        let result = spawn()?;
         entry.external_dispatch = true;
-        Ok(child)
+        Ok(result)
+    }
+
+    pub(super) fn record_model(&self, model: &str) {
+        self.update(|entry| entry.model = model.to_owned());
+    }
+
+    pub(super) fn enable_web(&self) {
+        self.update(|entry| entry.web_enabled = true);
     }
 
     pub(super) fn record_read(&self) {
@@ -225,7 +252,7 @@ mod tests {
     #[test]
     fn clearing_and_trimming_keep_in_flight_requests() {
         let audit = ChatAudit::default();
-        let active = audit.begin(ChatProviderKind::Codex);
+        let active = audit.begin(ChatProviderKind::Rig);
         for _ in 0..=CHAT_AUDIT_RETENTION {
             audit.begin(ChatProviderKind::Local).complete(0, 0);
         }
@@ -246,7 +273,7 @@ mod tests {
     #[test]
     fn records_only_lifecycle_metadata_and_counts() {
         let audit = ChatAudit::default();
-        let request = audit.begin(ChatProviderKind::Codex);
+        let request = audit.begin(ChatProviderKind::Rig);
         request.record_search();
         request.record_read();
         request.record_source();
@@ -275,7 +302,7 @@ mod tests {
         use std::{sync::mpsc, thread};
 
         let audit = ChatAudit::default();
-        let run = audit.begin(ChatProviderKind::Codex);
+        let run = audit.begin(ChatProviderKind::Rig);
         let (entered, entered_rx) = mpsc::channel();
         let (release, release_rx) = mpsc::channel();
         thread::scope(|scope| {

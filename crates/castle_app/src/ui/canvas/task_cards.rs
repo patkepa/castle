@@ -34,11 +34,7 @@ pub(super) fn task_for_node<'a>(library: &'a AppSnapshot, node: &CanvasNode) -> 
     if node.kind != CanvasNodeKind::File {
         return None;
     }
-    let note = library.note_by_source(node.text("file")?.trim_start_matches('/'))?;
-    if note.section != "tasks" {
-        return None;
-    }
-    library.tasks.iter().find(|task| task.note_id == note.id)
+    super::elements::resolve(node, Some(library)).task()
 }
 
 /// The library path of a task's note, as a file card stores it.
@@ -174,14 +170,7 @@ impl CastleApp {
             properties: Default::default(),
         };
         node.set_text("file", path);
-        active.remember();
-        active.document.data.nodes.push(node);
-        if connect && let Some(source) = source {
-            active.append_connection(source, &id, None);
-        }
-        self.canvas.error = None;
-        self.change_canvas(cx);
-        self.select_canvas_node(&id, cx);
+        self.commit_insert(node, source.filter(|_| connect), cx);
     }
 
     pub(super) fn render_task_card_dialog(
