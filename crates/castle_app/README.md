@@ -99,6 +99,15 @@ The arrow takes the colour of the status of the task it leaves. Click it to
 change what it means, swap its direction, or remove it. Relations are saved
 in the tasks, so every canvas that shows both tasks draws the same arrow.
 
+Press **M** or drop a PDF onto a library board to read it in Canvas. On Mac
+and iPad, pages fit the card's width. Select the card and scroll over the
+pages, drag the scrollbar, or use the arrows beside the page number.
+**Page Up** and **Page Down** move by one screen with a little overlap.
+**Home** and **End** jump to the beginning and end of the document.
+**Option-scroll** works without selecting the card. On iPad, swipe inside
+the selected PDF to scroll and drag its header to move it. Ink follows the
+document as you scroll. Double-click the card to open the original file.
+
 On desktop, press **L** to place a web link. Double-click a link card or
 choose **Browse in Canvas** in its inspector to interact with the page.
 Up to four cards can browse independently. Use the header to move a card

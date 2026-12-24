@@ -32,6 +32,7 @@ mod markdown;
 mod media;
 mod model;
 mod motion;
+mod pdf;
 mod ports;
 #[cfg(test)]
 mod render_tests;
@@ -107,6 +108,7 @@ struct OpenCanvas {
     #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     browsers: HashMap<String, std::rc::Rc<browser::Browser>>,
     web_previews: WebPreviews,
+    pdfs: std::cell::RefCell<HashMap<String, pdf::Reading>>,
     markdown: std::cell::RefCell<markdown::MarkdownCache>,
     scroll: ScrollHandle,
     drag: Option<Drag>,
@@ -244,6 +246,7 @@ impl OpenCanvas {
             #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
             browsers: Default::default(),
             web_previews: WebPreviews::default(),
+            pdfs: Default::default(),
             markdown: Default::default(),
             scroll: ScrollHandle::new(),
             drag: None,

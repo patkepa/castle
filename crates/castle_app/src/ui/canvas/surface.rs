@@ -211,6 +211,11 @@ impl CastleApp {
                             return;
                         }
                         if let Some(active) = &mut this.canvas.active {
+                            if active.scroll_pdf(event) {
+                                cx.stop_propagation();
+                                cx.notify();
+                                return;
+                            }
                             // GPUI locks a finger's scroll to one axis, so
                             // fingers pan and pinch the board through UIKit,
                             // in `magnify`, instead.
