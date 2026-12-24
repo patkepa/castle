@@ -1,4 +1,4 @@
-# Castle chat and the embedded Rig agent
+# Castle chat and coding agents
 
 Castle links Rig into the Rust app on macOS, iPad and iPhone. End users
 need no command-line tools, plug-ins or local model installation. Local
@@ -56,7 +56,51 @@ shows how to search the web while keeping library access off.
 | --- | --- |
 | <img src="phone-settings.png" width="275" alt="Choose a ChatGPT plan or an API key in Castle chat"> | <img src="phone-review.png" width="275" alt="Approve web search with no attachments and library search disabled"> |
 
-## Runtime boundaries
+## Agents
+
+The [Agents tab](../crates/castle_app/src/ui/ai_chat/agents.rs) uses the same
+connection, confirmation step and streaming Rig runtime as Castle chat.
+Each thread has its own role, source folder, draft, history and running
+request. Switching threads leaves the others running. Switching projects
+or closing the window cancels runs and discards threads. No thread or
+folder selection is saved in the portable library.
+
+The message review names the connection and folder and reports how many
+completed exchanges will accompany the prompt. Up to eight recent exchanges
+fit in 32,000 bytes. Previous tool results, incomplete responses, other
+threads, Castle library tools and web search are excluded. Without a selected
+folder the agent receives no tools. Select a different folder in a new
+thread. Treat previous answers and source code as potentially sensitive.
+
+The [development tools](../crates/castle_runtime/src/chat/agent/development/tools.rs)
+list directories, search literal text and read passages from UTF-8 files up
+to 512 KiB. They skip hidden entries, links, common build folders, Castle
+projects, common credential file names and paths excluded by local
+`.gitignore` rules. These filters cannot identify every secret. Choose
+only folders whose contents you can share with your provider. The runtime
+allows 48 tool calls and 128,000 bytes of tool results per message. Rig may
+resend results across up to 24 model turns. The 15-minute timeout includes
+time spent reviewing proposals.
+
+On Mac the Engineer can also request two kinds of action. Each needs
+separate approval.
+
+- **Apply edit** replaces one exact match or writes a new file in an
+  existing directory. Castle shows a diff, checks the file again before
+  publishing and refuses stale changes. Declining leaves the file alone.
+- **Run check** executes one of the
+  [listed commands](../crates/castle_runtime/src/chat/agent/development/checks.rs)
+  in the selected directory. This runs project code with your permissions,
+  including access to the network and files beyond the project. Only run
+  checks in trusted folders. The command gets a limited environment. Up to
+  8 KiB of combined output goes back to the provider. The check has a
+  three-minute timeout. Stopping asks Castle to kill the process group.
+
+The Reviewer and Planner have read-only access. The iOS picker imports
+a copy, so all roles are read-only there. Closing a thread or stopping
+an agent leaves applied changes in place.
+
+## Castle chat runtime boundaries
 
 The [agent](../crates/castle_runtime/src/chat/agent.rs) uses Rig's streaming
 tool loop. Each question has its own agent, a two-minute inference timeout,

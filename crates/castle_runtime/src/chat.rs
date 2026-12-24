@@ -2,7 +2,7 @@ mod agent;
 mod audit;
 pub mod chatgpt;
 mod tools;
-pub use agent::{ChatUpdate, RigProvider};
+pub use agent::{ChatUpdate, RigProvider, development};
 pub use audit::{
     CHAT_AUDIT_RETENTION, ChatAudit, ChatAuditEntry, ChatOutcome, ChatProviderKind, ChatRun,
 };

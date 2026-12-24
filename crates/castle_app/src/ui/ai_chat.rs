@@ -1,3 +1,4 @@
+mod agents;
 mod audit;
 mod picker;
 mod settings;
@@ -26,6 +27,7 @@ use super::{
 use crate::{route::Route, theme::*};
 
 pub(super) struct AiChat {
+    agents: agents::Agents,
     overlay_open: bool,
     slide: Reveal,
     default_library_search: bool,
@@ -63,6 +65,7 @@ impl AiChat {
         })
         .detach();
         Self {
+            agents: agents::Agents::default(),
             overlay_open: false,
             slide: Reveal::default(),
             default_library_search: policy.chat_searches_library,
@@ -116,6 +119,7 @@ impl AiChat {
 
     pub(super) fn reset(&mut self, cx: &mut Context<CastleApp>) {
         self.clear_conversation();
+        self.agents = agents::Agents::default();
         self.overlay_open = false;
         self.slide = Reveal::default();
         self.attached.clear();

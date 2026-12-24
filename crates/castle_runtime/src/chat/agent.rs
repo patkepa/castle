@@ -1,5 +1,5 @@
 //! Rig owns the model/tool loop. Castle supplies only the capabilities the
-//! user approved for this turn. No ambient credentials, plugins or shell.
+//! user approved for this turn. Library chat and coding use separate tool sets.
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -13,7 +13,7 @@ use rig_agent::{
 };
 use rig_core::{
     completion::ProviderToolDefinition,
-    message::{AssistantContent, SourceLocation},
+    message::{AssistantContent, Message, SourceLocation},
     providers::anthropic::{Anthropic, AnthropicConfig},
     providers::openai::{OpenAI, OpenAIConfig, extension::OpenAiOptions},
 };
@@ -110,7 +110,7 @@ impl RigProvider {
         request: ChatRequest,
         service: Option<CastleToolService>,
         run: &ChatRun,
-        mut update: impl FnMut(ChatUpdate),
+        update: impl FnMut(ChatUpdate),
     ) -> Result<ChatAnswer> {
         check_cancelled(run)?;
         let tools = LibraryTools::new(service, &request, run);
@@ -119,29 +119,66 @@ impl RigProvider {
             "sources": tools.attachments(&request.attached_note_ids)?,
         })
         .to_string();
+        let (builder, kind) = self.builder(run);
+        let mut builder = builder.preamble(INSTRUCTIONS).default_max_turns(MAX_TURNS);
+        if request.search_library {
+            builder = builder.dynamic_tools(tools.definitions());
+        }
+        if request.web_search {
+            run.enable_web();
+            let search = if kind == ChatProviderKind::Anthropic {
+                ProviderToolDefinition::new("web_search_20250305")
+                    .with_config("name", json!("web_search"))
+                    .with_config("max_uses", json!(5))
+            } else {
+                ProviderToolDefinition::new("web_search")
+            };
+            builder = builder.provider_tool(search);
+        }
+        let (text, web_citations) = Inference {
+            builder,
+            kind,
+            timeout: TIMEOUT,
+            web_search: request.web_search,
+            history: Vec::new(),
+        }
+        .finish(prompt, run, update)?;
+        let mut answer = cite_external_answer(text, tools.take_sources());
+        answer.web_citations = web_citations;
+        Ok(answer)
+    }
+}
+
+struct Inference {
+    builder: AgentBuilder,
+    kind: ChatProviderKind,
+    timeout: Duration,
+    web_search: bool,
+    history: Vec<Message>,
+}
+
+impl Inference {
+    fn finish(
+        self,
+        prompt: String,
+        run: &ChatRun,
+        mut update: impl FnMut(ChatUpdate),
+    ) -> Result<(String, Vec<WebCitation>)> {
+        let Self {
+            builder,
+            kind,
+            timeout,
+            web_search,
+            history,
+        } = self;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .context("Could not start Castle chat.")?;
         let work = async {
-            let (builder, kind) = self.builder(run);
-            let mut builder = builder.preamble(INSTRUCTIONS).default_max_turns(MAX_TURNS);
-            if request.search_library {
-                builder = builder.dynamic_tools(tools.definitions());
-            }
-            if request.web_search {
-                run.enable_web();
-                let search = if kind == ChatProviderKind::Anthropic {
-                    ProviderToolDefinition::new("web_search_20250305")
-                        .with_config("name", json!("web_search"))
-                        .with_config("max_uses", json!(5))
-                } else {
-                    ProviderToolDefinition::new("web_search")
-                };
-                builder = builder.provider_tool(search);
-            }
             let agent = builder.build();
-            let mut stream = run.start_dispatch(|| Ok(agent.prompt(prompt).stream()))?;
+            let mut stream =
+                run.start_dispatch(|| Ok(agent.prompt(prompt).history(history).stream()))?;
             let mut bytes = 0;
             while let Some(item) = stream.next().await {
                 check_cancelled(run)?;
@@ -160,7 +197,7 @@ impl RigProvider {
                     // Rig passes provider-specific progress events through.
                     // Expose only the activity, never the provider's raw query.
                     MultiTurnStreamItem::StreamAssistantItem(Item::Unknown(event))
-                        if request.web_search
+                        if web_search
                             && event.value()["type"] == "response.web_search_call.searching" =>
                     {
                         update(ChatUpdate::Tool("web_search".into()));
@@ -177,11 +214,12 @@ impl RigProvider {
                             text.len() <= MAX_ANSWER_BYTES,
                             "The answer exceeded Castle’s size limit."
                         );
-                        let mut answer = cite_external_answer(text, tools.take_sources());
-                        if request.web_search {
-                            answer.web_citations = web_citations(response.content());
-                        }
-                        return Ok(answer);
+                        let links = if web_search {
+                            web_citations(response.content())
+                        } else {
+                            Vec::new()
+                        };
+                        return Ok((text, links));
                     }
                     _ => {}
                 }
@@ -192,7 +230,7 @@ impl RigProvider {
             tokio::select! {
                 biased;
                 _ = run.cancelled() => bail!("Castle chat was cancelled."),
-                result = tokio::time::timeout(TIMEOUT, work) => result.context("The model request timed out.")?,
+                result = tokio::time::timeout(timeout, work) => result.context("The model request timed out.")?,
             }
         })
     }
@@ -205,7 +243,7 @@ fn provider_error(error: PromptError, kind: ChatProviderKind) -> anyhow::Error {
         PromptError::Provider(e) => e.provider_response_status().map(|s| s.as_u16()),
         PromptError::Report(e) => e.http_status,
         PromptError::MaxTurns { .. } => {
-            return anyhow::anyhow!("Research reached the turn limit. Try a narrower question.");
+            return anyhow::anyhow!("The agent reached the turn limit. Try a narrower question.");
         }
         _ => None,
     };
@@ -262,6 +300,7 @@ fn web_citations(content: &[AssistantContent]) -> Vec<WebCitation> {
     links
 }
 
+pub mod development;
 mod plan;
 
 #[cfg(test)]

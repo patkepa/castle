@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 struct Scripted {
     bodies: Arc<Mutex<Vec<Value>>>,
     cancel_on_dispatch: Option<ChatRun>,
+    steps: Vec<(&'static str, Value)>,
 }
 
 impl HttpClientExt for Scripted {
@@ -69,7 +70,13 @@ impl HttpClientExt for Scripted {
                 .header("content-type", "text/event-stream")
                 .body(Box::pin(futures::stream::pending()) as http_client::BoxedStream)?);
         }
-        let output = if needs_lookup {
+        let step = self.steps.get(bodies.len() - 1);
+        let output = if let Some((name, args)) = step {
+            json!({
+                "type":"function_call","name":name,"arguments":args.to_string(),
+                "call_id":format!("call_{}", bodies.len()),"id":format!("fc_{}", bodies.len()),"status":"completed"
+            })
+        } else if needs_lookup {
             json!({
                 "type":"function_call","name":"search_knowledge","arguments":"{\"query\":\"juniper budget\"}",
                 "call_id":"call_1","id":"fc_test","status":"completed"
@@ -91,7 +98,7 @@ impl HttpClientExt for Scripted {
             events.push(json!({"type":"response.output_item.done","item":search,"output_index":0}));
             items.push(search);
         }
-        if !needs_lookup {
+        if !needs_lookup && step.is_none() {
             for delta in ["Evidence [C1]", " and [C7]."] {
                 events.push(json!({"type":"response.output_text.delta","item_id":"msg_test","content_index":0,"output_index":items.len(),"delta":delta}));
             }
@@ -413,4 +420,138 @@ fn plan_and_claude_stream_library_tool_results_and_web_citations() {
         }
     }
     session.shutdown();
+}
+
+#[cfg(all(unix, not(target_os = "ios")))]
+#[test]
+fn engineering_turn_reads_edits_and_tests_a_scratch_crate_with_individual_approvals() {
+    use development::{Proposal, Role, Update, Workspace};
+    let temp = tempfile::Builder::new()
+        .prefix("sample-")
+        .tempdir()
+        .unwrap();
+    let root = temp.path();
+    std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[lib]\npath = \"lib.rs\"\n").unwrap();
+    let file = root.join("lib.rs");
+    std::fs::write(&file, "#[test]\nfn adds() { assert_eq!(1 + 1, 3); }\n").unwrap();
+    let http = Scripted {
+        steps: vec![
+            ("list_files", json!({"path":""})),
+            ("search_code", json!({"path":"","query":"adds"})),
+            ("read_file", json!({"path":"lib.rs","line":1})),
+            (
+                "edit_file",
+                json!({"path":"lib.rs","find":"1 + 1, 3","replacement":"1 + 1, 2"}),
+            ),
+            ("run_check", json!({"command":"cargo test"})),
+        ],
+        ..Default::default()
+    };
+    let provider = RigProvider(Client::OpenAi(
+        OpenAIConfig::new("sk-test").connect(http.clone()),
+    ));
+    let run = ChatAudit::default().begin(ChatProviderKind::Rig);
+    let request = development::Request::new(
+        Role::Engineer,
+        "Fix it".into(),
+        Some(Workspace::open(root).unwrap()),
+        [("A failing test", "Can I take a look?")].into_iter(),
+    );
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let record = events.clone();
+    provider
+        .run_agent(
+            request,
+            ExternalConsent::Granted,
+            &run,
+            move |event| match event {
+                Update::Activity { label, detail } => record.lock().unwrap().push((label, detail)),
+                Update::Review(approval) => {
+                    match &approval.proposal {
+                        Proposal::Edit { path, diff } => {
+                            assert_eq!(path, "lib.rs");
+                            assert!(diff.contains("-fn adds()"));
+                        }
+                        Proposal::Check { command } => assert_eq!(*command, "cargo test"),
+                    }
+                    approval.respond(true);
+                }
+                _ => {}
+            },
+        )
+        .unwrap();
+    assert!(std::fs::read_to_string(&file).unwrap().contains("1 + 1, 2"));
+    let events = events.lock().unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|(label, _)| label == "cargo test · Passed"),
+        "{events:?}"
+    );
+    let bodies = http.bodies.lock().unwrap();
+    assert_eq!(bodies.len(), 6);
+    let start = bodies[0]["input"].to_string();
+    assert!(start.contains("A failing test") && start.contains("Can I take a look?"));
+    assert!(!start.contains(&root.to_string_lossy().to_string()));
+    assert!(bodies[3]["input"].to_string().contains("assert_eq!"));
+    assert!(bodies[5]["input"].to_string().contains("1 passed"));
+    assert!(!bodies[0]["tools"].to_string().contains("search_knowledge"));
+}
+
+#[cfg(unix)]
+#[test]
+fn agent_turns_only_offer_the_reviewed_scope_and_recent_history() {
+    use development::{Role, Workspace};
+    let folder = tempfile::Builder::new()
+        .prefix("sample-")
+        .tempdir()
+        .unwrap();
+    let workspace = Workspace::open(folder.path()).unwrap();
+    let http = Scripted::default();
+    let provider = RigProvider(Client::OpenAi(
+        OpenAIConfig::new("sk-test").connect(http.clone()),
+    ));
+    let audit = ChatAudit::default();
+    let request = |role, workspace| {
+        development::Request::new(
+            role,
+            "Next question".into(),
+            workspace,
+            std::iter::once(("too old", "drop")).chain([("recent", "reply"); 8]),
+        )
+    };
+    let denied = audit.begin(ChatProviderKind::Rig);
+    assert!(
+        provider
+            .run_agent(
+                request(Role::Engineer, Some(workspace.clone())),
+                ExternalConsent::Denied,
+                &denied,
+                |_| {}
+            )
+            .is_err()
+    );
+    assert!(http.bodies.lock().unwrap().is_empty());
+    for (role, folder) in [
+        (Role::Reviewer, Some(workspace.clone())),
+        (Role::Planner, Some(workspace)),
+        (Role::Engineer, None),
+    ] {
+        let run = audit.begin(ChatProviderKind::Rig);
+        provider
+            .run_agent(
+                request(role, folder),
+                ExternalConsent::Granted,
+                &run,
+                |_| {},
+            )
+            .unwrap();
+        let bodies = http.bodies.lock().unwrap();
+        let body = bodies.last().unwrap();
+        let input = body["input"].to_string();
+        assert!(input.contains("recent") && !input.contains("too old"));
+        let tools = body["tools"].to_string();
+        assert!(!tools.contains("edit_file") && !tools.contains("run_check"));
+        assert_eq!(tools.contains("read_file"), role != Role::Engineer);
+    }
 }

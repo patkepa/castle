@@ -1343,8 +1343,9 @@ impl CastleApp {
                 .render_library(library, &self.route, &self.library_scroll, window, cx)
                 .into_any_element(),
             Route::Note(note_id) => self.render_note(library, note_id, heading, window, cx),
+            Route::Agents => self.render_agents(window, cx).into_any_element(),
             Route::AgentsChat => self
-                .render_chat_content("Agents Chat", cx)
+                .render_chat_content("Castle chat", cx)
                 .into_any_element(),
             Route::Tasks => self.render_tasks(window, cx),
             Route::Canvas => self.render_canvas(library, window, cx).into_any_element(),

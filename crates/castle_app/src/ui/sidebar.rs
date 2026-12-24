@@ -33,15 +33,17 @@ pub(super) enum SidebarApp {
     Tasks,
     Calendar,
     Canvas,
+    Agents,
 }
 
 impl SidebarApp {
-    pub(super) const ALL: [Self; 5] = [
+    pub(super) const ALL: [Self; 6] = [
         Self::Library,
         Self::People,
         Self::Tasks,
         Self::Calendar,
         Self::Canvas,
+        Self::Agents,
     ];
 
     /// The app a page belongs to. Notes, sheets and insights are part of the
@@ -57,6 +59,7 @@ impl SidebarApp {
             Route::Tasks => Some(Self::Tasks),
             Route::Calendar { .. } => Some(Self::Calendar),
             Route::Canvas => Some(Self::Canvas),
+            Route::Agents => Some(Self::Agents),
             Route::AgentsChat | Route::NotFound => None,
         }
     }
@@ -69,6 +72,7 @@ impl SidebarApp {
             Self::Tasks => "tasks",
             Self::Calendar => "calendar",
             Self::Canvas => "canvas",
+            Self::Agents => "agents",
         }
     }
 
@@ -79,6 +83,7 @@ impl SidebarApp {
             Self::Tasks => "Tasks",
             Self::Calendar => "Calendar",
             Self::Canvas => "Canvas",
+            Self::Agents => "Agents",
         }
     }
 
@@ -89,6 +94,7 @@ impl SidebarApp {
             Self::Tasks => "tick-circle",
             Self::Calendar => "calendar",
             Self::Canvas => "grid-view",
+            Self::Agents => "diagram-tree",
         }
     }
 
@@ -102,6 +108,7 @@ impl SidebarApp {
                 event: None,
             },
             Self::Canvas => Route::Canvas,
+            Self::Agents => Route::Agents,
         }
     }
 }
@@ -301,6 +308,7 @@ impl CastleApp {
             ),
             SidebarApp::Tasks => (None, self.tasks_sidebar(library, cx)),
             SidebarApp::Calendar => (None, self.calendar_sidebar(library, cx)),
+            SidebarApp::Agents => (None, self.agents_sidebar(cx)),
             SidebarApp::Canvas => (
                 Some(self.canvas_sidebar_actions(cx)),
                 self.canvas_sidebar(cx),

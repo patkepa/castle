@@ -14,7 +14,7 @@ use crate::route::{Route, folder_path};
 const CONTENT_LIMIT: usize = 12;
 
 /// Label, description, aliases, path and icon.
-const PAGES: [(&str, &str, &str, &str, &str); 6] = [
+const PAGES: [(&str, &str, &str, &str, &str); 7] = [
     (
         "Library",
         "Browse collections, notes and folders",
@@ -56,6 +56,13 @@ const PAGES: [(&str, &str, &str, &str, &str); 6] = [
         "whiteboard mind map obsidian json canvas",
         "/canvas",
         "grid-view",
+    ),
+    (
+        "Agents",
+        "Work with an engineer, reviewer or planner",
+        "agent ai coding code developer threads chat",
+        "/agents",
+        "diagram-tree",
     ),
 ];
 

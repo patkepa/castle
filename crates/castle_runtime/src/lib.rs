@@ -68,7 +68,7 @@ pub use castle_index::{EmbeddingRuntimeState, SearchRequest, SearchResponse};
 pub use chat::{
     CHAT_AUDIT_RETENTION, ChatAnswer, ChatAudit, ChatAuditEntry, ChatCitation, ChatOutcome,
     ChatProviderKind, ChatRequest, ChatRun, ChatUpdate, ExternalConsent, MAX_CHAT_CONTEXT_BYTES,
-    MAX_CHAT_SOURCES, RigProvider, WebCitation, chatgpt,
+    MAX_CHAT_SOURCES, RigProvider, WebCitation, chatgpt, development,
 };
 pub use library_registry::{LibraryRegistry, RecentLibrary};
 pub use playlist_state::{PlaylistFolderState, PlaylistProgress, PlaylistState, PlaylistStore};

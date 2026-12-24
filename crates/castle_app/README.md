@@ -41,9 +41,35 @@ Outside text fields, **⌘⇧←** and **⌘⇧→** also cycle through tabs.
 On Mac, **⌘W** closes the current tab when the item has one. Otherwise
 it closes the window.
 
+## Agents
+
+Open **Agents** in the top bar or under **More** on iPhone. Choose **Connect AI**
+to use an existing Castle connection or sign in. Select an agent and choose
+a source folder, or leave the folder empty for a conversation about code.
+
+| Agent | What it can do |
+| --- | --- |
+| Engineer | Inspect code, propose file changes and request project checks |
+| Reviewer | Inspect code for bugs, regressions and missing tests |
+| Planner | Trace dependencies and plan an implementation |
+
+Press **Return** to review a message, or **Shift-Return** for a new line.
+**Send message** shares the reviewed scope with your provider. Follow-up
+questions include up to eight recent completed exchanges in that thread.
+Select **+** for another thread with the same folder. You can change or
+remove the folder before the first message. Threads can work concurrently.
+They stay in memory until you switch projects or close the window.
+
+On Mac, review each proposed diff before **Apply edit**. **Run check** runs
+project code with your permissions and sends command output to the provider.
+Only approve checks in projects you trust. Expand a completed step to see
+the diff or output. **Stop** interrupts the run and keeps applied edits.
+On iPad and iPhone, the Files picker imports a copy for read-only inspection.
+See [agent permissions and limits](../../docs/gpui-agent-panel.md#agents).
+
 ## Castle chat
 
-Open Castle chat in the top bar or **Agents Chat** on iPhone. You can
+Open Castle chat in the top bar or **Castle chat** on iPhone. You can
 retrieve local excerpts and follow note citations without an account.
 
 Open **AI settings** to choose how the built-in Rig agent connects.
@@ -223,7 +249,7 @@ Choose **Switch project** to open or create a project.
 The [CLI](../README.md) can import a Markdown folder.
 Use **⌘N** to create a note in the current folder or in Notes.
 Press **⌥⌘←** or **⌥⌘→** to move to the previous or next app in the top bar.
-The shortcuts wrap between Library and Canvas. Switching tabs keeps your place.
+The shortcuts wrap between Library and Agents. Switching tabs keeps your place.
 Select Library again to return to its home page.
 
 Keyword search works immediately. On macOS, enable **Semantic search for chat**
@@ -275,9 +301,9 @@ It installs an optimized build, since an unoptimized one stutters while
 scrolling and animating. Pass `--debug` for a faster compile when frame rate
 does not matter.
 
-On iPhone, the bottom tabs open Todo, Calendar, Documents, People, and
-Agents Chat.
-The chat tab opens note citations in Documents.
+On iPhone, the bottom tabs open Todo, Calendar, Documents and People by
+default. **More** includes Castle chat, Agents, Canvas, Search and Settings.
+Castle chat opens note citations in Documents.
 
 In **Switch Project**, **Open a copy from Files** imports a project into
 Castle’s Documents folder. New and recovered projects also live there.
