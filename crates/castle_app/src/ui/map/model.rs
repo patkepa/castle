@@ -84,6 +84,16 @@ impl PinnedMap {
         }
     }
 
+    /// Normalized Mercator center and world width in card units. Ink and
+    /// tiles must share the reduction applied to oversized imported cards.
+    pub(crate) fn drawing_projection(self, width: f64) -> ((f64, f64), f64) {
+        let center = self.camera.center;
+        (
+            (center.x, center.y),
+            self.camera.world() * width / self.viewport.width,
+        )
+    }
+
     /// Invert the projection used by pinned_tile_bounds. The pointer travels
     /// a fraction of the displayed map, which can be a scaled-down preview.
     pub(crate) fn pan(self, fraction_x: f64, fraction_y: f64) -> Coordinate {

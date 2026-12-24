@@ -1,5 +1,5 @@
-//! Geometry in board coordinates. A mark owns its shape, bounds, hit testing
-//! and file representation. The board only deals with a stack of marks.
+//! Stroke geometry in board or content coordinates. Paint and hit testing
+//! use the same projection back into board space.
 use super::super::{
     CanvasViewport,
     geometry::{Rect, SAFE_INTEGER, display},
@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{cell::RefCell, fmt::Write};
 
-type Position = (f64, f64);
+pub(super) type Position = (f64, f64);
 
 fn sample((x, y): Position) -> Position {
     let limit = SAFE_INTEGER as f64;
@@ -62,6 +62,21 @@ impl Mark {
         }
         self.points.push(to);
         self.outline.get_mut().take();
+    }
+
+    pub(super) fn endpoints(&self) -> (Position, Position) {
+        (self.points[0], *self.points.last().unwrap())
+    }
+
+    /// Transform the geometry while keeping line weight in board units.
+    pub(super) fn mapped(&self, transform: impl Fn(Position) -> Position) -> Self {
+        Self {
+            points: self.points.iter().copied().map(transform).collect(),
+            outline: RefCell::default(),
+            kind: self.kind,
+            color: self.color,
+            width: self.width,
+        }
     }
 
     pub(super) fn complete(&self) -> bool {
@@ -134,6 +149,20 @@ impl Mark {
             (x, y),
             (x - dx + dy * 0.55, y - dy - dx * 0.55),
         ])
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn web_path(&self) -> Value {
+        json!({
+            "color": self.color, "alpha": if self.kind==Kind::Highlighter {0.4} else {1.},
+            "width": self.width, "points": self.points, "head": self.arrowhead()
+        })
+    }
+
+    // Maximum distance from a sample to any part of the rendered stroke,
+    // including the arrowhead and rounded cap.
+    pub(super) fn reach(&self) -> f64 {
+        self.width * if self.kind == Kind::Arrow { 6. } else { 0.5 }
     }
 
     pub(super) fn bounds(&self) -> Rect {

@@ -34,6 +34,21 @@ pub(super) struct Location {
     zoom: u8,
 }
 
+impl OpenCanvas {
+    /// Include the in-flight camera so ink follows the tiles before release.
+    pub(super) fn drawing_map(&self, node: &CanvasNode) -> Option<((f64, f64), f64)> {
+        let place = Location::read(node)?;
+        let center = self
+            .drag
+            .as_ref()
+            .and_then(|drag| drag.map_pan_for(&node.id))
+            .and_then(|pan| pan.point)
+            .unwrap_or(place.point);
+        let size = map_size(self.rect_for(node));
+        Some(PinnedMap::new(center, place.zoom, size).drawing_projection(size.0))
+    }
+}
+
 impl Location {
     pub(super) fn read(node: &CanvasNode) -> Option<Self> {
         let element = node.properties.get("castleElement")?;

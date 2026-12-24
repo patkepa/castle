@@ -27,6 +27,9 @@ struct Placement {
 pub(super) struct Browser {
     pub(super) source: String,
     location: Rc<RefCell<String>>,
+    viewport: Rc<Cell<Option<[f64; 4]>>>,
+    #[cfg(target_os = "macos")]
+    ink: RefCell<super::drawing::PageInk>,
     #[cfg(target_os = "macos")]
     pub(super) committed: Rc<Cell<bool>>,
     #[cfg(target_os = "macos")]
@@ -35,6 +38,15 @@ pub(super) struct Browser {
     frame: Cell<Option<Placement>>,
     blocked: Cell<bool>,
     _events: gpui::Task<()>,
+}
+
+fn viewport_message(body: &str) -> Option<[f64; 4]> {
+    if body.len() > 160 {
+        return None;
+    }
+    let [x, y, w, h]: [f64; 4] = serde_json::from_str(body).ok()?;
+    (x.abs() <= 1e9 && y.abs() <= 1e9 && (1.0..=65536.).contains(&w) && (1.0..=65536.).contains(&h))
+        .then_some([x, y, w, h])
 }
 
 fn allowed(address: &str) -> bool {
@@ -184,6 +196,10 @@ impl Browser {
         let location = Rc::new(RefCell::new(url.to_string()));
         let current = location.clone();
         let (tx, rx) = async_channel::bounded(1);
+        let viewport = Rc::new(Cell::new(None));
+        let geometry = viewport.clone();
+        let scroll = tx.clone();
+        let loading = viewport.clone();
         #[cfg(target_os = "macos")]
         let committed = Rc::new(Cell::new(false));
         #[cfg(target_os = "macos")]
@@ -202,7 +218,17 @@ impl Browser {
             .with_permission_handler(|_| wry::PermissionResponse::Deny)
             .with_download_started_handler(|_, _| false)
             .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
-            .with_on_page_load_handler(move |_, address| {
+            .with_initialization_script(include_str!("browser/viewport.js"))
+            .with_ipc_handler(move |request| {
+                if let Some(frame) = viewport_message(request.body()) {
+                    geometry.set(Some(frame));
+                    let _ = scroll.try_send(());
+                }
+            })
+            .with_on_page_load_handler(move |phase, address| {
+                if matches!(phase, wry::PageLoadEvent::Started) {
+                    loading.set(None);
+                }
                 #[cfg(target_os = "macos")]
                 loaded.set(true);
                 *current.borrow_mut() = address;
@@ -242,11 +268,30 @@ impl Browser {
             #[cfg(target_os = "macos")]
             drawing_preview: RefCell::default(),
             location,
+            viewport,
+            #[cfg(target_os = "macos")]
+            ink: RefCell::default(),
             view,
             frame: Cell::new(None),
             blocked: Cell::new(false),
             _events: events,
         })
+    }
+
+    pub(super) fn drawing_page(&self, size: gpui::Size<Pixels>) -> super::drawing::Page {
+        let [x, y, w, h] = self.viewport.get().unwrap_or([
+            0.,
+            0.,
+            f32::from(size.width) as f64,
+            f32::from(size.height) as f64,
+        ]);
+        let address = self
+            .view
+            .url()
+            .ok()
+            .filter(|url| allowed(url))
+            .unwrap_or_else(|| self.location());
+        super::drawing::Page::new(&address, (x, y), (w, h))
     }
 
     pub(super) fn location(&self) -> String {
@@ -373,6 +418,16 @@ impl Browser {
                 ),
             );
         }
+        #[cfg(target_os = "macos")]
+        let ink = if !self.blocked.get()
+            && (active.drawing.has_widget_ink(id) || !self.ink.borrow().is_empty())
+        {
+            let frame = self.drawing_page(viewport);
+            self.ink.borrow_mut().update(&active.drawing, id, &frame);
+            Some(frame)
+        } else {
+            None
+        };
         let page = Rc::downgrade(self);
         let scroll = active.scroll.clone();
         let details = active.details_open;
@@ -409,6 +464,12 @@ impl Browser {
                                 area.intersect(&window.content_mask().bounds),
                                 viewport,
                             );
+                            #[cfg(target_os = "macos")]
+                            if let Some(frame) = &ink
+                                && page.frame.get().is_some()
+                            {
+                                mac::paint_ink(&page, frame);
+                            }
                         },
                     )
                     .size_full(),
@@ -483,6 +544,15 @@ mod mac {
             width: f64,
             height: f64,
         );
+        fn castle_browser_ink(
+            view: *mut c_void,
+            x: f64,
+            y: f64,
+            width: f64,
+            height: f64,
+            data: *const u8,
+            len: usize,
+        );
         fn castle_browser_release_focus(view: *mut c_void);
         fn castle_browser_detach(view: *mut c_void);
     }
@@ -514,6 +584,25 @@ mod mac {
         }
     }
 
+    pub(super) fn paint_ink(page: &Browser, frame: &super::super::drawing::Page) {
+        let native = page.view.webview();
+        let mut layer = page.ink.borrow_mut();
+        let data = layer.take_update();
+        let bytes = data.as_deref().unwrap_or_default();
+        // Synchronous AppKit call. The native overlay retains only decoded paths.
+        unsafe {
+            castle_browser_ink(
+                &*native as *const _ as *mut c_void,
+                frame.offset.0,
+                frame.offset.1,
+                frame.size.0,
+                frame.size.1,
+                bytes.as_ptr(),
+                bytes.len(),
+            );
+        }
+    }
+
     pub(super) fn release_focus(view: &WebView) {
         let native = view.webview();
         unsafe {
@@ -536,6 +625,24 @@ mod mac {
 mod tests {
     use super::*;
     use gpui::{point, size};
+
+    #[test]
+    fn accepts_only_bounded_numeric_page_viewports() {
+        assert_eq!(
+            viewport_message("[12,250.75,840,560]"),
+            Some([12., 250.75, 840., 560.])
+        );
+        for invalid in [
+            "{}",
+            "[]",
+            "[0,2,0,50]",
+            "[0,2,1,-1]",
+            "[0,2,3,1e100]",
+            "[0,2,3,4,5]",
+        ] {
+            assert!(viewport_message(invalid).is_none());
+        }
+    }
 
     #[test]
     fn page_navigation_requires_an_absolute_web_url() {

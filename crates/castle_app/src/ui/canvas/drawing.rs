@@ -1,20 +1,26 @@
-//! Drawings sit above cards and edges in board space. Only a completed gesture
-//! edits the document. While drawing, the layer takes input over every card.
+//! A gesture with both ends on one card belongs to its content. All other
+//! strokes sit above the board. Only a completed gesture edits the document.
 mod mark;
+mod storage;
 mod toolbar;
+mod widget;
+use storage::{Removed, Stored};
+pub(super) use widget::NoteLayout;
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+pub(super) use widget::Page;
+#[cfg(target_os = "macos")]
+pub(super) use widget::PageInk;
+use widget::{Clip, Widget};
 
 use super::{CastleApp, JsonCanvas, OpenCanvas, geometry::Rect, gestures::SurfaceGesture};
+use castle_runtime::CanvasNode;
 use gpui::{
     Context, MouseButton, MouseDownEvent, Pixels, Point, TouchDragEvent, TouchPhase, Window,
     canvas, div, prelude::*,
 };
 use mark::{Kind, Mark};
-use serde_json::Value;
-use std::{collections::HashSet, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
-// Array order is paint order. Each item carries its own kind and version,
-// so newer markers and stencils can round-trip through older editors.
-const KEY: &str = "castleDrawings";
 const ERASER_RADIUS: f64 = 8.;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -34,7 +40,9 @@ pub(super) struct Drawing {
     highlighter: Style,
     styles_open: bool,
     // Preserve the original index, even for files with unsupported items.
-    marks: Vec<(usize, Rect, Rc<Mark>)>,
+    marks: Vec<Rc<Stored>>,
+    widgets: HashMap<String, Vec<Rc<Stored>>>,
+    notes: RefCell<HashMap<String, NoteLayout>>,
 }
 
 impl Drawing {
@@ -51,42 +59,26 @@ impl Drawing {
             },
             styles_open: false,
             marks: Vec::new(),
+            widgets: HashMap::new(),
+            notes: RefCell::default(),
         };
         drawing.restore(data);
         drawing
     }
 
-    pub(super) fn restore(&mut self, data: &JsonCanvas) {
-        self.marks.clear();
-        if let Some(items) = data.extensions.get(KEY).and_then(Value::as_array) {
-            for (index, item) in items.iter().enumerate() {
-                if let Some(mark) = Mark::read(item) {
-                    self.add(index, mark);
-                }
-            }
-        }
-    }
-
-    fn add(&mut self, index: usize, mark: Mark) {
-        self.marks.push((index, mark.bounds(), Rc::new(mark)));
-    }
-
     pub(super) fn is_empty(&self) -> bool {
-        self.marks.is_empty()
+        self.marks.is_empty() && self.widgets.is_empty()
     }
 
     pub(super) fn bounds(&self) -> Option<Rect> {
-        self.marks
-            .iter()
-            .map(|(_, rect, _)| *rect)
-            .reduce(Rect::union)
+        self.marks.iter().map(|s| s.bounds).reduce(Rect::union)
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     pub(super) fn covers(&self, rect: Rect) -> bool {
         self.marks
             .iter()
-            .any(|(_, bounds, mark)| bounds.intersects(rect) && mark.overlaps(rect))
+            .any(|s| s.bounds.intersects(rect) && s.mark.overlaps(rect))
     }
 
     pub(super) fn close(&mut self) {
@@ -112,10 +104,13 @@ impl Drawing {
 }
 
 pub(super) enum Draft {
-    Draw(Mark),
+    Draw {
+        mark: Mark,
+        start: Option<String>,
+    },
     Erase {
         previous: (f64, f64),
-        removed: HashSet<usize>,
+        removed: Removed,
     },
 }
 
@@ -123,71 +118,72 @@ impl Draft {
     pub(super) fn update(&mut self, board: &OpenCanvas, to: (f64, f64), last: bool) {
         let zoom = board.viewport.zoom;
         match self {
-            Self::Draw(mark) => mark.extend(to, zoom, last),
+            Self::Draw { mark, .. } => mark.extend(to, zoom, last),
             Self::Erase { previous, removed } => {
                 let radius = ERASER_RADIUS / zoom;
                 let sweep = Rect::around(*previous, radius).union(Rect::around(to, radius));
-                for (i, bounds, mark) in &board.drawing.marks {
-                    if bounds.intersects(sweep)
-                        && !removed.contains(i)
-                        && mark.hit(*previous, to, radius)
+                for s in &board.drawing.marks {
+                    if s.bounds.intersects(sweep)
+                        && !removed.board.contains(&s.index)
+                        && s.mark.hit(*previous, to, radius)
                     {
-                        removed.insert(*i);
+                        removed.board.insert(s.index);
                     }
                 }
+                removed.erase_widgets(board, *previous, to, radius);
                 *previous = to;
             }
         }
     }
+}
 
-    fn commit(self, board: &mut OpenCanvas) -> anyhow::Result<bool> {
-        match &self {
-            Self::Draw(mark) if !mark.complete() => return Ok(false),
-            Self::Erase { removed, .. } if removed.is_empty() => return Ok(false),
-            _ => {}
+impl Removed {
+    // Split a sweep at card edges. At each interval only the topmost card
+    // can be erased, including when a pointer jumps across several cards.
+    fn erase_widgets(&mut self, board: &OpenCanvas, from: (f64, f64), to: (f64, f64), radius: f64) {
+        if board.drawing.widgets.is_empty() {
+            return;
         }
-        let mut next = board.document.data.clone();
-        let items = next
-            .extensions
-            .entry(KEY.into())
-            .or_insert_with(|| Value::Array(Vec::new()))
-            .as_array_mut()
-            .ok_or_else(|| anyhow::anyhow!("This canvas uses an unsupported drawing format."))?;
-        let added = match self {
-            Self::Draw(mark) => {
-                let ids = items
-                    .iter()
-                    .filter_map(|item| item["id"].as_str())
-                    .collect::<HashSet<_>>();
-                let mut id = board.unique_id("drawing");
-                while ids.contains(id.as_str()) {
-                    id = board.unique_id("drawing");
-                }
-                items.push(mark.write(&id));
-                Some((items.len() - 1, mark))
+        let mut cuts = vec![0., 1.];
+        for node in &board.document.data.nodes {
+            if let Some((a, b)) = Clip::from(board.rect_for(node)).interval(from, to) {
+                cuts.extend([a, b]);
             }
-            Self::Erase { removed, .. } => {
-                *items = std::mem::take(items)
-                    .into_iter()
-                    .enumerate()
-                    .filter_map(|(index, item)| (!removed.contains(&index)).then_some(item))
-                    .collect();
-                if items.is_empty() {
-                    next.extensions.remove(KEY);
-                }
-                None
-            }
-        };
-        // Reject an oversized stroke before it can strand a dirty board.
-        next.serialize()?;
-        let previous = std::mem::replace(&mut board.document.data, next);
-        board.remember_version(previous);
-        if let Some((index, mark)) = added {
-            board.drawing.add(index, mark);
-        } else {
-            board.drawing.restore(&board.document.data);
         }
-        Ok(true)
+        cuts.sort_unstable_by(f64::total_cmp);
+        cuts.dedup();
+        let at = |t: f64| (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+        for pair in cuts.windows(2) {
+            let Some(node) = board.widget_at(at((pair[0] + pair[1]) / 2.)) else {
+                continue;
+            };
+            let Some(stored) = board.drawing.widgets.get(&node.id) else {
+                continue;
+            };
+            let widget = Widget::new(board, node);
+            for s in stored {
+                if self
+                    .widgets
+                    .get(&node.id)
+                    .is_some_and(|indices| indices.contains(&s.index))
+                {
+                    continue;
+                }
+                let Some((clip, mark)) = widget.project(s) else {
+                    continue;
+                };
+                let Some((lo, hi)) = clip.interval(from, to) else {
+                    continue;
+                };
+                let (lo, hi) = (lo.max(pair[0]), hi.min(pair[1]));
+                if lo <= hi && mark.hit(at(lo), at(hi), radius) {
+                    self.widgets
+                        .entry(node.id.clone())
+                        .or_default()
+                        .insert(s.index);
+                }
+            }
+        }
     }
 }
 
@@ -208,20 +204,63 @@ impl OpenCanvas {
                 } else {
                     [2., 4., 8.]
                 };
-                Draft::Draw(Mark::new(
-                    kind,
-                    style.color,
-                    widths[style.weight] / self.viewport.zoom,
-                    start,
-                ))
+                Draft::Draw {
+                    start: self.widget_at(start).map(|node| node.id.clone()),
+                    mark: Mark::new(
+                        kind,
+                        style.color,
+                        widths[style.weight] / self.viewport.zoom,
+                        start,
+                    ),
+                }
             }
             Tool::Erase => Draft::Erase {
                 previous: start,
-                removed: HashSet::new(),
+                removed: Removed::default(),
             },
         };
         draft.update(self, start, false);
         self.gesture = Some(SurfaceGesture::Drawing(draft));
+    }
+
+    pub(super) fn widget_drawings(&self, node: &CanvasNode) -> Option<gpui::AnyElement> {
+        let items = self.drawing.widgets.get(&node.id)?;
+        let removed = match &self.gesture {
+            Some(SurfaceGesture::Drawing(Draft::Erase { removed, .. })) => {
+                removed.widgets.get(&node.id)
+            }
+            _ => None,
+        };
+        let items: Vec<_> = items
+            .iter()
+            .filter(|s| !removed.is_some_and(|r| r.contains(&s.index)))
+            .cloned()
+            .collect();
+        let widget = Widget::new(self, node);
+        let view = self.viewport;
+        let scroll = self.scroll.clone();
+        Some(
+            canvas(
+                |_, _, _| (),
+                move |_, (), window, _| {
+                    let origin = scroll.bounds().origin + scroll.offset();
+                    for s in items {
+                        if let Some((clip, mark)) = widget.project(&s) {
+                            let mask = gpui::ContentMask {
+                                bounds: clip.screen(view, origin),
+                            };
+                            window.with_content_mask(Some(mask), |window| {
+                                mark.paint(view, origin, window)
+                            });
+                        }
+                    }
+                },
+            )
+            .absolute()
+            .inset_0()
+            .size_full()
+            .into_any_element(),
+        )
     }
 
     pub(super) fn render_drawings(&self) -> impl IntoElement + use<> {
@@ -234,22 +273,22 @@ impl OpenCanvas {
             .drawing
             .marks
             .iter()
-            .filter(|(index, bounds, _)| {
+            .filter(|s| {
                 let erased =
-                    matches!(draft, Some(Draft::Erase { removed, .. }) if removed.contains(index));
-                !erased && self.visible_rect(*bounds)
+                    matches!(draft, Some(Draft::Erase { removed, .. }) if removed.board.contains(&s.index));
+                !erased && self.visible_rect(s.bounds)
             })
-            .map(|(_, _, mark)| mark.clone())
+            .cloned()
             .collect::<Vec<_>>();
         let preview = match draft {
-            Some(Draft::Draw(mark)) => Some(mark.clone()),
+            Some(Draft::Draw { mark, .. }) => Some(mark.clone()),
             _ => None,
         };
         canvas(
             |_, _, _| (),
             move |bounds, (), window, _| {
-                for mark in visible {
-                    mark.paint(view, bounds.origin, window);
+                for stored in visible {
+                    stored.mark.paint(view, bounds.origin, window);
                 }
                 if let Some(mark) = preview {
                     mark.paint(view, bounds.origin, window);
