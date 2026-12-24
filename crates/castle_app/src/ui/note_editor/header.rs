@@ -177,8 +177,6 @@ impl NoteEditor {
         let Some(header) = &mut self.header else {
             return top.into_any_element();
         };
-        let library = self.host.snapshot.as_ref();
-        let note = library.and_then(|library| library.note_by_id(&self.host.note_id));
         let title = header.title.clone();
         let title_row = div()
             .w_full()
@@ -269,7 +267,6 @@ impl NoteEditor {
                 window.focus_prev(cx);
             }))
             .child(title_input)
-            .children(note.and_then(crate::ui::notes::note_reading_time))
             .child(header.fields.render(&self.state, &self.host, window, cx))
             .when_some(header.problem.clone(), |row, problem| {
                 row.child(

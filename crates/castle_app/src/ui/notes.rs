@@ -21,16 +21,6 @@ use super::{
 };
 use crate::{route::Route, theme::*};
 
-pub(super) fn note_reading_time(note: &CatalogNote) -> Option<Div> {
-    (note.reading_minutes > 1).then(|| {
-        div()
-            .mt_3()
-            .text_xs()
-            .text_color(rgb(MUTED))
-            .child(format!("{} min read", note.reading_minutes))
-    })
-}
-
 impl TableAlignment {
     pub(super) fn layout_cell(self, content: gpui::Div) -> gpui::Div {
         match self {
@@ -305,19 +295,14 @@ impl CastleApp {
     }
 
     pub(super) fn note_header(&self, note: &CatalogNote) -> impl IntoElement {
-        div()
-            .pb_7()
-            .border_b_1()
-            .border_color(rgb(LINE))
-            .child(
-                div()
-                    .text_size(self.metrics().note_title_size)
-                    .line_height(self.metrics().note_title_line_height)
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(TEXT))
-                    .child(note.title.clone()),
-            )
-            .children(note_reading_time(note))
+        div().pb_7().border_b_1().border_color(rgb(LINE)).child(
+            div()
+                .text_size(self.metrics().note_title_size)
+                .line_height(self.metrics().note_title_line_height)
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(TEXT))
+                .child(note.title.clone()),
+        )
     }
 
     pub(super) fn render_markdown_block(
@@ -1355,7 +1340,6 @@ fn note_link_preview(note: &CatalogNote) -> NoteLinkPreview {
     NoteLinkPreview {
         title: note.title.clone().into(),
         section_label: note.section_label.clone().into(),
-        reading_minutes: note.reading_minutes,
         excerpt: if excerpt.is_empty() {
             "No preview available.".into()
         } else {
@@ -1517,7 +1501,6 @@ impl RenderOnce for NoteLinkElement {
 struct NoteLinkPreview {
     title: SharedString,
     section_label: SharedString,
-    reading_minutes: usize,
     excerpt: SharedString,
 }
 
@@ -1538,15 +1521,9 @@ impl NoteLinkPreview {
             .text_color(rgb(TEXT))
             .child(
                 div()
-                    .flex()
-                    .justify_between()
-                    .gap_2()
                     .text_xs()
                     .text_color(rgb(MUTED))
-                    .child(self.section_label.clone())
-                    .when(self.reading_minutes > 0, |row| {
-                        row.child(format!("{} min read", self.reading_minutes))
-                    }),
+                    .child(self.section_label.clone()),
             )
             .child(
                 div()
@@ -1590,7 +1567,6 @@ mod asset_tests {
                     preview: Some(NoteLinkPreview {
                         title: "Destination".into(),
                         section_label: "Notes".into(),
-                        reading_minutes: 1,
                         excerpt: "Linked note excerpt.".into(),
                     }),
                     jump: None,
