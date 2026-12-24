@@ -121,6 +121,34 @@ fn double_click_types_immediately_and_undo_groups_continuous_typing(cx: &mut Tes
 }
 
 #[gpui::test]
+fn escape_clears_selected_cards_and_connections_without_editing(cx: &mut TestAppContext) {
+    let (app, cx, _fixture) = canvas_window(cx);
+    cx.simulate_click(position(&app, cx, 100, 50), Modifiers::default());
+    cx.simulate_keystrokes("cmd-a");
+    assert!(cx.debug_bounds("group-canvas-selection").is_some());
+    cx.simulate_keystrokes("escape backspace");
+    cx.read(|cx| {
+        let active = app.read(cx).canvas.active.as_ref().unwrap();
+        assert!(active.selected.is_empty());
+        assert_eq!(active.document.data.nodes.len(), 2);
+    });
+
+    let label = cx.debug_bounds("canvas-edge-ab").unwrap().center();
+    cx.simulate_click(label, Modifiers::default());
+    cx.read(|cx| {
+        let active = app.read(cx).canvas.active.as_ref().unwrap();
+        assert_eq!(active.selected_edge.as_deref(), Some("ab"));
+    });
+    cx.simulate_keystrokes("escape backspace");
+    cx.read(|cx| {
+        let active = app.read(cx).canvas.active.as_ref().unwrap();
+        assert!(active.selected_edge.is_none() && active.value.is_none());
+        assert_eq!(active.document.data.edges.len(), 1);
+        assert!(active.undo.is_empty());
+    });
+}
+
+#[gpui::test]
 fn escape_reverts_a_pending_inspector_field_and_releases_selection(cx: &mut TestAppContext) {
     let (app, cx, _fixture) = canvas_window(cx);
     cx.simulate_click(position(&app, cx, 100, 50), Modifiers::default());
@@ -129,6 +157,11 @@ fn escape_reverts_a_pending_inspector_field_and_releases_selection(cx: &mut Test
     cx.simulate_input("unapplied");
     cx.read(|cx| assert!(app.read(cx).canvas.active.as_ref().unwrap().has_draft(cx)));
     cx.simulate_keystrokes("escape");
+    cx.read(|cx| {
+        let active = app.read(cx).canvas.active.as_ref().unwrap();
+        assert!(active.selected.is_empty() && active.value.is_none());
+        assert_eq!(active.document.data.nodes[0].text("text"), Some("First"));
+    });
     cx.simulate_click(position(&app, cx, 400, 50), Modifiers::default());
     cx.read(|cx| {
         let view = app.read(cx);
@@ -301,8 +334,14 @@ fn find_cycles_cards_without_modifying_them(cx: &mut TestAppContext) {
     assert_eq!(selection(cx), "a");
     cx.simulate_keystrokes("up");
     assert_eq!(selection(cx), "b");
+    cx.update(|window, cx| window.click("canvas-find-close", cx));
+    assert_eq!(selection(cx), "b");
+    cx.simulate_keystrokes("cmd-f");
     cx.simulate_keystrokes("escape");
-    cx.read(|cx| assert!(app.read(cx).canvas.active.as_ref().unwrap().find.is_none()));
+    cx.read(|cx| {
+        let active = app.read(cx).canvas.active.as_ref().unwrap();
+        assert!(active.find.is_none() && active.selected.is_empty());
+    });
 }
 
 #[gpui::test]
@@ -445,7 +484,7 @@ fn board_switch_waits_for_the_latest_save_and_restores_the_view(cx: &mut TestApp
     cx.simulate_keystrokes("t");
     cx.simulate_click(center, Modifiers::default());
     cx.simulate_input("saved");
-    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes("escape cmd-a");
     let original = app.update(cx, |view, cx| {
         let active = view.canvas.active.as_mut().unwrap();
         active.viewport = CanvasViewport {

@@ -7,6 +7,14 @@ use gpui::Context;
 use std::collections::{HashMap, HashSet};
 
 impl OpenCanvas {
+    pub(super) fn clear_selection(&mut self) {
+        self.selected.clear();
+        self.selected_edge = None;
+        self.value = None;
+        self.live = None;
+        self.blur = None;
+    }
+
     /// JSON Canvas groups are spatial. Freeze membership at drag start so
     /// crossing another card does not pick it up mid-gesture.
     pub(super) fn movement_ids(&self) -> HashSet<String> {
@@ -64,10 +72,7 @@ impl CastleApp {
         };
         active.details_open = false;
         active.inline_text = false;
-        active.value = None;
-        active.live = None;
-        active.selected.clear();
-        active.selected_edge = None;
+        active.clear_selection();
         active.connection = Default::default();
         if ids.len() == 1 {
             self.select_canvas_node(ids.iter().next().unwrap(), cx);

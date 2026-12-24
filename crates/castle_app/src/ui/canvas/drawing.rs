@@ -316,9 +316,7 @@ impl CastleApp {
         };
         let toggle_off = board.drawing.tool == Some(tool);
         board.cancel_gesture();
-        board.selected.clear();
-        board.selected_edge = None;
-        board.value = None;
+        board.clear_selection();
         board.drawing.tool = (!toggle_off).then_some(tool);
         board.focus.focus(window, cx);
         cx.notify();

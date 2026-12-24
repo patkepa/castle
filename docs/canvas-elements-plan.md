@@ -109,7 +109,8 @@ keeps its camera local even when it contains just one pin.
 
 - An inactive widget moves with the board. Activating it transfers focus.
   The title, handles and connectors stay under board control. Escape cancels
-  a draft or local interaction first, then exits the widget.
+  any drag, exits the widget and clears the selection. An open form handles
+  Escape first and returns focus to the widget.
 - A live instance can identify its input surface and handle native gestures.
   The map claims wheel and pinch over its body. The shared
   [MapView](../crates/castle_app/src/ui/map.rs) supplies projection,
