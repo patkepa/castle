@@ -1,7 +1,9 @@
 use super::*;
 use crate::ui::canvas::{PlacementTool, interaction_tests::canvas_window};
 use castle_runtime::JsonCanvas;
-use gpui::{Modifiers, TouchEvent, TouchId, TouchPhase, point};
+use gpui::{
+    Modifiers, PinchEvent, ScrollDelta, ScrollEvent, TouchEvent, TouchId, TouchPhase, point,
+};
 use gpui_kit::test::TestWindowExt;
 
 fn place_map(app: &gpui::Entity<CastleApp>, cx: &mut gpui::VisualTestContext) {
@@ -12,7 +14,7 @@ fn place_map(app: &gpui::Entity<CastleApp>, cx: &mut gpui::VisualTestContext) {
         node.width = 480;
         node.height = 320;
         let mut place = Location::coordinates("0, 0").unwrap().unwrap();
-        place.zoom = 10;
+        place.zoom = 10.;
         place.write(node);
         board.viewport = crate::ui::canvas::viewport::CanvasViewport {
             x: -180.,
@@ -29,6 +31,115 @@ fn drag(cx: &mut gpui::VisualTestContext, start: Point<Pixels>, end: Point<Pixel
     cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+}
+
+#[gpui::test]
+fn wheel_and_precise_scrolling_zoom_only_the_focused_map(cx: &mut gpui::TestAppContext) {
+    let (app, cx, _dir) = canvas_window(cx);
+    place_map(&app, cx);
+    let center = cx.debug_bounds("canvas-map-a").unwrap().center();
+    let wheel = |position, dy| ScrollEvent {
+        position,
+        delta: ScrollDelta::Lines(point(0., dy)),
+        ..Default::default()
+    };
+    let zooms = |cx: &gpui::VisualTestContext| {
+        cx.read(|cx| {
+            let active = app.read(cx).canvas.active.as_ref().unwrap();
+            let place = Location::read(&active.document.data.nodes[0]).unwrap();
+            assert_eq!((place.point.lat, place.point.lon), (0., 0.));
+            (place.zoom, active.viewport.zoom, active.undo.len())
+        })
+    };
+    cx.simulate_event(wheel(center, 1.));
+    let (zoom, board, undo) = zooms(cx);
+    assert_eq!((zoom, undo), (10., 0));
+    assert!(board > 0.75);
+    cx.simulate_click(center, Modifiers::default());
+    cx.simulate_event(wheel(center, -1.));
+    assert_eq!(zooms(cx), (9., board, 1));
+    for (phase, dy) in [
+        (TouchPhase::Started, 12.),
+        (TouchPhase::Moved, 18.),
+        (TouchPhase::Ended, 0.),
+    ] {
+        cx.simulate_event(ScrollEvent {
+            position: center + point(px(50.), px(20.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+            touch_phase: phase,
+            ..Default::default()
+        });
+    }
+    assert_eq!(zooms(cx), (9.25, board, 2));
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(zooms(cx), (9., board, 1));
+    cx.simulate_click(center, Modifiers::default());
+    let outside = center - point(px(220.), px(0.));
+    cx.simulate_event(wheel(outside, 1.));
+    assert!(zooms(cx).1 > board);
+    assert_eq!(zooms(cx).0, 9.);
+}
+
+#[gpui::test]
+fn pinch_keeps_its_initial_target_and_stops_at_map_zoom_limits(cx: &mut gpui::TestAppContext) {
+    let (app, cx, _dir) = canvas_window(cx);
+    place_map(&app, cx);
+    let center = cx.debug_bounds("canvas-map-a").unwrap().center();
+    let outside = center - point(px(220.), px(0.));
+    cx.simulate_click(center, Modifiers::default());
+    for (position, phase, delta) in [
+        (center, TouchPhase::Started, 0.),
+        (center, TouchPhase::Moved, 0.25),
+        (outside, TouchPhase::Moved, 0.6),
+        (outside, TouchPhase::Ended, 0.),
+    ] {
+        cx.simulate_event(PinchEvent {
+            position,
+            phase,
+            delta,
+            ..Default::default()
+        });
+    }
+    cx.read(|cx| {
+        let active = app.read(cx).canvas.active.as_ref().unwrap();
+        let place = Location::read(active.selected_node().unwrap()).unwrap();
+        assert!((place.zoom - 11.).abs() < 1e-6);
+        assert_eq!(active.viewport.zoom, 0.75);
+        assert_eq!(active.undo.len(), 1);
+    });
+    for _ in 0..10 {
+        cx.simulate_event(ScrollEvent {
+            position: center,
+            delta: ScrollDelta::Lines(point(0., 3.)),
+            ..Default::default()
+        });
+    }
+    cx.read(|cx| {
+        let active = app.read(cx).canvas.active.as_ref().unwrap();
+        assert_eq!(
+            Location::read(active.selected_node().unwrap())
+                .unwrap()
+                .zoom,
+            19.
+        );
+        assert_eq!(active.viewport.zoom, 0.75);
+    });
+    cx.simulate_event(PinchEvent {
+        position: center,
+        phase: TouchPhase::Started,
+        delta: -0.5,
+        ..Default::default()
+    });
+    cx.read(|cx| {
+        let active = app.read(cx).canvas.active.as_ref().unwrap();
+        assert_eq!(
+            Location::read(active.selected_node().unwrap())
+                .unwrap()
+                .zoom,
+            18.
+        );
+        assert_eq!(active.viewport.zoom, 0.75);
+    });
 }
 
 #[gpui::test]
@@ -79,7 +190,7 @@ fn selected_map_pans_under_the_pin_and_commits_one_undoable_change(cx: &mut gpui
         let node = active.selected_node().unwrap();
         let place = Location::read(node).unwrap();
         assert_eq!((node.x, node.y, node.width, node.height), (0, 0, 480, 320));
-        assert_eq!(place.zoom, 10);
+        assert_eq!(place.zoom, 10.);
         assert!((place.point.lon + 80. * 360. / (256. * 1024.)).abs() < 1e-8);
         assert!(place.point.lat > 0.);
         assert_eq!(place.label, place.coordinate_text());
@@ -125,12 +236,15 @@ fn map_card_move_resize_zoom_and_cancel_keep_their_own_gestures(cx: &mut gpui::T
             (node.x, node.y, node.width, node.height),
             (80, 40, 520, 340)
         );
-        assert_eq!((place.point.lat, place.point.lon, place.zoom), (0., 0., 11));
+        assert_eq!(
+            (place.point.lat, place.point.lon, place.zoom),
+            (0., 0., 11.)
+        );
     });
 }
 
 #[gpui::test]
-fn preview_pan_uses_displayed_size_and_waits_for_save(cx: &mut gpui::TestAppContext) {
+fn preview_pan_and_zoom_use_displayed_size_and_wait_for_save(cx: &mut gpui::TestAppContext) {
     let (app, cx, _dir) = canvas_window(cx);
     place_map(&app, cx);
     cx.update(|window, cx| {
@@ -169,10 +283,26 @@ fn preview_pan_uses_displayed_size_and_waits_for_save(cx: &mut gpui::TestAppCont
         });
     }
     drag(cx, start, end);
+    cx.simulate_event(ScrollEvent {
+        position: start,
+        delta: ScrollDelta::Lines(point(0., 1.)),
+        ..Default::default()
+    });
+    cx.simulate_event(PinchEvent {
+        position: start,
+        phase: TouchPhase::Ended,
+        delta: 1.,
+        ..Default::default()
+    });
     cx.update(|window, cx| {
         app.update(cx, |this, cx| {
             let active = this.canvas.active.as_ref().unwrap();
             assert!(active.undo.is_empty());
+            assert_eq!(active.viewport.zoom, 0.75);
+            assert_eq!(
+                Location::read(&active.document.data.nodes[0]).unwrap().zoom,
+                10.
+            );
             assert_eq!(
                 Location::read(&active.document.data.nodes[0])
                     .unwrap()
@@ -184,6 +314,7 @@ fn preview_pan_uses_displayed_size_and_waits_for_save(cx: &mut gpui::TestAppCont
             let active = this.canvas.active.as_ref().unwrap();
             let place = Location::read(active.selected_node().unwrap()).unwrap();
             assert_eq!(place.label, "Market");
+            assert_eq!(place.zoom, 12.);
             assert!((place.point.lon + 478. / 4. * 360. / (256. * 1024.)).abs() < 1e-6);
             assert_eq!(active.undo.len(), 1);
         });
@@ -219,17 +350,30 @@ fn map_round_trips_coordinates_and_preserves_extension_fields() {
     let pin = &mut board.nodes[0].properties.get_mut("castleElement").unwrap()["data"]["pins"][0];
     pin["extra"] = json!(42);
     pin["label"] = json!("Harbour");
-    place.zoom = 12;
+    place.zoom = 12.25;
     place.write(&mut board.nodes[0]);
+    assert_eq!(
+        board.nodes[0].properties["castleElement"]["data"]["zoom"],
+        12
+    );
     let board = JsonCanvas::parse(&board.serialize().unwrap()).unwrap();
     let saved = Location::read(&board.nodes[0]).unwrap();
     assert_eq!(
         (saved.point.lat, saved.point.lon, saved.zoom),
-        (-33.87, 151.21, 12)
+        (-33.87, 151.21, 12.25)
     );
     let pin = &board.nodes[0].properties["castleElement"]["data"]["pins"][0];
     assert_eq!(pin["extra"], 42);
     assert_eq!(pin["label"], "Harbour");
+    let mut node = board.nodes[0].clone();
+    place.zoom_by(-0.25);
+    place.write(&mut node);
+    assert!(
+        node.properties["castleElement"]["data"]
+            .get("zoomFraction")
+            .is_none()
+    );
+    assert_eq!(Location::read(&node).unwrap().zoom, 12.);
 }
 
 #[gpui::test]

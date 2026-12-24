@@ -111,6 +111,7 @@ struct OpenCanvas {
     scroll: ScrollHandle,
     drag: Option<Drag>,
     gesture: Option<gestures::SurfaceGesture>,
+    map_zoom: map_card::ZoomState,
     tool: Option<PlacementTool>,
     drawing: drawing::Drawing,
     connection: connections::Connection,
@@ -247,6 +248,7 @@ impl OpenCanvas {
             scroll: ScrollHandle::new(),
             drag: None,
             gesture: None,
+            map_zoom: Default::default(),
             tool: None,
             connection: Default::default(),
             port: None,
@@ -1041,6 +1043,7 @@ impl OpenCanvas {
     fn cancel_gesture(&mut self) {
         self.drag = None;
         self.gesture = None;
+        self.map_zoom = Default::default();
         self.connection = Default::default();
         self.port = None;
         self.hovered = None;

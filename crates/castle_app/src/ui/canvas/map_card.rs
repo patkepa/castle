@@ -26,12 +26,14 @@ use serde_json::{Value, json};
 use std::time::Duration;
 
 mod preview;
+mod zoom;
+pub(super) use zoom::ZoomState;
 
 #[derive(Clone, Debug)]
 pub(super) struct Location {
     label: String,
     point: Coordinate,
-    zoom: u8,
+    zoom: f64,
 }
 
 impl OpenCanvas {
@@ -62,14 +64,16 @@ impl Location {
         let [pin] = data["pins"].as_array()?.as_slice() else {
             return None;
         };
-        let zoom = data["zoom"].as_u64()?;
-        if !(2..=19).contains(&zoom) {
+        let level = data["zoom"].as_u64()?;
+        let fraction = data["zoomFraction"].as_f64().unwrap_or_default();
+        let zoom = level as f64 + fraction;
+        if !(0.0..1.0).contains(&fraction) || !(2.0..=19.0).contains(&zoom) {
             return None;
         }
         Some(Self {
             label: node.text("text")?.to_owned(),
             point: Coordinate::new(pin["latitude"].as_f64(), pin["longitude"].as_f64())?,
-            zoom: zoom as u8,
+            zoom,
         })
     }
 
@@ -85,7 +89,13 @@ impl Location {
                 })
             });
         let data = &mut element["data"];
-        data["zoom"] = json!(self.zoom);
+        // Keep version 1's integer level readable by older Castle builds.
+        data["zoom"] = json!(self.zoom as u8);
+        if self.zoom.fract() != 0. {
+            data["zoomFraction"] = json!(self.zoom.fract());
+        } else if let Some(fields) = data.as_object_mut() {
+            fields.remove("zoomFraction");
+        }
         let pin = &mut data["pins"][0];
         if changed_label || pin.get("label").is_none() {
             pin["label"] = json!(self.label);
@@ -103,7 +113,7 @@ impl Location {
                 .map(|point| Self {
                     label: query.into(),
                     point,
-                    zoom: 17,
+                    zoom: 17.,
                 })
                 .ok_or("Latitude must be within ±90° and longitude within ±180°."),
         )
@@ -122,8 +132,8 @@ impl Location {
         }
     }
 
-    fn zoom_by(&mut self, step: i8) {
-        self.zoom = self.zoom.saturating_add_signed(step).clamp(2, 19);
+    fn zoom_by(&mut self, step: f64) {
+        self.zoom = (self.zoom + step).clamp(2., 19.);
     }
 }
 
@@ -237,12 +247,12 @@ fn places(response: &Value) -> Vec<Location> {
                 .as_str()
                 .or_else(|| fields["osm_value"].as_str())
             {
-                Some("country") => 6,
-                Some("state" | "county") => 8,
-                Some("city" | "town" | "village") => 11,
-                Some("district" | "locality") => 14,
-                Some("street") => 16,
-                _ => 17,
+                Some("country") => 6.,
+                Some("state" | "county") => 8.,
+                Some("city" | "town" | "village") => 11.,
+                Some("district" | "locality") => 14.,
+                Some("street") => 16.,
+                _ => 17.,
             };
             (!parts.is_empty()).then(|| Location {
                 label: parts.join(", "),
@@ -284,21 +294,28 @@ pub(super) struct Picker {
     editing: Option<String>,
     selected: Option<Location>,
     drag: Option<(Point<Pixels>, MapPan)>,
+    preview: gpui::ScrollHandle,
     results: Vec<Location>,
     status: &'static str,
     loading: bool,
 }
 
+enum MapEdit {
+    Pin(Coordinate),
+    ZoomButton(f64),
+    ZoomGesture(f64),
+}
+
 impl CastleApp {
     pub(super) fn finish_map_pan(&mut self, id: &str, pan: MapPan, cx: &mut Context<Self>) {
         if let Some(point) = pan.point {
-            self.adjust_map(id, |location| location.move_pin(point), cx);
+            self.adjust_map(id, MapEdit::Pin(point), cx);
         } else {
             cx.notify();
         }
     }
 
-    fn adjust_map(&mut self, id: &str, edit: impl FnOnce(&mut Location), cx: &mut Context<Self>) {
+    fn adjust_map(&mut self, id: &str, edit: MapEdit, cx: &mut Context<Self>) {
         let Some(active) = &mut self.canvas.active else {
             return;
         };
@@ -315,7 +332,10 @@ impl CastleApp {
             return;
         };
         let original = (place.point.lat, place.point.lon, place.zoom);
-        edit(&mut place);
+        match edit {
+            MapEdit::Pin(point) => place.move_pin(point),
+            MapEdit::ZoomButton(step) | MapEdit::ZoomGesture(step) => place.zoom_by(step),
+        }
         if original == (place.point.lat, place.point.lon, place.zoom) {
             return;
         }
@@ -323,7 +343,11 @@ impl CastleApp {
             && active.selected.len() == 1
             && active.selected_text() != Some(&place.label)
             && !active.has_draft(cx);
-        active.remember();
+        if !matches!(edit, MapEdit::ZoomGesture(_))
+            || !active.map_zoom.continue_edit(id, active.change)
+        {
+            active.remember();
+        }
         place.write(&mut active.document.data.nodes[index]);
         if sync_caption {
             self.revert_canvas_field(cx);
@@ -331,12 +355,12 @@ impl CastleApp {
         self.change_canvas(cx);
     }
 
-    fn map_zoom_buttons(id: Option<&str>, zoom: u8, cx: &mut Context<Self>) -> [Button; 2] {
-        [("−", -1i8, 2), ("+", 1, 19)].map(|(label, step, limit)| {
+    fn map_zoom_buttons(id: Option<&str>, zoom: f64, cx: &mut Context<Self>) -> [Button; 2] {
+        [("−", -1., 2.), ("+", 1., 19.)].map(|(label, step, limit)| {
             let id = id.map(str::to_owned);
             Button::new(label)
                 .disabled(zoom == limit)
-                .accessibility_label(if step > 0 {
+                .accessibility_label(if step > 0. {
                     "Zoom map in"
                 } else {
                     "Zoom map out"
@@ -353,7 +377,7 @@ impl CastleApp {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     if let Some(id) = &id {
-                        this.adjust_map(id, |place| place.zoom_by(step), cx);
+                        this.adjust_map(id, MapEdit::ZoomButton(step), cx);
                     } else if let Some(place) = this.picker().and_then(|p| p.selected.as_mut()) {
                         place.zoom_by(step);
                         cx.notify();
@@ -613,12 +637,14 @@ impl CastleApp {
                         div()
                             .text_xs()
                             .text_color(rgb(MUTED))
-                            .child("Drag the map to position the pin."),
+                            .child("Drag to position the pin. Scroll or pinch to zoom."),
                     )
                     .child(
                         div().flex().justify_center().child(
                             div()
+                                .id("canvas-map-preview")
                                 .debug_selector(|| "canvas-map-preview".into())
+                                .track_scroll(&picker.preview)
                                 .relative()
                                 .cursor(if picker.drag.is_some() {
                                     CursorStyle::ClosedHand
@@ -707,12 +733,7 @@ impl CastleApp {
         let rect = active.rect_for(node);
         let selected = active.selected.len() == 1 && active.selected.contains(&node.id);
         let id = node.id.clone();
-        let interactive = selected
-            && active.tool.is_none()
-            && active.card_dialog.is_none()
-            && active.drawing.tool.is_none()
-            && active.connection.idle()
-            && !active.space_pan;
+        let interactive = selected && active.map_interactive();
         let pan = active.drag.as_ref().and_then(|drag| drag.map_pan_for(&id));
         if let Some(point) = pan.and_then(|pan| pan.point) {
             place.point = point;

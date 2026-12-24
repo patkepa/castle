@@ -69,13 +69,13 @@ pub(crate) struct PinnedMap {
 }
 
 impl PinnedMap {
-    pub(crate) fn new(location: Coordinate, level: u8, (width, height): (f64, f64)) -> Self {
+    pub(crate) fn new(location: Coordinate, zoom: f64, (width, height): (f64, f64)) -> Self {
         // Bound tile enumeration even for oversized imported cards.
         let reduction = (2048. / width.max(height)).min(1.);
         Self {
             camera: Camera {
                 center: location.project(),
-                zoom: (f64::from(level) + reduction.log2()).max(2.),
+                zoom: (zoom + reduction.log2()).clamp(2., 19.),
             },
             viewport: MapViewport {
                 width: width * reduction,

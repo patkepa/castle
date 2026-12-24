@@ -77,12 +77,12 @@ impl MapView {
     pub fn pin(
         &mut self,
         location: Coordinate,
-        level: u8,
+        zoom: f64,
         size: (f64, f64),
         scale: f64,
         cached_only: bool,
     ) {
-        let map = PinnedMap::new(location, level, size);
+        let map = PinnedMap::new(location, zoom, size);
         self.pinned_viewport = Some(map.viewport);
         self.camera = Some(map.camera);
         self.pin_scale = scale.min(1.) as f32;

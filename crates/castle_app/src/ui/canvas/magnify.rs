@@ -105,22 +105,7 @@ pub(in crate::ui) fn listen(view: WeakEntity<CastleApp>, window: &mut Window, cx
                 .update(&mut app, |this, cx| {
                     let point = point(px(x as f32), px(y as f32));
                     let handled = match this.route {
-                        Route::Canvas => {
-                            let Some(active) = &mut this.canvas.active else {
-                                return false;
-                            };
-                            if (began || !pinching) && !active.scroll.bounds().contains(&point) {
-                                pinching = false;
-                                return false;
-                            }
-                            // The fingers' midpoint stays put on the board, so
-                            // moving them while pinching pans it smoothly.
-                            if active.zoom_canvas(Some(point), active.viewport.zoom * (1. + delta))
-                            {
-                                cx.notify();
-                            }
-                            true
-                        }
+                        Route::Canvas => this.pinch_canvas(point, delta, began, ended, cx),
                         Route::RelationshipGraph => {
                             let Some(bounds) = this.people_graph_bounds() else {
                                 pinching = false;
@@ -209,6 +194,12 @@ pub(in crate::ui) fn listen(view: WeakEntity<CastleApp>, window: &mut Window, cx
                             let Some(active) = &mut this.canvas.active else {
                                 return false;
                             };
+                            // UIKit recognizes a pan alongside a pinch. A map
+                            // pinch must not drag or fling the board beneath it.
+                            if active.map_zoom.pinching_map() {
+                                gesture = None;
+                                return true;
+                            }
                             match phase {
                                 PAN_MOVE => {
                                     active.pan_canvas(delta);
