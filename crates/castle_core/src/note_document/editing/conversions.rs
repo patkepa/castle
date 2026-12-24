@@ -26,8 +26,17 @@ impl EditorState {
     /// Inserts what a key typed, and turns Markdown that it completes into
     /// formatting. Undo gives the typed symbols back.
     pub fn typed(&mut self, text: &str, now: Instant) {
+        if text == " " && std::mem::take(&mut self.just_typed_divider) {
+            return;
+        }
         self.insert(text, now);
         match text.chars().next_back() {
+            Some('-')
+                if self.selection.head.offset == 3
+                    && self.text_of(self.selection.head) == "---" =>
+            {
+                self.just_typed_divider = self.convert_line();
+            }
             Some(' ') => self.convert_start(),
             Some(delimiter @ ('*' | '_' | '~' | '`')) => self.convert_format(delimiter),
             Some(')') => self.convert_link(),
@@ -82,7 +91,7 @@ impl EditorState {
         });
     }
 
-    /// A line that Enter turns into something else.
+    /// A complete divider or opening code fence.
     pub(super) fn convert_line(&mut self) -> bool {
         let caret = self.selection.head;
         let index = self.caret_index();
@@ -105,7 +114,7 @@ impl EditorState {
         {
             return false;
         }
-        if text.text == "---" {
+        if text.text.trim_end_matches([' ', '\t']) == "---" {
             self.convert(|state| {
                 state.change(index, |block| block.set_content(Content::Divider));
                 state.paragraph_after(index);

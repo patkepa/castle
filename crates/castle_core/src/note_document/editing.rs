@@ -81,6 +81,8 @@ pub struct EditorState {
     pending: Option<Vec<MarkKind>>,
     /// A block that Enter would convert, had that not been undone.
     declined: Option<BlockId>,
+    /// The third dash already started the paragraph that Enter would add.
+    just_typed_divider: bool,
     history: History,
     changes: Vec<(Range<usize>, usize)>,
 }
@@ -109,6 +111,7 @@ impl EditorState {
             selection: Selection::caret(start),
             pending: None,
             declined: None,
+            just_typed_divider: false,
             history: History::default(),
             changes: Vec::new(),
         }
@@ -124,6 +127,7 @@ impl EditorState {
 
     /// Ends the undo step.
     pub fn select(&mut self, selection: Selection) {
+        self.just_typed_divider = false;
         self.selection = Selection {
             anchor: self.nearest(selection.anchor),
             head: self.nearest(selection.head),

@@ -22,7 +22,6 @@ mod menus;
 mod records;
 mod saving;
 mod touch;
-include!("/private/tmp/castle-lists.YzQHMfDe/preview.rs");
 
 fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -177,6 +176,52 @@ fn lines_wrap_through_bold_text_and_links(cx: &mut TestAppContext) {
         assert!(lines[0].1 > 4);
         assert!(lines[1].1.abs_diff(lines[0].1) <= 1, "{lines:?}");
     });
+}
+
+#[gpui::test]
+fn bullets_keep_a_short_hanging_indent_through_nested_items(cx: &mut TestAppContext) {
+    let source = "Intro\n\n- First\n  - Nested\n\n    More detail\n- Second\n\nAfter\n\nNext\n";
+    let (editor, cx) = open_sized(source, 360., 800., cx);
+    editor.read_with(cx, |editor, _| {
+        let blocks = editor.document().blocks();
+        let bounds = |i: usize| editor.geometry[&leaf_key(blocks[i].id(), None)].bounds();
+        let [intro, first, nested, detail, second, after, next] = [0, 1, 2, 3, 4, 5, 6].map(bounds);
+
+        let indent = first.left() - intro.left();
+        assert!(indent > px(0.) && indent <= px(18.));
+        assert_eq!(nested.left(), first.left() + indent);
+        assert_eq!(detail.left(), nested.left());
+        assert_eq!(second.left(), first.left());
+        assert_eq!(after.left(), intro.left());
+
+        let margin = first.top() - intro.bottom();
+        assert!(nested.top() - first.bottom() < margin);
+        assert_eq!(after.top() - second.bottom(), margin);
+        assert!(margin < next.top() - after.bottom());
+    });
+}
+
+#[gpui::test]
+fn typing_three_dashes_draws_a_rule_and_undo_restores_the_text(cx: &mut TestAppContext) {
+    let (editor, cx) = input::open("", cx);
+    cx.simulate_input("Before");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("---");
+    draw(cx);
+    let before = editor.read_with(cx, |editor, _| {
+        let block = &editor.document().blocks()[0];
+        editor.geometry[&leaf_key(block.id(), None)].bounds()
+    });
+    let rule = cx.debug_bounds("note-horizontal-rule").unwrap();
+    assert_eq!(rule.left(), before.left());
+    assert_eq!(
+        rule.right(),
+        cx.debug_bounds("note-editor").unwrap().right() - before.left()
+    );
+    assert_eq!(rule.size.height, px(1.));
+    assert_eq!(input::shown(&editor, cx), "|");
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(input::shown(&editor, cx), "---|");
 }
 
 #[gpui::test]
