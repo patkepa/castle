@@ -24,15 +24,15 @@ enum Undo {
 }
 
 impl CastleService {
-    /// Commit only the transaction. The session checkpoints separately so a
-    /// busy journal never turns a successful edit into a retry.
+    /// Roll back the working files only if the edit or its transaction failed.
+    /// The project tracks any checkpoint still pending after the commit.
     pub fn commit_write<T>(&mut self, edit: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         assert!(self.writes.is_none());
         self.writes = Some(Writes::default());
         let result = edit(self);
         let writes = self.writes.take().unwrap();
         let result = result.and_then(|value| {
-            self.project_library.commit_changes()?;
+            self.project_library.commit_live_edit()?;
             Ok(value)
         });
         match result {

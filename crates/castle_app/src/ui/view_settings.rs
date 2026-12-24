@@ -145,11 +145,7 @@ impl CastleApp {
                 || UpdateViewPreference::ToggleAutoHideSidebar,
                 cx,
             ));
-        let cloud = if self.cloud_label.is_empty() {
-            "Not connected"
-        } else {
-            self.cloud_label.as_str()
-        };
+        let cloud = self.project_cloud.label().unwrap_or("Not connected");
         let notes = settings_section("Notes")
             .child(self.view_setting(
                 "view-reading-progress",

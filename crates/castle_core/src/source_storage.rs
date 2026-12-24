@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fs::{self, File, OpenOptions},
     io::Write,
     path::{Component, Path, PathBuf},
@@ -426,47 +427,52 @@ pub(crate) fn prune_empty_trash_directories(start: &Path, trash_root: &Path) {
     }
 }
 
-pub(crate) fn library_fingerprint(library_root: &Path) -> Result<Vec<u8>> {
-    let mut entries = Vec::new();
-    for entry in WalkDir::new(library_root)
+/// Metadata of the visible files that supplied the current compilation.
+/// A single-source edit updates just its own entry. An unrelated change
+/// during compilation must still be detected on the next refresh.
+pub(crate) struct LibraryFingerprint {
+    files: HashMap<PathBuf, (u64, Option<SystemTime>)>,
+}
+
+impl LibraryFingerprint {
+    pub(crate) fn read(root: &Path) -> Result<Self> {
+        let mut files = HashMap::new();
+        for entry in visible_files(root) {
+            let entry = entry?;
+            let metadata = entry.metadata()?;
+            files.insert(entry.into_path(), Self::stamp(&metadata));
+        }
+        Ok(Self { files })
+    }
+
+    pub(crate) fn changed(&self, root: &Path) -> Result<bool> {
+        let mut count = 0;
+        for entry in visible_files(root) {
+            let entry = entry?;
+            let stamp = Self::stamp(&entry.metadata()?);
+            if self.files.get(entry.path()) != Some(&stamp) {
+                return Ok(true);
+            }
+            count += 1;
+        }
+        Ok(count != self.files.len())
+    }
+
+    pub(crate) fn record(&mut self, path: PathBuf, metadata: &fs::Metadata) {
+        self.files.insert(path, Self::stamp(metadata));
+    }
+
+    fn stamp(metadata: &fs::Metadata) -> (u64, Option<SystemTime>) {
+        (metadata.len(), metadata.modified().ok())
+    }
+}
+
+fn visible_files(root: &Path) -> impl Iterator<Item = walkdir::Result<walkdir::DirEntry>> {
+    WalkDir::new(root)
         .follow_links(false)
         .into_iter()
         .filter_entry(|entry| {
-            entry.path() == library_root || !entry.file_name().to_string_lossy().starts_with('.')
+            entry.depth() == 0 || !entry.file_name().to_string_lossy().starts_with('.')
         })
-    {
-        let entry = entry?;
-        if entry.path() != library_root && entry.file_name().to_string_lossy().starts_with('.') {
-            continue;
-        }
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        let metadata = entry.metadata()?;
-        let modified = metadata
-            .modified()
-            .ok()
-            .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
-            .map(|value| value.as_nanos())
-            .unwrap_or_default();
-        entries.push((
-            entry
-                .path()
-                .strip_prefix(library_root)
-                .unwrap_or(entry.path())
-                .to_string_lossy()
-                .into_owned(),
-            metadata.len(),
-            modified,
-        ));
-    }
-    entries.sort_unstable();
-    let mut digest = Sha256::new();
-    for (path, length, modified) in entries {
-        digest.update(path.as_bytes());
-        digest.update([0]);
-        digest.update(length.to_le_bytes());
-        digest.update(modified.to_le_bytes());
-    }
-    Ok(digest.finalize().to_vec())
+        .filter(|entry| !matches!(entry, Ok(entry) if !entry.file_type().is_file()))
 }

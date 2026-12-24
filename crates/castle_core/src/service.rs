@@ -29,14 +29,13 @@ use crate::frontmatter::parse_markdown;
 use crate::library_creation;
 use crate::normalization::first_string;
 use crate::source_storage::{
-    assert_contained, assert_revision, atomic_replace, ensure_explicit_note_id,
-    library_fingerprint, open_new_private,
-    prepare_folder_trash_destination as storage_folder_trash_destination, prepare_parent,
-    prepare_trash_destination as storage_trash_destination, prune_empty_trash_directories,
-    rename_source, replace_note_id, source_document, source_revision, source_route, sync_directory,
-    temporary_sibling, validate_markdown, validate_new_source_file, validate_note_id,
-    validate_revision, validate_source_directory, validate_source_file_metadata,
-    validate_source_identity, validate_trash_id,
+    LibraryFingerprint, assert_contained, assert_revision, atomic_replace, ensure_explicit_note_id,
+    open_new_private, prepare_folder_trash_destination as storage_folder_trash_destination,
+    prepare_parent, prepare_trash_destination as storage_trash_destination,
+    prune_empty_trash_directories, rename_source, replace_note_id, source_document,
+    source_revision, source_route, sync_directory, temporary_sibling, validate_markdown,
+    validate_new_source_file, validate_note_id, validate_revision, validate_source_directory,
+    validate_source_file_metadata, validate_source_identity, validate_trash_id,
 };
 use crate::structured_mutations::{
     ResolvedTaskFields, append_task_checklist, create_task_markdown, read_task_relation,
@@ -66,7 +65,7 @@ pub struct CastleService {
     compilation: Arc<CastleCompilation>,
     publication_base: Option<Arc<CastleCompilation>>,
     source_files_by_note_id: BTreeMap<String, String>,
-    fingerprint: Vec<u8>,
+    fingerprint: LibraryFingerprint,
     writes: Option<writes::Writes>,
 }
 
@@ -99,7 +98,7 @@ impl CastleService {
         } else {
             None
         };
-        let fingerprint = library_fingerprint(&library_root)?;
+        let fingerprint = LibraryFingerprint::read(&library_root)?;
         let source_files_by_note_id = compilation.source_files_by_note_id.clone();
         Ok(Self {
             project_library,
@@ -154,7 +153,7 @@ impl CastleService {
 
     pub fn adopt_publication(&mut self, compilation: CastleCompilation) -> Result<ServiceState> {
         self.snapshot_options()?;
-        let fingerprint = library_fingerprint(&self.library_root)?;
+        let fingerprint = LibraryFingerprint::read(&self.library_root)?;
         self.source_files_by_note_id = compilation.source_files_by_note_id.clone();
         self.compilation = Arc::new(compilation);
         self.fingerprint = fingerprint;
@@ -205,7 +204,7 @@ impl CastleService {
     }
 
     pub fn library_changed_since_publication(&self) -> Result<bool> {
-        Ok(library_fingerprint(&self.library_root)? != self.fingerprint)
+        self.fingerprint.changed(&self.library_root)
     }
 
     pub fn refresh(&mut self) -> Result<()> {
@@ -266,10 +265,12 @@ impl CastleService {
         let replace_started = Instant::now();
         atomic_replace(&source_path, input.markdown.as_bytes())?;
         let revision = source_revision(&input.markdown);
-        self.record_source(source_path, Some(current), revision.clone());
+        self.record_source(source_path.clone(), Some(current), revision.clone());
         log_mutation_phase("atomic_replace", replace_started);
         let install_started = Instant::now();
-        self.install(compilation)?;
+        let metadata = source_path.metadata()?;
+        self.publish(compilation)?;
+        self.fingerprint.record(source_path, &metadata);
         log_mutation_phase("install", install_started);
         log_mutation_phase("save_source_total", mutation_started);
         Ok(SaveSourceResult {
@@ -1315,7 +1316,13 @@ impl CastleService {
     }
 
     fn install(&mut self, compilation: CastleCompilation) -> Result<()> {
-        let fingerprint = library_fingerprint(&self.library_root)?;
+        let fingerprint = LibraryFingerprint::read(&self.library_root)?;
+        self.publish(compilation)?;
+        self.fingerprint = fingerprint;
+        Ok(())
+    }
+
+    fn publish(&mut self, compilation: CastleCompilation) -> Result<()> {
         if let Some(snapshots) = &self.snapshots {
             write_snapshot(&compilation, snapshots)?;
             self.publication_base
@@ -1323,7 +1330,6 @@ impl CastleService {
         }
         self.source_files_by_note_id = compilation.source_files_by_note_id.clone();
         self.compilation = Arc::new(compilation);
-        self.fingerprint = fingerprint;
         Ok(())
     }
 
@@ -2140,6 +2146,26 @@ mod tests {
             fs::read_to_string(service.project_library.root().join("notes/hello.md")).unwrap(),
             original.markdown
         );
+    }
+
+    #[test]
+    fn saving_one_note_keeps_external_creation_and_deletion_detectable() -> Result<()> {
+        let (_root, mut service) = service_fixture();
+        let original = service.read_source("notes/hello")?;
+        service.save_source(SaveSourceInput {
+            note_id: original.note_id,
+            source_file: original.source_file,
+            markdown: "# Hello\n\nChanged here.\n".into(),
+            expected_revision: original.revision,
+        })?;
+        assert!(!service.refresh_if_changed()?);
+        let path = service.project_library.root().join("notes/extra.md");
+        fs::write(&path, "# Extra\n")?;
+        assert!(service.refresh_if_changed()?);
+        fs::remove_file(path)?;
+        assert!(service.refresh_if_changed()?);
+        assert!(!service.refresh_if_changed()?);
+        Ok(())
     }
 
     #[test]

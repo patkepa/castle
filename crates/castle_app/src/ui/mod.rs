@@ -102,12 +102,7 @@ pub struct CastleApp {
     library_chooser_visible: bool,
     cloud: Option<cloud::CloudPanel>,
     trash: Option<trash::TrashPanel>,
-    cloud_label: String,
-    cloud_tasks: Vec<String>,
-    cloud_reviews_more: bool,
-    cloud_reviews: Vec<castle_runtime::CloudConflict>,
-    cloud_endpoint: Option<String>,
-    cloud_project: Option<String>,
+    project_cloud: cloud::ProjectCloud,
     chooser_open: bool,
     switching_library: bool,
     route: Route,
@@ -261,12 +256,7 @@ impl CastleApp {
             library_chooser_visible: show_chooser,
             cloud: None,
             trash: None,
-            cloud_label: String::new(),
-            cloud_tasks: Vec::new(),
-            cloud_reviews: Vec::new(),
-            cloud_reviews_more: false,
-            cloud_endpoint: None,
-            cloud_project: None,
+            project_cloud: Default::default(),
             chooser_open: false,
             switching_library: false,
             route,
@@ -530,14 +520,7 @@ impl CastleApp {
         {
             return;
         }
-        if self.has_dirty_editor(cx) {
-            if let Some(editor) = self.editor.as_mut() {
-                editor.confirm_discard = true;
-                editor.pending_navigation = None;
-                editor.message =
-                    Some("Discard or save this draft before switching projects.".into());
-            }
-            cx.notify();
+        if !self.can_leave_source_editor(None, cx) {
             return;
         }
         if !self.save_then(Leave::Library(path.clone()), cx) {
@@ -547,12 +530,7 @@ impl CastleApp {
         self.open_note = None;
         self.switching_library = true;
         self.library_notice = None;
-        self.cloud_tasks.clear();
-        self.cloud_reviews.clear();
-        self.cloud_reviews_more = false;
-        self.cloud_project = None;
-        self.cloud_endpoint = None;
-        self.cloud_label.clear();
+        self.project_cloud = Default::default();
         self.library_state.begin_switch(&path.to_string_lossy());
         self.library_motion = LibraryMotion::default();
         self.desktop_history = RouteHistory::default();
@@ -688,26 +666,13 @@ impl CastleApp {
         {
             return false;
         }
-        if let Some(editor) = self.editor.as_mut()
-            && editor.phase == editor::EditorPhase::Saving
-        {
-            editor.message = Some("Wait for the note save to finish.".into());
-            cx.notify();
-            return false;
-        }
         if self.people_has_editor()
             && !self
                 .leave_person_editor(people::LeavePersonEditor::Navigate(navigation.clone()), cx)
         {
             return false;
         }
-        if self.has_dirty_editor(cx) {
-            if let Some(editor) = self.editor.as_mut() {
-                editor.confirm_discard = true;
-                editor.pending_navigation = Some(navigation);
-                editor.message = Some("Save or discard this draft before leaving the note.".into());
-            }
-            cx.notify();
+        if !self.can_leave_source_editor(Some(&navigation), cx) {
             return false;
         }
         if self.route != route && !self.save_then(Leave::Navigate(navigation.clone()), cx) {
@@ -1061,7 +1026,13 @@ impl CastleApp {
                         false,
                     )
                     .h(px(26.))
-                    .disabled(!dirty)
+                    .disabled(
+                        !dirty
+                            || !self
+                                .editor
+                                .as_ref()
+                                .is_some_and(editor::NoteEditor::can_save),
+                    )
                     .on_click(cx.listener(|this, _, _, cx| this.save_editor(cx))),
                 )
             })
