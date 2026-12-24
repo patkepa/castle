@@ -1248,6 +1248,8 @@ dependencies = [
  "jiff 1.0.3",
  "latex-rust",
  "markdown",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
  "percent-encoding",
  "raw-window-handle",
  "regex",

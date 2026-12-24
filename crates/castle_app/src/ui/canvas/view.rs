@@ -80,6 +80,9 @@ impl CastleApp {
                     }
                     "m" => this.toggle_canvas_media_placement(cx),
                     "k" => this.choose_canvas_tool(Some(PlacementTool::Task), cx),
+                    key @ ("home" | "end" | "pageup" | "pagedown") if active.pdf_key(key) => {
+                        cx.notify()
+                    }
                     "space" => {
                         if let Some(active) = &mut this.canvas.active {
                             active.space_pan = true;

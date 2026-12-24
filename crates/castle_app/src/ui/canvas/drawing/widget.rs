@@ -1,7 +1,7 @@
 //! A card owns its ink. Locations inside a card are relative to its content,
 //! so moving a card, scrolling a note or panning a map needs no ink edits.
 use super::super::{
-    CanvasViewport,
+    CanvasViewport, pdf,
     web_preview::{HEADER_HEIGHT, PreviewKey},
 };
 use super::{
@@ -141,23 +141,38 @@ impl Drawing {
     }
 }
 
-/// CSS viewport of a web document. The file only needs the page identity,
-/// not a copy of the user's navigation history or URL parameters.
+/// A viewport in document coordinates. Only the document identity is stored
+/// with the ink, so scrolling never edits the board.
 #[derive(Clone)]
 pub(in crate::ui::canvas) struct Page {
     pub(in crate::ui::canvas) key: String,
     pub(in crate::ui::canvas) offset: Position,
     pub(in crate::ui::canvas) size: Position,
+    header_height: f64,
 }
 
 impl Page {
     pub(in crate::ui::canvas) fn new(address: &str, offset: Position, size: Position) -> Self {
         let address = address.split('#').next().unwrap_or(address);
         let key = format!("{:x}", Sha256::digest(address.as_bytes()));
-        Self { key, offset, size }
+        Self {
+            key,
+            offset,
+            size,
+            header_height: HEADER_HEIGHT as f64,
+        }
     }
 
     fn for_node(board: &OpenCanvas, node: &CanvasNode) -> Option<Self> {
+        if let Some(reading) = board.pdf_reading(node) {
+            let (top, height) = reading.position();
+            return Some(Self {
+                key: format!("{:x}", Sha256::digest(node.text("file")?.as_bytes())),
+                offset: (0., top),
+                size: (pdf::PAGE_WIDTH, height),
+                header_height: pdf::HEADER,
+            });
+        }
         let key = PreviewKey::for_card(node)?;
         #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
         if let Some(page) = board.browsers.get(&node.id) {
@@ -168,8 +183,6 @@ impl Page {
         if let Some(page) = board.web_previews.drawing_page(&key) {
             return Some(page);
         }
-        #[cfg(target_os = "ios")]
-        let _ = board;
         Some(Self::new(
             &key.url,
             (0., 0.),
@@ -267,7 +280,7 @@ impl Widget {
                 let page = self.page.as_ref().filter(|page| page.key == *key)?;
                 let clip = Clip {
                     left: clip.left + 1.,
-                    top: clip.top + 1. + HEADER_HEIGHT as f64,
+                    top: clip.top + 1. + page.header_height,
                     right: clip.right - 1.,
                     bottom: clip.bottom - 1.,
                 };

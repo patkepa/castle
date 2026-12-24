@@ -37,6 +37,13 @@ ureq = { version = "3.3.0", default-features = false, features = ["rustls"] }
 url = "2.5.8"
 unicode-segmentation.workspace = true
 
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFURL"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = [
+    "CGAffineTransform", "CGBitmapContext", "CGColorSpace", "CGContext",
+    "CGGeometry", "CGImage", "CGPDFDocument", "CGPDFPage",
+] }
+
 [target.'cfg(target_os = "ios")'.dependencies]
 gpui-ios = { package = "gpui_platform_ios", version = "=0.3.0" }
 raw-window-handle = "0.6"

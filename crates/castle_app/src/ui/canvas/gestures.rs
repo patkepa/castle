@@ -158,22 +158,12 @@ impl CastleApp {
             return Some(PanKind::Object);
         }
 
-        let (x, y) = active.canvas_world_point(Some(start));
-        let card = active
-            .document
-            .data
-            .nodes
-            .iter()
-            .filter(|node| {
-                let rect = active.rect_for(node);
-                x >= rect.x as f64
-                    && x <= (rect.x + rect.width) as f64
-                    && y >= rect.y as f64
-                    && y <= (rect.y + rect.height) as f64
-            })
-            // Groups are painted behind all other cards. Within each layer
-            // the last matching card is on top.
-            .max_by_key(|node| node.kind != CanvasNodeKind::Group);
+        // GPUI supplies vertical scrolling and momentum inside the PDF.
+        // Its header remains a handle for moving the whole card.
+        if active.pdf_at(start, false).is_some() {
+            return None;
+        }
+        let card = active.widget_at(active.canvas_world_point(Some(start)));
         let Some(card) = card else {
             return Some(PanKind::Surface);
         };

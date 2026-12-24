@@ -389,49 +389,28 @@ impl CastleApp {
                     card.child(super::model::card(library, active, node, path, window, cx))
                 },
             )
-            .when(!group && media == Some(CanvasMediaKind::Pdf), |card| {
+            .when_some(
+                file.filter(|_| media == Some(CanvasMediaKind::Pdf)),
+                |card, path| card.child(super::pdf::card(library, active, node, path, window, cx)),
+            )
+            .when(!group && media == Some(CanvasMediaKind::Image), |card| {
                 card.child(
                     div()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .gap(scale(7.))
-                        .items_center()
-                        .justify_center()
-                        .bg(rgb(HOVER))
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .px(scale(9.))
+                        .py(scale(7.))
+                        .bg(gpui::rgba(0x000000c0))
                         .text_size(super::viewport::zoomed_font_size(10., viewport.zoom))
-                        .child(
-                            crate::ui::icons::icon("document", 20, accent.unwrap_or(ACCENT_HOVER))
-                                .size(scale(26.)),
-                        )
-                        .child(super::CanvasText::new("PDF document", viewport.zoom))
-                        .child(div().text_color(rgb(MUTED)).child(super::CanvasText::new(
-                            "Double-click to open",
-                            viewport.zoom,
-                        ))),
+                        .truncate()
+                        .opacity(0.)
+                        .group_hover("canvas-card", |s| s.opacity(1.))
+                        .when(selected, |s| s.opacity(1.))
+                        .child(super::CanvasText::new(preview, viewport.zoom)),
                 )
             })
-            .when(
-                !group && media.is_some() && media != Some(CanvasMediaKind::Model),
-                |card| {
-                    card.child(
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .left_0()
-                            .right_0()
-                            .px(scale(9.))
-                            .py(scale(7.))
-                            .bg(gpui::rgba(0x000000c0))
-                            .text_size(super::viewport::zoomed_font_size(10., viewport.zoom))
-                            .truncate()
-                            .opacity(0.)
-                            .group_hover("canvas-card", |s| s.opacity(1.))
-                            .when(selected, |s| s.opacity(1.))
-                            .child(super::CanvasText::new(preview, viewport.zoom)),
-                    )
-                },
-            )
             .children(active.widget_drawings(node))
             // The extra selection stroke must not change the space available to the content.
             .when(highlighted && !web && task.is_none(), |card| {
