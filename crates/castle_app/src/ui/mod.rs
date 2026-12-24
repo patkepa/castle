@@ -6,6 +6,7 @@ mod calendar;
 mod canvas;
 pub(crate) use canvas::CanvasTextRaster;
 mod cloud;
+mod coding;
 mod controls;
 mod document_tabs;
 mod editor;
@@ -133,6 +134,7 @@ pub struct CastleApp {
     search_diagnostics: search_palette::diagnostics::SearchDiagnostics,
     view_settings: view_settings::ViewSettings,
     ai_chat: ai_chat::AiChat,
+    coding: coding::Coding,
     knowledge_insights: knowledge_insights::InsightsState,
     search_index_update: Option<Task<()>>,
     editor: Option<editor::NoteEditor>,
@@ -223,6 +225,7 @@ impl CastleApp {
         .detach();
 
         cx.on_app_quit(|this, cx| {
+            this.coding = coding::Coding::default();
             this.journal_task_form(cx);
             this.save_before_quitting(cx);
             this.stop_playback(cx);
@@ -287,6 +290,7 @@ impl CastleApp {
             search_diagnostics: search_palette::diagnostics::SearchDiagnostics::default(),
             view_settings: view_settings::ViewSettings::new(cx),
             ai_chat: ai_chat::AiChat::new(policy, cx),
+            coding: coding::Coding::default(),
             knowledge_insights: knowledge_insights::InsightsState::default(),
             search_index_update: None,
             editor: None,
@@ -1343,7 +1347,7 @@ impl CastleApp {
                 .render_library(library, &self.route, &self.library_scroll, window, cx)
                 .into_any_element(),
             Route::Note(note_id) => self.render_note(library, note_id, heading, window, cx),
-            Route::Agents => self.render_agents(window, cx).into_any_element(),
+            Route::Code => self.render_code(window, cx).into_any_element(),
             Route::AgentsChat => self
                 .render_chat_content("Castle chat", cx)
                 .into_any_element(),

@@ -33,7 +33,7 @@ pub(super) enum SidebarApp {
     Tasks,
     Calendar,
     Canvas,
-    Agents,
+    Code,
 }
 
 impl SidebarApp {
@@ -43,8 +43,16 @@ impl SidebarApp {
         Self::Tasks,
         Self::Calendar,
         Self::Canvas,
-        Self::Agents,
+        Self::Code,
     ];
+
+    pub(super) fn available() -> &'static [Self] {
+        if castle_runtime::coding::SUPPORTED {
+            &Self::ALL
+        } else {
+            &Self::ALL[..Self::ALL.len() - 1]
+        }
+    }
 
     /// The app a page belongs to. Notes, sheets and insights are part of the
     /// library.
@@ -59,7 +67,7 @@ impl SidebarApp {
             Route::Tasks => Some(Self::Tasks),
             Route::Calendar { .. } => Some(Self::Calendar),
             Route::Canvas => Some(Self::Canvas),
-            Route::Agents => Some(Self::Agents),
+            Route::Code => Some(Self::Code),
             Route::AgentsChat | Route::NotFound => None,
         }
     }
@@ -72,7 +80,7 @@ impl SidebarApp {
             Self::Tasks => "tasks",
             Self::Calendar => "calendar",
             Self::Canvas => "canvas",
-            Self::Agents => "agents",
+            Self::Code => "code",
         }
     }
 
@@ -83,7 +91,7 @@ impl SidebarApp {
             Self::Tasks => "Tasks",
             Self::Calendar => "Calendar",
             Self::Canvas => "Canvas",
-            Self::Agents => "Agents",
+            Self::Code => "Code",
         }
     }
 
@@ -94,7 +102,7 @@ impl SidebarApp {
             Self::Tasks => "tick-circle",
             Self::Calendar => "calendar",
             Self::Canvas => "grid-view",
-            Self::Agents => "diagram-tree",
+            Self::Code => "diagram-tree",
         }
     }
 
@@ -108,7 +116,7 @@ impl SidebarApp {
                 event: None,
             },
             Self::Canvas => Route::Canvas,
-            Self::Agents => Route::Agents,
+            Self::Code => Route::Code,
         }
     }
 }
@@ -308,7 +316,7 @@ impl CastleApp {
             ),
             SidebarApp::Tasks => (None, self.tasks_sidebar(library, cx)),
             SidebarApp::Calendar => (None, self.calendar_sidebar(library, cx)),
-            SidebarApp::Agents => (None, self.agents_sidebar(cx)),
+            SidebarApp::Code => (None, self.code_sidebar(cx)),
             SidebarApp::Canvas => (
                 Some(self.canvas_sidebar_actions(cx)),
                 self.canvas_sidebar(cx),

@@ -597,8 +597,7 @@ impl CastleApp {
             self.task_search_input
                 .update(cx, |input, cx| input.clear(cx));
             self.focus_shell(window, cx);
-        } else if !self.dismiss_agent_review(window, cx)
-            && !self.close_playlist_fullscreen(window, cx)
+        } else if !self.close_playlist_fullscreen(window, cx)
             && !self.close_playlist_note_panel(window, cx)
             && !self.revert_sheet_field(cx)
             && !self.escape_canvas(window, cx)

@@ -45,7 +45,7 @@ impl Render for CastleApp {
         self.animate_canvas(window, cx);
         self.ensure_canvas_catalog(cx);
         self.ensure_sheets(cx);
-        self.ensure_agents(window, cx);
+        self.ensure_code(window, cx);
         self.ensure_knowledge_insights(cx);
         self.reconcile_playlist_note_panel();
         self.sync_view_settings(window);

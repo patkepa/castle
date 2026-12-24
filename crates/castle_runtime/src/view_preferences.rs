@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The apps that have a sidebar, as saved in `sidebar_hidden_apps`.
-pub const SIDEBAR_APPS: [&str; 6] = ["library", "people", "tasks", "calendar", "canvas", "agents"];
+pub const SIDEBAR_APPS: [&str; 6] = ["library", "people", "tasks", "calendar", "canvas", "code"];
 
 const DEFAULT_SETTINGS: &str = r#"# Castle interface preferences. This file is local to this library.
 schema_version = 1
@@ -645,7 +645,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             preferences.sidebar_hidden_apps,
-            ["people", "tasks", "calendar", "canvas", "agents"]
+            ["people", "tasks", "calendar", "canvas", "code"]
         );
         assert_eq!(read(library.path()).unwrap(), preferences);
 

@@ -140,7 +140,9 @@ impl CastleApp {
             return None;
         }
         let current = SidebarApp::for_route(&self.route)?;
-        SidebarApp::ALL.iter().position(|app| *app == current)
+        SidebarApp::available()
+            .iter()
+            .position(|app| *app == current)
     }
 
     fn app_tabs(
@@ -154,21 +156,24 @@ impl CastleApp {
         // Only one button in the whole bar owns the selection highlight.
         let current = self.current_app_index();
         let selected = current.filter(|_| highlight_app);
-        let buttons = div()
-            .flex()
-            .gap_1()
-            .children(SidebarApp::ALL.into_iter().enumerate().map(|(index, app)| {
-                let button = self
-                    .app_button(app, names, selected == Some(index), cx)
-                    .when(!roomy, |button| button.px(px(6.)));
-                div()
-                    .id(("app-source", index))
-                    .flex()
-                    .child(button)
-                    .when(current == Some(index), |bar| {
-                        self.document_drag_source(bar, cx)
-                    })
-            }));
+        let buttons =
+            div()
+                .flex()
+                .gap_1()
+                .children(SidebarApp::available().iter().copied().enumerate().map(
+                    |(index, app)| {
+                        let button = self
+                            .app_button(app, names, selected == Some(index), cx)
+                            .when(!roomy, |button| button.px(px(6.)));
+                        div()
+                            .id(("app-source", index))
+                            .flex()
+                            .child(button)
+                            .when(current == Some(index), |bar| {
+                                self.document_drag_source(bar, cx)
+                            })
+                    },
+                ));
         super::motion::selection("top-bar-selection", buttons, selected)
     }
 
@@ -209,12 +214,12 @@ impl CastleApp {
                     .child(icon(app.icon(), 16, color))
             })
             .when_some(
-                (app == SidebarApp::Agents)
-                    .then(|| self.agent_activity())
+                (app == SidebarApp::Code)
+                    .then(|| self.code_activity())
                     .flatten(),
                 |button, (status, color)| {
                     button
-                        .tooltip(format!("Agents · {status}"))
+                        .tooltip(format!("Code · {status}"))
                         .child(div().size(px(6.)).rounded_full().bg(rgb(color)))
                 },
             )
@@ -236,7 +241,7 @@ impl CastleApp {
         let Some(current) = self.current_app_index() else {
             return;
         };
-        let tabs = SidebarApp::ALL;
+        let tabs = SidebarApp::available();
         let next = (current as isize + step).rem_euclid(tabs.len() as isize) as usize;
         self.open_app(tabs[next], window, cx);
     }
@@ -748,7 +753,7 @@ pub(super) mod tests {
         cx.simulate_mouse_move(outside, MouseButton::Left, Default::default());
         cx.run_until_parked();
         let target = cx.debug_bounds("tab-drop-ready").unwrap();
-        assert!(target.left() >= cx.debug_bounds("app-agents").unwrap().right());
+        assert!(target.left() >= cx.debug_bounds("app-code").unwrap().right());
         assert!(target.right() <= cx.debug_bounds("top-bar-search").unwrap().left());
         cx.simulate_mouse_up(outside, MouseButton::Left, Default::default());
         cx.run_until_parked();
@@ -1122,9 +1127,9 @@ pub(super) mod tests {
         cx.run_until_parked();
 
         for (keys, expected) in [
-            ("alt-cmd-left", Route::Agents),
+            ("alt-cmd-left", Route::Code),
             ("alt-cmd-left", Route::Canvas),
-            ("alt-cmd-right", Route::Agents),
+            ("alt-cmd-right", Route::Code),
             ("alt-cmd-right", note.clone()),
             ("alt-cmd-right", Route::RelationshipGraph),
             ("alt-cmd-right", Route::Tasks),
@@ -1188,7 +1193,7 @@ pub(super) mod tests {
                 ("app-tasks", SidebarApp::Tasks),
                 ("app-calendar", SidebarApp::Calendar),
                 ("app-canvas", SidebarApp::Canvas),
-                ("app-agents", SidebarApp::Agents),
+                ("app-code", SidebarApp::Code),
                 ("app-library", SidebarApp::Library),
             ] {
                 click(cx, selector);
@@ -1301,7 +1306,7 @@ pub(super) mod tests {
             "app-tasks",
             "app-calendar",
             "app-canvas",
-            "app-agents",
+            "app-code",
         ] {
             click(cx, selector);
             cx.simulate_keystrokes("f6");
@@ -1532,7 +1537,7 @@ pub(super) mod tests {
         ] {
             let button = cx.debug_bounds(selector).unwrap();
             assert!(
-                button.center().x > cx.debug_bounds("app-agents").unwrap().right(),
+                button.center().x > cx.debug_bounds("app-code").unwrap().right(),
                 "{selector} hidden at {button:?}"
             );
             click(cx, selector);

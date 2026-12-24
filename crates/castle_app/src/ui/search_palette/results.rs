@@ -58,10 +58,10 @@ const PAGES: [(&str, &str, &str, &str, &str); 7] = [
         "grid-view",
     ),
     (
-        "Agents",
-        "Work with an engineer, reviewer or planner",
-        "agent ai coding code developer threads chat",
-        "/agents",
+        "Code",
+        "Work on a local project with Codex",
+        "agent agents ai coding codex developer threads chat",
+        "/code",
         "diagram-tree",
     ),
 ];
@@ -155,6 +155,7 @@ pub(super) fn find(client: &LibraryClient, library: &AppSnapshot, query: &str) -
     }
     let mut pages = PAGES
         .into_iter()
+        .filter(|page| page.3 != "/code" || castle_runtime::coding::SUPPORTED)
         .filter_map(|(label, description, aliases, path, icon)| {
             let searchable = normalize_search_text(&format!("{label} {description} {aliases}"));
             matches(&searchable, &tokens).then(|| {

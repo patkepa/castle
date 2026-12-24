@@ -26,6 +26,9 @@ castle_app (GPUI) ──► castle_runtime ──► castle_core
   indexed key and position still matches. Content and links stay specific
   to each snapshot. In-process replies preserve typed errors so both editors
   can recognize a stale revision without parsing its message.
+  The desktop [Code tab](docs/gpui-agent-panel.md#code) uses a separate
+  window-scoped runtime that talks to the local Codex app server over stdio.
+  Source edits and coding transcripts stay outside the library session.
 - `crates/castle_core` parses Markdown, normalizes links, validates records,
   applies mutations and generates local snapshots. It owns the record schemas.
 - `crates/castle_contracts` owns Rust transport and domain types. Run

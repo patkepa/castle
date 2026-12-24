@@ -1,11 +1,13 @@
-# Castle chat and coding agents
+# Castle chat and Code
 
-Castle links Rig into the Rust app on macOS, iPad and iPhone. End users
+Castle chat uses Rig on macOS, iPad and iPhone. Chat users
 need no command-line tools, plug-ins or local model installation. Local
 retrieval works offline. For model answers, select a connection under
 [AI settings](../crates/castle_app/src/ui/ai_chat/settings.rs).
 
-## Account and consent
+[Code](#code) connects separately to the local Codex CLI on desktop.
+
+## Castle chat account and consent
 
 | Connection | Model | Usage |
 | --- | --- | --- |
@@ -56,49 +58,72 @@ shows how to search the web while keeping library access off.
 | --- | --- |
 | <img src="phone-settings.png" width="275" alt="Choose a ChatGPT plan or an API key in Castle chat"> | <img src="phone-review.png" width="275" alt="Approve web search with no attachments and library search disabled"> |
 
-## Agents
+## Code
 
-The [Agents tab](../crates/castle_app/src/ui/ai_chat/agents.rs) uses the same
-connection, confirmation step and streaming Rig runtime as Castle chat.
-Each thread has its own role, source folder, draft, history and running
-request. Switching threads leaves the others running. Switching projects
-or closing the window cancels runs and discards threads. No thread or
-folder selection is saved in the portable library.
+The [Code tab](../crates/castle_app/src/ui/coding.rs) is a native client of
+[Codex App Server](https://developers.openai.com/codex/app-server/). Opening
+the tab starts one local CLI process for the window. It communicates over
+stdio. There is no Castle coding daemon or model proxy. iPhone and iPad
+cannot run the local CLI, so they retain Castle chat and omit Code.
 
-The message review names the connection and folder and reports how many
-completed exchanges will accompany the prompt. Up to eight recent exchanges
-fit in 32,000 bytes. Previous tool results, incomplete responses, other
-threads, Castle library tools and web search are excluded. Without a selected
-folder the agent receives no tools. Select a different folder in a new
-thread. Treat previous answers and source code as potentially sensitive.
+### Why use a coding runtime?
 
-The [development tools](../crates/castle_runtime/src/chat/agent/development/tools.rs)
-list directories, search literal text and read passages from UTF-8 files up
-to 512 KiB. They skip hidden entries, links, common build folders, Castle
-projects, common credential file names and paths excluded by local
-`.gitignore` rules. These filters cannot identify every secret. Choose
-only folders whose contents you can share with your provider. The runtime
-allows 48 tool calls and 128,000 bytes of tool results per message. Rig may
-resend results across up to 24 model turns. The 15-minute timeout includes
-time spent reviewing proposals.
+The original prototype ran a second Rig agent through Castle chat. Even
+with ChatGPT selected, Castle chose a model, rewrote Responses requests,
+replayed up to eight exchanges and supplied its own editing and check
+tools. Its fixed command list excluded Castle’s own `cargo xtask` workflow.
+It also lost tool context between messages.
 
-On Mac the Engineer can also request two kinds of action. Each needs
-separate approval.
+[OpenCode](https://opencode.ai/docs/providers/#chatgpt) illustrates the
+sign-in experience. [T3 Code’s Codex provider](https://github.com/pingdotgg/t3code/blob/main/apps/server/src/provider/CodexProvider.ts)
+uses the app-server protocol. Castle follows that integration approach.
+Codex owns the coding instructions, model selection, tools, context
+management and stored history. A review, plan or implementation is a prompt
+in the same thread. Asking for a review does not enforce read-only access.
 
-- **Apply edit** replaces one exact match or writes a new file in an
-  existing directory. Castle shows a diff, checks the file again before
-  publishing and refuses stale changes. Declining leaves the file alone.
-- **Run check** executes one of the
-  [listed commands](../crates/castle_runtime/src/chat/agent/development/checks.rs)
-  in the selected directory. This runs project code with your permissions,
-  including access to the network and files beyond the project. Only run
-  checks in trusted folders. The command gets a limited environment. Up to
-  8 KiB of combined output goes back to the provider. The check has a
-  three-minute timeout. Stopping asks Castle to kill the process group.
+### Account and permissions
 
-The Reviewer and Planner have read-only access. The iOS picker imports
-a copy, so all roles are read-only there. Closing a thread or stopping
-an agent leaves applied changes in place.
+The [launcher](../crates/castle_runtime/src/coding/process.rs) looks for
+`codex` on PATH and in common standalone and Homebrew locations. Use a
+recent CLI supporting `app-server --forced-login-method chatgpt` and the v2
+protocol (developed against 0.180.0). The [adapter](../crates/castle_runtime/src/coding/codex.rs)
+initializes the client and calls `account/read`. It accepts a ChatGPT
+account only. Browser sign-in uses `account/login/start` and a matching
+completion notification, then checks the account again. Codex stores and
+refreshes credentials. Signing in affects the shared CLI account.
+[ChatGPT plan usage](https://developers.openai.com/codex/auth/) is subject
+to the account’s limits. Castle chat settings do not control Code.
+
+Castle requires an explicit project directory and starts or resumes an
+OpenAI thread there. It requests workspace writes, restricted command
+network access and on-request approvals routed to the user. Codex can make
+edits and run ordinary commands without prompting. Its sandbox can allow
+reads outside the project. Local Codex configuration, trusted project
+instructions, tools, hooks and existing command rules can affect execution.
+Only open projects and use CLI settings you trust. Castle supplies no note
+search tools or library attachments. Files in the checkout, including any
+`.castle` files, may still be accessible.
+
+Castle presents one-time command and network decisions and file approvals
+with a known patch. It declines requests for persistent write grants,
+extra permission profiles and MCP forms. Unsupported callbacks return an
+error. It never grants access based on assistant text.
+
+### Threads and extension points
+
+- A new thread starts on first send. Follow-ups send just the new input
+  to `turn/start`. Events, pending approvals and interrupts stay bound to
+  the originating thread and turn while the user switches screens.
+- Threads belong to the window and survive Castle library changes. Closing
+  a thread releases it without deleting Codex history. On folder selection,
+  Castle shows up to 20 matching threads from the latest 100 app-server
+  results for that directory and account. A resumed view displays the last
+  30 returned turns. Codex manages the context available to the model.
+  Drafts are in memory. No transcript is saved to a Castle library.
+- The [runtime interface](../crates/castle_runtime/src/coding.rs) separates
+  GPUI actions and events from transport details. A future OpenCode or
+  ACP integration can translate its own sessions and approvals here.
+  Keep provider-specific requests out of the composer and library chat.
 
 ## Castle chat runtime boundaries
 
@@ -139,3 +164,14 @@ separate public web query. Open each citation. Switch accounts, sign out,
 then reconnect to the saved registration. Repeat with each API key and
 confirm that forgetting the active key returns to local retrieval even
 when another key remains saved.
+
+To check Code without spending credits, run `cargo xtask check-gpui`. A
+scripted child process exercises JSON lines over real pipes. Protocol tests
+cover sign-in, billing isolation, concurrent turns, history and cancellation.
+A GPUI test uses a temporary library and simulated coding events.
+
+For a live check, launch `cargo xtask dev -- --library /path/to/Copy.castle`,
+open Code and select a disposable checkout. Ask Codex to add a small test
+and run it. Compare the displayed changes with the working tree, interrupt
+a follow-up, then reopen the folder and resume the thread. This uses the
+signed-in ChatGPT account.

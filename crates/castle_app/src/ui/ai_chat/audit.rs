@@ -105,7 +105,7 @@ fn audit_row(entry: ChatAuditEntry) -> impl IntoElement {
             entry.response_characters,
         )))
         .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
-            "Search calls {} · Reads {} · Web {}",
+            "Search calls {} · Note reads {} · Web {}",
             entry.search_calls,
             entry.read_calls,
             if entry.web_enabled { "enabled" } else { "off" }

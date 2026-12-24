@@ -11,7 +11,6 @@ pub(in crate::ui) enum PhoneTab {
     Calendar,
     Documents,
     Chat,
-    Agents,
     People,
     Canvas,
     Search,
@@ -20,13 +19,12 @@ pub(in crate::ui) enum PhoneTab {
 
 impl PhoneTab {
     /// Every tab, in the order a fresh install shows them.
-    pub(super) const ALL: [Self; 9] = [
+    pub(super) const ALL: [Self; 8] = [
         Self::Todo,
         Self::Calendar,
         Self::Documents,
         Self::People,
         Self::Chat,
-        Self::Agents,
         Self::Canvas,
         Self::Search,
         Self::Settings,
@@ -37,7 +35,7 @@ impl PhoneTab {
             Route::Tasks => Self::Todo,
             Route::Calendar { .. } => Self::Calendar,
             Route::AgentsChat => Self::Chat,
-            Route::Agents => Self::Agents,
+            Route::Code => Self::Documents,
             Route::RelationshipGraph => Self::People,
             Route::Canvas => Self::Canvas,
             Route::Library { .. }
@@ -55,7 +53,6 @@ impl PhoneTab {
             Self::Calendar => "Calendar",
             Self::Documents => "Documents",
             Self::Chat => "Castle chat",
-            Self::Agents => "Agents",
             Self::People => "People",
             Self::Canvas => "Canvas",
             Self::Search => "Search",
@@ -70,7 +67,6 @@ impl PhoneTab {
             Self::Calendar => "calendar",
             Self::Documents => "documents",
             Self::Chat => "chat",
-            Self::Agents => "agents",
             Self::People => "people",
             Self::Canvas => "canvas",
             Self::Search => "search",
@@ -85,7 +81,6 @@ impl PhoneTab {
             Self::Documents => "document",
             Self::Chat => "chat",
             Self::People => "people",
-            Self::Agents => "diagram-tree",
             Self::Canvas => "grid-view",
             Self::Search => "search",
             Self::Settings => "cog",
@@ -105,7 +100,6 @@ pub(in crate::ui) struct PhoneNavigation {
     calendar: RouteHistory,
     documents: RouteHistory,
     chat: RouteHistory,
-    agents: RouteHistory,
     people: RouteHistory,
     canvas: RouteHistory,
     /// Search has no screens of its own: its results open in other tabs.
@@ -363,7 +357,6 @@ impl PhoneNavigation {
             }),
             documents: RouteHistory::default(),
             chat: RouteHistory::new(Route::AgentsChat),
-            agents: RouteHistory::new(Route::Agents),
             people: RouteHistory::new(Route::RelationshipGraph),
             canvas: RouteHistory::new(Route::Canvas),
             search: RouteHistory::default(),
@@ -398,7 +391,6 @@ impl PhoneNavigation {
             PhoneTab::Calendar => &self.calendar,
             PhoneTab::Documents => &self.documents,
             PhoneTab::Chat => &self.chat,
-            PhoneTab::Agents => &self.agents,
             PhoneTab::People => &self.people,
             PhoneTab::Canvas => &self.canvas,
             PhoneTab::Search => &self.search,
@@ -412,7 +404,6 @@ impl PhoneNavigation {
             PhoneTab::Calendar => &mut self.calendar,
             PhoneTab::Documents => &mut self.documents,
             PhoneTab::Chat => &mut self.chat,
-            PhoneTab::Agents => &mut self.agents,
             PhoneTab::People => &mut self.people,
             PhoneTab::Canvas => &mut self.canvas,
             PhoneTab::Search => &mut self.search,
@@ -450,7 +441,6 @@ mod tests {
                 PhoneTab::Todo,
                 PhoneTab::Calendar,
                 PhoneTab::Documents,
-                PhoneTab::Agents,
                 PhoneTab::Search,
                 PhoneTab::Settings,
             ]

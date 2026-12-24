@@ -33,7 +33,7 @@ pub(crate) enum Route {
     },
     Note(String),
     Tasks,
-    Agents,
+    Code,
     AgentsChat,
     Calendar {
         date: Option<NaiveDate>,
@@ -117,7 +117,7 @@ impl Route {
                     })
                     .map_or(Self::NotFound, Self::Note)
             }
-            (Some("agents"), None) => Self::Agents,
+            (Some("code" | "agents"), None) if castle_runtime::coding::SUPPORTED => Self::Code,
             (Some("agents-chat"), None) => Self::AgentsChat,
             (Some("tasks"), None) => Self::Tasks,
             (Some("calendar"), None) => Self::Calendar {
@@ -153,7 +153,7 @@ impl Route {
             Self::Library { .. } => "Library",
             Self::Note(_) => "Note",
             Self::Tasks => "Tasks",
-            Self::Agents => "Agents",
+            Self::Code => "Code",
             Self::AgentsChat => "Castle chat",
             Self::Calendar { .. } => "Calendar",
             Self::Canvas => "Canvas",
@@ -193,7 +193,8 @@ mod tests {
         for path in ["/", "/library"] {
             assert_eq!(route(path), Route::library_root());
         }
-        assert_eq!(route("/agents"), Route::Agents);
+        assert_eq!(route("/code"), Route::Code);
+        assert_eq!(route("/agents"), Route::Code);
         assert_eq!(route("/agents-chat"), Route::AgentsChat);
         assert_eq!(route("/sheets"), Route::SheetLibrary(Vec::new()));
         assert_eq!(
