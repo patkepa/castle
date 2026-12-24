@@ -202,7 +202,7 @@ impl NoteEditor {
                     embed: *embed,
                 }),
                 Atom::Footnote { label } => Some(Link::Footnote(label.clone())),
-                Atom::Image { .. } => None,
+                Atom::Image { .. } | Atom::Math { .. } => None,
             };
         }
         text.marks.iter().find_map(|mark| match &mark.kind {

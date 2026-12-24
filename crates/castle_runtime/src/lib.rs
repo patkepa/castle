@@ -45,7 +45,7 @@ pub use castle_core::{
 };
 pub use castle_core::{
     BacklinkGroup, BacklinkOccurrence, Heading, NO_EXCERPT, NoteContent, TrashItem, github_slug,
-    source_revision,
+    parse_markdown_ast, source_revision,
 };
 pub use castle_core::{
     CalendarEventEdit, CalendarEventFields, CastleCreation, CastleCreationResult,

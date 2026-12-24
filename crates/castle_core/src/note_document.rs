@@ -246,6 +246,16 @@ impl Block {
         }
     }
 
+    /// Display fences have to stay on their own lines when editing or pasting.
+    fn is_display_math(&self) -> bool {
+        matches!(&self.content, Content::Paragraph(text) if text.text.len() == ATOM.len_utf8()
+            && matches!(&text.atoms[..], [Atom::Math { display: true, .. }]))
+    }
+
+    fn accepts_prose(&self) -> bool {
+        self.text().is_some() && !self.is_display_math()
+    }
+
     pub fn text_mut(&mut self) -> Option<&mut Text> {
         match &mut self.content {
             Content::Paragraph(text) | Content::Heading { text, .. } => {

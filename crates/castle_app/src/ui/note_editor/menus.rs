@@ -34,6 +34,7 @@ enum Command {
     Style(BlockKind),
     Table,
     Divider,
+    Math { display: bool },
     Image,
     Notes,
     Link(String),
@@ -89,6 +90,8 @@ fn styles(insert: bool) -> Vec<Choice> {
             Choice::new("Divider", "–––", Command::Divider),
             Choice::new("Image", "", Command::Image),
             Choice::new("Link to note", "[[", Command::Notes),
+            Choice::new("Inline math", "LaTeX  $", Command::Math { display: false }),
+            Choice::new("Block math", "LaTeX  $$", Command::Math { display: true }),
         ]);
     }
     items
@@ -220,7 +223,11 @@ impl NoteEditor {
             Kind::Insert => styles(true)
                 .into_iter()
                 .filter(|item| {
-                    item.label.to_lowercase().contains(&query) || item.hint.contains(&query)
+                    head.cell.is_none() || !matches!(item.command, Command::Math { display: true })
+                })
+                .filter(|item| {
+                    item.label.to_lowercase().contains(&query)
+                        || item.hint.to_lowercase().contains(&query)
                 })
                 .collect(),
         };
@@ -340,6 +347,15 @@ impl NoteEditor {
             self.choose_image(selection.unwrap_or(self.state.selection()), cx);
             return true;
         }
+        if let Command::Math { display } = item.command {
+            self.insert_math(
+                selection.unwrap_or(self.state.selection()),
+                display,
+                window,
+                cx,
+            );
+            return true;
+        }
         self.edit(cx, |state| {
             if let Some(selection) = selection {
                 state.select(selection);
@@ -359,7 +375,7 @@ impl NoteEditor {
                 Command::RemoveRow => state.remove_table_row(),
                 Command::RemoveColumn => state.remove_table_column(),
                 Command::Align(alignment) => state.align_table_column(*alignment),
-                Command::Notes | Command::Image => unreachable!(),
+                Command::Notes | Command::Image | Command::Math { .. } => unreachable!(),
             }
         });
         true
@@ -624,6 +640,7 @@ impl NoteEditor {
         {
             let index = text.text[..start.offset].matches(ATOM).count();
             let label = match text.atoms.get(index)? {
+                Atom::Math { .. } => "Edit equation",
                 Atom::Image { .. } | Atom::NoteLink { embed: true, .. } => "Edit caption",
                 Atom::NoteLink { .. } => "Edit note link",
                 Atom::Footnote { .. } => return None,

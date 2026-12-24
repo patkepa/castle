@@ -3,7 +3,7 @@
 
 use castle_runtime::{ATOM, Atom, Content, MarkKind, Position, ResolvedNoteLink, github_slug};
 use gpui::{AnyElement, Context, ListOffset, MouseButton, div, prelude::*, px};
-use markdown::{ParseOptions, mdast::Node, to_mdast};
+use markdown::mdast::Node;
 
 use super::NoteEditor;
 
@@ -137,7 +137,7 @@ impl NoteEditor {
 fn mention_number(source: &str, occurrence: &str) -> Option<usize> {
     let (line, column) = occurrence.split_once('-')?;
     let (line, column) = (line.parse::<usize>().ok()?, column.parse::<usize>().ok()?);
-    let root = to_mdast(source, &ParseOptions::gfm()).ok()?;
+    let root = castle_runtime::parse_markdown_ast(source)?;
     let mut stack = vec![&root];
     let mut nth = 0;
     while let Some(node) = stack.pop() {

@@ -1039,10 +1039,18 @@ fn update_note_connections(notes: &mut [SourceNote], changed_indexes: Option<&Ha
         let mut seen = HashSet::new();
         outgoing[index].clear();
         let mut occurrences = Vec::new();
+        let math = std::cell::LazyCell::new(|| crate::markdown_math::math_ranges(&note.content));
         for captures in MARKDOWN_LINK_PATTERN.captures_iter(&note.content) {
             let Some(link_match) = captures.get(0) else {
                 continue;
             };
+            let at = link_match.start();
+            if math
+                .get(math.partition_point(|span| span.end <= at))
+                .is_some_and(|span| span.contains(&at))
+            {
+                continue;
+            }
             let href = captures[1].trim();
             if href.starts_with('#')
                 || href.starts_with("http:")
@@ -1469,7 +1477,7 @@ mod tests {
         fs::create_dir_all(&notes).unwrap();
         fs::write(
             notes.join("a.md"),
-            "# A\n\nOpening sentence. Zażółć 😀 [B](b.md) appears here. A second [B mention](b.md) closes the thought.\n",
+            "# A\n\nOpening sentence. Zażółć 😀 [B](b.md) appears here. A second [B mention](b.md) closes the thought.\n\n$[x](b.md)$\n",
         )
         .unwrap();
         fs::write(notes.join("b.md"), "# B\n\nTarget body.\n").unwrap();

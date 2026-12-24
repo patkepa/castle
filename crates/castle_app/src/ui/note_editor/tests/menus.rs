@@ -7,6 +7,65 @@ use super::{
 use gpui::{Focusable, Modifiers, MouseMoveEvent, TestAppContext};
 
 #[gpui::test]
+fn equations_can_be_inserted_previewed_edited_and_undone(cx: &mut TestAppContext) {
+    let (editor, cx) = open("See", cx);
+    place(&editor, "See|", cx);
+    cx.simulate_input(" /math");
+    cx.simulate_keystrokes("enter");
+    assert!(cx.debug_bounds("note-equation-form").is_some());
+    cx.simulate_input(r"\frac{1}{2}");
+    draw(cx);
+    assert!(cx.debug_bounds("markdown-equation").is_some());
+    cx.simulate_keystrokes("enter");
+    let original = r"See $\frac{1}{2}$";
+    assert_eq!(written(&editor, cx), original);
+    assert_eq!(shown(&editor, cx), "See \u{fffc}|");
+    let at = point_at(&editor, "\u{fffc}", cx);
+    click(at, 1, Modifiers::default(), cx);
+    assert_eq!(shown(&editor, cx), "See ^\u{fffc}|");
+    cx.simulate_keystrokes("cmd-k");
+    cx.simulate_input("x^2");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(written(&editor, cx), "See $x^2$");
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(written(&editor, cx), original);
+}
+
+#[gpui::test]
+fn editing_an_existing_equation_saves_latex_in_the_note(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app("# Walk\n\nSee $x$.\n", cx);
+    let editor = library.editor(cx);
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
+    place(&editor, "See \u{fffc}|.", cx);
+    cx.simulate_keystrokes("cmd-k");
+    cx.simulate_input(r"\frac{1}{2}");
+    cx.simulate_keystrokes("enter cmd-s");
+    library.settle(cx);
+    assert_eq!(
+        library.read("notes/walk.md", cx),
+        "# Walk\n\nSee $\\frac{1}{2}$.\n"
+    );
+}
+
+#[gpui::test]
+fn block_math_fits_the_note_and_keeps_following_text(cx: &mut TestAppContext) {
+    let (editor, cx) = open("Before after", cx);
+    place(&editor, "Before |after", cx);
+    cx.simulate_input("/latex");
+    cx.simulate_keystrokes("down enter");
+    cx.simulate_input(r"\int_0^1 x^2\,dx");
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    assert_eq!(
+        written(&editor, cx),
+        "Before\n\n$$\\int_0^1 x^2\\,dx$$\n\nafter"
+    );
+    assert_eq!(shown(&editor, cx), "|after");
+    let bounds = cx.debug_bounds("markdown-equation").unwrap();
+    assert!(bounds.size.width > gpui::px(30.) && bounds.size.width < gpui::px(400.));
+}
+
+#[gpui::test]
 fn find_visits_text_labels_and_cells_and_returns_the_keyboard(cx: &mut TestAppContext) {
     let source = "one RÉD\n\n[[red|réd harbor]] now\n\n| a | b |\n| - | - |\n| réD | c |\n\n```\nred réD\n```\n";
     let (editor, cx) = open(source, cx);

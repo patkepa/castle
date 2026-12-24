@@ -173,6 +173,17 @@ impl EditorState {
         }
     }
 
+    pub(super) fn make_room_beside_math(&mut self) {
+        let index = self.caret_index();
+        if self.document.blocks[index].is_display_math() {
+            let before = self.selection.head.offset == 0;
+            self.split();
+            if before {
+                self.selection = Selection::caret(start_of(&self.document.blocks[index]));
+            }
+        }
+    }
+
     fn split(&mut self) {
         let caret = self.selection.head;
         let index = self.caret_index();
@@ -385,7 +396,7 @@ impl EditorState {
             }
             return self.remove_block(first);
         }
-        if one.text().is_some() && other.text().is_some() {
+        if one.accepts_prose() && other.accepts_prose() {
             self.selection = Selection {
                 anchor: end_of(one),
                 head: start_of(other),

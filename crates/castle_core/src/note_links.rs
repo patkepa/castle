@@ -139,7 +139,7 @@ impl NoteLinkIndex {
     }
 }
 
-fn is_escaped(source: &str, index: usize) -> bool {
+pub(crate) fn is_escaped(source: &str, index: usize) -> bool {
     !source.as_bytes()[..index]
         .iter()
         .rev()

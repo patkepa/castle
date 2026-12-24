@@ -161,6 +161,7 @@ impl EditorState {
     fn paste_blocks(&mut self, text: &str, blocks: Vec<Block>) {
         self.step(|state| {
             state.remove_selection();
+            state.make_room_beside_math();
             let index = state.caret_index();
             if state.document.blocks[index].text().is_none() || blocks.is_empty() {
                 return state.put(text);
@@ -176,7 +177,7 @@ impl EditorState {
             let is_plain = matches!(pasted[0].content, Content::Paragraph(_))
                 && pasted[0].containers.is_empty();
             if pasted.len() == 1
-                && pasted[0].text().is_some()
+                && pasted[0].accepts_prose()
                 && (is_plain || target.shape() != Shape::Empty)
             {
                 state.paste_inline(index, pasted.remove(0));
@@ -220,7 +221,7 @@ impl EditorState {
         let inner = outer.split_off(outer.len() - shared);
         self.join_list(&inner, &mut pasted, index, outer.len());
 
-        let joins = pasted[0].text().is_some()
+        let joins = pasted[0].accepts_prose()
             && !pasted[0].containers.iter().skip(shared).any(|_| true)
             && !inner.iter().any(|it| matches!(it, Container::Item { .. }));
         let keeps_head = !is_blank && (!is_heading || joins || !head.text().is_some_and(is_empty));
@@ -261,7 +262,7 @@ impl EditorState {
         }
         blocks.append(&mut pasted);
         let last = blocks.len() - 1;
-        let is_text = blocks[last].text().is_some();
+        let is_text = blocks[last].accepts_prose();
         let has_caret = !leaves(&blocks[last]).is_empty();
         let mut caret = has_caret.then(|| end_of(&blocks[last]));
         if is_text {

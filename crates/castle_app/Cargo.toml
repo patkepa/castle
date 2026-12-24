@@ -24,6 +24,7 @@ gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre
 image.workspace = true
 # The date type of the Kit calendar, at the version the Kit uses.
 jiff = { version = "1.0.3", default-features = false }
+latex-rust = "=2.1.1"
 markdown.workspace = true
 percent-encoding = "2.3.2"
 regex.workspace = true

@@ -831,7 +831,15 @@ impl CastleApp {
                 .whitespace_normal()
                 .child(CanvasText::new(text.clone(), zoom));
         }
-        let line = || div().min_w_0().flex().flex_wrap();
+        let has_math = parts.iter().any(|part| matches!(part, Inline::Math { .. }));
+        let alone = parts.len() == 1;
+        let line = || {
+            div()
+                .min_w_0()
+                .flex()
+                .flex_wrap()
+                .when(has_math, |row| row.items_center())
+        };
         let mut lines = Vec::new();
         let mut row = line();
         for (index, part) in parts.into_iter().enumerate() {
@@ -880,6 +888,18 @@ impl CastleApp {
                         inside_canvas,
                     ))
                 }
+                Inline::Math { latex, display } => row.child(
+                    div()
+                        .id(("math", index))
+                        .role(gpui::Role::Math)
+                        .aria_label(latex.clone())
+                        .max_w_full()
+                        .when(display && alone, |el| el.w_full().flex().justify_center())
+                        .child(markdown::math::Formula {
+                            latex: latex.into(),
+                            display,
+                        }),
+                ),
                 Inline::Code(text) => row.child(
                     div()
                         .mx_1()

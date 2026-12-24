@@ -332,16 +332,17 @@ impl EditorState {
 
     /// Adds text at the caret, with the formatting that is due there.
     fn put(&mut self, text: &str) {
-        let at = self.selection.head;
-        let index = self.caret_index();
-        let content = &self.document.blocks[index].content;
         let mut text = text.replace(ATOM, "");
-        if matches!(content, Content::Heading { .. } | Content::Table(_)) {
-            text = text.replace('\n', " ");
-        }
         let pending = self.pending.take();
         if text.is_empty() {
             return;
+        }
+        self.make_room_beside_math();
+        let at = self.selection.head;
+        let index = self.caret_index();
+        let content = &self.document.blocks[index].content;
+        if matches!(content, Content::Heading { .. } | Content::Table(_)) {
+            text = text.replace('\n', " ");
         }
         let range = at.offset..at.offset + text.len();
         self.change(index, |block| {
@@ -395,7 +396,7 @@ impl EditorState {
         }
         let mut tail = closing.clone();
         cut(&mut tail, None, Some(end));
-        let joins = head.text().is_some() && tail.text().is_some();
+        let joins = head.accepts_prose() && tail.accepts_prose();
         let is_empty = tail.text().is_some_and(|text| text.text.is_empty());
 
         let mut kept = Vec::new();
