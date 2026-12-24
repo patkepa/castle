@@ -19,6 +19,7 @@ icu_collator.workspace = true
 icu_locale.workspace = true
 image.workspace = true
 markdown.workspace = true
+percent-encoding = "2.3.2"
 regex.workspace = true
 roxmltree = "0.20"
 serde.workspace = true

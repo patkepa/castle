@@ -53,7 +53,8 @@ pub use castle_core::{
 };
 pub use castle_core::{
     CanvasDocument, CanvasEdge, CanvasElement, CanvasMediaKind, CanvasNode, CanvasNodeKind,
-    JsonCanvas, ManagedCanvas, canvas_file_name, resolve_canvas_media,
+    JsonCanvas, ManagedCanvas, canvas_address, canvas_file_name, canvas_title_file_name,
+    resolve_canvas_media,
 };
 use castle_core::{CanvasLibrary, SheetLibrary};
 pub use castle_core::{
@@ -672,6 +673,11 @@ enum LibraryCommand {
         data: JsonCanvas,
         reply: Reply<CanvasDocument>,
     },
+    RenameCanvas {
+        path: String,
+        title: String,
+        reply: Reply<CanvasDocument>,
+    },
 
     RunCreationAction {
         action: CastleCreation,
@@ -888,6 +894,11 @@ impl LibraryClient {
             data,
             reply,
         })
+    }
+
+    /// Renames a canvas within its folder and updates the links to it.
+    pub fn rename_canvas(&self, path: String, title: String) -> Result<CanvasDocument> {
+        self.request(|reply| LibraryCommand::RenameCanvas { path, title, reply })
     }
 
     pub fn add_media(&self, source: PathBuf) -> Result<String> {
@@ -1364,6 +1375,10 @@ fn run_library_session(
                         CanvasLibrary::new(&library_root).save(&path, &revision, data)
                     });
                 send_reply(reply, result);
+            }
+            LibraryCommand::RenameCanvas { path, title, reply } => {
+                let result = service.commit_write(|service| service.rename_canvas(&path, &title));
+                updates.finish_mutation(&service, reply, result);
             }
             LibraryCommand::ReadCalendarEvent { note_id, reply } => {
                 send_reply(reply, service.read_calendar_event(&note_id));
@@ -3063,6 +3078,98 @@ mod tests {
         let reopened = client.open_canvas(path.clone()).unwrap();
         assert_eq!(reopened.data.nodes[0].text("text"), Some("Second"));
         session.shutdown();
+    }
+
+    #[test]
+    fn renaming_a_canvas_keeps_its_contents_and_the_links_to_it() {
+        let temporary = tempfile::tempdir().unwrap();
+        let source = temporary.path().join("Library");
+        fs::create_dir_all(source.join("notes")).unwrap();
+        fs::create_dir_all(source.join("canvas/plans")).unwrap();
+        let link = "/canvas?file=plans%2Froadmap.canvas";
+        let note = format!("# Trip\n\nSee [the plan]({link}).\n");
+        fs::write(source.join("notes/trip.md"), &note).unwrap();
+        fs::write(source.join("notes/other.md"), "# Other\n").unwrap();
+        fs::write(
+            source.join("canvas/plans/roadmap.canvas"),
+            "{\"kept\":true}",
+        )
+        .unwrap();
+        fs::write(source.join("canvas/plans/taken.canvas"), "{}").unwrap();
+        let board = format!(
+            r#"{{"nodes":[{{"id":"a","type":"link","url":"{link}","x":0,"y":0,"width":9,"height":9}}]}}"#
+        );
+        fs::write(source.join("canvas/index.canvas"), &board).unwrap();
+        let project = import_fixture(&source);
+        let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
+            &project,
+            repository_root(),
+            temporary.path().join("cache"),
+        ));
+        let root = receive_ready(&events).library_root().to_owned();
+        let client = session.client();
+        let rename = |path: &str, title: &str| client.rename_canvas(path.into(), title.into());
+        let paths = || {
+            let files = client.list_canvases().unwrap().into_iter();
+            files.map(|file| file.relative_path).collect::<Vec<_>>()
+        };
+
+        let error = rename("plans/roadmap.canvas", "taken").unwrap_err();
+        assert!(error.to_string().contains("already exists"), "{error:#}");
+        assert!(rename("plans/roadmap.canvas", "../roadmap").is_err());
+        // A commit that fails puts the file and every link back.
+        #[cfg(unix)]
+        {
+            let blocker = block_commits(&root);
+            rename("plans/roadmap.canvas", "Q3 OKRs").unwrap_err();
+            fs::remove_file(blocker).unwrap();
+        }
+        assert_eq!(
+            paths(),
+            ["index.canvas", "plans/roadmap.canvas", "plans/taken.canvas"]
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("notes/trip.md")).unwrap(),
+            note
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("canvas/index.canvas")).unwrap(),
+            board
+        );
+
+        // Changing only the capitals is a rename too.
+        let capitals = rename("plans/roadmap.canvas", "Roadmap").unwrap();
+        assert_eq!(capitals.file.relative_path, "plans/Roadmap.canvas");
+        let renamed = rename("plans/Roadmap.canvas", "Q3 OKRs").unwrap();
+        assert_eq!(renamed.file.name, "Q3 OKRs.canvas");
+        assert_eq!(renamed.data.extensions["kept"], true);
+        assert_eq!(
+            paths(),
+            ["index.canvas", "plans/Q3 OKRs.canvas", "plans/taken.canvas"]
+        );
+        let new_link = canvas_address("plans/Q3 OKRs.canvas");
+        assert_eq!(
+            client.read_source("notes/trip").unwrap().markdown,
+            note.replace(link, &new_link)
+        );
+        assert_eq!(
+            client.read_source("notes/other").unwrap().markdown,
+            "# Other\n"
+        );
+        let index = client.open_canvas("index.canvas".into()).unwrap();
+        assert_eq!(index.data.nodes[0].text("url"), Some(new_link.as_str()));
+        client
+            .save_canvas(renamed.file.relative_path, renamed.revision, renamed.data)
+            .unwrap();
+
+        session.shutdown();
+        let exported = temporary.path().join("exported");
+        castle_project::Project::open(&project)
+            .unwrap()
+            .export(&exported)
+            .unwrap();
+        assert!(exported.join("canvas/plans/Q3 OKRs.canvas").is_file());
+        assert!(!exported.join("canvas/plans/roadmap.canvas").exists());
     }
 
     #[cfg(unix)]

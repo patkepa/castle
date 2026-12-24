@@ -53,7 +53,7 @@ impl Document {
             &NON_ALPHANUMERIC.remove(b'.').remove(b'-').remove(b'_');
         let encode = |part: &str| utf8_percent_encode(part, PART).to_string();
         Some(match self {
-            Self::Canvas(Board::Managed(path)) => format!("/canvas?file={}", encode(path)),
+            Self::Canvas(Board::Managed(path)) => castle_runtime::canvas_address(path),
             Self::Calendar(period) => period.address(),
             Self::Sheet(path) => format!(
                 "/sheet/{}",
@@ -185,6 +185,14 @@ impl DocumentTabs {
 
     pub(super) fn remove(&mut self, item: &Document) {
         self.items.retain(|tab| tab != item);
+    }
+
+    pub(super) fn replace(&mut self, old: &Document, new: &Document) {
+        for item in &mut self.items {
+            if item == old {
+                item.clone_from(new);
+            }
+        }
     }
 
     pub(super) fn move_note(&mut self, old: &str, new: &str) {

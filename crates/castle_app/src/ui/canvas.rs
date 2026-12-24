@@ -36,6 +36,7 @@ mod model;
 mod motion;
 mod pdf;
 mod ports;
+mod rename;
 #[cfg(test)]
 mod render_tests;
 mod resize;
@@ -138,6 +139,8 @@ struct OpenCanvas {
     widget_cache: std::cell::RefCell<HashMap<String, elements::Resolved<'static>>>,
     document_menu: bool,
     details_open: bool,
+    /// The board's title while it is edited, and until its file follows.
+    rename: Option<rename::Rename>,
     inline_text: bool,
     typing_batch: Option<usize>,
     find: Option<find::CanvasFind>,
@@ -273,6 +276,7 @@ impl OpenCanvas {
             widget_cache: Default::default(),
             document_menu: false,
             details_open: false,
+            rename: None,
             inline_text: false,
             typing_batch: None,
             find: None,
@@ -816,6 +820,7 @@ impl CastleApp {
                     }
                     Err(error) => {
                         active.after_save = None;
+                        active.rename = None;
                         this.canvas.error = Some(format!("{error:#}"));
                     }
                 }
@@ -831,13 +836,19 @@ impl CastleApp {
             return;
         };
         if active.change != active.saved {
-            if active.after_save.is_some() {
+            if active.after_save.is_some() || active.saving_title() {
                 self.save_canvas(cx);
             } else {
                 self.schedule_canvas_save(cx);
             }
             return;
         }
+        if self.start_canvas_rename(cx) {
+            return;
+        }
+        let Some(active) = &mut self.canvas.active else {
+            return;
+        };
         let Some(next) = active.after_save.take() else {
             return;
         };
@@ -1125,6 +1136,10 @@ impl OpenCanvas {
         self.live = None;
         self.document_menu = false;
         self.details_open = false;
+        // A title already submitted still renames the file.
+        if self.editing_title() {
+            self.rename = None;
+        }
         self.inline_text = false;
         self.typing_batch = None;
         self.find = None;
@@ -1137,6 +1152,7 @@ impl OpenCanvas {
             || self.form.is_some()
             || self.task_menu.is_some()
             || self.relation_menu.is_some()
+            || self.editing_title()
     }
 }
 

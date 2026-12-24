@@ -9,6 +9,7 @@ mod drawing;
 mod pan;
 mod ports;
 mod quality;
+mod rename;
 mod resize;
 mod tasks;
 mod widgets;

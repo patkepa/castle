@@ -110,6 +110,11 @@ Double-click a text card to edit it in place. Markdown turns into formatting as
 you type, just as it does in Notes. In **Card properties**, choose **Apply** to
 commit a draft or **Revert field** to restore the card.
 
+Double-click the board's name in the toolbar to rename it. **Return** or a
+click elsewhere saves the name, and **Esc** keeps the old one. Castle renames
+the `.canvas` file and updates the links Castle made to it in notes and other
+boards. A standalone `.canvas` file keeps its name.
+
 On a library board, press **⌘V** to add a copied image at the center of the
 view, or right-click empty space and choose **Paste image** to place it there.
 You can also choose **Paste image** from the board menu. While you edit a

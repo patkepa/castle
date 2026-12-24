@@ -24,6 +24,7 @@ pub use castle_contracts::{
 };
 use chrono::Local;
 
+use crate::canvas::{CanvasDocument, CanvasLibrary, canvas_address, replace_canvas_address};
 use crate::compiler::compile_source_override;
 use crate::frontmatter::parse_markdown;
 use crate::library_creation;
@@ -431,6 +432,60 @@ impl CastleService {
             source_generation: None,
             publication_pending: None,
         })
+    }
+
+    /// Renames a canvas within its folder. Links carry the path of the canvas
+    /// they open, so the notes and boards that link to it are updated too.
+    pub fn rename_canvas(&mut self, relative: &str, title: &str) -> Result<CanvasDocument> {
+        self.refresh_if_changed()?;
+        let library_root = self.library_root.clone();
+        let library = CanvasLibrary::new(&library_root);
+        let (from, to, renamed) = library.rename_paths(relative, title)?;
+        if renamed == relative {
+            return library.read(relative);
+        }
+        if let Err(error) = rename_source(&from, &to) {
+            let taken = error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::AlreadyExists);
+            if taken {
+                bail!("A canvas named {renamed} already exists.");
+            }
+            return Err(error).context("Could not rename the canvas.");
+        }
+        self.record_rename(&from, &to);
+
+        let (old, new) = (canvas_address(relative), canvas_address(&renamed));
+        let boards = library.list()?.into_iter();
+        let boards = boards.map(|file| library_root.join("canvas").join(file.relative_path));
+        for path in boards {
+            self.replace_canvas_links(path, &old, &new)?;
+        }
+        let mut notes_changed = false;
+        for file in self.source_files_by_note_id.clone().into_values() {
+            notes_changed |= self.replace_canvas_links(library_root.join(file), &old, &new)?;
+        }
+        if notes_changed {
+            self.refresh()?;
+        }
+        library.read(&renamed)
+    }
+
+    fn replace_canvas_links(&mut self, path: PathBuf, old: &str, new: &str) -> Result<bool> {
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            // A damaged board has no link to update, and must not block this.
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => return Ok(false),
+            Err(error) => {
+                return Err(error).with_context(|| format!("could not read {}", path.display()));
+            }
+        };
+        let Some(changed) = replace_canvas_address(&text, old, new) else {
+            return Ok(false);
+        };
+        atomic_replace(&path, changed.as_bytes())?;
+        self.record_source(path, Some(text), source_revision(&changed));
+        Ok(true)
     }
 
     pub fn read_calendar_event(

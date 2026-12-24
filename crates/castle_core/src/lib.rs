@@ -30,7 +30,7 @@ mod tasks;
 pub use calendar_mutations::{CalendarEventEdit, CalendarEventFields};
 pub use canvas::{
     CanvasDocument, CanvasEdge, CanvasElement, CanvasLibrary, CanvasNode, CanvasNodeKind,
-    JsonCanvas, ManagedCanvas, canvas_file_name,
+    JsonCanvas, ManagedCanvas, canvas_address, canvas_file_name, canvas_title_file_name,
 };
 pub use canvas_media::{CanvasMediaKind, import_canvas_media, resolve_canvas_media};
 pub use castle_actions::{CastleCreation, CastleCreationResult};

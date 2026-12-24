@@ -1353,6 +1353,7 @@ dependencies = [
  "image",
  "jsonschema",
  "markdown",
+ "percent-encoding",
  "proptest",
  "regex",
  "roxmltree 0.20.0",
