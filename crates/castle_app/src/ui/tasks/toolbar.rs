@@ -1,32 +1,22 @@
-use castle_runtime::{TaskMoveTarget, TaskStatus, TaskViewMode, UpdateViewPreference};
-use gpui::{App, Context, Div, Entity, Focusable, SharedString, Window, div, prelude::*, px, rgb};
+use castle_runtime::{TaskStatus, TaskViewMode, UpdateViewPreference};
+use gpui::{Context, Div, Entity, Focusable, SharedString, Window, div, prelude::*, px, rgb};
 use gpui_kit::component::{
     Disableable, Icon, Selectable, Sizable,
-    button::{Button, ButtonCustomVariant, ButtonVariants},
+    button::{Button, ButtonVariants},
     input::InputState,
     menu::{DropdownMenu, PopupMenuItem},
 };
 
-use super::{CastleApp, TASK_STATUSES, TaskGroup, form::readable_status};
+use super::{CastleApp, TASK_STATUSES, TaskGroup, readable_status};
 use crate::{
     theme::*,
-    ui::{actions::SaveNote, controls::form_input, icons::icon},
+    ui::{
+        actions::SaveNote,
+        controls::{form_input, primary_action, toolbar_button, view_switcher},
+        icons::icon,
+        library_context::popup_item,
+    },
 };
-
-pub(super) fn primary_action(id: &'static str, label: &'static str, cx: &App) -> Button {
-    // Kit tints a custom variant at rest. Keep the solid fill behind the dark label.
-    Button::new(id)
-        .small()
-        .label(label)
-        .custom(
-            ButtonCustomVariant::new(cx)
-                .color(rgb(ACCENT).into())
-                .hover(rgb(ACCENT_HOVER).into())
-                .active(rgb(ACCENT).into())
-                .foreground(rgb(CANVAS).into()),
-        )
-        .bg(rgb(ACCENT))
-}
 
 impl CastleApp {
     pub(super) fn task_content_width(&self, window: &Window) -> f32 {
@@ -40,30 +30,18 @@ impl CastleApp {
     }
 
     // With the sidebar hidden, the same groups live in the toolbar.
-    pub(super) fn task_options(&self, groups: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn task_group_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let app = cx.weak_entity();
         let current = self.tasks.group.clone();
-        let hidden = self.tasks.hide_completed;
         let editable = self.client.is_some();
-        let choices = if groups {
-            self.task_groups().collect::<Vec<_>>()
-        } else {
-            vec![]
-        };
-        Button::new("task-list-options")
+        let choices = self.task_groups().collect::<Vec<_>>();
+        Button::new("task-groups")
             .ghost()
             .small()
-            .when(groups, |b| {
-                b.dropdown_caret(true)
-                    .max_w(px(155.))
-                    .label(current.label().to_owned())
-            })
-            .when(!groups, |b| b.child(icon("more", 15, MUTED)))
-            .accessibility_label(if groups {
-                "Task groups"
-            } else {
-                "Task list options"
-            })
+            .dropdown_caret(true)
+            .max_w(px(155.))
+            .label(current.label().to_owned())
+            .accessibility_label("Task groups")
             .dropdown_menu(move |mut menu, _, _| {
                 menu = menu.min_w(px(185.));
                 for group in &choices {
@@ -79,7 +57,7 @@ impl CastleApp {
                             }),
                     );
                 }
-                if groups && editable {
+                if editable {
                     let app = app.clone();
                     menu = menu
                         .separator()
@@ -90,21 +68,46 @@ impl CastleApp {
                             }),
                         );
                 }
-                if groups {
-                    menu = menu.separator();
+                menu
+            })
+    }
+
+    fn task_view_options(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let app = cx.weak_entity();
+        toolbar_button("task-view-options")
+            .size(px(28.))
+            .p_0()
+            .child(icon("more", 16, MUTED))
+            .accessibility_label("Task view options")
+            .tooltip("View options")
+            .dropdown_menu(move |menu, _, cx| {
+                let Some(app) = app.upgrade() else {
+                    return menu;
+                };
+                let view = app.read(cx);
+                let preferences = view.library_state.preferences();
+                let menu = menu.min_w(px(206.)).label("View").item(
+                    popup_item(&app, cx, "Show completed", |view, _, cx| {
+                        view.tasks.completing.clear();
+                        view.tasks.hide_completed = !view.tasks.hide_completed;
+                        view.reconcile_task_selection(cx);
+                        cx.notify();
+                    })
+                    .checked(!view.tasks.hide_completed),
+                );
+                if preferences.task_view_mode == TaskViewMode::Kanban {
+                    menu.item(
+                        popup_item(&app, cx, "Show empty categories", |view, _, cx| {
+                            view.update_preference(
+                                UpdateViewPreference::ToggleEmptyTaskColumns,
+                                cx,
+                            );
+                        })
+                        .checked(preferences.show_empty_task_columns),
+                    )
+                } else {
+                    menu
                 }
-                let app = app.clone();
-                menu.item(
-                    PopupMenuItem::new("Show completed")
-                        .checked(!hidden)
-                        .on_click(move |_, _, cx| {
-                            let _ = app.update(cx, |view, cx| {
-                                view.tasks.hide_completed = !view.tasks.hide_completed;
-                                view.reconcile_task_selection(cx);
-                                cx.notify();
-                            });
-                        }),
-                )
             })
     }
 
@@ -156,6 +159,7 @@ impl CastleApp {
     }
 
     fn filter_tasks(&mut self, status: Option<TaskStatus>, cx: &mut Context<Self>) {
+        self.tasks.completing.clear();
         self.tasks.filter = status;
         self.tasks.list_scroll = gpui::ScrollHandle::new();
         self.reconcile_task_selection(cx);
@@ -207,7 +211,7 @@ impl CastleApp {
                             ),
                     );
                 match status {
-                    Some(status) => self.task_drop_target(filter, TaskMoveTarget::End(status), cx),
+                    Some(status) => self.task_filter_drop_target(filter, status, cx),
                     None => filter,
                 }
             }))
@@ -236,37 +240,36 @@ impl CastleApp {
         let mode = self.library_state.preferences().task_view_mode;
         let groups = !self.sidebar_visible();
         let width = self.task_content_width(window);
-        let compact = groups || width < 880.;
+        let compact = groups || width < 1152.;
         let tools = div()
             .flex()
             .items_center()
             .gap_1()
             .flex_none()
-            .children(
+            .child(view_switcher(
+                "tasks-view-selection",
+                usize::from(mode == TaskViewMode::Kanban),
                 [
                     (TaskViewMode::List, "List"),
                     (TaskViewMode::Kanban, "Board"),
                 ]
                 .map(|(value, label)| {
-                    Button::new(label)
-                        .ghost()
-                        .small()
-                        .label(label)
-                        .toggled(mode == value)
-                        .selected(mode == value)
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.switch_task_view(value, cx)),
-                        )
+                    toolbar_button(label).label(label).on_click(
+                        cx.listener(move |this, _, _, cx| this.switch_task_view(value, cx)),
+                    )
                 }),
-            )
+            ))
             .child(
-                primary_action("new-task", "New task", cx)
-                    .icon(Icon::default().path("16/small-plus"))
-                    .disabled(self.client.is_none())
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.open_task_form(None, window, cx)),
-                    ),
-            );
+                if self.tasks.form.is_some() {
+                    Button::new("new-task").ghost().small().label("New task")
+                } else {
+                    primary_action("new-task", "New task", cx)
+                }
+                .icon(Icon::default().path("16/small-plus"))
+                .disabled(self.client.is_none() || self.tasks.form.is_some())
+                .on_click(cx.listener(|this, _, window, cx| this.open_task_form(None, window, cx))),
+            )
+            .child(self.task_view_options(cx));
         div()
             .w_full()
             .flex_none()
@@ -279,8 +282,7 @@ impl CastleApp {
             .border_b_1()
             .border_color(rgb(LINE))
             .bg(rgb(NAV))
-            .children(self.sidebar_toggle(cx))
-            .when(groups, |bar| bar.child(self.task_options(true, cx)))
+            .when(groups, |bar| bar.child(self.task_group_menu(cx)))
             .child(self.task_filters(compact, cx))
             .child(div().flex_1())
             .child(self.task_search_input.clone())

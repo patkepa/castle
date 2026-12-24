@@ -1,12 +1,10 @@
 use std::collections::HashMap;
 
 use ::markdown::{
-    ParseOptions,
     mdast::{AlignKind, Node, Table},
-    to_mdast,
     unist::Position,
 };
-use castle_runtime::github_slug;
+use castle_runtime::{github_slug, parse_markdown_ast};
 
 use super::{Block, Footnote, Inline, LinkPosition, ListItem, TableAlignment};
 
@@ -14,14 +12,13 @@ mod wiki_links;
 use wiki_links::WikiLinks;
 
 pub(super) fn parse(source: &str) -> Vec<Block> {
-    let options = ParseOptions::gfm();
-    let Ok(Node::Root(parsed)) = to_mdast(source, &options) else {
+    let Some(Node::Root(parsed)) = parse_markdown_ast(source) else {
         return vec![Block::Paragraph(vec![Inline::Text(source.to_owned())])];
     };
     let wiki_links = WikiLinks::find(source, &parsed.children);
     let nodes = if let Some(masked) = wiki_links.mask(source) {
-        match to_mdast(&masked, &options) {
-            Ok(Node::Root(root)) => root.children,
+        match parse_markdown_ast(&masked) {
+            Some(Node::Root(root)) => root.children,
             _ => parsed.children,
         }
     } else {
@@ -160,6 +157,10 @@ impl<'a> Converter<'a> {
                 language: code.lang.clone().unwrap_or_default(),
                 code: code.value.clone(),
             },
+            Node::Math(math) => Block::Paragraph(vec![Inline::Math {
+                latex: math.value.clone(),
+                display: true,
+            }]),
             Node::Table(table) => self.table(table),
             Node::Html(html) => Block::Paragraph(text_parts(&html.value)),
             Node::ThematicBreak(_) => Block::Rule,
@@ -217,6 +218,10 @@ impl<'a> Converter<'a> {
                     parts.push(Inline::Emphasis(self.inlines(&emphasis.children)))
                 }
                 Node::Delete(strike) => parts.push(Inline::Strike(self.inlines(&strike.children))),
+                Node::InlineMath(math) => parts.push(Inline::Math {
+                    latex: math.value.clone(),
+                    display: self.raw_node(node).is_some_and(|raw| raw.starts_with("$$")),
+                }),
                 Node::InlineCode(code) => parts.push(Inline::Code(
                     code.value.replace("\r\n", " ").replace(['\r', '\n'], " "),
                 )),
@@ -325,6 +330,7 @@ fn plain_text(parts: &[Inline]) -> String {
     for part in parts {
         match part {
             Inline::Text(value) | Inline::Code(value) => text.push_str(value),
+            Inline::Math { latex, .. } => text.push_str(latex),
             Inline::Break => text.push(' '),
             Inline::Image { alt, .. } => text.push_str(alt),
             Inline::Link { label, .. }

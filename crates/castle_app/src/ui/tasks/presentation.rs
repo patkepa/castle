@@ -38,6 +38,17 @@ impl TaskGroup {
         }
     }
 
+    pub(super) fn empty_title(&self) -> String {
+        match self {
+            TaskGroup::Today => "Nothing due today".to_owned(),
+            TaskGroup::Upcoming => "Nothing scheduled".to_owned(),
+            TaskGroup::Inbox => "Inbox is empty".to_owned(),
+            TaskGroup::Completed => "Nothing completed yet".to_owned(),
+            TaskGroup::All => "All done".to_owned(),
+            TaskGroup::Custom(name) => format!("Nothing to do in {name}"),
+        }
+    }
+
     pub(super) fn same_filter(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Custom(left), Self::Custom(right)) => {
@@ -58,7 +69,7 @@ impl TaskGroup {
             // Today also gathers what is overdue, so nothing late hides
             // between lists.
             Self::Today | Self::Upcoming => {
-                task.status != TaskStatus::Done
+                !task.status.is_closed()
                     && task_date(task).is_some_and(|date| {
                         if *self == Self::Today {
                             date <= today
@@ -98,8 +109,8 @@ pub(super) fn custom_groups(saved: &[String], tasks: &[&Task]) -> Vec<String> {
 pub(super) fn default_task(tasks: &[&Task]) -> Option<String> {
     tasks
         .iter()
-        .find(|task| task.status != TaskStatus::Done && !task.people.is_empty())
-        .or_else(|| tasks.iter().find(|task| task.status != TaskStatus::Done))
+        .find(|task| !task.status.is_closed() && !task.people.is_empty())
+        .or_else(|| tasks.iter().find(|task| !task.status.is_closed()))
         .or_else(|| tasks.first())
         .map(|task| task.id.clone())
 }
@@ -111,6 +122,7 @@ pub(super) fn task_matches(task: &Task, status: Option<TaskStatus>, query: &str)
                 task.title.as_str(),
                 task.description.as_str(),
                 task.status.as_str(),
+                super::readable_status(task.status),
                 &task.tags.join(" "),
                 &task
                     .people
@@ -137,13 +149,18 @@ pub(super) enum DateGroup {
     Tomorrow,
     Upcoming,
     Undated,
+    Failed,
+    Cancelled,
     Completed,
 }
 
 impl DateGroup {
     pub(super) fn for_task(task: &Task, today: NaiveDate) -> Self {
-        if task.status == TaskStatus::Done {
-            return Self::Completed;
+        match task.status {
+            TaskStatus::Done => return Self::Completed,
+            TaskStatus::Failed => return Self::Failed,
+            TaskStatus::Cancelled => return Self::Cancelled,
+            _ => {}
         }
         let Some(date) = task_date(task) else {
             return Self::Undated;
@@ -165,12 +182,14 @@ impl DateGroup {
             Self::Tomorrow => "Tomorrow",
             Self::Upcoming => "Upcoming",
             Self::Undated => "No date",
+            Self::Failed => "Failed",
+            Self::Cancelled => "Cancelled",
             Self::Completed => "Completed",
         }
     }
 }
 
-pub(super) fn due_label(task: &Task, today: NaiveDate) -> String {
+pub(in crate::ui) fn due_label(task: &Task, today: NaiveDate) -> String {
     let Some(date) = task_date(task) else {
         return "No date".into();
     };
@@ -219,7 +238,7 @@ pub(in crate::ui) fn deadline_date(task: &Task) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(tag_value(&task.tags, DEADLINE_TAG), "%Y-%m-%d").ok()
 }
 
-pub(super) fn task_date(task: &Task) -> Option<NaiveDate> {
+pub(in crate::ui) fn task_date(task: &Task) -> Option<NaiveDate> {
     let due = NaiveDate::parse_from_str(&task.target_date, "%Y-%m-%d").ok();
     due.into_iter().chain(deadline_date(task)).min()
 }
@@ -244,6 +263,34 @@ mod tests {
         assert_eq!(due_label(&report, today), "4 Dec · 14:00");
         report.status = TaskStatus::Done;
         assert_eq!(due_count([&report], today), 0);
+    }
+
+    #[test]
+    fn review_stays_actionable_and_closed_outcomes_have_their_own_sections() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
+        let review = task("2026-12-04", TaskStatus::InReview, &[]);
+        let failed = task("2026-12-04", TaskStatus::Failed, &[]);
+        let cancelled = task("2026-12-06", TaskStatus::Cancelled, &[]);
+        assert_eq!(due_count([&review, &failed, &cancelled], today), 1);
+        assert!(TaskGroup::Today.matches(&review, today));
+        assert!(task_matches(
+            &review,
+            Some(TaskStatus::InReview),
+            "in review"
+        ));
+        assert!(task_matches(&review, None, "in_review"));
+        assert!(!task_matches(&review, Some(TaskStatus::Failed), ""));
+        for (task, section) in [
+            (&failed, DateGroup::Failed),
+            (&cancelled, DateGroup::Cancelled),
+        ] {
+            assert!(TaskGroup::All.matches(task, today));
+            assert!(!TaskGroup::Today.matches(task, today));
+            assert!(!TaskGroup::Upcoming.matches(task, today));
+            assert!(!TaskGroup::Completed.matches(task, today));
+            assert!(DateGroup::for_task(task, today) == section);
+            assert!(task_matches(task, Some(task.status), task.status.as_str()));
+        }
     }
 
     #[test]

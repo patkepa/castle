@@ -50,7 +50,7 @@ impl CastleApp {
         }
         active.cancel_gesture();
         let input =
-            cx.new(|cx| TextInput::new(cx, TextInputKind::Palette, "Find on canvas").fill_width());
+            cx.new(|cx| TextInput::new(cx, TextInputKind::Palette, "Find on board").fill_width());
         cx.observe(&input, |this, input, cx| {
             let Some(active) = &mut this.canvas.active else {
                 return;
@@ -101,7 +101,7 @@ impl CastleApp {
         find.index = (find.index as isize + step).rem_euclid(find.matches.len() as isize) as usize;
         let id = find.matches[find.index].clone();
         self.select_canvas_node(&id, cx);
-        self.fit_canvas(true, cx);
+        self.focus_canvas(true, cx);
     }
 
     pub(super) fn render_canvas_find(&self, find: &CanvasFind, cx: &mut Context<Self>) -> Div {

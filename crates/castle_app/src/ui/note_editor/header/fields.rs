@@ -17,7 +17,7 @@ use gpui_kit::component::{
 };
 
 use super::super::{Host, NoteEditor};
-use crate::theme::*;
+use crate::{theme::*, ui::icons::motion};
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct Slot {
@@ -177,9 +177,13 @@ impl Fields {
                     "×",
                     format!("Remove tag {name}"),
                 )
+                .when(!window.last_input_was_touch(), |button| {
+                    button.size(px(20.)).p_0()
+                })
                 .on_click(cx.listener(move |view, _, _, cx| view.remove_tag(index, cx)));
                 row = row.child(
                     div()
+                        .group("note-tag")
                         .flex()
                         .items_center()
                         .rounded_md()
@@ -196,6 +200,16 @@ impl Fields {
                         .child(
                             div()
                                 .debug_selector(move || format!("note-remove-tag-{index}"))
+                                .when(
+                                    !self.expanded
+                                        && !window.last_input_was_keyboard()
+                                        && !window.last_input_was_touch(),
+                                    |action| {
+                                        action
+                                            .opacity(0.)
+                                            .group_hover("note-tag", |action| action.opacity(1.))
+                                    },
+                                )
                                 .child(remove),
                         ),
                 );
@@ -234,17 +248,15 @@ impl Fields {
         }
         let expand = control(
             "note-properties",
-            if self.expanded {
-                "Properties ▾"
-            } else {
-                "Properties ▸"
-            },
+            "Properties",
             if self.expanded {
                 "Collapse properties"
             } else {
                 "Expand properties"
             },
         )
+        .aria_expanded(self.expanded)
+        .child(motion::disclosure(self.expanded, 12, TEXT_SECONDARY))
         .on_click(cx.listener(|view, _, _, cx| {
             if let Some(header) = &mut view.header {
                 header.fields.expanded = !header.fields.expanded;
@@ -288,6 +300,31 @@ impl Fields {
         }
         if !self.expanded {
             return panel;
+        }
+        if let Some(note) = host
+            .snapshot
+            .as_ref()
+            .and_then(|library| library.note_by_id(&host.note_id))
+        {
+            panel = panel.child(
+                div()
+                    .debug_selector(|| "note-file-path".into())
+                    .mt_2()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .child(format!("File · {}", note.relative_path))
+                    .when(note.word_count > 0, |file| {
+                        file.child(format!(
+                            "  ·  {} {}",
+                            note.word_count,
+                            if note.word_count == 1 {
+                                "word"
+                            } else {
+                                "words"
+                            }
+                        ))
+                    }),
+            );
         }
         let Some(properties) = self.values.clone() else {
             return panel

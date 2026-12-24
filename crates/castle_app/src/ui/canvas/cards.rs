@@ -1,7 +1,8 @@
 use super::{
-    CastleApp, TextInput, TextInputKind, canvas_button, connections::Source, field_for,
+    CastleApp, FieldInput, TextInput, TextInputKind, canvas_button, connections::Source, field_for,
     geometry::Rect,
 };
+use crate::ui::document_tabs::Document;
 use crate::{
     theme::*,
     ui::actions::{OpenSearchResult, SearchNext, SearchPrevious},
@@ -22,6 +23,7 @@ pub(super) struct CardDialog {
 /// What the dialog adds: a card for a note, file or link, or a task.
 pub(super) enum CardPurpose {
     Card,
+    Map(super::map_card::Picker),
     Note(NotePicker),
     /// A task, related as given to the task card a wire came from.
     Task(Option<super::task_cards::TaskLink>),
@@ -192,6 +194,9 @@ impl CastleApp {
             self.submit_task_card(chosen, cx);
             return;
         }
+        if matches!(dialog.purpose, CardPurpose::Map(_)) {
+            return self.search_map(cx);
+        }
         let value = match (chosen, &dialog.purpose) {
             (Some(path), _) => path,
             (None, CardPurpose::Note(picker)) => {
@@ -219,6 +224,44 @@ impl CastleApp {
         };
         let dialog = active.card_dialog.take().unwrap();
         self.insert_canvas_card(dialog.kind, dialog.bounds, dialog.source, value, window, cx);
+    }
+
+    pub(super) fn drop_canvas_tab(
+        &mut self,
+        item: &Document,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.document_tabs.dragging_link()
+            || self.canvas.opening
+            || self.canvas.importing
+            || self.canvas.confirm_reload
+        {
+            return;
+        }
+        let Some(active) = &self.canvas.active else {
+            return;
+        };
+        if active.card_dialog.is_some() {
+            return;
+        }
+        let (kind, value) = if let Some(note) = self
+            .library_state
+            .snapshot()
+            .and_then(|library| item.note(library))
+        {
+            (CanvasNodeKind::File, note.source_file.clone())
+        } else if let Some(address) = item.address() {
+            (CanvasNodeKind::Link, address)
+        } else {
+            return;
+        };
+        let center = active.canvas_world_point(Some(window.mouse_position()));
+        // Internal links use a compact card, with no embedded browser.
+        let bounds = super::PlacementTool::Card(CanvasNodeKind::File).bounds(center, center);
+        if self.apply_canvas_value(cx) {
+            self.insert_canvas_card(kind, bounds, None, value, window, cx);
+        }
     }
 
     fn insert_canvas_card(
@@ -255,18 +298,19 @@ impl CastleApp {
     }
 
     pub(super) fn edit_canvas_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.apply_canvas_value(cx) {
+            return;
+        }
         if let Some(active) = &mut self.canvas.active
-            && active
-                .selected_node()
-                .is_some_and(|node| node.kind == CanvasNodeKind::Text && !node.has_element())
-            && let Some(input) = &active.value
+            && let Some(FieldInput::Markdown(input)) = &active.value
+            && !active.inline_text
         {
             active.inline_text = true;
             active.typing_batch = None;
             input.update(cx, |input, _| input.end_typing());
-            let handle = input.focus_handle(cx);
-            handle.focus(window, cx);
-            active.blur = Some(cx.on_blur(&handle, window, |this, _, cx| {
+            input.focus_handle(cx).focus(window, cx);
+            let scope = input.read(cx).scope().clone();
+            active.blur = Some(cx.on_focus_out(&scope, window, |this, _, _, cx| {
                 if let Some(active) = &mut this.canvas.active {
                     active.inline_text = false;
                 }
@@ -280,10 +324,14 @@ impl CastleApp {
         &self,
         dialog: &CardDialog,
         library: &AppSnapshot,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         if matches!(dialog.purpose, CardPurpose::Task(_)) {
             return self.render_task_card_dialog(dialog, library, cx);
+        }
+        if let CardPurpose::Map(picker) = &dialog.purpose {
+            return self.map_dialog(dialog, picker, window, cx);
         }
         let picker = match &dialog.purpose {
             CardPurpose::Note(picker) => Some((picker, picker.options(library))),
@@ -372,6 +420,9 @@ impl CastleApp {
 
 pub(super) fn canvas_web_url(raw: &str) -> Option<Url> {
     let raw = raw.trim();
+    if raw.starts_with('/') {
+        return None;
+    }
     let has_scheme = raw.split_once("://").is_some_and(|(prefix, _)| {
         let mut bytes = prefix.bytes();
         bytes

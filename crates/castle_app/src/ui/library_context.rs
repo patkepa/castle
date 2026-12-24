@@ -180,6 +180,22 @@ impl CastleApp {
     ) -> Option<(String, Vec<MenuItem>)> {
         use MenuCommand::*;
         let library = self.library_state.snapshot()?;
+        let creation_items = || {
+            EntryKind::ALL
+                .into_iter()
+                .filter(|kind| self.new_entry_directory(destination, *kind).is_some())
+                .map(|kind| MenuItem::new(kind.new_label(), Create(kind, destination.clone())))
+        };
+        if contents {
+            self.client.as_ref()?;
+            let directory = self.new_entry_directory(destination, EntryKind::Folder)?;
+            let subject = if directory.is_empty() {
+                "Library".into()
+            } else {
+                directory
+            };
+            return Some((subject, creation_items().collect()));
+        }
         match destination {
             Route::Note(id) => {
                 let note = library.note_by_id(id)?;
@@ -217,23 +233,6 @@ impl CastleApp {
                     .map_or_else(|| label.clone(), |name| title_case(name));
                 let can_create =
                     self.client.is_some() && self.library_creation_directory(destination).is_some();
-                if contents {
-                    return can_create.then(|| {
-                        (
-                            subject,
-                            vec![
-                                MenuItem::new(
-                                    "New note",
-                                    Create(EntryKind::Note, destination.clone()),
-                                ),
-                                MenuItem::new(
-                                    "New folder",
-                                    Create(EntryKind::Folder, destination.clone()),
-                                ),
-                            ],
-                        )
-                    });
-                }
                 let path = folder_path(section, directory);
                 let pinned = self
                     .library_state
@@ -256,11 +255,8 @@ impl CastleApp {
                     Copy(castle_link(&path), "Castle link copied"),
                 ));
                 if can_create {
-                    items.push(MenuItem::new(
-                        "New note here",
-                        Create(EntryKind::Note, destination.clone()),
-                    ));
-                    if self.nested_folder(destination).is_some() {
+                    items.extend(creation_items());
+                    if self.removable_folder(destination).is_some() {
                         items.push(MenuItem::new("Remove folder…", Remove(destination.clone())));
                     }
                 }
@@ -293,7 +289,7 @@ impl CastleApp {
             }
             MenuCommand::Place(kind, note) => self.begin_note_placement(kind, note, window, cx),
             MenuCommand::Pin(path) => {
-                self.update_preference(UpdateViewPreference::ToggleFolderPin(path), cx)
+                self.update_preference(UpdateViewPreference::ToggleFolderPin(path), cx);
             }
             MenuCommand::Create(kind, route) => {
                 self.open_library_creation_at(kind, &route, window, cx)
@@ -416,7 +412,7 @@ impl CastleApp {
                 anchored()
                     .position(menu.position)
                     .snap_to_window()
-                    .child(surface),
+                    .child(super::motion::popover("context-in", surface)),
             )
     }
 }

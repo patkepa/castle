@@ -19,6 +19,7 @@ use super::{
     actions::{OpenSelected, SubmitAiChat},
     controls::{button, switch},
     form_factor::Policy,
+    motion::{PANEL_SLIDE, Reveal},
     text_input::{TextInput, TextInputKind},
     top_bar::TOP_BAR_HEIGHT,
 };
@@ -26,6 +27,7 @@ use crate::{route::Route, theme::*};
 
 pub(super) struct AiChat {
     overlay_open: bool,
+    slide: Reveal,
     default_library_search: bool,
     draft: Entity<TextInput>,
     attached: Vec<(String, String)>,
@@ -62,6 +64,7 @@ impl AiChat {
         .detach();
         Self {
             overlay_open: false,
+            slide: Reveal::default(),
             default_library_search: policy.chat_searches_library,
             draft,
             attached: Vec::new(),
@@ -114,6 +117,7 @@ impl AiChat {
     pub(super) fn reset(&mut self, cx: &mut Context<CastleApp>) {
         self.clear_conversation();
         self.overlay_open = false;
+        self.slide = Reveal::default();
         self.attached.clear();
         self.reset_scope();
         self.dismiss_chat_panels();
@@ -440,28 +444,61 @@ impl CastleApp {
         }
     }
 
-    pub(super) fn render_ai_chat(&self, cx: &mut Context<Self>) -> Div {
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .justify_end()
-            .pt(px(TOP_BAR_HEIGHT))
-            .child(
-                div()
-                    .id("ai-chat-backdrop")
-                    .absolute()
-                    .inset_0()
-                    .occlude()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.close_ai_chat(window, cx);
-                    })),
-            )
-            .child(
-                self.render_chat_content("Castle chat", cx)
-                    .w(px(440.))
-                    .max_w(gpui::relative(0.94)),
-            )
+    pub(super) fn render_ai_chat(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let open = self.ai_chat.overlay_open;
+        // A replacement overlay must own focus and pointer input immediately.
+        let replaced = self.library_chooser_visible || self.search_palette.is_some();
+        if self.ai_chat.slide.advance(
+            PANEL_SLIDE,
+            open && !replaced,
+            replaced || cx.reduce_motion(),
+            cx.background_executor().now(),
+        ) {
+            window.request_animation_frame();
+        }
+        let shown = self.ai_chat.slide.shown();
+        if replaced || (!open && shown == 0.) {
+            return None;
+        }
+        let width = px(440.).min(window.viewport_size().width * 0.94);
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .overflow_hidden()
+                .flex()
+                .justify_end()
+                .pt(px(TOP_BAR_HEIGHT))
+                .when(open, |layer| {
+                    layer.child(
+                        div()
+                            .id("ai-chat-backdrop")
+                            .debug_selector(|| "ai-chat-backdrop".into())
+                            .absolute()
+                            .inset_0()
+                            .occlude()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_ai_chat(window, cx);
+                            })),
+                    )
+                })
+                .child(
+                    div()
+                        .relative()
+                        .flex_none()
+                        .w(width)
+                        .left((width * (1. - shown)).round())
+                        .debug_selector(|| "chat-panel".into())
+                        .child(self.render_chat_content("Castle chat", cx))
+                        .when(!open, |panel| {
+                            panel.child(div().absolute().inset_0().occlude())
+                        }),
+                ),
+        )
     }
 
     pub(super) fn render_chat_content(

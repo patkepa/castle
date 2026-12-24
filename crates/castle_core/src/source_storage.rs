@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fs::{self, File, OpenOptions},
     io::Write,
     path::{Component, Path, PathBuf},
@@ -209,34 +210,23 @@ pub(crate) fn validate_new_source_file(source_file: &str) -> Result<()> {
 
 pub(crate) fn validate_source_directory(source_directory: &str) -> Result<()> {
     let path = Path::new(source_directory);
-    let segments = source_directory.split('/').collect::<Vec<_>>();
+    let supported = match source_directory.split_once('/') {
+        Some((section, _)) => crate::compiler::is_source_section(section),
+        None => crate::is_custom_collection(source_directory),
+    };
     if source_directory.is_empty()
         || source_directory.len() > 2048
         || source_directory.contains('\\')
         || path.is_absolute()
-        || segments.len() < 2
-        || segments.iter().any(|segment| {
-            segment.is_empty() || *segment == "." || *segment == ".." || segment.starts_with('.')
-        })
+        || !supported
+        || source_directory
+            .split('/')
+            .any(|segment| segment.is_empty() || segment.starts_with('.'))
         || path
             .components()
             .any(|component| !matches!(component, Component::Normal(_)))
-        || !matches!(
-            segments.first().copied(),
-            Some(
-                "personal"
-                    | "people"
-                    | "wiki"
-                    | "journal"
-                    | "events"
-                    | "notes"
-                    | "playlists"
-                    | "projects"
-                    | "tasks"
-            )
-        )
     {
-        bail!("Castle can only manage folders inside a supported library section.");
+        bail!("Castle can only manage custom collections and folders inside library sections.");
     }
     Ok(())
 }
@@ -426,47 +416,71 @@ pub(crate) fn prune_empty_trash_directories(start: &Path, trash_root: &Path) {
     }
 }
 
-pub(crate) fn library_fingerprint(library_root: &Path) -> Result<Vec<u8>> {
-    let mut entries = Vec::new();
-    for entry in WalkDir::new(library_root)
+/// Track directories by path alone. Temporary files created during a save
+/// change directory timestamps without changing the catalog.
+#[derive(PartialEq, Eq)]
+enum EntryStamp {
+    Directory,
+    File(u64, Option<SystemTime>),
+}
+
+impl EntryStamp {
+    fn file(metadata: &fs::Metadata) -> Self {
+        Self::File(metadata.len(), metadata.modified().ok())
+    }
+}
+
+/// A single-source edit updates just its own entry. An unrelated change
+/// during compilation must still be detected on the next refresh.
+pub(crate) struct LibraryFingerprint {
+    entries: HashMap<PathBuf, EntryStamp>,
+}
+
+impl LibraryFingerprint {
+    pub(crate) fn read(root: &Path) -> Result<Self> {
+        Ok(Self {
+            entries: visible_entries(root).collect::<Result<_>>()?,
+        })
+    }
+
+    pub(crate) fn changed(&self, root: &Path) -> Result<bool> {
+        let mut count = 0;
+        for entry in visible_entries(root) {
+            let (path, stamp) = entry?;
+            if self.entries.get(&path) != Some(&stamp) {
+                return Ok(true);
+            }
+            count += 1;
+        }
+        Ok(count != self.entries.len())
+    }
+
+    pub(crate) fn record(&mut self, path: PathBuf, metadata: &fs::Metadata) {
+        self.entries.insert(path, EntryStamp::file(metadata));
+    }
+}
+
+fn visible_entries(root: &Path) -> impl Iterator<Item = Result<(PathBuf, EntryStamp)>> {
+    WalkDir::new(root)
         .follow_links(false)
+        .min_depth(1)
         .into_iter()
         .filter_entry(|entry| {
-            entry.path() == library_root || !entry.file_name().to_string_lossy().starts_with('.')
+            !entry.file_name().to_string_lossy().starts_with('.')
+                || (entry.depth() == 2
+                    && entry.file_type().is_file()
+                    && entry.file_name() == crate::library_creation::COLLECTION_MARKER)
         })
-    {
-        let entry = entry?;
-        if entry.path() != library_root && entry.file_name().to_string_lossy().starts_with('.') {
-            continue;
-        }
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        let metadata = entry.metadata()?;
-        let modified = metadata
-            .modified()
-            .ok()
-            .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
-            .map(|value| value.as_nanos())
-            .unwrap_or_default();
-        entries.push((
-            entry
-                .path()
-                .strip_prefix(library_root)
-                .unwrap_or(entry.path())
-                .to_string_lossy()
-                .into_owned(),
-            metadata.len(),
-            modified,
-        ));
-    }
-    entries.sort_unstable();
-    let mut digest = Sha256::new();
-    for (path, length, modified) in entries {
-        digest.update(path.as_bytes());
-        digest.update([0]);
-        digest.update(length.to_le_bytes());
-        digest.update(modified.to_le_bytes());
-    }
-    Ok(digest.finalize().to_vec())
+        .filter(
+            |entry| !matches!(entry, Ok(e) if !e.file_type().is_file() && !e.file_type().is_dir()),
+        )
+        .map(|entry| {
+            let entry = entry?;
+            let stamp = if entry.file_type().is_dir() {
+                EntryStamp::Directory
+            } else {
+                EntryStamp::file(&entry.metadata()?)
+            };
+            Ok((entry.into_path(), stamp))
+        })
 }

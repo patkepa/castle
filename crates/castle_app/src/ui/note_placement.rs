@@ -2,7 +2,7 @@ use anyhow::{Result, ensure};
 use castle_runtime::MoveSourceInput;
 use gpui::{Context, Div, Entity, Focusable, Window, div, prelude::*, rgb};
 
-use gpui_kit::component::{button::Button, input::InputState};
+use gpui_kit::component::input::InputState;
 
 use super::{CastleApp, controls::button, note_editor::session::Leave};
 use crate::{route::Route, theme::*};
@@ -71,46 +71,6 @@ pub(super) struct NotePlacement {
 }
 
 impl CastleApp {
-    pub(super) fn note_placement_buttons(&self, cx: &mut Context<Self>) -> Vec<Button> {
-        let Route::Note(note_id) = &self.route else {
-            return Vec::new();
-        };
-        if self.editor.is_some()
-            || self.note_placement.is_some()
-            || self.library_chooser_visible
-            || self.client.is_none()
-            || self
-                .library_state
-                .snapshot()
-                .and_then(|library| library.note_by_id(note_id))
-                .is_none()
-        {
-            return Vec::new();
-        }
-        [PlacementKind::Move, PlacementKind::Rename]
-            .into_iter()
-            .map(|kind| {
-                button(kind.label(), kind.label()).on_click(cx.listener(
-                    move |this, _, window, cx| {
-                        this.open_note_placement(kind, window, cx);
-                    },
-                ))
-            })
-            .collect()
-    }
-
-    fn open_note_placement(
-        &mut self,
-        kind: PlacementKind,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Route::Note(note_id) = &self.route else {
-            return;
-        };
-        self.begin_note_placement(kind, note_id.clone(), window, cx);
-    }
-
     pub(super) fn begin_note_placement(
         &mut self,
         kind: PlacementKind,
@@ -321,6 +281,7 @@ impl CastleApp {
                 form.busy = false;
                 match result {
                     Ok(moved) => {
+                        this.document_tabs.move_note(&form.note_id, &moved.note_id);
                         let viewing_moved_note =
                             matches!(&this.route, Route::Note(id) if id == &form.note_id);
                         this.close_note_placement(window, cx);

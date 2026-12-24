@@ -3,10 +3,111 @@ use std::time::{Duration, Instant};
 use proptest::{prelude::*, sample::Index};
 
 use super::*;
+use crate::note_document::Atom;
 use crate::note_document::tests::{is_odd, markdown_soup};
 
 /// Stands for `|` while a note is read or written.
 const CARET: char = '\u{e000}';
+
+#[test]
+fn typed_math_converts_on_the_closing_dollar_and_undo_restores_the_source() {
+    for source in [
+        r"$a_{i} + b_{j} = \sqrt{2}$",
+        r"$$\sum_{n=0}^\infty x^n$$",
+        "$$\n\\frac{1}{2}\n$$",
+        r"$\text{\$10}$",
+    ] {
+        let mut editor = state("|");
+        type_out(&mut editor, source);
+        assert_eq!(
+            editor.text_of(editor.selection.head),
+            ATOM.to_string(),
+            "{source}"
+        );
+        let written = editor.document.try_write().unwrap();
+        assert!(
+            written.contains(source.trim_matches('$').trim()),
+            "{written}"
+        );
+        assert!(editor.undo());
+        assert_eq!(editor.text_of(editor.selection.head), source);
+        assert!(editor.document.try_write().is_ok());
+    }
+}
+
+#[test]
+fn prices_and_code_still_accept_typed_markdown_around_math() {
+    let mut editor = state("|");
+    type_out(&mut editor, "Cost $5-$10 for **tea**. Use `$x$` or $y$.");
+    let text = editor.document.blocks()[0].text().unwrap();
+    assert_eq!(
+        text.text,
+        format!("Cost $5-$10 for tea. Use $x$ or {ATOM}.")
+    );
+    assert!(matches!(&text.atoms[..], [Atom::Math { latex, .. }] if latex == "y"));
+    assert_eq!(
+        editor.document.try_write().unwrap(),
+        "Cost $5-$10 for **tea**. Use `$x$` or $y$.\n"
+    );
+}
+
+#[test]
+fn display_math_keeps_its_own_lines_when_pasted_or_typed_around() {
+    let formula = "$$\n\\begin{aligned}\nx &= 1 \\\\\ny &= 2\n\\end{aligned}\n$$";
+    let mut editor = state("Before|After");
+    editor.paste(formula);
+    assert_eq!(
+        editor.document.try_write().unwrap(),
+        format!("Before\n\n{formula}\n\nAfter")
+    );
+    for (after, expected) in [
+        (false, format!("Text\n\n{formula}")),
+        (true, format!("{formula}\n\nText")),
+    ] {
+        let mut editor = EditorState::new(NoteDocument::read(formula));
+        if after {
+            let at = end_of(&editor.document.blocks[0]);
+            editor.select(Selection::caret(at));
+        }
+        type_out(&mut editor, "Text");
+        assert_eq!(editor.document.try_write().unwrap(), expected);
+        assert!(editor.undo());
+        assert_eq!(editor.document.try_write().unwrap(), formula);
+    }
+}
+
+#[test]
+fn copying_and_pasting_an_equation_preserves_its_source() {
+    let mut editor = state("See |$x_{1}^2$| now");
+    let copied = editor.cut().unwrap();
+    assert_eq!(copied, "$x_{1}^2$");
+    editor.paste(&copied);
+    assert_eq!(editor.document.try_write().unwrap(), "See $x_{1}^2$ now");
+}
+
+#[test]
+fn markdown_fields_keep_their_first_heading_and_dividers_without_file_metadata() {
+    let mut field = EditorState::for_field("");
+    let now = Instant::now();
+    field.typed("# ", now);
+    field.typed("Plan", now);
+    assert_eq!(field.document().try_write().unwrap(), "# Plan");
+    let source = "---\r\nKeep this\r\n---\r\n\r\n# Plan\r\n";
+    let mut field = EditorState::for_field(source);
+    assert!(matches!(
+        field.document().blocks()[0].content(),
+        Content::Divider
+    ));
+    let end = field.next(field.selection().head, Unit::Document, true);
+    field.select(Selection::caret(end));
+    field.typed(" A", now);
+    assert_eq!(
+        field.document().try_write().unwrap(),
+        source.replace("Plan", "Plan A")
+    );
+    assert!(field.undo());
+    assert_eq!(field.document().try_write().unwrap(), source);
+}
 
 /// Reads a note with the caret at `|`, or the selection between two of them.
 fn state(source: &str) -> EditorState {
@@ -1008,6 +1109,31 @@ fn converts_block_markdown_after_its_space() {
         ("|b", "####### ", "####### |b"),
         ("|b", "1.", "1.|b"),
     ]);
+}
+
+#[test]
+fn the_third_dash_makes_a_divider_and_leaves_one_paragraph_below() {
+    for finish in ["", " ", "\n"] {
+        let mut editor = state("Before|");
+        type_out(&mut editor, "\n---");
+        assert_eq!(editor.document.blocks[1].shape(), Shape::Divider);
+        assert_eq!(editor.selection.head, start_of(&editor.document.blocks[2]));
+        type_out(&mut editor, finish);
+        type_out(&mut editor, "After");
+        let written = editor.document.try_write().unwrap();
+        assert_eq!(written.trim_end(), "Before\n\n---\n\nAfter");
+        assert!(editor.document.same_content(&NoteDocument::read(&written)));
+    }
+}
+
+#[test]
+fn three_dashes_stay_literal_in_text_and_code() {
+    for source in ["Before |", "|after", "```\n|\n```", "- [ ] |task"] {
+        let mut editor = state(source);
+        type_out(&mut editor, "---");
+        assert_eq!(editor.document.blocks.len(), 1);
+        assert!(editor.text_of(editor.selection.head).contains("---"));
+    }
 }
 
 #[test]

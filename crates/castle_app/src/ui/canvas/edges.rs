@@ -1,7 +1,7 @@
 use castle_runtime::CanvasEdge;
 use gpui::{Context, Div, SharedString, div, prelude::*, px, rgb};
 
-use super::{CastleApp, OpenCanvas, canvas_button};
+use super::{CastleApp, FieldInput, OpenCanvas, canvas_button};
 use crate::{
     theme::*,
     ui::text_input::{TextInput, TextInputKind},
@@ -48,7 +48,7 @@ impl CastleApp {
         active.live = None;
         active.selected.clear();
         active.selected_edge = Some(id.to_owned());
-        active.value = Some(input);
+        active.value = Some(FieldInput::Plain(input));
         active.connection = Default::default();
         cx.notify();
     }
@@ -68,7 +68,7 @@ impl CastleApp {
                 .as_ref()
                 .and_then(|active| active.value.as_ref())
         {
-            input.update(cx, |input, cx| input.clear(cx));
+            input.set_text("", cx);
         }
         true
     }
@@ -204,6 +204,21 @@ impl CastleApp {
             )
     }
 
+    /// The titles of the tasks an arrow joins, when it joins two.
+    pub(super) fn edge_titles(
+        &self,
+        active: &OpenCanvas,
+        edge: &CanvasEdge,
+    ) -> Option<(String, String)> {
+        let library = self.library_state.snapshot()?;
+        let title = |id: &str| {
+            let nodes = &active.document.data.nodes;
+            let node = nodes.iter().find(|node| node.id == id)?;
+            super::task_cards::task_for_node(library, node).map(|task| task.title.clone())
+        };
+        Some((title(&edge.from_node)?, title(&edge.to_node)?))
+    }
+
     pub(super) fn render_edge_inspector(
         &self,
         active: &OpenCanvas,
@@ -212,20 +227,8 @@ impl CastleApp {
     ) -> impl IntoElement {
         let property = |key| edge.properties.get(key).and_then(|value| value.as_str());
         let relation = super::task_relations::EdgeRelation::of(edge);
-        let tasks = self.library_state.snapshot().and_then(|library| {
-            let title = |id: &str| {
-                let node = active
-                    .document
-                    .data
-                    .nodes
-                    .iter()
-                    .find(|node| node.id == id)?;
-                super::task_cards::task_for_node(library, node).map(|task| task.title.clone())
-            };
-            Some((title(&edge.from_node)?, title(&edge.to_node)?))
-        });
         let described = relation
-            .zip(tasks)
+            .zip(self.edge_titles(active, edge))
             .map(|(relation, (from, to))| relation.describe(&from, &to));
         let sides = [
             (None, "Auto"),
@@ -303,7 +306,9 @@ impl CastleApp {
                 &ends,
                 cx,
             ))
-            .child(self.canvas_color_controls(property("color"), cx))
+            .when(relation.is_none(), |pane| {
+                pane.child(self.canvas_color_controls(property("color"), cx))
+            })
             .child(
                 canvas_button(
                     "delete-canvas-edge",

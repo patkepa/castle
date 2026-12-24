@@ -128,6 +128,15 @@ impl EditorState {
         self.insert_standalone(Content::Divider);
     }
 
+    pub fn insert_display_math(&mut self, latex: String) {
+        let mut text = Text::default();
+        text.push_atom(Atom::Math {
+            latex,
+            display: true,
+        });
+        self.insert_standalone(Content::Paragraph(text));
+    }
+
     /// Keep both sides of a command in the middle of a paragraph. A
     /// divider has no text of its own, so it needs somewhere to type after it.
     fn insert_standalone(&mut self, content: Content) {
@@ -156,18 +165,18 @@ impl EditorState {
                 blocks.push(before.clone());
                 containers.iter_mut().for_each(|c| c.set_first(false));
             }
-            let divider = matches!(content, Content::Divider);
+            let continue_below = matches!(content, Content::Divider | Content::Paragraph(_));
             let block = state.document.new_block(containers.clone(), content);
             let mut caret = start_of(&block);
             blocks.push(block);
-            if divider || !rest.text.is_empty() {
+            if continue_below || !rest.text.is_empty() {
                 containers.iter_mut().for_each(|c| c.set_first(false));
                 rest.trim_start();
                 let mut after = state
                     .document
                     .new_block(containers, Content::Paragraph(rest));
                 after.style = before.style;
-                if divider {
+                if continue_below {
                     caret = start_of(&after);
                 }
                 blocks.push(after);

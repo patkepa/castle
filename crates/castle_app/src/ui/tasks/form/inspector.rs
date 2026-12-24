@@ -1,14 +1,14 @@
 //! Task details and focused edits use the same revision-checked draft as the full form.
 use gpui::{AnyElement, Role};
-use gpui_kit::component::checkbox::Checkbox;
 
 use super::*;
+use crate::ui::controls::completion_checkbox;
 use crate::ui::tasks::{
     PanelLayout,
     browser::{due_color, progress},
     presentation::planned_label,
     relations::waiting_label,
-    status_color,
+    status_color, status_icon,
 };
 
 impl CastleApp {
@@ -36,13 +36,15 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let title = task.title.clone();
-        let editable =
-            self.client.is_some() && !self.tasks_busy(&task.id) && !self.task_form_edits(&task.id);
+        let editable = layout != PanelLayout::Closing
+            && self.client.is_some()
+            && !self.tasks_busy(&task.id)
+            && !self.task_form_edits(&task.id);
         let today = Local::now().date_naive();
         let estimate = if task.estimate_minutes == 0 {
             "Set estimate".to_owned()
         } else {
-            format!("{} min", task.estimate_minutes)
+            crate::ui::tasks::fields::estimate_label(task.estimate_minutes)
         };
         let date = planned_label(task, today);
         let open = Route::Note(task.note_id.clone());
@@ -95,13 +97,7 @@ impl CastleApp {
                         )
                     })
                     .when(!task.description.is_empty(), |content| {
-                        content.child(
-                            div()
-                                .text_sm()
-                                .line_height(px(20.))
-                                .text_color(rgb(TEXT_SECONDARY))
-                                .child(task.description.clone()),
-                        )
+                        content.child(self.render_description(&task.description, &task.note_id, cx))
                     })
                     .child(
                         div()
@@ -140,7 +136,9 @@ impl CastleApp {
                             )),
                     )
                     .child(self.inspector_checklist(task, selection, editable, cx))
-                    .child(self.render_inspector_relations(task, tasks, cx))
+                    .when(layout != PanelLayout::Closing, |details| {
+                        details.child(self.render_inspector_relations(task, tasks, cx))
+                    })
                     .children(
                         inspector_metadata(task)
                             .into_iter()
@@ -157,6 +155,7 @@ impl CastleApp {
                     .gap_1()
                     .child(
                         Button::new("open-task-note")
+                            .disabled(layout == PanelLayout::Closing)
                             .small()
                             .ghost()
                             .label("Open note")
@@ -178,6 +177,7 @@ impl CastleApp {
                                         this.tasks.form = None;
                                         this.tasks.relation_picker = None;
                                         this.tasks.selected = None;
+                                        this.tasks.inspector_dismissed = true;
                                         this.task_list_focus.focus(window, cx);
                                         cx.notify();
                                     }
@@ -212,11 +212,11 @@ impl CastleApp {
                 .flex_col()
                 .gap_2()
                 .child(property_label(FIELDS[index].1))
-                .child(form.input(index, cx))
+                .child(form.input(index, self, cx))
                 .when(field == InspectorField::Schedule, |row| {
                     row.child(self.task_date_choices(cx))
                         .child(property_label("Due time"))
-                        .child(form.input(3, cx))
+                        .child(form.input(3, self, cx))
                 })
                 .when_some(form.error.as_ref(), |row, error| {
                     row.child(form_error(error))
@@ -256,7 +256,7 @@ impl CastleApp {
         Button::new("inspector-status")
             .ghost()
             .small()
-            .child(icon("circle", 11, status_color(status)))
+            .child(icon(status_icon(status), 11, status_color(status)))
             .label(readable_status(status))
             .dropdown_caret(true)
             .accessibility_label(format!("Status, {}", readable_status(status)))
@@ -364,26 +364,28 @@ impl CastleApp {
                     .gap_1()
                     .min_h(self.metrics().task_relation_row)
                     .child(
-                        Checkbox::new(SharedString::from(format!("inspector-toggle-{item_id}")))
-                            .checked(item.completed)
-                            .disabled(!editable)
-                            .accessibility_label(item.title.clone())
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .text_sm()
-                                    .line_height(px(19.))
-                                    .when(item.completed, |title| {
-                                        title.line_through().text_color(rgb(MUTED))
-                                    })
-                                    .child(item.title.clone()),
-                            )
-                            .on_change(cx.listener(move |this, _, _, cx| {
+                        completion_checkbox(
+                            format!("inspector-toggle-{item_id}"),
+                            item.title.clone(),
+                            item.completed,
+                            !editable,
+                            cx.listener(move |this, _, _, cx| {
                                 this.toggle_subtask(task_id.clone(), item_id.clone(), cx)
-                            })),
+                            }),
+                        )
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .text_sm()
+                                .line_height(px(19.))
+                                .when(item.completed, |title| {
+                                    title.line_through().text_color(rgb(MUTED))
+                                })
+                                .child(item.title.clone()),
+                        ),
                     )
                     .child(
                         Button::new(SharedString::from(format!("checklist-options-{}", item.id)))

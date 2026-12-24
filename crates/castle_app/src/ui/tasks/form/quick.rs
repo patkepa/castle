@@ -19,7 +19,7 @@ use gpui_kit::component::{
 };
 
 use super::{
-    CastleApp, is_reserved,
+    CastleApp, FieldInput, is_reserved,
     parse::{Parsed, parse_quick},
 };
 use crate::{
@@ -110,13 +110,16 @@ impl CastleApp {
         let Some(form) = self.quick_task_form() else {
             return;
         };
+        apply_typed_details(form, cx);
         form.mode = super::FormMode::Full;
         form.picker = None;
         for index in PLAIN {
-            form.inputs[index].update(cx, |input, cx| {
-                input.set_plain(false);
-                cx.notify();
-            });
+            if let FieldInput::Plain(input) = &form.inputs[index] {
+                input.update(cx, |input, cx| {
+                    input.set_plain(false);
+                    cx.notify();
+                });
+            }
         }
         let title = form.inputs[TITLE].focus_handle(cx);
         window.focus(&title, cx);
@@ -149,13 +152,16 @@ impl CastleApp {
         let Some(form) = self.quick_task_form() else {
             return;
         };
-        let date_empty = form.inputs[DATE].read(cx).text().trim().is_empty();
+        // Consume any suggestion before applying the user's explicit choice.
+        // Otherwise parsing the title again on Save would undo the choice.
+        apply_typed_details(form, cx);
+        let date_empty = form.inputs[DATE].text(cx).trim().is_empty();
         if let Some((other, text)) =
             paired_value(index, &value, date_empty, Local::now().date_naive())
         {
-            form.inputs[other].update(cx, |input, cx| input.set_text_at_end(text, cx));
+            form.inputs[other].set_text(text, cx);
         }
-        form.inputs[index].update(cx, |input, cx| input.set_text_at_end(value, cx));
+        form.inputs[index].set_text(value, cx);
         form.picker = None;
         let title = form.inputs[TITLE].focus_handle(cx);
         window.focus(&title, cx);
@@ -166,8 +172,9 @@ impl CastleApp {
         let Some(form) = self.quick_task_form() else {
             return;
         };
-        let text = toggle_tag(form.inputs[TAGS].read(cx).text(), tag);
-        form.inputs[TAGS].update(cx, |input, cx| input.set_text_at_end(text, cx));
+        apply_typed_details(form, cx);
+        let text = toggle_tag(form.inputs[TAGS].text(cx), tag);
+        form.inputs[TAGS].set_text(text, cx);
         cx.notify();
     }
 
@@ -220,7 +227,7 @@ impl CastleApp {
     ) -> Option<AnyElement> {
         let form = self.tasks.form.as_ref().filter(|form| form.is_quick())?;
         let today = Local::now().date_naive();
-        let value = |index: usize| form.inputs[index].read(cx).text().trim().to_owned();
+        let value = |index: usize| form.inputs[index].text(cx).trim().to_owned();
         let (title, date, time, group, tags) = (
             value(TITLE),
             value(DATE),
@@ -372,7 +379,7 @@ impl CastleApp {
             .children(choices)
             .child(toolbar);
         // Keyed by the form, so each new entry rises again.
-        let serial = form.inputs[TITLE].entity_id();
+        let serial = form.status_picker.entity_id();
         // The shell stops above the keyboard at once, while the keyboard
         // slides in; the sheet instead follows the keyboard from where it is.
         let target = if keyboard {
@@ -530,7 +537,7 @@ impl CastleApp {
         form.busy = false;
         form.error = None;
         form.picker = None;
-        form.inputs[TITLE].update(cx, |input, cx| input.set_text("", cx));
+        form.inputs[TITLE].set_text("", cx);
         let title = form.inputs[TITLE].focus_handle(cx);
         window.focus(&title, cx);
     }
@@ -663,7 +670,27 @@ fn choice_button(
         .flex_none()
 }
 
-/// Choices in one row that scrolls sideways when they overflow.
+/// Show the same effective date and time that Save will use, in place of
+/// a second, conflicting date field while the title contains a schedule.
+pub(super) fn suggested_schedule(
+    form: &super::TaskForm,
+    typed: &Parsed,
+    today: NaiveDate,
+    cx: &gpui::App,
+) -> Option<String> {
+    if typed.date.is_none() && typed.time.is_none() {
+        return None;
+    }
+    let value = |i: usize| form.inputs[i].text(cx).trim().to_owned();
+    let (date, time) = typed_when(typed, value(DATE), value(TIME), today);
+    let date = date_label(&date, today);
+    Some(if time.is_empty() {
+        date
+    } else {
+        format!("{date} · {time}")
+    })
+}
+
 /// The date and time a task gets, with what the title names taking the
 /// place of the chips'. A time names today when no date is set.
 fn typed_when(typed: &Parsed, date: String, time: String, today: NaiveDate) -> (String, String) {
@@ -674,6 +701,14 @@ fn typed_when(typed: &Parsed, date: String, time: String, today: NaiveDate) -> (
         None => date,
     };
     (date, time)
+}
+
+pub(super) fn tag_preview(typed: &Parsed, form: &super::TaskForm, cx: &gpui::App) -> String {
+    let tags = typed_tags(typed, form.inputs[TAGS].text(cx));
+    split_tags(&tags)
+        .map(|name| format!("#{name}"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The tags field with the title's tags added.
@@ -693,9 +728,8 @@ fn typed_tags(typed: &Parsed, tags: &str) -> String {
 /// the title without it.
 pub(super) fn apply_typed_details(form: &super::TaskForm, cx: &mut Context<CastleApp>) {
     let today = Local::now().date_naive();
-    let read = |index: usize, cx: &Context<CastleApp>| {
-        form.inputs[index].read(cx).text().trim().to_owned()
-    };
+    let read =
+        |index: usize, cx: &Context<CastleApp>| form.inputs[index].text(cx).trim().to_owned();
     let typed = parse_quick(&read(TITLE, cx), today);
     if !typed.found() {
         return;
@@ -708,7 +742,7 @@ pub(super) fn apply_typed_details(form: &super::TaskForm, cx: &mut Context<Castl
         (TIME, time),
         (TAGS, tags),
     ] {
-        form.inputs[index].update(cx, |input, cx| input.set_text(text, cx));
+        form.inputs[index].set_text(text, cx);
     }
 }
 
@@ -738,9 +772,7 @@ fn choice_row(id: &'static str, choices: impl IntoIterator<Item = Button>) -> An
         .into_any_element()
 }
 
-pub(in crate::ui::tasks) fn date_choices(
-    today: NaiveDate,
-) -> [(&'static str, Option<NaiveDate>); 4] {
+pub(in crate::ui) fn date_choices(today: NaiveDate) -> [(&'static str, Option<NaiveDate>); 4] {
     // Next Monday; a week from today when today is Monday.
     let next_week = today + Duration::days(7 - i64::from(today.weekday().num_days_from_monday()));
     [

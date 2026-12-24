@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::motion::advance_frame;
 use castle_app::SessionLauncher;
 use castle_runtime::{LibrarySession, LibrarySessionOptions, RuntimeEvent, TaskViewMode};
 use gpui_kit::test::TestWindowExt;
@@ -8,6 +9,18 @@ use std::{fs, path::Path, time::Duration};
 fn exercise_tasks(
     cx: &mut gpui::TestAppContext,
     exercise: impl FnOnce(Entity<CastleApp>, &mut gpui::VisualTestContext, &LibrarySession),
+) -> std::sync::Arc<AppSnapshot> {
+    exercise_with_events(cx, |app, cx, session, _| exercise(app, cx, session))
+}
+
+fn exercise_with_events(
+    cx: &mut gpui::TestAppContext,
+    exercise: impl FnOnce(
+        Entity<CastleApp>,
+        &mut gpui::VisualTestContext,
+        &LibrarySession,
+        &std::sync::mpsc::Receiver<RuntimeEvent>,
+    ),
 ) -> std::sync::Arc<AppSnapshot> {
     let temp = tempfile::tempdir().unwrap();
     let library = temp.path().join("library");
@@ -41,7 +54,7 @@ fn exercise_tasks(
             }
         }
     };
-    let (session, ready, _events) = open();
+    let (session, ready, events) = open();
     cx.update(crate::theme::init_kit);
     cx.update(crate::ui::bind_keys);
     let mut content = None;
@@ -71,7 +84,7 @@ fn exercise_tasks(
         window.render_frame(cx);
     });
 
-    exercise(app, cx, &session);
+    exercise(app, cx, &session, &events);
     session.shutdown();
     let (reopened, ready, _reopened_events) = open();
     let RuntimeEvent::LibraryReady { snapshot, .. } = ready else {
@@ -80,6 +93,65 @@ fn exercise_tasks(
 
     reopened.shutdown();
     snapshot
+}
+
+#[gpui::test]
+fn task_view_menu_hides_only_empty_board_columns(cx: &mut gpui::TestAppContext) {
+    exercise_with_events(cx, |app, cx, _, events| {
+        let receive_settings = |cx: &mut gpui::VisualTestContext| {
+            loop {
+                let event = events.recv_timeout(Duration::from_secs(8)).unwrap();
+                if matches!(event, RuntimeEvent::ViewPreferencesChanged { .. }) {
+                    app.update(cx, |app, cx| app.apply_runtime_event(event, cx));
+                    break;
+                }
+            }
+            cx.update(|window, cx| window.render_frame(cx));
+        };
+        cx.update(|window, cx| {
+            assert!(
+                window.find("new-task").bounds().right()
+                    <= window.find("task-view-options").bounds().left()
+            );
+            window.click("Board", cx);
+        });
+        receive_settings(cx);
+        for shown in [true, false] {
+            assert!(cx.debug_bounds("task-column-todo").is_some());
+            assert_eq!(cx.debug_bounds("task-column-in_progress").is_some(), shown);
+            let toggle = cx.update(|window, cx| {
+                window.click("task-view-options", cx);
+                window.render_frame(cx);
+                let menu = window.within("popup-menu");
+                assert_eq!(menu.find_by_label("Show completed").checked(), Some(true));
+                let item = menu.find_by_label("Show empty categories");
+                assert_eq!(item.checked() == Some(true), shown);
+                item.bounds().center()
+            });
+            cx.simulate_click(toggle, Default::default());
+            cx.run_until_parked();
+            receive_settings(cx);
+            if shown {
+                for query in ["no matches", ""] {
+                    app.update(cx, |app, cx| {
+                        app.task_search_input
+                            .update(cx, |input, cx| input.set_text(query, cx));
+                    });
+                    cx.run_until_parked();
+                    cx.update(|window, cx| window.render_frame(cx));
+                    assert_eq!(
+                        cx.debug_bounds("task-empty-state").is_some(),
+                        !query.is_empty()
+                    );
+                    assert_eq!(
+                        cx.debug_bounds("task-column-todo").is_some(),
+                        query.is_empty()
+                    );
+                }
+            }
+        }
+        assert!(cx.debug_bounds("task-column-in_progress").is_some());
+    });
 }
 
 #[gpui::test]
@@ -216,6 +288,92 @@ fn status_picker_cancels_confirms_and_saves_on_reopen(cx: &mut gpui::TestAppCont
 }
 
 #[gpui::test]
+fn dismissed_details_stay_closed_across_workspaces_until_a_row_is_selected(
+    cx: &mut gpui::TestAppContext,
+) {
+    exercise_tasks(cx, |app, cx, _| {
+        cx.update(|window, cx| {
+            window.click("close-task-inspector", cx);
+            app.update(cx, |app, cx| {
+                app.navigate(crate::route::Route::library_root(), cx);
+                app.navigate(crate::route::Route::Tasks, cx);
+                assert!(app.tasks.selected.is_none());
+                app.select_task("task_next", window, cx);
+                assert_eq!(app.tasks.selected.as_ref().unwrap().id, "task_next");
+            });
+        });
+    });
+}
+
+#[gpui::test]
+fn closing_the_inspector_gives_the_list_its_width_back_gradually(cx: &mut gpui::TestAppContext) {
+    exercise_tasks(cx, |_app, cx, _| {
+        let width = |cx: &mut gpui::VisualTestContext| {
+            cx.debug_bounds("task-list-task_next").unwrap().size.width
+        };
+        let open = width(cx);
+        cx.update(|window, cx| {
+            cx.set_reduce_motion(false);
+            window.click("close-task-inspector", cx);
+        });
+        cx.run_until_parked();
+        advance_frame(cx, 60);
+        let partial = width(cx);
+        assert!(cx.debug_bounds("task-inspector-exit").is_some());
+        cx.update(|window, _| assert!(window.try_find("close-task-inspector").is_none()));
+        for _ in 0..28 {
+            advance_frame(cx, 16);
+        }
+        let closed = width(cx);
+        assert!(cx.debug_bounds("task-inspector-exit").is_none());
+        assert!(
+            open < partial && partial < closed,
+            "{open:?} {partial:?} {closed:?}"
+        );
+        assert_eq!(closed - open, px(crate::ui::tasks::INSPECTOR_WIDTH));
+        let next = cx.debug_bounds("task-list-task_next").unwrap().center();
+        cx.simulate_click(next, Default::default());
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        advance_frame(cx, 16);
+        assert_eq!(width(cx), open);
+    });
+}
+
+#[gpui::test]
+fn a_completed_task_checks_in_place_before_its_row_collapses(cx: &mut gpui::TestAppContext) {
+    exercise_with_events(cx, |app, cx, _, events| {
+        cx.update(|window, cx| {
+            cx.set_reduce_motion(false);
+            app.update(cx, |app, _| app.tasks.hide_completed = true);
+            window.click("complete-task_explore_castle", cx);
+        });
+        cx.run_until_parked();
+        loop {
+            let event = events.recv_timeout(Duration::from_secs(8)).unwrap();
+            if matches!(event, RuntimeEvent::ContentChanged { .. }) {
+                app.update(cx, |app, cx| app.apply_runtime_event(event, cx));
+                break;
+            }
+        }
+        cx.run_until_parked();
+        let row = "task-list-task_explore_castle";
+        advance_frame(cx, 160);
+        let full = cx.debug_bounds(row).unwrap().size.height;
+        assert_eq!(full, px(56.));
+        advance_frame(cx, 140);
+        let partial = cx.debug_bounds(row).unwrap().size.height;
+        assert!(partial > px(0.) && partial < full);
+        advance_frame(cx, 100);
+        assert!(cx.debug_bounds(row).is_none());
+        app.read_with(cx, |app, _| {
+            assert_eq!(app.tasks.selected.as_ref().unwrap().id, "task_next")
+        });
+        advance_frame(cx, 180);
+        assert!(cx.debug_bounds("task-list-task_next").is_some());
+    });
+}
+
+#[gpui::test]
 fn completing_another_row_keeps_the_inspector_on_its_task(cx: &mut gpui::TestAppContext) {
     let saved = exercise_tasks(cx, |app, cx, _| {
         let first = cx.debug_bounds("task-list-task_explore_castle").unwrap();
@@ -278,6 +436,65 @@ fn quick_add_saves_on_return_and_more_keeps_the_draft(cx: &mut gpui::TestAppCont
 }
 
 #[gpui::test]
+fn returning_to_tasks_keeps_the_selected_row(cx: &mut gpui::TestAppContext) {
+    exercise_tasks(cx, |app, cx, _| {
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.select_task("task_next", window, cx);
+                app.navigate(Route::library_root(), cx);
+                app.navigate(Route::Tasks, cx);
+                assert!(app.task_selected("task_next"));
+            })
+        });
+    });
+}
+
+#[gpui::test]
+fn explicit_date_wins_over_the_quick_entry_title(cx: &mut gpui::TestAppContext) {
+    let saved = exercise_tasks(cx, |_app, cx, _| {
+        cx.update(|window, cx| {
+            window.click("new-task", cx);
+            window.input("Print agenda tomorrow 9am #event", cx);
+            assert!(window.try_find("edit-parsed-date").is_some());
+            window.click("Today", cx);
+            assert!(window.try_find("edit-parsed-date").is_none());
+            window.render_frame(cx);
+        });
+        assert!(cx.debug_bounds("task-tag-preview").is_some());
+        cx.update(|window, cx| window.click("submit-task-form", cx));
+        cx.run_until_parked();
+    });
+    let task = saved
+        .tasks
+        .iter()
+        .find(|t| t.title == "Print agenda")
+        .unwrap();
+    assert_eq!(task.target_date, Local::now().date_naive().to_string());
+    assert_eq!(task.target_time, "09:00");
+    assert_eq!(task.tags, ["event"]);
+}
+
+#[gpui::test]
+fn no_date_clears_the_parsed_day_and_time(cx: &mut gpui::TestAppContext) {
+    let saved = exercise_tasks(cx, |_, cx, _| {
+        cx.update(|window, cx| {
+            window.click("new-task", cx);
+            window.input("Print agenda tomorrow 9am", cx);
+            window.click("No date", cx);
+            window.click("submit-task-form", cx);
+        });
+        cx.run_until_parked();
+    });
+    let task = saved
+        .tasks
+        .iter()
+        .find(|t| t.title == "Print agenda")
+        .unwrap();
+    assert!(task.target_date.is_empty());
+    assert!(task.target_time.is_empty());
+}
+
+#[gpui::test]
 fn narrow_list_waits_for_selection_and_inline_edit_only_changes_its_field(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -319,72 +536,7 @@ fn narrow_list_waits_for_selection_and_inline_edit_only_changes_its_field(
     assert_eq!(task.subtasks.len(), 2);
 }
 
-#[gpui::test]
-fn a_dragged_task_keeps_its_look_and_shows_where_it_lands(cx: &mut gpui::TestAppContext) {
-    let saved = exercise_tasks(cx, |app, cx, session| {
-        for (mode, prefix) in [
-            (TaskViewMode::List, "task-list"),
-            (TaskViewMode::Kanban, "task-card"),
-        ] {
-            cx.update(|window, cx| {
-                app.update(cx, |app, cx| {
-                    let mut preferences = app.library_state.preferences().clone();
-                    preferences.task_view_mode = mode;
-                    app.library_state
-                        .apply(RuntimeEvent::ViewPreferencesChanged {
-                            epoch: session.epoch(),
-                            preferences: Ok(preferences),
-                        });
-                    cx.notify();
-                });
-                window.render_frame(cx);
-            });
-            let bounds = |cx: &mut gpui::VisualTestContext, id: &str| {
-                cx.debug_bounds(Box::leak(format!("{prefix}-{id}").into_boxed_str()))
-                    .unwrap()
-            };
-            let source = bounds(cx, "task_explore_castle");
-            let target = bounds(cx, "task_next");
-            let button = gpui::MouseButton::Left;
-            let start = source.center();
-            // The lower half of the next task, so the drop lands after it.
-            let end = target.center() + gpui::point(px(0.), px(8.));
-            cx.simulate_mouse_down(start, button, Default::default());
-            cx.simulate_mouse_move(
-                start + gpui::point(px(0.), px(6.)),
-                button,
-                Default::default(),
-            );
-            cx.simulate_mouse_move(end, button, Default::default());
-            cx.update(|window, cx| window.render_frame(cx));
-
-            let preview = cx.debug_bounds("task-drag-preview").unwrap();
-            assert_eq!(preview.size, source.size);
-            let line = cx.debug_bounds("task-drop-line").unwrap();
-            assert!(line.top() > target.center().y && line.bottom() <= target.bottom());
-
-            if mode == TaskViewMode::List {
-                // Let go where nothing accepts the task.
-                cx.simulate_mouse_move(gpui::point(px(2.), px(2.)), button, Default::default());
-                cx.simulate_mouse_up(gpui::point(px(2.), px(2.)), button, Default::default());
-            } else {
-                cx.simulate_mouse_up(end, button, Default::default());
-            }
-            cx.run_until_parked();
-            cx.update(|window, cx| window.render_frame(cx));
-            assert!(cx.debug_bounds("task-drag-preview").is_none());
-        }
-    });
-    let order = |id: &str| {
-        saved
-            .tasks
-            .iter()
-            .find(|task| task.id == id)
-            .unwrap()
-            .sort_order
-    };
-    assert!(order("task_explore_castle") > order("task_next"));
-}
+mod drag;
 
 #[gpui::test]
 fn task_form_recovers_partial_input_and_repeat_settings_before_save(cx: &mut gpui::TestAppContext) {
@@ -393,8 +545,9 @@ fn task_form_recovers_partial_input_and_repeat_settings_before_save(cx: &mut gpu
             app.update(cx, |app, cx| {
                 app.start_task_form(None, FormMode::Full, window, cx);
                 let form = app.editable_task_form().unwrap();
-                form.inputs[0].update(cx, |field, cx| field.set_text("Water plants", cx));
-                form.inputs[2].update(cx, |field, cx| field.set_text("2027-01-", cx));
+                form.inputs[0].set_text("Water plants", cx);
+                form.inputs[1].set_text("**Weekly**\n\n- Herbs", cx);
+                form.inputs[2].set_text("2027-01-", cx);
                 form.recurrence = Some(TaskRecurrence::Weekly);
                 form.reminder_minutes = Some(15);
                 app.journal_task_form(cx);
@@ -405,8 +558,9 @@ fn task_form_recovers_partial_input_and_repeat_settings_before_save(cx: &mut gpu
                 assert!(app.has_task_form_to_resume());
                 app.resume_task_form(window, cx);
                 let form = app.editable_task_form().unwrap();
-                assert_eq!(form.inputs[2].read(cx).text(), "2027-01-");
-                form.inputs[2].update(cx, |field, cx| field.set_text("2027-01-20", cx));
+                assert_eq!(form.inputs[2].text(cx), "2027-01-");
+                assert_eq!(form.inputs[1].text(cx), "**Weekly**\n\n- Herbs");
+                form.inputs[2].set_text("2027-01-20", cx);
                 app.submit_task_form(window, cx);
             });
         });
@@ -419,6 +573,7 @@ fn task_form_recovers_partial_input_and_repeat_settings_before_save(cx: &mut gpu
         .filter(|task| task.title == "Water plants")
         .collect::<Vec<_>>();
     assert_eq!(matching.len(), 1);
+    assert_eq!(matching[0].description, "**Weekly**\n\n- Herbs");
     assert_eq!(matching[0].recurrence, Some(TaskRecurrence::Weekly));
     assert_eq!(matching[0].reminder_minutes, Some(15));
 }

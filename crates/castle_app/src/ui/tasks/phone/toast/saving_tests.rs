@@ -410,3 +410,95 @@ fn task_edit_queued_behind_a_child_relation_uses_the_parents_revision(
     assert_eq!(parent.child_task_ids, ["task_next"]);
     assert_eq!(parent.estimate_minutes, 90);
 }
+
+#[gpui::test]
+fn narrow_phone_status_buttons_fit_and_save_the_selected_status(cx: &mut gpui::TestAppContext) {
+    let saved = exercise_tasks(cx, |app, cx, _, events| {
+        cx.simulate_resize(gpui::size(px(320.), px(640.)));
+        for (id, label, status) in [
+            (
+                "phone-detail-status-in_review",
+                "In review",
+                TaskStatus::InReview,
+            ),
+            ("phone-detail-status-failed", "Failed", TaskStatus::Failed),
+            (
+                "phone-detail-status-cancelled",
+                "Cancelled",
+                TaskStatus::Cancelled,
+            ),
+        ] {
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                let button = window.find(id);
+                assert_eq!(button.label(), Some(label));
+                let bounds = button.bounds();
+                assert!(bounds.left() >= px(0.) && bounds.right() <= window.viewport_size().width);
+                assert!(bounds.size.width >= px(44.) && bounds.size.height >= px(44.));
+                window.click(id, cx);
+            });
+            cx.run_until_parked();
+            apply_change(&app, cx, events);
+            cx.run_until_parked();
+            app.read_with(cx, |app, _| {
+                assert_eq!(app.find_task(ID).unwrap().status, status)
+            });
+        }
+    });
+    let task = saved.tasks.iter().find(|t| t.id == ID).unwrap();
+    assert_eq!(task.status, TaskStatus::Cancelled);
+    assert!(task.completed_at.is_empty());
+}
+
+#[gpui::test]
+fn phone_detail_preserves_rows_and_fits_wrapped_notes(cx: &mut gpui::TestAppContext) {
+    exercise_tasks(cx, |_, cx, _, _| {
+        cx.update(|window, _| window.activate_window());
+        let before = cx.debug_bounds("note-editor").unwrap();
+        cx.simulate_click(before.center(), Default::default());
+        cx.simulate_input("Review all of the interview notes from this month before sharing the report with everyone on the team.");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+        let after = cx.debug_bounds("note-editor").unwrap();
+        assert!(after.size.height > before.size.height);
+        let first = cx.debug_bounds("phone-detail-row-Due").unwrap();
+        let last = cx.debug_bounds("phone-detail-row-Estimate").unwrap();
+        assert!(first.top() >= after.bottom());
+        assert_eq!(first.size.height, px(48.));
+        assert!(last.bottom() - first.top() >= px(9. * 48.));
+    });
+}
+
+#[gpui::test]
+fn phone_task_markdown_saves_formatting_on_blur(cx: &mut gpui::TestAppContext) {
+    let expected = "**Bring water**\n\n- Pack lunch";
+    let saved = exercise_tasks(cx, |app, cx, _, _| {
+        cx.update(|window, _| window.activate_window());
+        let bounds = cx.debug_bounds("note-editor").unwrap();
+        assert!(bounds.size.height >= px(30.) && bounds.size.height <= px(240.));
+        cx.simulate_click(bounds.center(), Default::default());
+        cx.simulate_input("**Bring water**");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("- ");
+        cx.simulate_input("Pack lunch");
+        cx.update(|window, cx| window.render_frame(cx));
+        assert!(cx.debug_bounds("note-editor").unwrap().size.height > bounds.size.height);
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                assert_eq!(
+                    app.phone_task_fields(&app.find_task(ID).unwrap())
+                        .description,
+                    expected
+                );
+                app.focus_shell(window, cx);
+            });
+            window.render_frame(cx);
+        });
+        cx.run_until_parked();
+        app.read_with(cx, |app, _| {
+            assert!(app.tasks.drafts.is_empty(), "{:?}", app.tasks.notice)
+        });
+    });
+    let task = saved.tasks.iter().find(|t| t.id == ID).unwrap();
+    assert_eq!(task.description, expected);
+}

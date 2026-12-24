@@ -11,6 +11,7 @@ pub(in crate::ui::canvas) enum Resolved<'a> {
     Task(&'a Task),
     Media(CanvasMediaKind),
     File,
+    PinnedMap(&'static dyn Widget),
     Widget(&'static dyn Widget),
     Unavailable(&'static str),
 }
@@ -46,7 +47,7 @@ impl<'a> Resolved<'a> {
             || match self {
                 Self::Task(task) => contains(&task.title),
                 Self::Note(note) => contains(&note.title),
-                Self::Widget(def) => {
+                Self::Widget(def) | Self::PinnedMap(def) => {
                     contains(def.spec().label)
                         || node
                             .element()
@@ -73,6 +74,11 @@ pub(in crate::ui::canvas) fn resolve<'a>(
                 None => Resolved::Unavailable("Widget unavailable"),
                 Some(def) if element.version != def.version() => {
                     Resolved::Unavailable("Unsupported widget version")
+                }
+                // Pinned cards save their zoom and can use the caption as
+                // the only label. A one-pin widget keeps its camera local.
+                Some(def) if super::super::map_card::Location::read(node).is_some() => {
+                    Resolved::PinnedMap(def)
                 }
                 Some(def) if def.validate(element.data).is_err() => {
                     Resolved::Unavailable("Invalid widget data")

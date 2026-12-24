@@ -79,7 +79,7 @@ impl CastleApp {
             .min_h_0()
             .min_w_0()
             .child(
-                div()
+                self.document_drag_source(div().id("graph-toolbar"), cx)
                     .flex()
                     .flex_wrap()
                     .items_center()
@@ -88,8 +88,7 @@ impl CastleApp {
                     .py_2()
                     .border_b_1()
                     .border_color(rgb(LINE))
-                    .children(self.sidebar_toggle(cx))
-                    .children(self.people_view_tabs(cx)),
+                    .child(self.people_view_tabs(cx)),
             )
             .child(
                 div()
@@ -103,11 +102,10 @@ impl CastleApp {
                     .when_some(
                         selected.filter(|node| self.people.node_visible(node)),
                         |stage, node| {
-                            stage.child(self.graph_inspector(
-                                node,
-                                index,
-                                view.categories.len(),
-                                cx,
+                            stage.child(crate::ui::motion::floating_panel(
+                                "graph-inspector-in",
+                                self.graph_inspector(node, index, view.categories.len(), cx),
+                                px(16.),
                             ))
                         },
                     ),
@@ -157,7 +155,7 @@ impl CastleApp {
                     ),
             )
             .child(
-                div()
+                self.document_drag_source(div().id("graph-profile"), cx)
                     .flex()
                     .items_center()
                     .justify_between()

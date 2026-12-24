@@ -7,16 +7,16 @@
 use std::collections::{HashMap, HashSet};
 
 use castle_runtime::{AppSnapshot, CanvasEdge, JsonCanvas, Task, TaskRelationKind};
-use gpui::{Context, Div, MouseButton, div, prelude::*, px, rgb};
+use gpui::Context;
 
 use super::{
-    CastleApp, OpenCanvas, canvas_button,
-    connections::{Connection, Source},
-    edge_path::Side,
-    geometry::Rect,
-    task_cards::task_for_node,
+    CastleApp, OpenCanvas,
+    connections::Connection,
+    edges::canvas_color,
+    task_cards::{face::status_ink, task_for_node},
 };
-use crate::theme::*;
+
+pub(super) mod menu;
 
 /// The edge property that marks an arrow as a task relation.
 pub(super) const RELATION_KEY: &str = "castleRelation";
@@ -60,6 +60,46 @@ impl EdgeRelation {
             Self::Blocks => None,
             Self::Subtask => Some(9.),
             Self::Related => Some(3.),
+        }
+    }
+
+    /// The mark on the arrow, and beside its name in the menu.
+    pub(super) fn glyph(self) -> &'static str {
+        match self {
+            Self::Blocks => "time",
+            Self::Subtask => "diagram-tree",
+            Self::Related => "link",
+        }
+    }
+
+    /// Marks `edge` as an arrow for this relation.
+    fn tag(self, edge: &mut CanvasEdge) {
+        let end = if self == Self::Related {
+            "none"
+        } else {
+            "arrow"
+        };
+        for (key, value) in [
+            ("fromEnd", "none"),
+            ("toEnd", end),
+            (RELATION_KEY, self.name()),
+        ] {
+            edge.properties.insert(key.into(), value.into());
+        }
+        // Castle colours the arrow by status. Other Canvas apps show this.
+        if self == Self::Blocks {
+            edge.properties.insert("color".into(), "2".into());
+        } else {
+            edge.properties.remove("color");
+        }
+    }
+
+    /// The relation from the arrow's end task's side.
+    fn reversed(self) -> TaskRelationKind {
+        match self {
+            Self::Blocks => TaskRelationKind::BlockedBy,
+            Self::Subtask => TaskRelationKind::Parent,
+            Self::Related => TaskRelationKind::Related,
         }
     }
 
@@ -158,52 +198,90 @@ fn task_cards<'a>(library: &'a AppSnapshot, data: &'a JsonCanvas) -> Vec<(&'a st
         .collect()
 }
 
+/// The colours of an arrow leaving a task: that of its status, and at the far
+/// end the same, or the other task's for a relation without a direction. An
+/// arrow the user coloured keeps its colour unless it is a relation.
+pub(super) fn arrow_inks(
+    edge: &CanvasEdge,
+    from: Option<&Task>,
+    to: Option<&Task>,
+) -> Option<(u32, u32)> {
+    let relation = EdgeRelation::of(edge);
+    if relation.is_none() && edge.properties.contains_key("color") {
+        return None;
+    }
+    let start = status_ink(from?.status);
+    let end = match (relation, to) {
+        (Some(EdgeRelation::Related), Some(to)) => status_ink(to.status),
+        _ => start,
+    };
+    Some((start, end))
+}
+
+/// The colour an arrow has without a task to take it from.
+pub(super) fn plain_ink(edge: &CanvasEdge) -> u32 {
+    let color = edge
+        .properties
+        .get("color")
+        .and_then(|value| value.as_str());
+    canvas_color(color, 0x717171)
+}
+
+/// Turns `edge` around, keeping the sides it meets each card on.
+fn turn(edge: &mut CanvasEdge) {
+    std::mem::swap(&mut edge.from_node, &mut edge.to_node);
+    let sides = ["fromSide", "toSide"].map(|key| edge.properties.remove(key));
+    for (key, side) in ["toSide", "fromSide"].into_iter().zip(sides) {
+        if let Some(side) = side {
+            edge.properties.insert(key.into(), side);
+        }
+    }
+}
+
 impl OpenCanvas {
-    /// Applies `plan`, drawing each new arrow between the facing sides.
+    /// Applies `plan`. An arrow whose relation changed becomes the new one in
+    /// place, so it keeps its label and stays selected. A new arrow names no
+    /// sides, so it follows the cards as they move.
     fn apply_relation_plan(&mut self, plan: RelationPlan) {
-        self.document
-            .data
-            .edges
-            .retain(|edge| !plan.remove.contains(&edge.id));
+        let mut gone = plan.remove.into_iter().collect::<HashSet<_>>();
         for (from, to, relation) in plan.add {
-            let rect = |id: &str| {
-                self.document
-                    .data
-                    .nodes
-                    .iter()
-                    .find(|node| node.id == id)
-                    .map(Rect::from)
-            };
-            let (Some(from_rect), Some(to_rect)) = (rect(&from), rect(&to)) else {
+            let relating = self.relating.as_deref();
+            let reused = self.document.data.edges.iter_mut().find(|edge| {
+                let free = gone.contains(&edge.id)
+                    || (relating == Some(&edge.id) && EdgeRelation::of(edge).is_none());
+                free && ((edge.from_node == from && edge.to_node == to)
+                    || (edge.from_node == to && edge.to_node == from))
+            });
+            if let Some(edge) = reused {
+                gone.remove(&edge.id);
+                if edge.from_node != from {
+                    turn(edge);
+                }
+                relation.tag(edge);
                 continue;
-            };
-            let (from_side, to_side) = Side::pair(from_rect, to_rect);
+            }
             let mut edge = CanvasEdge {
-                id: self.unique_id("relation"),
+                id: self.new_edge_id("relation"),
                 from_node: from,
                 to_node: to,
                 properties: Default::default(),
             };
-            for (key, value) in [
-                ("fromSide", from_side.name()),
-                ("toSide", to_side.name()),
-                ("fromEnd", "none"),
-                (
-                    "toEnd",
-                    if relation == EdgeRelation::Related {
-                        "none"
-                    } else {
-                        "arrow"
-                    },
-                ),
-                (RELATION_KEY, relation.name()),
-            ] {
-                edge.properties.insert(key.into(), value.into());
-            }
-            if relation == EdgeRelation::Blocks {
-                edge.properties.insert("color".into(), "2".into());
-            }
+            relation.tag(&mut edge);
             self.document.data.edges.push(edge);
+        }
+        self.relating = None;
+        self.document
+            .data
+            .edges
+            .retain(|edge| !gone.contains(&edge.id));
+        if self
+            .selected_edge
+            .as_ref()
+            .is_some_and(|id| gone.contains(id))
+        {
+            self.selected_edge = None;
+            self.value = None;
+            self.relation_menu = None;
         }
     }
 }
@@ -229,14 +307,6 @@ impl CastleApp {
         );
         if plan.is_empty() {
             return;
-        }
-        if active
-            .selected_edge
-            .as_ref()
-            .is_some_and(|id| plan.remove.contains(id))
-        {
-            active.selected_edge = None;
-            active.value = None;
         }
         active.apply_relation_plan(plan);
         self.change_canvas(cx);
@@ -273,7 +343,6 @@ impl CastleApp {
             source,
             target,
             side,
-            ..
         } = std::mem::take(&mut active.connection)
         else {
             return;
@@ -293,6 +362,58 @@ impl CastleApp {
             }
         }
         cx.notify();
+    }
+
+    /// Makes the arrow `edge_id` mean `relation`, the other way around when
+    /// `swap`, or leaves a plain arrow in place of the relation.
+    fn change_edge_relation(
+        &mut self,
+        edge_id: &str,
+        relation: Option<EdgeRelation>,
+        swap: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(edge) = self.canvas.active.as_ref().and_then(|active| {
+            let edges = &active.document.data.edges;
+            edges.iter().find(|edge| edge.id == edge_id).cloned()
+        }) else {
+            return;
+        };
+        let current = EdgeRelation::of(&edge);
+        if current == relation && !swap {
+            return;
+        }
+        let Some((from, to)) = self
+            .card_tasks(&edge.from_node, &edge.to_node)
+            .filter(|(from, _)| self.task_editable(from))
+        else {
+            return;
+        };
+        match (current, relation) {
+            (Some(current), Some(next)) => {
+                let next = if swap { next.reversed() } else { next.kind() };
+                self.change_task_relation(from, to, current.kind(), next, cx);
+            }
+            (None, Some(next)) => {
+                if let Some(active) = &mut self.canvas.active {
+                    active.relating = Some(edge.id);
+                }
+                self.add_task_relation(from, next.kind(), to, cx);
+            }
+            (Some(current), None) => {
+                if let Some(active) = &mut self.canvas.active {
+                    active.remember();
+                    let edges = &mut active.document.data.edges;
+                    if let Some(edge) = edges.iter_mut().find(|edge| edge.id == edge_id) {
+                        edge.properties.remove(RELATION_KEY);
+                        edge.properties.remove("color");
+                    }
+                }
+                self.change_canvas(cx);
+                self.remove_task_relation(from, current.kind(), to, cx);
+            }
+            (None, None) => {}
+        }
     }
 
     /// Removes the relation a selected arrow shows. Its arrow goes once
@@ -318,115 +439,6 @@ impl CastleApp {
         };
         self.remove_task_relation(from, relation.kind(), to, cx);
         true
-    }
-
-    /// The menu over a wire joining two task cards: what the arrow means.
-    pub(super) fn render_relate_menu(
-        &self,
-        active: &OpenCanvas,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        let Connection::Relate {
-            source,
-            target,
-            x,
-            y,
-            ..
-        } = &active.connection
-        else {
-            return None;
-        };
-        let library = self.library_state.snapshot()?;
-        let title = |id: &str| {
-            active
-                .document
-                .data
-                .nodes
-                .iter()
-                .find(|node| node.id == id)
-                .and_then(|node| task_for_node(library, node))
-                .map_or_else(String::new, |task| task.title.clone())
-        };
-        let (from, to) = (title(&source.id), title(target));
-        let mut position = active.viewport.position(*x, *y);
-        let room = active.scroll.bounds().size;
-        position.x = position
-            .x
-            .min((room.width - px(250.)).max(px(0.)))
-            .max(px(0.));
-        position.y = position
-            .y
-            .min((room.height - px(170.)).max(px(0.)))
-            .max(px(0.));
-        let choice = |id: &'static str, label: String, relation: Option<EdgeRelation>| {
-            canvas_button(id, label, false)
-                .debug_selector(move || id.to_owned())
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.relate_wired_cards(relation, cx);
-                }))
-        };
-        Some(
-            div()
-                .absolute()
-                .left(position.x)
-                .top(position.y)
-                .occlude()
-                .w(px(240.))
-                .bg(rgb(PANEL))
-                .border_1()
-                .border_color(rgb(LINE))
-                .p_2()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(MUTED))
-                        .child("This arrow means"),
-                )
-                .child(choice(
-                    "canvas-relate-blocks",
-                    format!("{from} blocks {to}"),
-                    Some(EdgeRelation::Blocks),
-                ))
-                .child(choice(
-                    "canvas-relate-subtask",
-                    format!("{to} is a sub-task"),
-                    Some(EdgeRelation::Subtask),
-                ))
-                .child(choice(
-                    "canvas-relate-related",
-                    "They're related".into(),
-                    Some(EdgeRelation::Related),
-                ))
-                .child(choice("canvas-relate-plain", "Just an arrow".into(), None))
-                .child(
-                    canvas_button("canvas-relate-cancel", "Cancel", false)
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            if let Some(active) = &mut this.canvas.active {
-                                active.connection = Connection::Idle;
-                            }
-                            cx.notify();
-                        })),
-                ),
-        )
-    }
-}
-
-/// A wire's start and the card it ends on, kept while the relate menu asks
-/// what the arrow means.
-pub(super) fn relate(source: Source, target: String, side: Side, x: i64, y: i64) -> Connection {
-    Connection::Relate {
-        source,
-        target,
-        side,
-        x,
-        y,
     }
 }
 
@@ -520,5 +532,29 @@ mod tests {
         let plan = plan_relation_edges(&data, &[("a", &design), ("b", &build)]);
         assert_eq!(plan.remove, ["old", "twin"]);
         assert!(plan.add.is_empty());
+    }
+    #[test]
+    fn arrows_take_the_colour_of_the_task_they_leave() {
+        let mut design = task("design");
+        design.status = castle_runtime::TaskStatus::InProgress;
+        let build = task("build");
+        let (busy, waiting) = (status_ink(design.status), status_ink(build.status));
+        assert_ne!(busy, waiting);
+        let inks = |edge: &CanvasEdge| arrow_inks(edge, Some(&design), Some(&build));
+
+        let mut blocks = relation_edge("one", "a", "b", "blocks");
+        blocks.properties.insert("color".into(), "2".into());
+        assert_eq!(inks(&blocks), Some((busy, busy)));
+        // Neither task leads a related pair, so each end shows its own.
+        let related = relation_edge("two", "a", "b", "related");
+        assert_eq!(inks(&related), Some((busy, waiting)));
+
+        // An arrow without a relation keeps the colour picked for it.
+        let mut plain = blocks.clone();
+        plain.properties.remove(RELATION_KEY);
+        assert_eq!(inks(&plain), None);
+        plain.properties.remove("color");
+        assert_eq!(inks(&plain), Some((busy, busy)));
+        assert_eq!(arrow_inks(&plain, None, Some(&build)), None);
     }
 }

@@ -1,4 +1,4 @@
-use super::{geometry::Rect, viewport::CanvasViewport};
+use super::{geometry::Rect, task_relations::EdgeRelation, viewport::CanvasViewport};
 use castle_runtime::CanvasEdge;
 use gpui::{PathBuilder, Pixels, Point, point, px};
 pub(super) fn edge_arrow(
@@ -31,6 +31,8 @@ pub(super) enum Side {
 }
 
 impl Side {
+    pub(super) const ALL: [Self; 4] = [Self::Top, Self::Right, Self::Bottom, Self::Left];
+
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Left => "left",
@@ -65,6 +67,18 @@ impl Side {
         }
     }
 
+    /// Sides for an arrow from a parent to a card below or above it, which
+    /// draws a tree and leaves the other sides to the order of the work.
+    fn stacked(from: Rect, to: Rect) -> (Self, Self) {
+        if to.y >= from.y + from.height {
+            (Self::Bottom, Self::Top)
+        } else if from.y >= to.y + to.height {
+            (Self::Top, Self::Bottom)
+        } else {
+            Self::pair(from, to)
+        }
+    }
+
     pub(super) fn anchor(self, rect: Rect, viewport: CanvasViewport) -> Point<Pixels> {
         let (x, y) = match self {
             Self::Top => (rect.x + rect.width / 2, rect.y),
@@ -83,7 +97,7 @@ impl Side {
             Self::Bottom => Self::Top,
         }
     }
-    fn direction(self, distance: Pixels) -> Point<Pixels> {
+    pub(super) fn direction(self, distance: Pixels) -> Point<Pixels> {
         match self {
             Self::Top => point(px(0.), -distance),
             Self::Right => point(distance, px(0.)),
@@ -103,7 +117,10 @@ pub(super) struct EdgeCurve {
 
 impl EdgeCurve {
     pub(super) fn new(from: Rect, to: Rect, edge: &CanvasEdge, viewport: CanvasViewport) -> Self {
-        let (from_auto, to_auto) = Side::pair(from, to);
+        let (from_auto, to_auto) = match EdgeRelation::of(edge) {
+            Some(EdgeRelation::Subtask) => Side::stacked(from, to),
+            _ => Side::pair(from, to),
+        };
         let side = |key, fallback| {
             edge.properties
                 .get(key)
@@ -156,6 +173,21 @@ impl EdgeCurve {
             || points.iter().all(|p| p.y > room.height + margin))
     }
 
+    /// The first part of the same cubic, with its tangent at the moving tip.
+    pub(super) fn prefix(self, t: f32) -> Self {
+        if t >= 1. {
+            return self;
+        }
+        let control_from = self.from + (self.control_from - self.from) * t;
+        let middle = self.control_from + (self.control_to - self.control_from) * t;
+        Self {
+            from: self.from,
+            control_from,
+            control_to: control_from + (middle - control_from) * t,
+            to: self.at(t),
+        }
+    }
+
     pub(super) fn at(self, t: f32) -> Point<Pixels> {
         let u = 1. - t;
         self.from * u.powi(3)
@@ -179,5 +211,51 @@ impl EdgeCurve {
             previous = next;
         }
         best
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_connector_draws_along_the_original_curve() {
+        let curve = EdgeCurve::between(
+            gpui::point(px(10.), px(20.)),
+            gpui::point(px(220.), px(200.)),
+            Side::Bottom,
+            Side::Left,
+            1.,
+        );
+        for t in [0., 0.25, 0.5, 0.75, 1.] {
+            let prefix = curve.prefix(t);
+            assert_eq!(prefix.from, curve.from);
+            assert_eq!(prefix.to, curve.at(t));
+            let delta = prefix.at(0.5) - curve.at(t * 0.5);
+            assert!(delta.x.abs() < px(0.001) && delta.y.abs() < px(0.001));
+        }
+    }
+
+    #[test]
+    fn parent_arrows_run_down_to_sub_tasks_below() {
+        let card = |x, y| Rect {
+            x,
+            y,
+            width: 300,
+            height: 170,
+        };
+        let parent = card(0, 0);
+        assert_eq!(
+            Side::stacked(parent, card(800, 280)),
+            (Side::Bottom, Side::Top)
+        );
+        assert_eq!(
+            Side::stacked(parent, card(-800, -280)),
+            (Side::Top, Side::Bottom)
+        );
+        assert_eq!(
+            Side::stacked(parent, card(500, 40)),
+            (Side::Right, Side::Left)
+        );
     }
 }

@@ -1,4 +1,5 @@
 mod commonmark;
+pub(super) mod math;
 const MAX_CONTAINER_DEPTH: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +77,10 @@ pub(super) enum Inline {
     Emphasis(Vec<Inline>),
     Strike(Vec<Inline>),
     Code(String),
+    Math {
+        latex: String,
+        display: bool,
+    },
     Break,
     FootnoteReference {
         number: usize,
@@ -168,6 +173,30 @@ mod tests {
         };
         clear_positions(parts);
         std::mem::take(parts)
+    }
+
+    #[test]
+    fn math_is_opaque_to_markdown_and_preserves_surrounding_links() {
+        let parts = parse_inline(r"Pay $5 for $x_i * y_j$ or `$z$` and [[Next]].");
+        assert!(
+            matches!(parts.as_slice(), [
+            Inline::Text(price),
+            Inline::Math { latex, display: false },
+            Inline::Text(_), Inline::Code(code), Inline::Text(_),
+            Inline::InternalLink { note_id, .. }, Inline::Text(_)
+        ] if price == "Pay $5 for " && latex == "x_i * y_j" && code == "$z$" && note_id == "Next"),
+            "{parts:?}"
+        );
+        let latex = r"\frac{1}{\sqrt{2}}";
+        for source in [format!("$${latex}$$"), format!("$$\n{latex}\n$$")] {
+            assert_eq!(
+                parse_inline(&source),
+                [Inline::Math {
+                    latex: latex.into(),
+                    display: true
+                }]
+            );
+        }
     }
 
     #[test]

@@ -1,4 +1,7 @@
-use super::{CastleApp, OpenCanvas, geometry::display};
+use super::{
+    CastleApp, OpenCanvas,
+    geometry::{Rect, display},
+};
 use castle_runtime::CanvasNode;
 use gpui::{Context, Pixels, Point, point, px};
 use std::path::PathBuf;
@@ -10,8 +13,8 @@ pub(super) struct CanvasViewport {
     pub(super) zoom: f64,
 }
 
-#[derive(Hash, PartialEq, Eq)]
-pub(super) enum Board {
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub(in crate::ui) enum Board {
     Managed(String),
     Local(PathBuf),
 }
@@ -23,7 +26,7 @@ pub(super) struct SavedView {
 }
 
 impl OpenCanvas {
-    fn board(&self) -> Board {
+    pub(super) fn board(&self) -> Board {
         match &self.local_path {
             Some(path) => Board::Local(path.clone()),
             None => Board::Managed(self.document.file.relative_path.clone()),
@@ -72,40 +75,54 @@ pub(super) fn zoomed_font_size(size: f64, zoom: f64) -> Pixels {
 }
 
 impl CanvasViewport {
-    pub fn fit(nodes: &[CanvasNode]) -> Self {
-        Self::fit_to(nodes.iter(), 740., 510.)
+    /// Keep a fitted board fitted. After a manual pan or zoom, keep the same
+    /// world point under the center of the canvas as its bounds change.
+    pub(super) fn resized(
+        self,
+        nodes: &[CanvasNode],
+        drawings: Option<Rect>,
+        old: gpui::Size<Pixels>,
+        new: gpui::Size<Pixels>,
+    ) -> Self {
+        if old == new
+            || old.width <= px(0.)
+            || old.height <= px(0.)
+            || new.width <= px(0.)
+            || new.height <= px(0.)
+        {
+            return self;
+        }
+        let fit = |size: gpui::Size<Pixels>| {
+            Self::fit_to(
+                nodes.iter().map(Rect::from).chain(drawings),
+                f32::from(size.width) as f64,
+                f32::from(size.height) as f64,
+            )
+        };
+        if self == fit(old) {
+            return fit(new);
+        }
+        Self {
+            x: self.x + f32::from(old.width - new.width) as f64 / (2. * self.zoom),
+            y: self.y + f32::from(old.height - new.height) as f64 / (2. * self.zoom),
+            zoom: self.zoom,
+        }
     }
 
-    pub(super) fn fit_to<'a>(
-        mut nodes: impl Iterator<Item = &'a CanvasNode>,
-        w: f64,
-        h: f64,
-    ) -> Self {
-        let Some(first) = nodes.next() else {
+    pub(super) fn fit_to(items: impl Iterator<Item = Rect>, w: f64, h: f64) -> Self {
+        let Some(bounds) = items.reduce(Rect::union) else {
             return Self {
                 x: -w / 2.,
                 y: -h / 2.,
                 zoom: 1.,
             };
         };
-        let (mut x, mut y, mut right, mut bottom) = (
-            first.x,
-            first.y,
-            first.x + first.width,
-            first.y + first.height,
-        );
-        for n in nodes {
-            x = x.min(n.x);
-            y = y.min(n.y);
-            right = right.max(n.x + n.width);
-            bottom = bottom.max(n.y + n.height);
-        }
-        let zoom = (((w - 220.).max(40.) / (right - x).max(1) as f64)
-            .min((h - 220.).max(40.) / (bottom - y).max(1) as f64))
+        let zoom = (((w - 220.).max(40.) / bounds.width.max(1) as f64)
+            .min((h - 220.).max(40.) / bounds.height.max(1) as f64))
         .clamp(0.00001, 1.2);
         Self {
-            x: (right + x) as f64 / 2. - w / (2. * zoom),
-            y: (bottom + y) as f64 / 2. - h / (2. * zoom),
+            x: bounds.x as f64 + bounds.width as f64 / 2. - w / (2. * zoom),
+            y: bounds.y as f64 + bounds.height as f64 / 2. - h / (2. * zoom),
             zoom,
         }
     }
@@ -144,5 +161,29 @@ impl OpenCanvas {
             |p| p - bounds.origin,
         ) - self.scroll.offset();
         self.viewport.world_at(location)
+    }
+}
+
+#[cfg(test)]
+mod resize_tests {
+    use super::*;
+    #[test]
+    fn resizing_preserves_a_manual_center_and_updates_a_fitted_board() {
+        let old = gpui::size(px(960.), px(760.));
+        let new = gpui::size(px(540.), px(480.));
+        let view = CanvasViewport {
+            x: 125.,
+            y: -290.,
+            zoom: 0.75,
+        };
+        let resized = view.resized(&[], None, old, new);
+        let before = view.world_at(point(old.width / 2., old.height / 2.));
+        let after = resized.world_at(point(new.width / 2., new.height / 2.));
+        assert!((before.0 - after.0).abs() < 1e-9 && (before.1 - after.1).abs() < 1e-9);
+        let fit = CanvasViewport::fit_to([].into_iter(), 960., 760.);
+        assert_eq!(
+            fit.resized(&[], None, old, new),
+            CanvasViewport::fit_to([].into_iter(), 540., 480.)
+        );
     }
 }

@@ -11,7 +11,7 @@ use gpui::{
 };
 use gpui_kit::component::button::{Button, ButtonVariants};
 use model::{Camera, MapViewport, Point, Tile, visible_tiles};
-pub(super) use model::{Coordinate, Precision};
+pub(super) use model::{Coordinate, PinnedMap, Precision};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -60,6 +60,9 @@ const EARTH_CIRCUMFERENCE_M: f64 = 40_075_016.69;
 #[derive(Default)]
 pub(super) struct MapView {
     root: PathBuf,
+    pinned_viewport: Option<MapViewport>,
+    pin_scale: f32,
+    cached_only: bool,
     markers: Vec<Marker>,
     fitted: Option<Camera>,
     viewport: Option<Bounds<Pixels>>,
@@ -97,6 +100,26 @@ impl MapView {
         }
     }
 
+    /// Canvas owns pointer gestures. Only a selected card may download tiles.
+    pub fn pin(
+        &mut self,
+        location: Coordinate,
+        zoom: f64,
+        size: (f64, f64),
+        scale: f64,
+        cached_only: bool,
+    ) {
+        let map = PinnedMap::new(location, zoom, size);
+        self.pinned_viewport = Some(map.viewport);
+        self.camera = Some(map.camera);
+        self.pin_scale = scale.min(1.) as f32;
+        if self.cached_only && !cached_only {
+            self.tiles
+                .retain(|_, status| !matches!(status, TileStatus::Failed));
+        }
+        self.cached_only = cached_only;
+    }
+
     pub fn editable(cache_root: &Path, cx: &mut Context<Self>) -> Self {
         let mut map = Self::new(cache_root, cx);
         map.editable = true;
@@ -132,7 +155,6 @@ impl MapView {
         changed
     }
 
-    #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
     pub fn magnify(&mut self, point: UiPoint<Pixels>, delta: f64, cx: &mut Context<Self>) {
         if let (Some(camera), Some(viewport)) = (self.camera.or(self.fitted), self.viewport) {
             let delta_position = point - viewport.center();
@@ -209,10 +231,14 @@ impl MapView {
 
 impl Render for MapView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let viewport = self.viewport.map(viewport_for).unwrap_or(MapViewport {
-            width: 800.,
-            height: 550.,
-        });
+        let pinned = self.pinned_viewport.is_some();
+        let viewport = self
+            .pinned_viewport
+            .or_else(|| self.viewport.map(viewport_for))
+            .unwrap_or(MapViewport {
+                width: 800.,
+                height: 550.,
+            });
         let camera = self.camera.unwrap_or_else(|| {
             *self
                 .fitted
@@ -234,10 +260,10 @@ impl Render for MapView {
         let weak = cx.entity().downgrade();
         let measure = canvas(
             move |bounds, _, cx| {
-                if needs_layout != Some(bounds) || !candidates.is_empty() {
+                if (!pinned && needs_layout != Some(bounds)) || !candidates.is_empty() {
                     cx.defer(move |cx| {
                         let _ = weak.update(cx, |this, cx| {
-                            if this.viewport != Some(bounds) {
+                            if !pinned && this.viewport != Some(bounds) {
                                 this.viewport = Some(bounds);
                                 this.fitted = None;
                                 cx.notify();
@@ -250,9 +276,14 @@ impl Render for MapView {
             },
             move |bounds, (), window, _| {
                 for (origin, side, image) in images {
-                    let top_left = bounds.origin + point(px(origin.x as f32), px(origin.y as f32));
-                    let side = px(side as f32);
-                    let tile = Bounds::new(top_left, size(side, side));
+                    let tile = if pinned {
+                        pinned_tile_bounds(bounds, viewport, origin, side)
+                    } else {
+                        let top_left =
+                            bounds.origin + point(px(origin.x as f32), px(origin.y as f32));
+                        let side = px(side as f32);
+                        Bounds::new(top_left, size(side, side))
+                    };
                     let _ = window.paint_image(
                         bounds.intersect(&tile),
                         tile,
@@ -270,9 +301,7 @@ impl Render for MapView {
         .left_0()
         .right_0();
 
-        div()
-            .id("map-surface")
-            .debug_selector(|| "map-surface".into())
+        let surface = div()
             .size_full()
             .relative()
             .flex_1()
@@ -281,6 +310,44 @@ impl Render for MapView {
             .bg(rgb(MAP_BACKGROUND))
             .when(self.placing, |map| map.cursor_crosshair())
             .overflow_hidden()
+            .child(measure);
+        if pinned {
+            let radius = (8. * self.pin_scale).max(1.);
+            return surface
+                .child(
+                    div()
+                        .absolute()
+                        .left(gpui::relative(0.5))
+                        .top(gpui::relative(0.5))
+                        .ml(px(-radius))
+                        .mt(px(-radius))
+                        .size(px(radius * 2.))
+                        .rounded_full()
+                        .border(px(radius / 4.))
+                        .border_color(rgb(0xffffff))
+                        .bg(rgb(0xd73743)),
+                )
+                .when(unavailable && !any_ready, |map| {
+                    map.child(
+                        div()
+                            .absolute()
+                            .bottom_1()
+                            .left_1()
+                            .bg(rgb(NAV))
+                            .px_1()
+                            .text_xs()
+                            .child(if self.cached_only {
+                                "Select to load map"
+                            } else {
+                                "Basemap unavailable"
+                            }),
+                    )
+                })
+                .into_any_element();
+        }
+        surface
+            .id("map-surface")
+            .debug_selector(|| "map-surface".into())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, _| {
@@ -373,7 +440,6 @@ impl Render for MapView {
                 );
                 cx.notify();
             }))
-            .child(measure)
             .children(
                 locations
                     .iter()
@@ -450,6 +516,7 @@ impl Render for MapView {
                             })),
                     ),
             )
+            .into_any_element()
     }
 }
 
@@ -660,6 +727,7 @@ impl MapView {
 
     fn load_map_tiles(&mut self, candidates: Vec<Tile>, cx: &mut Context<Self>) {
         let root = self.root.clone();
+        let cached_only = self.cached_only;
         let background = cx.background_executor().clone();
         for tile in candidates {
             if self.pending >= MAX_REQUESTS {
@@ -674,12 +742,17 @@ impl MapView {
             let background = background.clone();
             cx.spawn(async move |this, cx| {
                 let result = background
-                    .spawn(async move { tiles::load_image(&root, tile) })
+                    .spawn(async move { tiles::load_image(&root, tile, cached_only) })
                     .await;
                 let _ = this.update(cx, |this, cx| {
                     this.pending = this.pending.saturating_sub(1);
-                    this.tiles
-                        .insert(tile, result.map_or(TileStatus::Failed, TileStatus::Ready));
+                    if cached_only && !this.cached_only && result.is_err() {
+                        // Selection changed while the disk lookup was pending.
+                        this.tiles.remove(&tile);
+                    } else {
+                        this.tiles
+                            .insert(tile, result.map_or(TileStatus::Failed, TileStatus::Ready));
+                    }
                     this.trim_cache(cx);
                     cx.notify();
                 });
@@ -688,6 +761,25 @@ impl MapView {
         }
     }
 }
+// Use this frame's layout for both edges so adjoining tiles share a boundary.
+fn pinned_tile_bounds(
+    bounds: Bounds<Pixels>,
+    viewport: MapViewport,
+    origin: Point,
+    side: f64,
+) -> Bounds<Pixels> {
+    let project = |x: f64, y: f64| {
+        bounds.origin
+            + point(
+                bounds.size.width * (x / viewport.width) as f32,
+                bounds.size.height * (y / viewport.height) as f32,
+            )
+    };
+    let start = project(origin.x, origin.y);
+    let end = project(origin.x + side, origin.y + side);
+    Bounds::new(start, size(end.x - start.x, end.y - start.y))
+}
+
 fn viewport_for(bounds: Bounds<Pixels>) -> MapViewport {
     MapViewport {
         width: f64::from(f32::from(bounds.size.width)),

@@ -25,6 +25,9 @@ pub enum BlockKind {
 impl EditorState {
     /// Starts a new line, paragraph or item.
     pub fn enter(&mut self) {
+        if std::mem::take(&mut self.just_typed_divider) {
+            return;
+        }
         // One that was undone stays as it was typed.
         let is_declined = self.declined.take() == Some(self.selection.head.block);
         if !is_declined && self.convert_line() {
@@ -167,6 +170,17 @@ impl EditorState {
                     block.set_checked(level, !checked);
                 });
             });
+        }
+    }
+
+    pub(super) fn make_room_beside_math(&mut self) {
+        let index = self.caret_index();
+        if self.document.blocks[index].is_display_math() {
+            let before = self.selection.head.offset == 0;
+            self.split();
+            if before {
+                self.selection = Selection::caret(start_of(&self.document.blocks[index]));
+            }
         }
     }
 
@@ -382,7 +396,7 @@ impl EditorState {
             }
             return self.remove_block(first);
         }
-        if one.text().is_some() && other.text().is_some() {
+        if one.accepts_prose() && other.accepts_prose() {
             self.selection = Selection {
                 anchor: end_of(one),
                 head: start_of(other),

@@ -99,10 +99,9 @@ pub(crate) fn build_tasks(
         if !ids.insert(note.id.clone()) {
             bail!("{context}: duplicate task id \"{}\"", note.id);
         }
-        let status = task_status(
-            &required(frontmatter.get("status"), "status", context)?,
-            context,
-        )?;
+        let status = required(frontmatter.get("status"), "status", context)?;
+        let status: TaskStatus = serde_json::from_value(Value::String(status))
+            .map_err(|_| anyhow::anyhow!("{context}: invalid task status"))?;
         let target_date = first_string(frontmatter.get("due_date"));
         if !target_date.is_empty() {
             assert_date(&target_date, context)?;
@@ -265,7 +264,7 @@ fn link_task_relations(tasks: &mut [Task]) {
         task.child_task_ids = std::mem::take(&mut children[position]);
         task.blocking_task_ids = std::mem::take(&mut blocking[position]);
         task.related_task_ids = std::mem::take(&mut related[position]);
-        task.waiting = unfinished[position]
+        task.waiting = !task.status.is_closed()
             && task.blocked_by_task_ids.iter().any(|blocker| {
                 index
                     .get(blocker)
@@ -306,20 +305,10 @@ fn compare_tasks(left: &Task, right: &Task) -> Ordering {
         (false, true) => Ordering::Greater,
         _ => Ordering::Equal,
     }
-    .then_with(|| (left.status == TaskStatus::Done).cmp(&(right.status == TaskStatus::Done)))
+    .then_with(|| left.status.is_closed().cmp(&right.status.is_closed()))
     .then_with(|| optional_cmp(&left.target_date, &right.target_date))
     .then_with(|| optional_cmp(&left.target_time, &right.target_time))
     .then_with(|| left.title.cmp(&right.title))
-}
-
-fn task_status(value: &str, context: &str) -> Result<TaskStatus> {
-    match value {
-        "todo" => Ok(TaskStatus::Todo),
-        "in_progress" => Ok(TaskStatus::InProgress),
-        "blocked" => Ok(TaskStatus::Blocked),
-        "done" => Ok(TaskStatus::Done),
-        _ => bail!("{context}: invalid task status"),
-    }
 }
 
 fn optional_cmp(left: &str, right: &str) -> Ordering {

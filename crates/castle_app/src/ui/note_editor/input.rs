@@ -1,7 +1,7 @@
 //! One editable text at a time is exposed to the platform input method.
 //! Native ranges use UTF-16. The document and layout use UTF-8 bytes.
 
-use std::{ops::Range, time::Instant};
+use std::ops::Range;
 
 use castle_runtime::{BlockId, Content, EditorState, Position, Selection};
 use gpui::{Bounds, Context, EntityInputHandler, Pixels, Point, UTF16Selection, Window, px, size};
@@ -200,7 +200,7 @@ impl EntityInputHandler for NoteEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         let was_composing = self.composing.is_some();
         if !was_composing && range.is_none() && matches!(text, "\n" | "\r" | "\r\n") {
             if !self.accept(window, cx) {
@@ -241,7 +241,7 @@ impl EntityInputHandler for NoteEditor {
         match self.replaced(range) {
             Some(range) if was_composing => {
                 // A symbol can complete some Markdown, as if it was typed.
-                let is_symbol = matches!(text, "*" | "_" | "~" | "`" | ")" | "]");
+                let is_symbol = matches!(text, "-" | "---" | "*" | "_" | "~" | "`" | ")" | "]");
                 self.state
                     .compose(range, if is_symbol { "" } else { text }, now);
                 if is_symbol {
@@ -267,7 +267,8 @@ impl EntityInputHandler for NoteEditor {
         cx: &mut Context<Self>,
     ) {
         let range = self.replaced(range).unwrap_or(0..0);
-        self.state.compose(range, text, Instant::now());
+        self.state
+            .compose(range, text, cx.background_executor().now());
         self.after_edit(cx);
         let end = self.state.selection().head.offset;
         let start = end.saturating_sub(text.len());

@@ -567,7 +567,7 @@ impl<'a> Cells<'a> {
                         .collect::<String>();
                     ENTITY.is_match(&rest)
                 }
-                '`' => true,
+                '`' | '$' => true,
                 '*' | '_' | '~' => at_edge,
                 '!' | '[' => before_link || (cell.character == '[' && cell.link.is_some()),
                 ']' => cell.link.is_some(),
@@ -1038,6 +1038,14 @@ impl Writer<'_> {
 
     fn atom(&mut self, atom: &Atom) {
         match atom {
+            Atom::Math { .. } => {
+                for ch in source_of(atom).chars() {
+                    self.push(ch);
+                    if ch == '\n' {
+                        self.written.text.push_str(self.indent);
+                    }
+                }
+            }
             Atom::Image {
                 alt,
                 address,
@@ -1199,6 +1207,7 @@ impl Unwanted<'_> {
             Node::Emphasis(_) => ends(1),
             Node::Strong(_) => ends(2),
             Node::Delete(_) => ends(run('~').min(2)),
+            Node::InlineMath(_) | Node::Math(_) => ends(run('$')),
             Node::InlineCode(_) => ends(run('`')),
             Node::Image(_) | Node::ImageReference(_) => {
                 let bracket = span.start + 1;
@@ -1232,6 +1241,15 @@ impl Unwanted<'_> {
 /// An atom as Markdown writes it, where nothing needs to be escaped.
 pub(in crate::note_document) fn source_of(atom: &Atom) -> String {
     match atom {
+        Atom::Math { latex, display } => {
+            if !display {
+                format!("${latex}$")
+            } else if latex.contains('\n') {
+                format!("$$\n{latex}\n$$")
+            } else {
+                format!("$${latex}$$")
+            }
+        }
         Atom::Image { alt, address, .. } => format!("![{alt}]({address})"),
         Atom::NoteLink {
             target,

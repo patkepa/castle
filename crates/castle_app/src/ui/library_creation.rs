@@ -1,14 +1,16 @@
 use gpui::{Context, Div, Entity, Focusable, FontWeight, Window, div, prelude::*, px, rgb};
 
 use gpui_kit::component::{
-    button::Button,
+    Disableable, Icon,
     input::{InputEvent, InputState},
+    menu::{DropdownMenu, PopupMenuItem},
 };
 
 use super::{
     CastleApp,
     actions::SubmitLibraryEntry,
-    controls::{button, form_input},
+    controls::{button, form_input, primary_action},
+    library::note_directory,
 };
 use crate::{route::Route, theme::*};
 
@@ -19,7 +21,9 @@ pub(super) enum EntryKind {
 }
 
 impl EntryKind {
-    fn new_label(self) -> &'static str {
+    pub(super) const ALL: [Self; 2] = [Self::Note, Self::Folder];
+
+    pub(super) fn new_label(self) -> &'static str {
         match self {
             Self::Note => "New note",
             Self::Folder => "New folder",
@@ -92,28 +96,73 @@ impl CastleApp {
         )
     }
 
-    /// Whether a note or folder can be created in the folder on screen.
-    pub(super) fn can_create_library_entry(&self) -> bool {
+    /// Only folders made at Library home start a collection. Notes still
+    /// need a parent, so prefer Notes when no collection is open.
+    pub(super) fn new_entry_directory(&self, route: &Route, kind: EntryKind) -> Option<String> {
+        let library = self.library_state.snapshot()?;
+        if matches!(kind, EntryKind::Folder) && route == &Route::library_root() {
+            return Some(String::new());
+        }
+        if let Route::Library {
+            section: Some(_), ..
+        } = route
+        {
+            return self.library_creation_directory(route);
+        }
+        if let Route::Note(id) = route
+            && let Some(note) = library.note_by_id(id)
+            && let Some(parent) =
+                self.library_creation_directory(&Route::browse(&note.section, note_directory(note)))
+        {
+            return Some(parent);
+        }
+        library
+            .sections
+            .iter()
+            .filter(|section| castle_runtime::is_library_section(&section.id))
+            .min_by_key(|section| section.id != "notes")
+            .map(|section| section.id.clone())
+    }
+
+    /// Whether an entry can be created from the current page.
+    pub(super) fn can_create_library_entry(&self, kind: EntryKind) -> bool {
         !self.library_chooser_visible
             && self.library_creation.is_none()
             && self.note_placement.is_none()
             && self.client.is_some()
-            && self.library_creation_directory(&self.route).is_some()
+            && !self.switching_library
+            && self.new_entry_directory(&self.route, kind).is_some()
     }
 
-    pub(super) fn library_creation_buttons(&self, cx: &mut Context<Self>) -> Vec<Button> {
-        if !self.policy().library_creation_buttons || !self.can_create_library_entry() {
-            return Vec::new();
+    pub(super) fn library_add_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if !self.policy().library_creation_buttons
+            || !self.can_create_library_entry(EntryKind::Folder)
+        {
+            return None;
         }
-        [EntryKind::Note, EntryKind::Folder]
-            .into_iter()
-            .map(|kind| {
-                let label = kind.new_label();
-                button(label, label).on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_library_creation(kind, window, cx);
-                }))
-            })
-            .collect()
+        let can_create_note = self.can_create_library_entry(EntryKind::Note);
+        let app = cx.weak_entity();
+        Some(
+            primary_action("library-add", "Add", cx)
+                .icon(Icon::default().path("16/small-plus"))
+                .dropdown_caret(true)
+                .dropdown_menu(move |mut menu, _, _| {
+                    for kind in EntryKind::ALL {
+                        if matches!(kind, EntryKind::Note) && !can_create_note {
+                            continue;
+                        }
+                        let app = app.clone();
+                        menu = menu.item(PopupMenuItem::new(kind.new_label()).on_click(
+                            move |_, window, cx| {
+                                let _ = app.update(cx, |view, cx| {
+                                    view.open_library_creation(kind, window, cx)
+                                });
+                            },
+                        ));
+                    }
+                    menu
+                }),
+        )
     }
 
     pub(super) fn open_library_creation(
@@ -136,12 +185,13 @@ impl CastleApp {
         {
             return;
         }
-        let Some(directory) = self.library_creation_directory(route) else {
+        let Some(directory) = self.new_entry_directory(route, kind) else {
             return;
         };
+        self.close_sidebar_overlay(cx);
         let input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(match kind {
-                EntryKind::Note => "Project notes",
+                EntryKind::Note => "Note title",
                 EntryKind::Folder => "project_notes",
             })
         });
@@ -181,7 +231,21 @@ impl CastleApp {
                 div()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(form.kind.new_label()),
+                    .flex()
+                    .items_center()
+                    .child(form.kind.new_label())
+                    .child(
+                        div()
+                            .ml_2()
+                            .text_xs()
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(rgb(MUTED))
+                            .child(if form.directory.is_empty() {
+                                "in Library".to_owned()
+                            } else {
+                                format!("in {}", form.directory)
+                            }),
+                    ),
             )
             .when(form.busy, |form| {
                 form.child(div().text_sm().child("Creating…"))
@@ -200,14 +264,13 @@ impl CastleApp {
                                 },
                             )),
                         )
-                        .when(enabled, |row| {
-                            row.child(
-                                button("submit-library-creation", form.kind.create_label())
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.submit_library_entry(&SubmitLibraryEntry, window, cx);
-                                    })),
-                            )
-                        }),
+                        .child(
+                            primary_action("submit-library-creation", form.kind.create_label(), cx)
+                                .disabled(!enabled)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.submit_library_entry(&SubmitLibraryEntry, window, cx);
+                                })),
+                        ),
                 )
             })
             .when_some(form.error.as_ref(), |panel, error| {
@@ -263,10 +326,10 @@ impl CastleApp {
                     match kind {
                         EntryKind::Note => client
                             .create_titled_note(directory, name)
-                            .map(|note| Some(note.note_id)),
-                        EntryKind::Folder => {
-                            client.create_named_folder(directory, name).map(|_| None)
-                        }
+                            .map(|note| note.note_id),
+                        EntryKind::Folder => client
+                            .create_named_folder(directory, name)
+                            .map(|folder| folder.source_directory),
                     }
                 })
                 .await;
@@ -282,12 +345,13 @@ impl CastleApp {
                     return;
                 };
                 match result {
-                    Ok(note) => {
+                    Ok(created) => {
                         this.library_creation = None;
                         if !this.library_chooser_visible {
                             this.focus_shell(window, cx);
-                            if let Some(id) = note {
-                                this.open_created_note(id, cx);
+                            match kind {
+                                EntryKind::Note => this.open_created_note(created, cx),
+                                EntryKind::Folder => this.reveal_created_folder(&created, cx),
                             }
                         }
                     }
@@ -304,5 +368,41 @@ impl CastleApp {
         })
         .detach();
         cx.notify();
+    }
+
+    fn reveal_created_folder(&mut self, path: &str, cx: &mut Context<Self>) {
+        let mut parts = path.split('/');
+        let Some(section) = parts.next() else { return };
+        let directory = parts.map(str::to_owned).collect::<Vec<_>>();
+        let parent = match directory.split_last() {
+            Some((_, parent)) => Route::browse(section, parent.to_vec()),
+            None => Route::library_root(),
+        };
+        if self.route != parent {
+            self.navigate(parent.clone(), cx);
+            if self.route != parent {
+                return;
+            }
+        }
+        self.exit_library_playlist(cx);
+        self.library_filter.clear();
+        self.search_input.update(cx, |input, cx| input.clear(cx));
+        self.pending_library_folder = Some(Route::browse(section, directory));
+        self.select_created_folder(cx);
+    }
+
+    /// The command reply and the new snapshot reach the window independently.
+    pub(super) fn select_created_folder(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = &self.pending_library_folder else {
+            return;
+        };
+        if let Some(index) = self
+            .selectable_library_routes(cx)
+            .iter()
+            .position(|route| route == target)
+        {
+            self.pending_library_folder = None;
+            self.select_library_item(index, cx);
+        }
     }
 }

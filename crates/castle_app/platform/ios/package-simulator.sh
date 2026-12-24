@@ -34,8 +34,13 @@ IPHONEOS_DEPLOYMENT_TARGET=26.0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_INCR
 mkdir -p "$app"
 cp "$target_dir/aarch64-apple-ios-sim/debug/castle-app" "$app/"
 cp "$platform_dir/Info.plist" "$app/"
+icons="$target_dir/castle-$device-simulator/icons.plist"
+xcrun actool "$repo/resources/app-icons/Assets.xcassets" --compile "$app" \
+    --platform iphonesimulator --minimum-deployment-target 26.0 --target-device "$device" \
+    --app-icon AppIcon --output-partial-info-plist "$icons" --output-format human-readable-text
 /usr/libexec/PlistBuddy -c "Set :UIDeviceFamily:0 $family" \
     -c "Set :CFBundleIdentifier $bundle_id" \
+    -c "Merge '$icons'" \
     -c "Set :CFBundleURLTypes:0:CFBundleURLName $bundle_id" "$app/Info.plist"
 cp "$repo/examples/Library.castle" "$app/"
 codesign --force --sign - "$app"

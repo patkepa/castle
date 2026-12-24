@@ -246,7 +246,7 @@ impl CastleApp {
                     .chain(TASK_STATUSES.map(Some))
                     .fold(menu, |menu, status| {
                         let app = app.clone();
-                        let label = status.map_or("Any status", form::readable_status);
+                        let label = status.map_or("Any status", readable_status);
                         menu.item(
                             PopupMenuItem::new(label)
                                 .checked(filter == status)

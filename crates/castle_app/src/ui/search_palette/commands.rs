@@ -13,7 +13,9 @@ use crate::{
         CastleApp,
         actions::{OpenSearchResult, ToggleSearchPalette},
         controls::{button, form_input},
-        library::{note_directory, title_case},
+        file_dialog::ProjectSave,
+        library::title_case,
+        library_creation::EntryKind,
         phone::PhoneTab,
     },
 };
@@ -25,34 +27,62 @@ pub(super) enum PaletteAction {
     CreatePerson,
     NewFolderNote { parent: String, label: String },
     TodayJournal,
+    SwitchProject,
+    OpenProject,
+    NewProject,
+    ProjectOptions,
     ToggleSidebar,
     ToggleOutline,
 }
 
 impl PaletteAction {
+    fn icon(&self) -> &'static str {
+        match self {
+            Self::CreateTask => "tick-circle",
+            Self::CreateEvent => "calendar",
+            Self::CreatePerson => "person",
+            Self::NewFolderNote { .. } => "edit",
+            Self::TodayJournal => "book",
+            Self::SwitchProject => "exchange",
+            Self::OpenProject => "folder-open",
+            Self::NewProject => "plus",
+            Self::ProjectOptions => "cog",
+            Self::ToggleSidebar => "panel-stats",
+            Self::ToggleOutline => "list",
+        }
+    }
+
     fn label(&self, app: &CastleApp) -> &'static str {
         match self {
-            Self::CreateTask => "Create task",
-            Self::CreateEvent => "Create event",
-            Self::CreatePerson => "Create person",
-            Self::NewFolderNote { .. } => "New note in current folder",
-            Self::TodayJournal => "Open today’s journal",
+            Self::CreateTask => "New task",
+            Self::CreateEvent => "New event",
+            Self::CreatePerson => "New person",
+            Self::NewFolderNote { .. } => "New note",
+            Self::TodayJournal => "Today’s journal",
+            Self::SwitchProject => "Switch project…",
+            Self::OpenProject => "Open project…",
+            Self::NewProject => "New project…",
+            Self::ProjectOptions => "All project options…",
             Self::ToggleSidebar if !app.sidebar_visible() => "Show sidebar",
             Self::ToggleSidebar => "Hide sidebar",
             Self::ToggleOutline if app.library_state.preferences().table_of_contents => {
-                "Hide On this page panel"
+                "Hide outline"
             }
-            Self::ToggleOutline => "Show On this page panel",
+            Self::ToggleOutline => "Show outline",
         }
     }
 
     fn description(&self) -> String {
         match self {
             Self::CreateTask => "Create a personal task and open Tasks.",
-            Self::CreateEvent => "Create a one-hour event today and open Calendar.",
+            Self::CreateEvent => "Today · 1 hour",
             Self::CreatePerson => "Create a minimal person record in People.",
-            Self::NewFolderNote { label, .. } => return format!("Create Markdown in {label}."),
+            Self::NewFolderNote { label, .. } => return format!("In {label}"),
             Self::TodayJournal => "Open or create the journal entry for today.",
+            Self::SwitchProject => "Go to a recent project, or open or create one.",
+            Self::OpenProject => "Choose a .castle file.",
+            Self::NewProject => "Create an empty .castle file.",
+            Self::ProjectOptions => "Cloud projects, recovery and copies.",
             Self::ToggleSidebar => "Toggle the sidebar in this app.",
             Self::ToggleOutline => "Toggle the note outline panel.",
         }
@@ -61,13 +91,17 @@ impl PaletteAction {
 
     fn keywords(&self) -> &'static str {
         match self {
-            Self::CreateTask => "new task todo work",
-            Self::CreateEvent => "new event calendar meeting appointment",
-            Self::CreatePerson => "new person people contact relationship",
+            Self::CreateTask => "create task todo work",
+            Self::CreateEvent => "create event calendar meeting appointment",
+            Self::CreatePerson => "create person people contact relationship",
             Self::NewFolderNote { .. } => "create note markdown current folder library",
             Self::TodayJournal => "today journal diary daily note",
+            Self::SwitchProject => "switch project workspace library folder new file",
+            Self::OpenProject => "browse find folder file finder workspace library",
+            Self::NewProject => "add workspace library",
+            Self::ProjectOptions => "settings import archive media sync workspace library",
             Self::ToggleSidebar => "toggle panel sidebar interface",
-            Self::ToggleOutline => "toggle panel outline contents interface",
+            Self::ToggleOutline => "toggle panel outline contents interface on this page",
         }
     }
 
@@ -77,7 +111,13 @@ impl PaletteAction {
             Self::CreateEvent => Some(("Event title", "Create event")),
             Self::CreatePerson => Some(("Person name", "Create person")),
             Self::NewFolderNote { .. } => Some(("Note title", "Create note")),
-            Self::TodayJournal | Self::ToggleSidebar | Self::ToggleOutline => None,
+            Self::TodayJournal
+            | Self::SwitchProject
+            | Self::OpenProject
+            | Self::NewProject
+            | Self::ProjectOptions
+            | Self::ToggleSidebar
+            | Self::ToggleOutline => None,
         }
     }
 
@@ -103,15 +143,20 @@ impl PaletteAction {
                 })
             }
             Self::NewFolderNote { parent, .. } => {
-                client.create_titled_note(parent, value)?;
-                Ok(Outcome::Stay)
+                let note = client.create_titled_note(parent, value)?;
+                Ok(Outcome::CreatedNote(note.note_id))
             }
             Self::TodayJournal => {
                 let result = client.run_creation_action(CastleCreation::OpenTodayJournal)?;
                 Ok(Outcome::Open(Route::Note(result.note_id)))
             }
-            Self::ToggleSidebar | Self::ToggleOutline => {
-                unreachable!("view settings run on the UI thread")
+            Self::SwitchProject
+            | Self::OpenProject
+            | Self::NewProject
+            | Self::ProjectOptions
+            | Self::ToggleSidebar
+            | Self::ToggleOutline => {
+                unreachable!("project and view actions run on the UI thread")
             }
         }
     }
@@ -119,7 +164,7 @@ impl PaletteAction {
 
 /// Where a finished action leaves the user.
 enum Outcome {
-    Stay,
+    CreatedNote(String),
     Open(Route),
     /// A new person record, whose id is also its note's.
     Person {
@@ -156,10 +201,21 @@ impl CastleApp {
             actions.push(action);
         }
         actions.push(PaletteAction::TodayJournal);
+        actions.push(PaletteAction::SwitchProject);
         if self.sidebar_app().is_some() {
             actions.push(PaletteAction::ToggleSidebar);
         }
         actions.push(PaletteAction::ToggleOutline);
+        self.matching_action_rows(actions, query)
+    }
+
+    /// Rows for the actions that match, best first. An empty query keeps all
+    /// of them in order.
+    pub(super) fn matching_action_rows(
+        &self,
+        actions: Vec<PaletteAction>,
+        query: &str,
+    ) -> Vec<ResultRow> {
         let normalized = query.to_lowercase();
         let mut rows = actions
             .into_iter()
@@ -174,6 +230,7 @@ impl CastleApp {
                     ResultRow {
                         label: label.to_owned(),
                         detail,
+                        icon: action.icon().into(),
                         target: PaletteTarget::Action(action),
                     },
                 ))
@@ -190,24 +247,11 @@ impl CastleApp {
     }
 
     fn current_folder_action(&self, library: &AppSnapshot) -> Option<PaletteAction> {
-        let (section, directory) = match &self.route {
-            Route::Library {
-                section: Some(section),
-                directory,
-            } => (section, directory.clone()),
-            Route::Note(id) => {
-                let note = library.note_by_id(id)?;
-                (&note.section, note_directory(note))
-            }
-            _ => return None,
-        };
-        let section_label = &library.section(section)?.label;
-        let parent = std::iter::once(section.as_str())
-            .chain(directory.iter().map(String::as_str))
-            .collect::<Vec<_>>()
-            .join("/");
-        let label = std::iter::once(section_label.clone())
-            .chain(directory.iter().map(|name| title_case(name)))
+        let parent = self.new_entry_directory(&self.route, EntryKind::Note)?;
+        let mut path = parent.split('/');
+        let section = library.section(path.next()?)?;
+        let label = std::iter::once(section.label.clone())
+            .chain(path.map(title_case))
             .collect::<Vec<_>>()
             .join(" / ");
         Some(PaletteAction::NewFolderNote { parent, label })
@@ -233,6 +277,10 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) {
         match action {
+            PaletteAction::SwitchProject => return self.open_project_step(window, cx),
+            PaletteAction::OpenProject => self.choose_library(false, cx),
+            PaletteAction::NewProject => self.save_project_as(ProjectSave::Create, cx),
+            PaletteAction::ProjectOptions => self.show_library_chooser(cx),
             PaletteAction::ToggleSidebar => self.toggle_sidebar(cx),
             PaletteAction::ToggleOutline => {
                 self.update_preference(UpdateViewPreference::ToggleTableOfContents, cx);
@@ -320,7 +368,10 @@ impl CastleApp {
                     Ok(outcome) => {
                         this.close_search_palette(window, cx);
                         let route = match outcome {
-                            Outcome::Stay => None,
+                            Outcome::CreatedNote(id) => {
+                                this.open_created_note(id, cx);
+                                None
+                            }
                             Outcome::Open(route) => Some(route),
                             // The iPhone stays in People, filling in the
                             // new profile.

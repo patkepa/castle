@@ -1,8 +1,8 @@
 use castle_runtime::{UpdateViewPreference, is_library_section};
-use gpui::{Context, div, prelude::*, rgb};
+use gpui::{Context, div, prelude::*, px, rgb};
 use gpui_kit::component::{Selectable, button::Button};
 
-use super::{CastleApp, controls::toolbar_button, icons::icon, library::ViewMode};
+use super::{CastleApp, controls::toolbar_button, icons::motion, library::ViewMode};
 use crate::{
     route::{Route, folder_path},
     theme::*,
@@ -17,17 +17,26 @@ impl CastleApp {
         }
     }
 
+    /// Queues a setting to be saved. Returns whether it was accepted.
     pub(super) fn update_preference(
         &mut self,
         update: UpdateViewPreference,
         cx: &mut Context<Self>,
-    ) {
-        if let Some(client) = &self.client
-            && let Err(error) = client.update_view_preference(update)
-        {
-            self.library_state
-                .set_preferences_error(format!("{error:#}"));
-            cx.notify();
+    ) -> bool {
+        let Some(client) = &self.client else {
+            return false;
+        };
+        match client.update_view_preference(update) {
+            Ok(()) => {
+                self.library_state.preference_queued();
+                true
+            }
+            Err(error) => {
+                self.library_state
+                    .set_preferences_error(format!("{error:#}"));
+                cx.notify();
+                false
+            }
         }
     }
 
@@ -45,16 +54,24 @@ impl CastleApp {
             .pinned_note_ids
             .contains(note_id);
         let note_id = note_id.clone();
+        let label = if pinned { "Unpin note" } else { "Pin note" };
         Some(
-            preference_button(
-                "pin-note",
-                "pin",
-                if pinned { "Unpin note" } else { "Pin note" },
-                pinned,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.update_preference(UpdateViewPreference::ToggleNotePin(note_id.clone()), cx);
-            })),
+            toolbar_button("pin-note")
+                .debug_selector(|| "pin-note".into())
+                .size(px(28.))
+                .p_0()
+                .accessibility_label(label)
+                .tooltip(label)
+                .selected(pinned)
+                .toggled(pinned)
+                .when(pinned, |button| button.bg(rgb(ACTIVE)))
+                .child(motion::pin(note_id.clone(), pinned))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.update_preference(
+                        UpdateViewPreference::ToggleNotePin(note_id.clone()),
+                        cx,
+                    );
+                })),
         )
     }
 
@@ -77,7 +94,7 @@ impl CastleApp {
         Some(
             preference_button(
                 "pin-folder",
-                "pin",
+                motion::pin(path.clone(), pinned),
                 if pinned { "Unpin folder" } else { "Pin folder" },
                 pinned,
             )
@@ -90,7 +107,7 @@ impl CastleApp {
 
 pub(super) fn preference_button(
     id: &'static str,
-    icon_name: &str,
+    glyph: impl IntoElement,
     label: &'static str,
     selected: bool,
 ) -> Button {
@@ -100,10 +117,6 @@ pub(super) fn preference_button(
         .selected(selected)
         .toggled(selected)
         .when(selected, |button| button.bg(rgb(ACTIVE)))
-        .child(icon(
-            icon_name,
-            14,
-            if selected { ACCENT_HOVER } else { MUTED },
-        ))
+        .child(glyph)
         .child(div().truncate().text_xs().child(label))
 }

@@ -96,6 +96,7 @@ def prepare_project(directory, device_family, bundle_id, team, profile):
 
     (directory / "App").mkdir()
     (directory / "App/main.m").write_text("int main(void) { return 0; }\n")
+    shutil.copytree(ROOT / "resources/app-icons/Assets.xcassets", directory / "App/Assets.xcassets")
     shutil.copyfile(ROOT / "examples/Library.castle", directory / "Library.castle")
     shutil.copyfile(TARGET_DIR / RUST_TARGET / profile / "castle-app", directory / "castle-app")
 
@@ -111,6 +112,7 @@ def prepare_project(directory, device_family, bundle_id, team, profile):
                 "settings": {"base": {
                     "PRODUCT_BUNDLE_IDENTIFIER": bundle_id,
                     "INFOPLIST_FILE": "Info.plist",
+                    "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
                     "EXECUTABLE_NAME": "castle-app",
                     "TARGETED_DEVICE_FAMILY": str(device_family),
                     "ENABLE_DEBUG_DYLIB": "NO",

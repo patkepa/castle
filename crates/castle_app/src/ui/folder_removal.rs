@@ -1,4 +1,4 @@
-use castle_runtime::{DeleteFolderInput, LibraryFolder};
+use castle_runtime::{DeleteFolderInput, is_custom_collection};
 use gpui::{Context, PromptButton, PromptLevel, Window};
 use gpui_kit::component::button::Button;
 
@@ -6,7 +6,7 @@ use super::{CastleApp, controls::button, library::title_case};
 use crate::route::Route;
 
 impl CastleApp {
-    pub(super) fn nested_folder(&self, route: &Route) -> Option<&LibraryFolder> {
+    pub(super) fn removable_folder(&self, route: &Route) -> Option<DeleteFolderInput> {
         let Route::Library {
             section: Some(section),
             directory,
@@ -14,17 +14,29 @@ impl CastleApp {
         else {
             return None;
         };
-        let (_, parent) = directory.split_last()?;
         let library = self.library_state.snapshot()?;
-        library
+        let Some((_, parent)) = directory.split_last() else {
+            library.section(section)?;
+            // Collection summaries count notes only. Always confirm moving
+            // everything, including any attachments or empty subfolders.
+            return is_custom_collection(section).then(|| DeleteFolderInput {
+                source_directory: section.clone(),
+                recursive: true,
+            });
+        };
+        let folder = library
             .folders_in_directory(section, parent)
             .into_iter()
             .map(|index| &library.folders[index])
-            .find(|folder| folder.directory == *directory)
+            .find(|folder| folder.directory == *directory)?;
+        Some(DeleteFolderInput {
+            source_directory: format!("{section}/{}", directory.join("/")),
+            recursive: folder.entry_count > 0,
+        })
     }
 
     pub(super) fn remove_folder_button(&self, cx: &mut Context<Self>) -> Option<Button> {
-        self.nested_folder(&self.route)?;
+        self.removable_folder(&self.route)?;
         if self.removal_pending || self.library_creation.is_some() || self.library_chooser_visible {
             return None;
         }
@@ -47,20 +59,19 @@ impl CastleApp {
         let Some(client) = self.client.clone() else {
             return;
         };
-        let Some(folder) = self.nested_folder(target) else {
+        let Some(input) = self.removable_folder(target) else {
             return;
         };
-        let Some((name, parent)) = folder.directory.split_last() else {
+        let Route::Library {
+            section: Some(section),
+            directory,
+        } = target
+        else {
             return;
         };
-        let recursive = folder.entry_count > 0;
-        let input = DeleteFolderInput {
-            source_directory: format!("{}/{}", folder.section_id, folder.directory.join("/")),
-            recursive,
-        };
-        let parent = Route::Library {
-            section: Some(folder.section_id.clone()),
-            directory: parent.to_vec(),
+        let (name, parent) = match directory.split_last() {
+            Some((name, parent)) => (name, Route::browse(section, parent.to_vec())),
+            None => (section, Route::library_root()),
         };
         let route = self.route.clone();
         let remove_current = &route == target;
@@ -68,7 +79,7 @@ impl CastleApp {
         let prompt = window.prompt(
             PromptLevel::Warning,
             &format!("Remove “{}”?", title_case(name)),
-            Some(if recursive {
+            Some(if input.recursive {
                 "The folder and all nested content will move to Castle Trash."
             } else {
                 "This empty folder will move to Castle Trash."

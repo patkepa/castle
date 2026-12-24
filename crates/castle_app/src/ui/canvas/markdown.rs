@@ -57,7 +57,7 @@ impl CastleApp {
         blocks: Rc<[Block]>,
         source_id: &str,
         library: &AppSnapshot,
-        card_inner_width: f64,
+        (card_inner_width, ink): (f64, Option<super::drawing::NoteLayout>),
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -69,6 +69,7 @@ impl CastleApp {
             matches!(blocks.last(), Some(Block::Footnotes(_))).then(FootnoteNavigation::default);
         let content = div()
             .id("canvas-card-markdown")
+            .debug_selector(|| "canvas-card-markdown".into())
             .min_h_0()
             .min_w_0()
             .flex_1()
@@ -80,12 +81,19 @@ impl CastleApp {
             .flex_col()
             .gap(scale(6.))
             .text_size(super::viewport::zoomed_font_size(12., zoom))
-            .line_height(scale(18.));
+            // GPUI snaps each editor line to a device pixel before measuring a paragraph.
+            .line_height(if source_id.is_empty() {
+                window.pixel_snap(scale(18.))
+            } else {
+                scale(18.)
+            });
         // Long notes can extend many screens below a card. Keep footnote
         // navigation on the scroll container that owns its anchor locations.
         if blocks.len() >= 12 && footnotes.is_none() {
             let state = window.use_keyed_state("canvas-block-list", cx, |_, _| {
-                gpui::ListState::new(blocks.len(), gpui::ListAlignment::Top, px(0.))
+                // GPUI clamps scrolling to measured rows. Keep a few more
+                // measured so Option-wheel can advance past the first screen.
+                gpui::ListState::new(blocks.len(), gpui::ListAlignment::Top, px(120.))
             });
             let state = state.read(cx).clone();
             if state.item_count() != blocks.len() {
@@ -110,6 +118,7 @@ impl CastleApp {
                         None,
                         cx,
                     )
+                    .when_some(ink.as_ref(), |row, ink| ink.track(row, index))
                     .id(("canvas-markdown-block", index))
                     .debug_selector(move || format!("canvas-markdown-block-{index}"));
                 div()
@@ -131,40 +140,48 @@ impl CastleApp {
             measuring: false,
             text: window.text_system(),
         };
-        let content = if blocks
-            .iter()
-            .any(|block| matches!(block, Block::List { .. } | Block::Table { .. }))
-        {
-            let rows = blocks
+        let content =
+            if blocks
                 .iter()
-                .map(|block| {
-                    vec![Cell::new(layout, px(0.), |cell| {
-                        self.render_canvas_markdown_block(
-                            block,
-                            source_id,
-                            library,
-                            cell,
-                            footnotes.as_ref(),
-                            cx,
-                        )
-                    })]
+                .any(|block| matches!(block, Block::List { .. } | Block::Table { .. }))
+            {
+                let rows = blocks
+                    .iter()
+                    .enumerate()
+                    .map(|(index, block)| {
+                        vec![Cell::new(layout, px(0.), |cell| {
+                            self.render_canvas_markdown_block(
+                                block,
+                                source_id,
+                                library,
+                                cell,
+                                footnotes.as_ref(),
+                                cx,
+                            )
+                            .when_some(ink.as_ref().filter(|_| !cell.measuring), |row, ink| {
+                                ink.track(row, index)
+                            })
+                        })]
+                    })
+                    .collect();
+                content.child(BoardRows {
+                    kind: RowKind::Note,
+                    zoom,
+                    rows,
                 })
-                .collect();
-            content.child(BoardRows {
-                kind: RowKind::Note,
-                zoom,
-                rows,
-            })
-        } else {
-            content.children(self.canvas_markdown_children(
-                &blocks,
-                source_id,
-                library,
-                layout,
-                footnotes.as_ref(),
-                cx,
-            ))
-        };
+            } else {
+                let rows = self.canvas_markdown_children(
+                    &blocks,
+                    source_id,
+                    library,
+                    layout,
+                    footnotes.as_ref(),
+                    cx,
+                );
+                content.children(rows.into_iter().enumerate().map(|(index, row)| {
+                    row.when_some(ink.as_ref(), |row, ink| ink.track(row, index))
+                }))
+            };
         if let Some(navigation) = footnotes {
             FootnoteScroll {
                 content,
@@ -176,7 +193,7 @@ impl CastleApp {
         }
     }
 
-    fn canvas_markdown_children(
+    pub(super) fn canvas_markdown_children(
         &self,
         blocks: &[Block],
         source_id: &str,

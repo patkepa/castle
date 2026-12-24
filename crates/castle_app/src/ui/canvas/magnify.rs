@@ -100,35 +100,12 @@ pub(in crate::ui) fn listen(view: WeakEntity<CastleApp>, window: &mut Window, cx
         // A pinch that began on a surface follows the fingers until it ends,
         // even if they stray off it.
         let mut pinching = false;
-        let mut widget_pinching = false;
         let on_magnify: Magnify = Box::new(move |x, y, delta, began, ended| {
             pinch_view
                 .update(&mut app, |this, cx| {
                     let point = point(px(x as f32), px(y as f32));
                     let handled = match this.route {
-                        Route::Canvas => {
-                            let Some(active) = &mut this.canvas.active else {
-                                return false;
-                            };
-                            if (began || !pinching) && !active.scroll.bounds().contains(&point) {
-                                pinching = false;
-                                return false;
-                            }
-                            if began || !pinching {
-                                if active.menu_open() || active.card_dialog.is_some() {
-                                    return false;
-                                }
-                                widget_pinching = active.widget_at(point, cx);
-                            }
-                            if widget_pinching {
-                                active.widget_zoom(point, delta, cx);
-                            } else if active
-                                .zoom_canvas(Some(point), active.viewport.zoom * (1. + delta))
-                            {
-                                cx.notify();
-                            }
-                            true
-                        }
+                        Route::Canvas => this.pinch_canvas(point, delta, began, ended, cx),
                         Route::RelationshipGraph => {
                             let Some(bounds) = this.people_graph_bounds() else {
                                 pinching = false;
@@ -224,6 +201,12 @@ pub(in crate::ui) fn listen(view: WeakEntity<CastleApp>, window: &mut Window, cx
                             let Some(active) = &mut this.canvas.active else {
                                 return false;
                             };
+                            // UIKit recognizes a pan alongside a pinch. A map
+                            // pinch must not drag or fling the board beneath it.
+                            if active.map_zoom.pinching_map() {
+                                gesture = None;
+                                return true;
+                            }
                             match phase {
                                 PAN_MOVE => {
                                     active.pan_canvas(delta);

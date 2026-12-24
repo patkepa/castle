@@ -1,16 +1,14 @@
 //! The board owns the frame and handles. The element supplies only the body.
-use super::{
-    CastleApp, OpenCanvas,
-    edge_path::Side,
-    edges::canvas_color,
-    geometry::{Handle, display},
-};
+use super::{CastleApp, OpenCanvas, edges::canvas_color, geometry::display, gestures::Click};
 use crate::theme::*;
 use castle_runtime::{CanvasNode, CanvasNodeKind};
 use gpui::{
     AnyElement, ClickEvent, Context, Div, MouseButton, MouseDownEvent, SharedString, Stateful,
     Window, div, prelude::*, px, rgb,
 };
+
+pub(super) const CARD_BORDER: f64 = 1.;
+
 impl CastleApp {
     pub(super) fn card_frame(
         &self,
@@ -31,7 +29,6 @@ impl CastleApp {
         let drag_id = id.clone();
 
         let group = node.kind == CanvasNodeKind::Group;
-        let web = node.kind == CanvasNodeKind::Link;
 
         div()
             .id(SharedString::from(format!("canvas-item-{id}")))
@@ -45,11 +42,7 @@ impl CastleApp {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .border(scale(if !web && (selected || connect_target) {
-                2.
-            } else {
-                1.
-            }))
+            .border(scale(CARD_BORDER))
             .border_color(if selected || connect_target {
                 rgb(ACCENT_HOVER)
             } else if let Some(color) = accent {
@@ -83,7 +76,7 @@ impl CastleApp {
                             .as_ref()
                             .is_some_and(|a| a.connection.picking())
                         {
-                            this.click_canvas_node(&id, cx);
+                            this.click_canvas_node(&id, window, cx);
                         }
                     }))
                     .on_mouse_down(
@@ -92,20 +85,14 @@ impl CastleApp {
                             if this.canvas.active.as_ref().is_some_and(|a| a.space_pan) {
                                 return;
                             }
-                            if let Some(active) = &this.canvas.active {
+                            if let Some(active) = &mut this.canvas.active {
                                 if active.inline_text && active.selected.contains(&drag_id) {
                                     cx.stop_propagation();
                                     return;
                                 }
                                 active.focus.focus(window, cx);
-                                if matches!(
-                                    active.gesture,
-                                    Some(super::gestures::SurfaceGesture::Pan {
-                                        from_image: true,
-                                        ..
-                                    })
-                                ) {
-                                    this.select_canvas_node(&drag_id, cx);
+                                // An image drag pans the board. A click selects the card.
+                                if active.set_pan_click(Click::Select(drag_id.clone())) {
                                     cx.stop_propagation();
                                     return;
                                 }
@@ -126,113 +113,21 @@ impl CastleApp {
         active: &OpenCanvas,
         node: &CanvasNode,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        highlight: bool,
     ) -> AnyElement {
         let interacting = active.live.as_ref().is_some_and(|v| v.id == node.id);
-        let group = node.kind == CanvasNodeKind::Group;
-        let viewport = active.viewport;
-        let selected = active.selected.contains(&node.id);
         let card = card
-            .when(
-                !group && active.tool.is_none() && !active.inline_text,
-                |card| {
-                    card.children(
-                        [Side::Left, Side::Right, Side::Top, Side::Bottom].map(|side| {
-                            let source = super::connections::Source {
-                                id: node.id.clone(),
-                                side,
-                            };
-                            let hit_size = px((22. * viewport.zoom as f32).clamp(8., 22.));
-                            let dot = div()
-                                .id(SharedString::from(format!("port-{}", side.name())))
-                                .debug_selector(move || {
-                                    format!(
-                                        "canvas-{}-port-{}",
-                                        if selected { "selected" } else { "hover" },
-                                        side.name()
-                                    )
-                                })
-                                .absolute()
-                                .size(hit_size)
-                                .opacity(0.)
-                                .hover(|port| port.opacity(1.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    div()
-                                        .size(px((8. * viewport.zoom as f32).clamp(4., 12.)))
-                                        .rounded_full()
-                                        .border_1()
-                                        .border_color(rgb(TEXT))
-                                        .bg(rgb(ACCENT_HOVER)),
-                                )
-                                .cursor_crosshair();
-                            let dot = match side {
-                                Side::Left => {
-                                    dot.left_0().top(gpui::relative(0.50)).mt(-hit_size / 2.)
-                                }
-                                Side::Right => {
-                                    dot.right_0().top(gpui::relative(0.50)).mt(-hit_size / 2.)
-                                }
-                                Side::Top => {
-                                    dot.top_0().left(gpui::relative(0.50)).ml(-hit_size / 2.)
-                                }
-                                Side::Bottom => {
-                                    dot.bottom_0().left(gpui::relative(0.50)).ml(-hit_size / 2.)
-                                }
-                            };
-                            dot.on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    this.begin_wire(source.clone(), event.position, cx);
-                                }),
-                            )
-                            .on_click(|_, _, cx| cx.stop_propagation())
-                        }),
-                    )
-                },
-            )
-            .when(
-                selected && !active.inline_text && active.tool.is_none(),
-                |card| {
-                    card.children(Handle::ALL.map(|handle| {
-                        let id = node.id.clone();
-                        let dot = div()
-                            .id(handle.name)
-                            .debug_selector(move || format!("canvas-selected-{}", handle.name))
-                            .cursor(match (handle.x, handle.y) {
-                                (0, _) => gpui::CursorStyle::ResizeUpDown,
-                                (_, 0) => gpui::CursorStyle::ResizeLeftRight,
-                                (x, y) if x == y => gpui::CursorStyle::ResizeUpLeftDownRight,
-                                _ => gpui::CursorStyle::ResizeUpRightDownLeft,
-                            })
-                            .absolute()
-                            .size(px((14. * viewport.zoom as f32).clamp(6., 14.)))
-                            .opacity(0.)
-                            .hover(|handle| handle.opacity(1.))
-                            .bg(rgb(ACCENT));
-                        let dot = match handle.x {
-                            -1 => dot.left_0(),
-                            1 => dot.right_0(),
-                            _ => dot.left(gpui::relative(0.35)),
-                        };
-                        let dot = match handle.y {
-                            -1 => dot.top_0(),
-                            1 => dot.bottom_0(),
-                            _ => dot.top(gpui::relative(0.35)),
-                        };
-                        dot.on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                this.begin_canvas_drag(&id, event.position, Some(handle), cx);
-                                cx.stop_propagation();
-                            }),
-                        )
-                    }))
-                },
-            )
+            .children(active.widget_drawings(node))
+            // Overlay the extra selection stroke so content never shifts on selection.
+            .when(highlight, |card| {
+                card.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .border(px(display(CARD_BORDER * active.viewport.zoom)))
+                        .border_color(rgb(ACCENT_HOVER)),
+                )
+            })
             .into_any_element();
         if interacting {
             // Live controls keep native sizes regardless of the board zoom.

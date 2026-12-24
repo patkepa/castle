@@ -369,6 +369,13 @@ pub(crate) fn select_note(candidates: &[usize], index: &ObsidianIndex) -> usize 
 
 pub(crate) fn protected_ranges(content: &str) -> Vec<(usize, usize)> {
     let mut ranges = Vec::new();
+    if content.contains("[[") {
+        ranges.extend(
+            crate::markdown_math::math_ranges(content)
+                .into_iter()
+                .map(|span| (span.start, span.end)),
+        );
+    }
     let mut offset = 0;
     let mut fence_start = None;
     for line in content.split_inclusive('\n') {
@@ -536,6 +543,16 @@ mod tests {
         assert_eq!(transformed.content, r"\[[no]] \\[[yes]]");
         assert_eq!(transformed.diagnostics.len(), 1);
         assert_eq!(transformed.diagnostics[0]["target"], "yes");
+    }
+
+    #[test]
+    fn math_does_not_create_note_references() {
+        let index = create_index(&[], &[], Path::new("/library"));
+        let source = "$[[x]]$ and [[visible]]\n\n$$\n[[matrix]]\n$$";
+        let result = transform(source, "notes/a.md", &index, 0);
+        assert_eq!(result.content, source);
+        assert_eq!(result.diagnostics.len(), 1);
+        assert_eq!(result.diagnostics[0]["target"], "visible");
     }
 
     #[test]

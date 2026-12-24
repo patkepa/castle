@@ -1,6 +1,6 @@
 //! Markdown to blocks.
 
-use std::{cell::Cell, collections::HashMap, ops::Range, panic::catch_unwind, sync::LazyLock};
+use std::{cell::Cell, collections::HashMap, ops::Range, sync::LazyLock};
 
 use markdown::{
     ParseOptions,
@@ -48,6 +48,7 @@ pub(super) fn read_body(source: &str, body: &str) -> NoteDocument {
     let mut document = NoteDocument {
         blocks: Vec::with_capacity(pieces.len()),
         frame: Frame {
+            field: false,
             title: None,
             head: source[..source.len() - body.len() + end].to_owned(),
             tail: String::new(),
@@ -147,10 +148,7 @@ impl<'a> Parsed<'a> {
             return None;
         }
         let links = Links::find(body);
-        // The parser panics on some files, such as an unclosed code fence in a
-        // list followed by a list of the other kind.
-        let parsed = catch_unwind(|| to_mdast(&links.masked, &ParseOptions::gfm()));
-        let Ok(Ok(Node::Root(root))) = parsed else {
+        let Node::Root(root) = crate::parse_markdown_ast(&links.masked)? else {
             return None;
         };
         Some(Self {
@@ -283,6 +281,14 @@ impl Walk<'_> {
             }
             Node::Paragraph(paragraph) => {
                 Content::Paragraph(self.reader.text(&paragraph.children, &mut style)?)
+            }
+            Node::Math(math) => {
+                let mut text = Text::default();
+                text.push_atom(Atom::Math {
+                    latex: unix(&self.reader.restore(&math.value, node_span.start)?),
+                    display: true,
+                });
+                Content::Paragraph(text)
             }
             Node::Heading(heading) => {
                 let source = body[node_span.start..].trim_start_matches(['\t', ' ']);
@@ -570,6 +576,13 @@ impl Reader<'_> {
                 Node::Html(html) => {
                     let value = self.restore(&html.value, at.start)?;
                     text.text.push_str(&unix(&value));
+                    continue;
+                }
+                Node::InlineMath(math) => {
+                    text.push_atom(Atom::Math {
+                        latex: unix(&self.restore(&math.value, at.start)?),
+                        display: self.body[at].starts_with("$$"),
+                    });
                     continue;
                 }
                 Node::InlineCode(code) => {

@@ -5,9 +5,9 @@ use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 
 use super::{
     CastleApp, TASK_STATUSES,
-    form::{quick::date_choices, readable_status},
+    form::quick::date_choices,
     presentation::{GROUP_TAG, custom_groups, tag_value},
-    status_label,
+    readable_status,
 };
 use crate::{
     route::Route,
@@ -121,7 +121,7 @@ impl CastleApp {
                 .submenu("Set status", window, cx, move |menu, _, _| {
                     TASK_STATUSES.into_iter().fold(menu, |menu, next| {
                         menu.item(
-                            status_item(status_label(next), TaskMenuAction::SetStatus(next))
+                            status_item(readable_status(next), TaskMenuAction::SetStatus(next))
                                 .disabled(next == status),
                         )
                     })

@@ -3,7 +3,7 @@
 
 use castle_runtime::{ATOM, Atom, Content, MarkKind, Position, ResolvedNoteLink, github_slug};
 use gpui::{AnyElement, Context, ListOffset, MouseButton, div, prelude::*, px};
-use markdown::{ParseOptions, mdast::Node, to_mdast};
+use markdown::mdast::Node;
 
 use super::NoteEditor;
 
@@ -40,12 +40,31 @@ impl NoteEditor {
         } else {
             return;
         };
+        self.reveal_destination(row, target, cx);
+    }
+
+    pub(super) fn jump_to_passage(&mut self, query: &str, cx: &mut Context<Self>) {
+        let find = |text| super::find::Find::first_hit(text, &self.state, &self.host);
+        let hit = find(query).or_else(|| {
+            query
+                .contains(' ')
+                .then(|| query.split_whitespace().max_by_key(|word| word.len()))
+                .flatten()
+                .and_then(find)
+        });
+        if let Some(at) = hit {
+            self.reveal_destination(self.row_of(at), Some(at), cx);
+        }
+    }
+
+    fn reveal_destination(&mut self, row: usize, target: Option<Position>, cx: &mut Context<Self>) {
         self.list.scroll_to(ListOffset {
             item_ix: row,
             offset_in_item: px(0.),
         });
         self.reveal = 0;
         self.pending_lines = None;
+        self.destination = target.map(|at| (at.block, cx.background_executor().now()));
         self.jump = target.filter(|p| p.cell.is_some() || p.offset > 0);
         cx.notify();
     }
@@ -118,7 +137,7 @@ impl NoteEditor {
 fn mention_number(source: &str, occurrence: &str) -> Option<usize> {
     let (line, column) = occurrence.split_once('-')?;
     let (line, column) = (line.parse::<usize>().ok()?, column.parse::<usize>().ok()?);
-    let root = to_mdast(source, &ParseOptions::gfm()).ok()?;
+    let root = castle_runtime::parse_markdown_ast(source)?;
     let mut stack = vec![&root];
     let mut nth = 0;
     while let Some(node) = stack.pop() {

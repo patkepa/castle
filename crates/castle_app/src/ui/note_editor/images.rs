@@ -1,21 +1,16 @@
 //! Clipboard images, files dropped on a note and the insert menu share one
 //! import path. The project owns the bytes before the note links to them.
 
-use std::{
-    io::Write,
-    path::{Path, PathBuf},
-};
-
 use anyhow::{Result, ensure};
-use castle_runtime::{Atom, LibraryClient, MarkKind, Selection};
-use gpui::{
-    ClipboardEntry, ClipboardItem, Context, Div, ExternalPaths, Image, PathPromptOptions, Window,
-    div, prelude::*, rgb,
-};
+use castle_runtime::{Atom, LibraryClient, Selection};
+use gpui::{Context, Div, ExternalPaths, PathPromptOptions, Window, div, prelude::*, rgb};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 
 use super::{NoteEditor, menus::tool};
-use crate::{theme::*, ui::media::NoteAssetKind};
+use crate::{
+    theme::*,
+    ui::media::clipboard::{Source, is_image},
+};
 
 #[derive(Default)]
 pub(super) struct Images {
@@ -31,41 +26,11 @@ impl Images {
     }
 }
 
-enum Source {
-    File(PathBuf),
-    Clipboard(Image),
-}
-
-fn is_image(path: &Path) -> bool {
-    path.to_str().and_then(NoteAssetKind::from_path) == Some(NoteAssetKind::Image)
-}
-
 fn add(source: Source, client: &LibraryClient) -> Result<Atom> {
-    let path = match source {
-        Source::File(path) => {
-            ensure!(is_image(&path), "Choose an image file.");
-            client.add_media(path)?
-        }
-        Source::Clipboard(image) => {
-            let suffix = format!(".{}", image.format().extension());
-            let mut file = tempfile::Builder::new()
-                .prefix("image-")
-                .suffix(&suffix)
-                .tempfile()?;
-            if is_image(file.path()) {
-                file.write_all(image.bytes())?;
-                client.add_media(file.path().to_owned())?
-            } else {
-                let mut png = tempfile::Builder::new()
-                    .prefix("image-")
-                    .suffix(".png")
-                    .tempfile()?;
-                image::load_from_memory(image.bytes())?
-                    .write_to(&mut png, image::ImageFormat::Png)?;
-                client.add_media(png.path().to_owned())?
-            }
-        }
-    };
+    let path = source.import(|path| {
+        ensure!(is_image(&path), "Choose an image file.");
+        client.add_media(path)
+    })?;
     const ENCODED: percent_encoding::AsciiSet = NON_ALPHANUMERIC
         .remove(b'.')
         .remove(b'/')
@@ -79,49 +44,6 @@ fn add(source: Source, client: &LibraryClient) -> Result<Atom> {
 }
 
 impl NoteEditor {
-    fn accepts_image(&self, selection: Selection) -> bool {
-        let (a, b) = (selection.anchor, selection.head);
-        if a.block != b.block || a.cell != b.cell {
-            return false;
-        }
-        let Some(index) = self.document().index_of(a.block) else {
-            return false;
-        };
-        let Some(text) = self.document().blocks()[index].text_at(a.cell) else {
-            return false;
-        };
-        !text.marks.iter().any(|mark| {
-            mark.kind == MarkKind::Code
-                && mark.range.start < a.offset.max(b.offset)
-                && mark.range.end > a.offset.min(b.offset)
-        })
-    }
-
-    pub(super) fn paste_image(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) -> bool {
-        let selected = self.state.selection();
-        if !self.accepts_image(selected) {
-            return false;
-        }
-        for entry in item.entries() {
-            let sources = match entry {
-                ClipboardEntry::Image(image) => vec![Source::Clipboard(image.clone())],
-                ClipboardEntry::ExternalPaths(files) => files
-                    .paths()
-                    .iter()
-                    .filter(|path| is_image(path))
-                    .cloned()
-                    .map(Source::File)
-                    .collect(),
-                _ => continue,
-            };
-            if !sources.is_empty() {
-                self.import_images(selected, Some(sources), cx);
-                return true;
-            }
-        }
-        false
-    }
-
     pub(super) fn drop_images(
         &mut self,
         paths: &ExternalPaths,
@@ -140,7 +62,7 @@ impl NoteEditor {
         self.import_images(selection, None, cx);
     }
 
-    fn import_images(
+    pub(super) fn import_images(
         &mut self,
         selection: Selection,
         sources: Option<Vec<Source>>,
@@ -149,7 +71,7 @@ impl NoteEditor {
         if self.images.busy || !self.images.pending.is_empty() {
             return;
         }
-        if !self.accepts_image(selection) {
+        if !self.accepts_inline_object(selection) {
             self.images.problem =
                 Some("Place the cursor in a paragraph or table cell to add an image.".into());
             cx.notify();
@@ -213,7 +135,7 @@ impl NoteEditor {
     }
 
     fn insert_images(&mut self, selection: Selection, cx: &mut Context<Self>) {
-        if !self.accepts_image(selection) {
+        if !self.accepts_inline_object(selection) {
             return;
         }
         let images = std::mem::take(&mut self.images.pending);

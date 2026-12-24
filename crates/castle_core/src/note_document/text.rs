@@ -2,7 +2,7 @@ use std::{cmp::Reverse, ops::Range};
 
 use super::write::source_of;
 
-/// Stands in [`Text::text`] for a link to a note, an image or a footnote.
+/// Stands in [`Text::text`] for one inline object.
 pub const ATOM: char = '\u{FFFC}';
 
 /// Text as it is shown, with its formatting beside it.
@@ -58,6 +58,10 @@ pub enum MarkKind {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Atom {
+    Math {
+        latex: String,
+        display: bool,
+    },
     Image {
         alt: String,
         address: String,
@@ -72,6 +76,27 @@ pub enum Atom {
     Footnote {
         label: String,
     },
+}
+
+impl Atom {
+    /// Only accept a formula the Markdown reader can recover after saving.
+    pub fn math(latex: &str, display: bool) -> Option<Self> {
+        let atom = Self::Math {
+            latex: latex.into(),
+            display,
+        };
+        (Self::read_math(&source_of(&atom))? == atom).then_some(atom)
+    }
+
+    pub(super) fn read_math(markdown: &str) -> Option<Self> {
+        let doc = super::NoteDocument::read_fragment(markdown);
+        let [block] = doc.blocks() else { return None };
+        let text = block.text()?;
+        let [math @ Self::Math { .. }] = &text.atoms[..] else {
+            return None;
+        };
+        (text.text == ATOM.to_string()).then(|| math.clone())
+    }
 }
 
 impl Text {

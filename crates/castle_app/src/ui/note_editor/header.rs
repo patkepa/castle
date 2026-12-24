@@ -177,11 +177,8 @@ impl NoteEditor {
         let Some(header) = &mut self.header else {
             return top.into_any_element();
         };
-        let library = self.host.snapshot.as_ref();
-        let note = library.and_then(|library| library.note_by_id(&self.host.note_id));
         let title = header.title.clone();
         let title_row = div()
-            .mt_3()
             .w_full()
             .text_size(metrics.note_title_size)
             .line_height(metrics.note_title_line_height)
@@ -269,22 +266,7 @@ impl NoteEditor {
                 cx.stop_propagation();
                 window.focus_prev(cx);
             }))
-            .when_some(note, |row, note| {
-                row.child(
-                    div()
-                        .text_size(gpui::px(9.))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(ACCENT_HOVER))
-                        .child(note.section_label.to_uppercase()),
-                )
-            })
             .child(title_input)
-            .when_some(note, |row, note| {
-                row.child(div().mt_3().text_xs().text_color(rgb(MUTED)).child(format!(
-                    "{} words  ·  {} min read  ·  {}",
-                    note.word_count, note.reading_minutes, note.relative_path
-                )))
-            })
             .child(header.fields.render(&self.state, &self.host, window, cx))
             .when_some(header.problem.clone(), |row, problem| {
                 row.child(

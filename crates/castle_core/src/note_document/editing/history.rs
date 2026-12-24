@@ -67,6 +67,20 @@ impl History {
 }
 
 impl EditorState {
+    /// A containing document can mirror the editor's undo steps. One key can
+    /// both complete a typing run and convert it into formatting. In that case
+    /// the intermediate text was never drawn, but Undo should still reach it.
+    pub fn field_history(&self) -> (usize, Option<String>) {
+        let depth = self.history.undo.len();
+        let Some(step) = self.history.undo.last().filter(|step| step.is_conversion) else {
+            return (depth, None);
+        };
+        let mut before = Self::new(self.document.clone());
+        before.history.undo.push(step.clone());
+        before.undo();
+        (depth, Some(before.document.write()))
+    }
+
     /// Makes one undo step of everything `edit` changes. An edit inside
     /// another one is part of it.
     pub(super) fn step<R>(&mut self, edit: impl FnOnce(&mut Self) -> R) -> R {
@@ -100,6 +114,7 @@ impl EditorState {
         if self.history.is_open {
             return edit(self);
         }
+        self.just_typed_divider = false;
         let caret = self.selection.head;
         let goes_on = (self.selection.is_caret() || matches!(kind, Some((RunKind::Title, _))))
             && self.history.run.is_some_and(|run| {
@@ -213,6 +228,7 @@ impl EditorState {
     }
 
     fn restore(&mut self, selection: Selection) {
+        self.just_typed_divider = false;
         self.selection = selection;
         self.pending = None;
         self.history.end_run();

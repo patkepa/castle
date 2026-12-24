@@ -11,7 +11,11 @@ use chrono::{Datelike, Local, NaiveDate};
 
 use crate::{
     route::{Route, folder_path},
-    ui::library::{recent_notes, title_case},
+    ui::{
+        library::{recent_notes, title_case},
+        preview::{marks, plain_preview},
+        tasks::readable_status,
+    },
 };
 
 /// The most of one kind a search keeps.
@@ -218,7 +222,7 @@ fn tasks(library: &AppSnapshot, query: &Query, today: NaiveDate) -> Vec<Hit> {
         .tasks
         .iter()
         .filter_map(|task| {
-            let mut rest = vec![task.description.as_str()];
+            let mut rest = vec![task.description.as_str(), readable_status(task.status)];
             rest.extend(task.tags.iter().map(String::as_str));
             rest.extend(task.people.iter().map(|person| person.name.as_str()));
             rest.extend(task.subtasks.iter().map(|subtask| subtask.title.as_str()));
@@ -228,8 +232,9 @@ fn tasks(library: &AppSnapshot, query: &Query, today: NaiveDate) -> Vec<Hit> {
         .collect::<Vec<_>>();
     // Open tasks first, the best matches among them, the soonest due first.
     found.sort_by(|(left_score, left), (right_score, right)| {
-        (left.status == TaskStatus::Done)
-            .cmp(&(right.status == TaskStatus::Done))
+        left.status
+            .is_closed()
+            .cmp(&right.status.is_closed())
             .then_with(|| right_score.cmp(left_score))
             .then_with(|| due_key(left).cmp(&due_key(right)))
     });
@@ -254,12 +259,7 @@ fn due_key(task: &Task) -> (bool, &str) {
 }
 
 fn task_detail(task: &Task, today: NaiveDate) -> String {
-    let status = match task.status {
-        TaskStatus::Todo => None,
-        TaskStatus::InProgress => Some("In progress"),
-        TaskStatus::Blocked => Some("Blocked"),
-        TaskStatus::Done => Some("Done"),
-    };
+    let status = (task.status != TaskStatus::Todo).then(|| readable_status(task.status));
     let due = parse_date(&task.target_date).map(|date| {
         let day = day_label(date, today);
         if task.target_time.is_empty() {
@@ -367,7 +367,7 @@ fn notes(client: Option<&LibraryClient>, library: &AppSnapshot, query: &Query) -
 }
 
 fn note_hit(note: &CatalogNote, marks: Vec<Range<usize>>, excerpt: String) -> Hit {
-    let excerpt = excerpt.split_whitespace().collect::<Vec<_>>().join(" ");
+    let excerpt = plain_preview(&excerpt);
     let place = note_place(note);
     Hit {
         kind: Kind::Notes,
@@ -409,19 +409,15 @@ fn folders(library: &AppSnapshot, query: &Query) -> Vec<Hit> {
             section.count,
         )
     });
-    let folders = library
-        .folders
-        .iter()
-        .filter(|folder| folder.note_count > 0)
-        .filter_map(|folder| {
-            let label = library.section(&folder.section_id)?.label.as_str();
-            Some((
-                folder.section_id.as_str(),
-                label,
-                folder.directory.as_slice(),
-                folder.note_count,
-            ))
-        });
+    let folders = library.folders.iter().filter_map(|folder| {
+        let label = library.section(&folder.section_id)?.label.as_str();
+        Some((
+            folder.section_id.as_str(),
+            label,
+            folder.directory.as_slice(),
+            folder.note_count,
+        ))
+    });
     let mut found = sections
         .chain(folders)
         .filter_map(|(section, section_label, directory, count)| {
@@ -432,7 +428,8 @@ fn folders(library: &AppSnapshot, query: &Query) -> Vec<Hit> {
                 .chain(directory.iter().map(|segment| title_case(segment)))
                 .collect::<Vec<_>>();
             let parent = trail[..trail.len() - 1].join(" / ");
-            let score = query.score(&label, &[&parent])?;
+            let name = directory.last().map_or(section, String::as_str);
+            let score = query.score(&label, &[&parent, name])?;
             let notes = if count == 1 { "note" } else { "notes" };
             Some((
                 score,
@@ -469,39 +466,6 @@ fn folders(library: &AppSnapshot, query: &Query) -> Vec<Hit> {
         .take(KIND_LIMIT)
         .map(|(_, _, hit)| hit)
         .collect()
-}
-
-/// The byte ranges of `text` that spell one of `tokens`, matched the way
-/// search matches: ignoring case and accents. Ranges are sorted and merged.
-pub(super) fn marks(text: &str, tokens: &[&str]) -> Vec<Range<usize>> {
-    // The normalized text, and for each of its bytes the original character.
-    let mut normalized = String::new();
-    let mut origin = Vec::new();
-    for (start, character) in text.char_indices() {
-        let end = start + character.len_utf8();
-        let folded = normalize_search_text(&text[start..end]);
-        origin.extend(std::iter::repeat_n(start..end, folded.len()));
-        normalized.push_str(&folded);
-    }
-    let mut ranges = tokens
-        .iter()
-        .filter(|token| !token.is_empty())
-        .flat_map(|token| {
-            normalized
-                .match_indices(token)
-                .map(|(at, _)| origin[at].start..origin[at + token.len() - 1].end)
-                .collect::<Vec<_>>()
-        })
-        .collect::<Vec<_>>();
-    ranges.sort_by_key(|range| range.start);
-    let mut merged: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
-    for range in ranges {
-        match merged.last_mut() {
-            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
-            _ => merged.push(range),
-        }
-    }
-    merged
 }
 
 fn parse_date(value: &str) -> Option<NaiveDate> {

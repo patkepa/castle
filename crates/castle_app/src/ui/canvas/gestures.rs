@@ -3,6 +3,7 @@ use super::{
     CastleApp, OpenCanvas,
     geometry::snap,
     geometry::{Rect, canvas_coordinate},
+    map_card::MapPan,
 };
 #[cfg(all(target_os = "ios", not(test)))]
 use crate::ui::surface_touch::PanKind;
@@ -16,6 +17,7 @@ type WorldPoint = (f64, f64);
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum PlacementTool {
     Card(CanvasNodeKind),
+    Map,
     Widget(&'static str),
     Media,
     Task,
@@ -44,12 +46,18 @@ impl PlacementTool {
     }
 }
 
-#[derive(Clone, Copy)]
+/// What a press on the board does if it is let go before the board moves.
+pub(super) enum Click {
+    Deselect,
+    Select(String),
+}
+
 pub(super) enum SurfaceGesture {
+    Drawing(super::drawing::Draft),
     Pan {
         previous: Point<Pixels>,
-        from_image: bool,
         button: MouseButton,
+        click: Option<Click>,
     },
     Box {
         start: WorldPoint,
@@ -59,8 +67,8 @@ pub(super) enum SurfaceGesture {
 }
 
 impl SurfaceGesture {
-    pub fn bounds(self) -> Option<Rect> {
-        let Self::Box { start, end, kind } = self else {
+    pub fn bounds(&self) -> Option<Rect> {
+        let &Self::Box { start, end, kind } = self else {
             return None;
         };
         let w = (end.0 - start.0).abs();
@@ -78,13 +86,30 @@ impl SurfaceGesture {
 }
 
 impl OpenCanvas {
+    /// Sets what the press that began a pan does as a click. A drag moves the
+    /// board and leaves the selection as it was.
+    pub(super) fn set_pan_click(&mut self, on_click: Click) -> bool {
+        let Some(SurfaceGesture::Pan {
+            button: MouseButton::Left,
+            click,
+            ..
+        }) = &mut self.gesture
+        else {
+            return false;
+        };
+        *click = Some(on_click);
+        true
+    }
+
     pub(super) fn zoom_canvas(&mut self, pointer: Option<Point<Pixels>>, zoom: f64) -> bool {
+        self.motion.stop_camera();
         let zoom = zoom.clamp(self.min_zoom, 2.);
         if zoom == self.viewport.zoom {
             return false;
         }
         let anchor = self.canvas_world_point(pointer);
         self.viewport.zoom = zoom;
+        self.port = None;
         let after = self.canvas_world_point(pointer);
         self.viewport.x += anchor.0 - after.0;
         self.viewport.y += anchor.1 - after.1;
@@ -109,29 +134,31 @@ impl CastleApp {
         {
             return None;
         }
-        if active.widget_at(start, cx) {
+        if active.live_widget_at(start, cx) {
             return Some(PanKind::Widget);
         }
         if multiple_fingers {
             return Some(PanKind::Surface);
         }
+        // GPUI delivers unfiltered finger and stylus samples to the drawing
+        // layer. Leave two-finger pan and pinch to UIKit.
+        if active.drawing.tool.is_some() {
+            return None;
+        }
 
-        let (x, y) = active.canvas_world_point(Some(start));
-        let card = active
-            .document
-            .data
-            .nodes
-            .iter()
-            .filter(|node| {
-                let rect = active.rect_for(node);
-                x >= rect.x as f64
-                    && x <= (rect.x + rect.width) as f64
-                    && y >= rect.y as f64
-                    && y <= (rect.y + rect.height) as f64
-            })
-            // Groups are painted behind all other cards. Within each layer
-            // the last matching card is on top.
-            .max_by_key(|node| node.kind != CanvasNodeKind::Group);
+        if let Some((id, corner)) = active.touched_corner(start) {
+            let id = id.to_owned();
+            self.begin_canvas_drag(&id, start, Some(corner), cx);
+            self.canvas.active.as_ref()?.drag.as_ref()?;
+            return Some(PanKind::Object);
+        }
+
+        // GPUI supplies vertical scrolling and momentum inside the PDF.
+        // Its header remains a handle for moving the whole card.
+        if active.pdf_at(start, false).is_some() {
+            return None;
+        }
+        let card = active.widget_at(active.canvas_world_point(Some(start)));
         let Some(card) = card else {
             return Some(PanKind::Surface);
         };
@@ -159,48 +186,13 @@ impl CastleApp {
 impl OpenCanvas {
     /// Moves the board with a finger, by `delta` on screen.
     pub(super) fn pan_canvas(&mut self, delta: Point<Pixels>) {
+        self.motion.stop_camera();
         self.viewport.x -= f64::from(f32::from(delta.x)) / self.viewport.zoom;
         self.viewport.y -= f64::from(f32::from(delta.y)) / self.viewport.zoom;
     }
 }
 
 impl CastleApp {
-    /// Carries a finger's fling on across the board, frame by frame.
-    pub(in crate::ui) fn animate_canvas(&mut self, window: &mut Window) {
-        if self.route != crate::route::Route::Canvas {
-            return;
-        }
-        let Some(active) = &mut self.canvas.active else {
-            return;
-        };
-        if let Some(step) = active.touch.step_fling() {
-            active.pan_canvas(step);
-            window.request_animation_frame();
-        }
-    }
-
-    pub(super) fn fit_canvas(&mut self, selection: bool, cx: &mut Context<Self>) {
-        let Some(active) = &mut self.canvas.active else {
-            return;
-        };
-        if selection && active.selected.is_empty() {
-            return;
-        }
-        let room = active.scroll.bounds().size;
-        let nodes = active
-            .document
-            .data
-            .nodes
-            .iter()
-            .filter(|n| !selection || active.selected.contains(&n.id));
-        active.viewport = super::viewport::CanvasViewport::fit_to(
-            nodes,
-            f32::from(room.width) as f64,
-            f32::from(room.height) as f64,
-        );
-        active.min_zoom = active.viewport.zoom.min(0.25);
-        cx.notify();
-    }
     pub(super) fn choose_canvas_tool(
         &mut self,
         kind: Option<PlacementTool>,
@@ -238,11 +230,6 @@ impl CastleApp {
             return;
         }
         self.begin_canvas_surface(event, window, cx);
-        if let Some(SurfaceGesture::Pan { from_image, .. }) =
-            self.canvas.active.as_mut().and_then(|a| a.gesture.as_mut())
-        {
-            *from_image = true;
-        }
     }
     pub(super) fn begin_canvas_surface(
         &mut self,
@@ -253,6 +240,7 @@ impl CastleApp {
         let Some(active) = &mut self.canvas.active else {
             return;
         };
+        active.motion.stop_camera();
         let start = active.canvas_world_point(Some(event.position));
         if active.card_dialog.is_some() || active.connection.dragging() {
             return;
@@ -272,7 +260,7 @@ impl CastleApp {
                 SurfaceGesture::Pan {
                     previous: event.position,
                     button: event.button,
-                    from_image: false,
+                    click: None,
                 }
             },
         );
@@ -287,30 +275,36 @@ impl CastleApp {
         let Some(active) = &mut self.canvas.active else {
             return;
         };
-        let Some(gesture) = active.gesture else {
+        let Some(gesture) = active.gesture.take() else {
             return;
         };
         let end = active.canvas_world_point(Some(event.position));
         active.gesture = match gesture {
+            SurfaceGesture::Drawing(mut draft)
+                if event.pressed_button == Some(MouseButton::Left) =>
+            {
+                draft.update(active, end, false);
+                Some(SurfaceGesture::Drawing(draft))
+            }
             SurfaceGesture::Pan {
                 previous,
                 button,
-                from_image,
+                click,
             } if event.pressed_button == Some(button) => {
                 let delta = event.position - previous;
-                if from_image {
-                    if f32::from(delta.x).hypot(f32::from(delta.y)) < 3. {
-                        return;
-                    }
-                    active.selected.clear();
-                    active.value = None;
+                if click.is_some() && f32::from(delta.x).hypot(f32::from(delta.y)) < 3. {
+                    active.gesture = Some(SurfaceGesture::Pan {
+                        previous,
+                        button,
+                        click,
+                    });
+                    return;
                 }
-                active.viewport.x -= f32::from(delta.x) as f64 / active.viewport.zoom;
-                active.viewport.y -= f32::from(delta.y) as f64 / active.viewport.zoom;
+                active.pan_canvas(delta);
                 Some(SurfaceGesture::Pan {
                     previous: event.position,
-                    from_image: false,
                     button,
+                    click: None,
                 })
             }
             SurfaceGesture::Box { start, kind, .. }
@@ -334,7 +328,22 @@ impl CastleApp {
         let Some(gesture) = active.gesture.take() else {
             return;
         };
-        if let SurfaceGesture::Box { start, kind, .. } = gesture {
+        if let SurfaceGesture::Drawing(draft) = gesture {
+            if event.button == MouseButton::Left {
+                self.finish_drawing(draft, event.position, cx);
+            }
+        } else if let SurfaceGesture::Pan {
+            button,
+            click: Some(click),
+            ..
+        } = &gesture
+            && event.button == *button
+        {
+            match click {
+                Click::Deselect => self.set_canvas_selection(Default::default(), cx),
+                Click::Select(id) => self.select_canvas_node(id, cx),
+            }
+        } else if let SurfaceGesture::Box { start, kind, .. } = gesture {
             let end = active.canvas_world_point(Some(event.position));
             let bounds = SurfaceGesture::Box { start, end, kind }.bounds().unwrap();
             if let Some(tool) = kind {
@@ -389,6 +398,7 @@ impl CastleApp {
         }
         match tool {
             PlacementTool::Card(kind) => self.request_card(kind, bounds, source, window, cx),
+            PlacementTool::Map => self.request_map(bounds, None, window, cx),
             PlacementTool::Media => self.pick_canvas_media(Some(bounds), cx),
             PlacementTool::Task => self.request_task_card(bounds, source, None, window, cx),
             PlacementTool::Widget(id) => self.insert_widget(id, bounds, source, window, cx),
@@ -413,6 +423,14 @@ impl Drag {
         }
         let content = self.content.as_deref()?;
         (content as &dyn std::any::Any).downcast_ref()
+    }
+
+    pub(super) fn map_pan_for(&self, id: &str) -> Option<&MapPan> {
+        self.content_for(id)
+    }
+
+    pub(super) fn resizing(&self) -> Option<Handle> {
+        self.resize
     }
 
     pub(super) fn moving_ids(&self) -> Option<&std::collections::HashSet<String>> {
@@ -440,13 +458,15 @@ impl CastleApp {
         resize: Option<Handle>,
         cx: &mut Context<Self>,
     ) {
-        if resize.is_some()
-            || !self
-                .canvas
-                .active
-                .as_ref()
-                .is_some_and(|a| a.selected.contains(id))
-        {
+        if let Some(active) = &mut self.canvas.active {
+            active.motion.stop_camera();
+        }
+        let selected = self
+            .canvas
+            .active
+            .as_ref()
+            .is_some_and(|a| a.selected.contains(id));
+        if resize.is_some() || !selected {
             self.select_canvas_node(id, cx);
         }
         let Some(active) = self
@@ -469,7 +489,7 @@ impl CastleApp {
         let rect = Rect::from(node);
         let content = resize
             .is_none()
-            .then(|| super::elements::start_drag(active, node, start))
+            .then(|| super::elements::start_drag(active, node, start, selected))
             .flatten();
         active.drag = Some(Drag {
             content,
@@ -571,8 +591,15 @@ impl CastleApp {
 
 /// A card or inspector can cover the original hitbox during a drag. Once pressed,
 /// keep delivering motion and release to the gesture that owns the pointer.
-pub(super) fn capture_pointer(app: gpui::WeakEntity<CastleApp>, window: &mut Window) {
+pub(super) fn capture_pointer(
+    app: gpui::WeakEntity<CastleApp>,
+    board: gpui::Hitbox,
+    window: &mut Window,
+) {
     let moves = app.clone();
+    let presses = app.clone();
+    let exits = app.clone();
+    let pressed_board = board.clone();
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
         if phase != gpui::DispatchPhase::Capture {
             return;
@@ -587,18 +614,42 @@ pub(super) fn capture_pointer(app: gpui::WeakEntity<CastleApp>, window: &mut Win
                 this.move_wire(event, window, cx);
             } else if active.gesture.is_some() {
                 this.move_canvas_surface(event, window, cx);
+            } else {
+                let free = event.pressed_button.is_none() && board.is_hovered(window);
+                this.approach_port(free.then_some(event.position), cx);
             }
         });
+    });
+    // A finger lands without coming close first, so a tap by a side shows its
+    // point and the next one takes it.
+    window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+        if phase == gpui::DispatchPhase::Capture {
+            let on_board = pressed_board.is_hovered(window);
+            let _ = presses.update(cx, |this, cx| {
+                this.approach_port(on_board.then_some(event.position), cx);
+            });
+        }
+    });
+    window.on_mouse_event(move |_: &gpui::MouseExitEvent, phase, _, cx| {
+        if phase == gpui::DispatchPhase::Capture {
+            let _ = exits.update(cx, |this, cx| this.approach_port(None, cx));
+        }
     });
     window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
         if phase != gpui::DispatchPhase::Capture {
             return;
         }
         let _ = app.update(cx, |this, cx| {
-            let Some(active) = &this.canvas.active else {
+            let Some(active) = &mut this.canvas.active else {
                 return;
             };
-            if active.drag.is_some() && event.button == MouseButton::Left {
+            if let Some(drag) = &mut active.drag
+                && event.button == MouseButton::Left
+            {
+                if let Some(content) = &mut drag.content {
+                    let offset = event.position - drag.start;
+                    content.update(f32::from(offset.x), f32::from(offset.y));
+                }
                 this.finish_canvas_drag(cx);
             } else if active.connection.dragging() && event.button == MouseButton::Left {
                 this.finish_wire(event, window, cx);

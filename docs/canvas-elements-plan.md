@@ -99,17 +99,24 @@ can keep its internal pin IDs because each edit targets a specific node.
 Coordinates are included in exports. Board limits still apply, including
 8 MiB and 10,000 combined nodes and edges.
 
+The [Pinned location card](../crates/castle_app/src/ui/canvas/map_card.rs)
+uses the same version with one pin and a saved `zoom` level. The optional
+`zoomFraction` preserves intermediate zoom levels. Panning moves the pin,
+and the saved view keeps drawings aligned with the map. A **Map** widget
+keeps its camera local even when it contains just one pin.
+
 ## Input and history
 
 - An inactive widget moves with the board. Activating it transfers focus.
   The title, handles and connectors stay under board control. Escape cancels
-  a draft or local interaction first, then exits the widget.
+  any drag, exits the widget and clears the selection. An open form handles
+  Escape first and returns focus to the widget.
 - A live instance can identify its input surface and handle native gestures.
   The map claims wheel and pinch over its body. The shared
   [MapView](../crates/castle_app/src/ui/map.rs) supplies projection,
   camera, tile cache, attribution and marker selection. Pin editing is
   opt-in so the People map keeps its existing behavior.
-- Camera changes, marker selection and tile arrival are transient. Pin
+- Widget camera changes, marker selection and tile arrival are transient. Pin
   drag previews remain local until release. A completed edit, including
   creating a card together with a connector, takes one undo step.
   [Model orbit](../crates/castle_app/src/ui/canvas/model.rs) uses the

@@ -1,5 +1,4 @@
-//! What stands inside a line as one unit: links to notes, images and
-//! footnote numbers.
+//! Links to notes, images, equations and footnote numbers inside a line.
 
 use std::sync::{
     Arc,
@@ -36,6 +35,11 @@ struct Object {
 }
 
 enum Kind {
+    Math {
+        latex: SharedString,
+        display: bool,
+        is_alone: bool,
+    },
     Link(SharedString),
     Footnote(SharedString),
     Asset {
@@ -115,6 +119,17 @@ impl Host {
             is_alone,
         };
         let (kind, name) = match atom {
+            Atom::Math { latex, display } => {
+                let latex = SharedString::from(latex.clone());
+                (
+                    Kind::Math {
+                        latex: latex.clone(),
+                        display: *display,
+                        is_alone,
+                    },
+                    latex,
+                )
+            }
             Atom::Footnote { label } => {
                 let number = numbering.footnote(label);
                 let name = format!("Footnote {number}").into();
@@ -201,6 +216,18 @@ impl MarkdownPlugin for Objects {
         let Object { kind, room } = node.data()?;
         let width = room.width(page_width);
         Some(match kind {
+            Kind::Math {
+                latex,
+                display,
+                is_alone,
+            } => crate::ui::markdown::math::inline(
+                latex,
+                *display,
+                *is_alone,
+                context.font_size(),
+                width,
+                cx,
+            ),
             Kind::Link(label) => InlineElement::new(
                 div()
                     .max_w(width)

@@ -7,7 +7,10 @@ use gpui_kit::component::{
 };
 
 use super::CastleApp;
-use crate::{theme::*, ui::sidebar::sidebar_label};
+use crate::{
+    theme::*,
+    ui::{library::plural, sidebar::sidebar_label},
+};
 
 impl CastleApp {
     pub(in crate::ui) fn tasks_sidebar(
@@ -17,7 +20,7 @@ impl CastleApp {
     ) -> Div {
         let today = Local::now().date_naive();
         div()
-            .child(sidebar_label("Groups").child(self.task_options(false, cx)))
+            .child(sidebar_label("Groups"))
             .children(self.task_groups().enumerate().map(|(index, group)| {
                 let count = library
                     .tasks
@@ -33,7 +36,10 @@ impl CastleApp {
                     selected,
                 );
                 self.first_sidebar_row(row, index == 0, selected)
-                    .aria_label(format!("{label}, {count} tasks"))
+                    .aria_label(format!(
+                        "{label}, {count} {}",
+                        plural(count, "task", "tasks")
+                    ))
                     .child(
                         div()
                             .flex_none()

@@ -47,6 +47,21 @@ impl Find {
         if self.query.is_empty() || !self.open() {
             return;
         }
+        self.scan(state, host, false);
+    }
+
+    /// Use the same mapping from rendered labels to document positions as
+    /// Find. Opening a result never changes the selection or the undo stack.
+    pub(super) fn first_hit(query: &str, state: &EditorState, host: &Host) -> Option<Position> {
+        let mut find = Self {
+            query: query.to_owned(),
+            ..Self::default()
+        };
+        find.scan(state, host, true);
+        find.matches.first().map(|(_, hit)| hit.anchor)
+    }
+
+    fn scan(&mut self, state: &EditorState, host: &Host, first_only: bool) {
         let Ok(pattern) = RegexBuilder::new(&regex::escape(&self.query))
             .case_insensitive(true)
             .build()
@@ -55,6 +70,9 @@ impl Find {
         };
         for (index, block) in state.document().blocks().iter().enumerate() {
             for (cell, text) in block.leaves() {
+                if first_only && !self.matches.is_empty() {
+                    return;
+                }
                 let position = |offset| Position {
                     block: block.id(),
                     cell,
@@ -83,6 +101,7 @@ impl Find {
                     visible.push_str(&text[from..offset]);
                     let start = visible.len();
                     match atom {
+                        Atom::Math { latex, .. } => visible.push_str(latex),
                         Atom::Image { alt, .. } if !alt.is_empty() => visible.push_str(alt),
                         Atom::NoteLink {
                             target,
@@ -269,7 +288,11 @@ impl NoteEditor {
                 .items_center()
                 .gap_1()
                 .py_1()
-                .px(FormFactor::current().metrics().editor_bar_inset_x)
+                .px(if self.field.is_some() {
+                    gpui::rems(0.25)
+                } else {
+                    FormFactor::current().metrics().editor_bar_inset_x
+                })
                 .bg(rgb(PANEL))
                 .border_b_1()
                 .border_color(rgb(LINE))

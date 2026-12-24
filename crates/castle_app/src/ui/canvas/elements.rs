@@ -47,9 +47,13 @@ pub(super) fn start_drag(
     active: &OpenCanvas,
     node: &CanvasNode,
     point: Point<Pixels>,
+    was_selected: bool,
 ) -> Option<Box<dyn BodyDrag>> {
     match resolve(node, None) {
         Resolved::Media(CanvasMediaKind::Model) => super::model::orbit_start(active, node, point),
+        Resolved::PinnedMap(_) if was_selected && active.selected.len() == 1 => Some(Box::new(
+            super::map_card::MapPan::for_card(active, node, point)?,
+        )),
         _ => None,
     }
 }
@@ -81,7 +85,6 @@ pub(super) trait Instance {
     fn contains(&self, _point: Point<Pixels>, _cx: &App) -> bool {
         false
     }
-    #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
     fn magnify(&self, _point: Point<Pixels>, _delta: f64, _cx: &mut Context<CastleApp>) {}
     #[cfg(all(target_os = "ios", not(test)))]
     fn pan(&self, _delta: Point<Pixels>, _cx: &mut Context<CastleApp>) {}
@@ -182,7 +185,7 @@ impl OpenCanvas {
         });
     }
 
-    pub(super) fn widget_at(&self, point: Point<Pixels>, cx: &App) -> bool {
+    pub(super) fn live_widget_at(&self, point: Point<Pixels>, cx: &App) -> bool {
         if self.space_pan
             || self.drag.is_some()
             || self.gesture.is_some()
@@ -197,22 +200,10 @@ impl OpenCanvas {
         if !live.view.contains(point, cx) {
             return false;
         }
-        let (x, y) = self.canvas_world_point(Some(point));
-        self.document
-            .data
-            .nodes
-            .iter()
-            .rev()
-            .find(|n| {
-                let r = self.rect_for(n);
-                n.kind != CanvasNodeKind::Group
-                    && (r.x as f64..=(r.x + r.width) as f64).contains(&x)
-                    && (r.y as f64..=(r.y + r.height) as f64).contains(&y)
-            })
+        self.widget_at(self.canvas_world_point(Some(point)))
             .is_some_and(|n| n.id == live.id)
     }
 
-    #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
     pub(super) fn widget_zoom(
         &self,
         point: Point<Pixels>,
@@ -407,14 +398,6 @@ impl CastleApp {
             if let Some(live) = &active.live {
                 live.focus.focus(window, cx);
             }
-        } else if let Some(live) = &active.live {
-            if active.drag.is_none() && !live.view.cancel(cx) {
-                active.live = None;
-                active.focus.focus(window, cx);
-            }
-            active.drag = None;
-            active.gesture = None;
-            active.connection = Default::default();
         } else {
             return false;
         }

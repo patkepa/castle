@@ -14,6 +14,7 @@ pub(super) use editor::LeavePersonEditor;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
+use std::time::Instant;
 
 use castle_runtime::{
     AppSnapshot, RelationshipEdge, RelationshipEdgeKind as Edge, RelationshipNode,
@@ -37,12 +38,15 @@ use super::{
         FitPeopleGraph, OpenSelected, TogglePeopleSimulation, ZoomInPeopleGraph, ZoomOutPeopleGraph,
     },
     form_factor::FormFactor,
+    icons::motion,
     markdown,
     sidebar::sidebar_label,
     text_input::{TextInput, TextInputKind},
 };
 use crate::{route::Route, theme::*};
 use model::{RelationshipIndex, matches_query, visible_category};
+
+const PROFILE_WIDTH: f32 = 365.;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -74,6 +78,8 @@ pub(super) struct PeopleState {
     show_links: bool,
     graph_scroll: ScrollHandle,
     graph_focus: FocusHandle,
+    node_focus: HashMap<String, FocusHandle>,
+    focused_node: Option<FocusHandle>,
     simulation: simulation::Simulation,
     simulation_running: bool,
     simulation_key: Option<(u64, u64)>,
@@ -96,6 +102,7 @@ pub(super) struct PeopleState {
     hovered: Option<String>,
     avatars: HashMap<String, PathBuf>,
     graph_origin: Point<Pixels>,
+    centering: Option<(Point<Pixels>, Instant)>,
     touch: touch::GraphTouch,
 }
 
@@ -149,6 +156,8 @@ impl PeopleState {
             show_links: false,
             graph_scroll: ScrollHandle::new(),
             graph_focus: cx.focus_handle().tab_stop(true),
+            node_focus: HashMap::new(),
+            focused_node: None,
             simulation: simulation::Simulation::default(),
             simulation_running: true,
             simulation_key: None,
@@ -167,11 +176,24 @@ impl PeopleState {
             hovered: None,
             avatars: HashMap::new(),
             graph_origin: Point::default(),
+            centering: None,
             touch: touch::GraphTouch::default(),
         }
     }
 
+    pub(super) fn leave(&mut self, cx: &mut Context<CastleApp>) {
+        self.centering = None;
+        self.hovered = None;
+        self.focused_node = None;
+        self.drag = None;
+        self.touch.stop_fling();
+        self.controls_open = false;
+        self.map.end_drag(cx);
+    }
+
     pub(super) fn reset(&mut self, cx: &mut Context<CastleApp>) {
+        self.leave(cx);
+        self.node_focus.clear();
         self.search.update(cx, |input, cx| input.clear(cx));
         self.mode = Mode::Graph;
         self.browser = Browser::Tree;
@@ -206,6 +228,7 @@ impl PeopleState {
     }
 
     fn reset_simulation(&mut self) {
+        self.centering = None;
         self.hovered = None;
         self.auto_fit = true;
         self.pins.clear();
@@ -221,8 +244,21 @@ impl PeopleState {
             .unwrap_or((node.x, node.y))
     }
 
+    fn inspector_space(&self, width: f32) -> f32 {
+        if self.phone_view.is_none()
+            && self.mode == Mode::Graph
+            && width > 900.
+            && self.selected.is_some()
+        {
+            246.
+        } else {
+            0.
+        }
+    }
+
     /// Frames the laid-out graph in its viewport; returns whether it could.
     fn fit_graph(&mut self) -> bool {
+        self.centering = None;
         let Some(((left, top), (right, bottom))) = self.simulation.extent(&self.pins) else {
             return false;
         };
@@ -232,13 +268,8 @@ impl PeopleState {
         if width < 1. || height < 1. {
             return false;
         }
-        let full = self.phone_view.is_none() && self.mode == Mode::Graph;
         let left_pad = 48.;
-        let right_pad = if full && width > 900. && self.selected.is_some() {
-            294.
-        } else {
-            48.
-        };
+        let right_pad = left_pad + self.inspector_space(width);
         let (top_pad, bottom_pad) = (54., 54.);
         let scale = ((width - left_pad - right_pad).max(40.) / (right - left).max(64.))
             .min((height - top_pad - bottom_pad).max(40.) / (bottom - top).max(64.))
@@ -301,7 +332,7 @@ impl PeopleState {
 }
 
 impl CastleApp {
-    pub(super) fn animate_people_graph(&mut self, window: &mut Window) {
+    pub(super) fn animate_people_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.route != Route::RelationshipGraph
             || !self.people.graph_visible()
             || self.library_chooser_visible
@@ -330,6 +361,15 @@ impl CastleApp {
                 .filter(|node| self.people.node_visible(node))
                 .map(|node| node.id.as_str())
                 .collect::<HashSet<_>>();
+            self.people
+                .node_focus
+                .retain(|id, _| visible.contains(id.as_str()));
+            for id in &visible {
+                self.people
+                    .node_focus
+                    .entry((*id).to_owned())
+                    .or_insert_with(|| cx.focus_handle().tab_stop(true));
+            }
             let edges = self.people.graph_edges(view, &visible);
             self.people.avatars = view
                 .nodes
@@ -351,6 +391,9 @@ impl CastleApp {
             );
             self.people.simulation_key = Some(key);
         }
+        self.people.focused_node = window
+            .focused(cx)
+            .filter(|_| self.people.graph_focus.contains_focused(window, cx));
         if self.people.simulation_running && self.people.simulation.active() {
             let grabbed = match self.people.drag.as_ref().map(|drag| &drag.target) {
                 Some(DragTarget::Node { id, x, y }) => Some((id.as_str(), *x, *y)),
@@ -370,6 +413,45 @@ impl CastleApp {
             } else {
                 self.people.auto_fit = false;
             }
+        }
+        self.center_selected_person(window, cx);
+    }
+
+    fn center_selected_person(&mut self, window: &Window, cx: &Context<Self>) {
+        let people = &mut self.people;
+        let Some((from, start)) = people.centering.take() else {
+            return;
+        };
+        let Some(id) = people.selected.as_deref() else {
+            return;
+        };
+        let Some((x, y)) = people
+            .pins
+            .get(id)
+            .copied()
+            .or_else(|| people.simulation.position(id))
+        else {
+            return;
+        };
+        let room = people.graph_scroll.bounds().size;
+        // Center in the space beside the floating details on a wide graph.
+        let reserved = px(people.inspector_space(f32::from(room.width)));
+        let target = point(
+            (room.width - reserved) / 2. - px(x * people.zoom),
+            room.height / 2. - px(y * people.zoom),
+        );
+        let t = cx
+            .background_executor()
+            .now()
+            .duration_since(start)
+            .as_secs_f32()
+            / super::motion::TRAVEL.as_secs_f32();
+        if t >= 1. || cx.reduce_motion() {
+            people.graph_origin = target;
+        } else {
+            people.graph_origin = from + (target - from) * gpui::ease_in_out(t);
+            people.centering = Some((from, start));
+            window.request_animation_frame();
         }
     }
 
@@ -406,6 +488,7 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) {
         self.people.auto_fit = false;
+        self.people.centering = None;
         self.people.touch.stop_fling();
         let previous = self.people.zoom;
         self.people.zoom = (previous * factor).clamp(0.15, 1.8);
@@ -431,6 +514,23 @@ impl CastleApp {
         self.people.set_grouping("known_from");
         cx.notify();
         true
+    }
+
+    pub(super) fn clear_person_selection(&mut self) {
+        self.people.selected = None;
+        self.people.centering = None;
+    }
+
+    pub(super) fn selected_person(&self) -> Option<&RelationshipNode> {
+        let id = self.people.selected.as_deref()?;
+        self.library_state
+            .snapshot()?
+            .relationship_views()?
+            .views
+            .get(self.people.grouping)?
+            .nodes
+            .iter()
+            .find(|node| node.id == id && node.kind == Kind::Person)
     }
 
     /// Opens a search result by its source note ID in the current People view.
@@ -463,11 +563,18 @@ impl CastleApp {
             return;
         }
         self.people.selected = Some(id.to_owned());
+        self.track_current_document();
+        if self.people.graph_visible() {
+            self.people.touch.stop_fling();
+            self.people.auto_fit = false;
+            self.people.centering =
+                Some((self.people.graph_origin, cx.background_executor().now()));
+        }
         self.people.profile_scroll = ScrollHandle::new();
         cx.notify();
     }
 
-    fn set_people_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+    pub(super) fn set_people_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
         if mode == self.people.mode {
             return;
         }
@@ -484,19 +591,26 @@ impl CastleApp {
         cx.notify();
     }
 
-    fn people_view_tabs(&self, cx: &mut Context<Self>) -> Vec<gpui::Stateful<Div>> {
-        [
-            (Mode::Split, "Split view"),
-            (Mode::Hierarchy, "Hierarchy view"),
-            (Mode::Graph, "Graph view"),
-            (Mode::Map, "Map"),
-        ]
-        .into_iter()
-        .map(|(choice, label)| {
-            people_button(label, label, self.people.mode == choice)
-                .on_click(cx.listener(move |this, _, _, cx| this.set_people_mode(choice, cx)))
-        })
-        .collect()
+    fn people_view_tabs(&self, cx: &mut Context<Self>) -> Div {
+        let modes = [
+            (Mode::Split, "Split view", "Split"),
+            (Mode::Hierarchy, "Hierarchy view", "Hierarchy"),
+            (Mode::Graph, "Graph view", "Graph"),
+            (Mode::Map, "Map", "Map"),
+        ];
+        super::controls::view_switcher(
+            "people-view-selection",
+            modes
+                .iter()
+                .position(|(choice, _, _)| *choice == self.people.mode)
+                .unwrap_or_default(),
+            modes.map(|(choice, id, label)| {
+                super::controls::toolbar_button(id)
+                    .accessibility_label(id)
+                    .label(label)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_people_mode(choice, cx)))
+            }),
+        )
     }
 
     pub(super) fn render_people(&self, library: &AppSnapshot, cx: &mut Context<Self>) -> Div {
@@ -522,7 +636,7 @@ impl CastleApp {
                         .py_2()
                         .border_b_1()
                         .border_color(rgb(LINE))
-                        .children(self.people_view_tabs(cx)),
+                        .child(self.people_view_tabs(cx)),
                 )
                 .child(self.render_people_map(library, view, cx));
         }
@@ -555,18 +669,21 @@ impl CastleApp {
             .min_h_0()
             .min_w_0()
             .child(
-                div()
-                    .id("people-toolbar")
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(rgb(LINE))
-                    .children(self.sidebar_toggle(cx))
-                    .children(self.people_view_tabs(cx)),
+                self.document_drag_source(
+                    div()
+                        .id("people-toolbar")
+                        .debug_selector(|| "people-toolbar".into()),
+                    cx,
+                )
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .border_b_1()
+                .border_color(rgb(LINE))
+                .child(self.people_view_tabs(cx)),
             )
             .when(mode == Mode::Split, |workspace| {
                 workspace.child(
@@ -618,13 +735,23 @@ impl CastleApp {
                             })
                             .child(main),
                     )
-                    .when(
-                        mode == Mode::Split || selected.is_some() || self.people.editor.is_some(),
-                        |workspace| {
-                            workspace
-                                .child(self.render_person_profile(library, &index, selected, cx))
-                        },
-                    ),
+                    .map(|workspace| {
+                        if self.people.editor.is_some()
+                            || (mode == Mode::Split && browser != Browser::Graph)
+                        {
+                            return workspace
+                                .child(self.render_person_profile(library, &index, selected, cx));
+                        }
+                        let profile = selected.map(|node| {
+                            self.render_person_profile(library, &index, Some(node), cx)
+                        });
+                        workspace.child(super::motion::inspector(
+                            "people-profile",
+                            PROFILE_WIDTH,
+                            NAV,
+                            profile,
+                        ))
+                    }),
             )
     }
 
@@ -884,15 +1011,19 @@ impl CastleApp {
                         let drag_id = id.clone();
                         let (x, y) = self.people.graph_position(node);
                         let radius = simulation::node_radius(node.kind) * scale;
-                        let active = Some(node.id.as_str()) == focus;
+                        let handle = self.people.node_focus.get(&id);
+                        let focused =
+                            handle.is_some() && self.people.focused_node.as_ref() == handle;
+                        let active = focused || Some(node.id.as_str()) == focus;
                         let searched = matches.contains(node.id.as_str());
                         let neighbor = neighbors.contains(node.id.as_str());
                         let faded = focus.is_some() && !active && !neighbor;
                         let hover_id = id.clone();
                         let target = div()
                             .id(SharedString::from(format!("people-graph-node-{id}")))
+                            .role(gpui::Role::Button)
                             .aria_label(node.label.clone())
-                            .tab_index(0)
+                            .when_some(handle, |mark, handle| mark.track_focus(handle))
                             .size(px((radius * 2.).max(16.)))
                             .flex()
                             .items_center()
@@ -921,12 +1052,21 @@ impl CastleApp {
                                     || neighbor
                                     || scale >= presentation::label_threshold(node.kind),
                                 |mark| {
-                                    mark.child(presentation::label(
-                                        node,
-                                        radius,
-                                        faded,
-                                        active || searched || neighbor,
-                                    ))
+                                    mark.child(
+                                        presentation::label(
+                                            node,
+                                            radius,
+                                            faded,
+                                            active || searched || neighbor,
+                                        )
+                                        .when(
+                                            focused,
+                                            |label| {
+                                                label
+                                                    .debug_selector(|| "focused-graph-label".into())
+                                            },
+                                        ),
+                                    )
                                 },
                             )
                             .on_mouse_down(
@@ -934,6 +1074,7 @@ impl CastleApp {
                                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                                     this.people.graph_focus.focus(window, cx);
                                     this.people.auto_fit = false;
+                                    this.people.centering = None;
                                     this.people.drag = Some(GraphDrag {
                                         start: event.position,
                                         target: DragTarget::Node {
@@ -1004,6 +1145,7 @@ impl CastleApp {
                                 this.fit_people_graph(cx);
                                 return;
                             }
+                            this.people.centering = None;
                             this.people.drag = Some(GraphDrag {
                                 start: event.position,
                                 target: DragTarget::Background(this.people.graph_origin),
@@ -1185,25 +1327,19 @@ impl CastleApp {
                         .items_center()
                         .gap_1()
                         .child(
-                            people_button(
-                                SharedString::from(format!("people-expand-{path}")),
-                                super::icons::icon(
-                                    if expanded {
-                                        "chevron-down"
-                                    } else {
-                                        "chevron-right"
-                                    },
-                                    12,
-                                    TEXT_SECONDARY,
-                                ),
-                                false,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
+                            Button::new(format!("people-expand-{path}"))
+                                .ghost()
+                                .small()
+                                .w(px(28.))
+                                .p_0()
+                                .bg(rgb(PANEL))
+                                .accessibility_label(node.label.clone())
+                                .aria_expanded(expanded)
+                                .child(motion::disclosure(expanded, 12, TEXT_SECONDARY))
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     toggle(&mut this.people.collapsed, &group);
                                     cx.notify();
-                                },
-                            )),
+                                })),
                         )
                         .child(
                             people_button(
@@ -1281,7 +1417,7 @@ impl CastleApp {
             .or_else(|| library.note_by_route(&node.href));
         let header_avatar = library.asset_path(&node.avatar_url);
         let body = self.person_profile_body(library, index, node, cx);
-        div()
+        let profile = div()
             .flex()
             .flex_col()
             .min_h_0()
@@ -1295,10 +1431,10 @@ impl CastleApp {
             )
             .when(
                 self.people.mode != Mode::Split || self.people.browser == Browser::Graph,
-                |pane| pane.w(px(365.)).flex_none(),
+                |pane| pane.w(px(PROFILE_WIDTH)).flex_none(),
             )
             .child(
-                div()
+                self.document_drag_source(div().id("person-header"), cx)
                     .p_4()
                     .flex()
                     .flex_col()
@@ -1322,7 +1458,6 @@ impl CastleApp {
                     )
                     .when_some(note, |header, note| {
                         let id = note.id.clone();
-                        let edit_id = id.clone();
                         let profile_id = id.clone();
                         let profile_name = node.label.clone();
                         header.child(
@@ -1359,16 +1494,6 @@ impl CastleApp {
                                             this.focus_shell(window, cx);
                                         }),
                                     ),
-                                )
-                                .child(
-                                    people_button("person-edit-note", "Edit Markdown", false)
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            let route = Route::Note(edit_id.clone());
-                                            this.navigate(route.clone(), cx);
-                                            if this.route == route {
-                                                this.start_editing(window, cx);
-                                            }
-                                        })),
                                 ),
                         )
                     }),
@@ -1382,8 +1507,13 @@ impl CastleApp {
                     .track_scroll(&self.people.profile_scroll)
                     .p_4()
                     .child(body),
-            )
-            .into_any_element()
+            );
+        if self.people.mode == Mode::Split && self.people.browser != Browser::Graph {
+            super::motion::floating_panel("profile-in", profile.relative(), px(0.))
+                .into_any_element()
+        } else {
+            profile.into_any_element()
+        }
     }
 
     fn person_profile_body(
@@ -1427,7 +1557,7 @@ impl CastleApp {
             .gap_4()
             .when_some(
                 note.filter(|note| {
-                    !note.excerpt.is_empty() && note.excerpt != "Open this note to read more."
+                    !note.excerpt.is_empty() && note.excerpt != castle_runtime::NO_EXCERPT
                 }),
                 |body, note| {
                     body.child(profile_section("Overview").child(muted(note.excerpt.clone())))

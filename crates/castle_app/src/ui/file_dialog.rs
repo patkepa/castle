@@ -117,14 +117,27 @@ impl ProjectSave {
 }
 
 impl CastleApp {
+    /// Shows a message on the project page, or over the current page when the
+    /// file dialog was opened from the palette or a menu.
+    fn show_project_notice(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
+        let message = message.into();
+        if self.library_chooser_visible || self.library_state.error().is_some() {
+            self.library_notice = Some(message);
+            cx.notify();
+        } else {
+            self.show_context_feedback(message, cx);
+        }
+    }
+
     pub(super) fn save_project_as(&mut self, action: ProjectSave, cx: &mut Context<Self>) {
         if self.chooser_open || self.switching_library {
             return;
         }
         if matches!(action, ProjectSave::Create | ProjectSave::Recover(_)) && !self.may_close(cx) {
-            self.library_notice =
-                Some("Save or discard your pending changes before creating a project.".into());
-            cx.notify();
+            self.show_project_notice(
+                "Save or discard your pending changes before creating a project.",
+                cx,
+            );
             return;
         }
         self.chooser_open = true;
@@ -159,7 +172,7 @@ impl CastleApp {
                 if cloud_export && let Some(panel) = &mut this.cloud {
                     panel.message = message;
                 } else {
-                    this.library_notice = Some(message);
+                    this.show_project_notice(message, cx);
                 }
             });
         })
@@ -198,11 +211,11 @@ impl CastleApp {
                         let local_changes = recovery && path.is_file()
                             && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
                         if !castle_runtime::is_project(&path) && !local_changes {
-                            this.library_notice = Some(if recovery {
-                                "Choose a .castle recovery archive or JSON export.".into()
+                            this.show_project_notice(if recovery {
+                                "Choose a .castle recovery archive or JSON export."
                             } else {
-                                "Choose an existing .castle file.".into()
-                            });
+                                "Choose an existing .castle file."
+                            }, cx);
                         } else if recovery {
                             this.library_notice = Some(
                                 "Choose a new project for pending edits. Recovery skips unchanged items and deletions.".into(),
@@ -214,10 +227,10 @@ impl CastleApp {
                     }
                     Ok(Ok(None)) => {}
                     Ok(Err(reason)) => {
-                        this.library_notice = Some(format!("Could not open the file picker. {reason:#}"));
+                        this.show_project_notice(format!("Could not open the file picker. {reason:#}"), cx);
                     }
                     Err(_) => {
-                        this.library_notice = Some("The file picker closed before replying.".into());
+                        this.show_project_notice("The file picker closed before replying.", cx);
                     }
                 }
             });

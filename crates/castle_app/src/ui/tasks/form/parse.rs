@@ -149,7 +149,7 @@ fn read_date(phrase: &str, today: NaiveDate) -> Option<NaiveDate> {
 }
 
 /// "9am", "9:30pm", "9 pm", "14:00", "noon" or "midnight", as HH:MM.
-fn read_time(phrase: &str) -> Option<String> {
+pub(in crate::ui::tasks) fn read_time(phrase: &str) -> Option<String> {
     let time = match phrase {
         "noon" | "midday" => NaiveTime::from_hms_opt(12, 0, 0)?,
         "midnight" => NaiveTime::from_hms_opt(0, 0, 0)?,

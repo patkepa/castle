@@ -2,7 +2,9 @@
 
 use std::{collections::HashMap, ops::Range, rc::Rc, sync::Arc, time::Instant};
 
-use castle_runtime::{AppSnapshot, Block, BlockId, EditorState, MarkKind, NoteDocument, Unit};
+use castle_runtime::{
+    AppSnapshot, Block, BlockId, EditorState, MarkKind, NoteDocument, Selection, Unit,
+};
 use gpui::{
     Action, AnyElement, AnyWindowHandle, App, ClipboardItem, Context, CursorStyle, EventEmitter,
     FocusHandle, Focusable, IntoElement, KeyBinding, ListAlignment, ListOffset, ListState,
@@ -15,11 +17,12 @@ use self::{
     blocks::{Host, Numbering, RowLayout},
     input::Composing,
     movement::{PendingLines, Step},
-    surface::{Drag, PressedLink, Surface},
+    surface::{CaretBlink, Drag, PressedLink, Surface},
 };
 use super::{
     actions::{Cancel, FindNext, FindPrevious, FocusSearch, ToggleSearchPalette},
     form_factor::FormFactor,
+    media::clipboard,
     text_input::{Copy, Cut, Newline, Paste, Redo, SelectAll, Undo},
 };
 use crate::theme::*;
@@ -27,6 +30,8 @@ use crate::theme::*;
 mod accessibility;
 mod bar;
 mod blocks;
+mod field;
+pub(super) use field::FieldInput;
 mod find;
 mod header;
 mod images;
@@ -129,6 +134,7 @@ pub(super) fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-c", Copy, Some(CONTEXT)),
         KeyBinding::new("cmd-x", Cut, Some(CONTEXT)),
         KeyBinding::new("cmd-v", Paste, Some(CONTEXT)),
+        KeyBinding::new("ctrl-v", Paste, Some(CONTEXT)),
         KeyBinding::new("shift-cmd-v", PasteLiteral, Some(CONTEXT)),
         KeyBinding::new("cmd-z", Undo, Some(CONTEXT)),
         KeyBinding::new("shift-cmd-z", Redo, Some(CONTEXT)),
@@ -142,6 +148,8 @@ const HEADER_ROWS: usize = 1;
 
 pub(super) enum NoteEvent {
     Edited,
+    Undo,
+    Redo,
     /// Another window or app has the keyboard now.
     Left,
     Returned,
@@ -151,9 +159,11 @@ pub(super) struct NoteEditor {
     focus: FocusHandle,
     state: EditorState,
     host: Host,
+    field: Option<field::Field>,
     header: Option<header::Header>,
     focus_new_body: bool,
     jump: Option<castle_runtime::Position>,
+    destination: Option<(BlockId, Instant)>,
     connections_below: bool,
     reading_progress: bool,
     find: find::Find,
@@ -170,6 +180,7 @@ pub(super) struct NoteEditor {
     geometry: HashMap<u64, LeafGeometry>,
     tables: HashMap<BlockId, gpui::ScrollHandle>,
     list: ListState,
+    blink: CaretBlink,
     /// The caret stands at the end of a wrapped line, not at the start of the
     /// next one.
     upstream: bool,
@@ -191,13 +202,19 @@ pub(super) struct NoteEditor {
 impl NoteEditor {
     fn new(source: &str, host: Host, cx: &mut Context<Self>) -> Self {
         let state = EditorState::for_note(source, &host.source_file);
+        Self::from_state(state, host, cx)
+    }
+
+    fn from_state(state: EditorState, host: Host, cx: &mut Context<Self>) -> Self {
         let blocks = state.document().blocks();
         let count = blocks.len();
         Self {
             focus: cx.focus_handle().tab_stop(true),
+            field: None,
             header: None,
             focus_new_body: false,
             jump: None,
+            destination: None,
             connections_below: false,
             reading_progress: false,
             find: find::Find::default(),
@@ -214,6 +231,7 @@ impl NoteEditor {
             tables: HashMap::new(),
             // The header stands above the blocks, and room to click below.
             list: ListState::new(count + HEADER_ROWS + 1, ListAlignment::Top, px(400.)),
+            blink: CaretBlink::default(),
             upstream: false,
             goal_x: None,
             pending_lines: None,
@@ -232,6 +250,16 @@ impl NoteEditor {
 
     fn document(&self) -> &NoteDocument {
         self.state.document()
+    }
+
+    fn horizontal_inset(&self, window: &Window) -> Pixels {
+        match &self.field {
+            Some(field) => field.card_zoom.map_or(px(8.), |zoom| px(16. * zoom)),
+            None => FormFactor::current()
+                .metrics()
+                .reader_inset_x
+                .to_pixels(window.rem_size()),
+        }
     }
 
     /// Shows another version of the note's file.
@@ -268,6 +296,11 @@ impl NoteEditor {
         if current.is_some_and(|current| Arc::ptr_eq(current, snapshot)) {
             return;
         }
+        if self.field.is_some()
+            && let Some(note) = snapshot.note_by_id(&self.host.note_id)
+        {
+            self.host.source_file.clone_from(&note.source_file);
+        }
         self.host.snapshot = Some(snapshot.clone());
         self.find.refresh(&self.state, &self.host);
         self.rows.fill(None);
@@ -288,6 +321,9 @@ impl NoteEditor {
         let changes = self.state.take_changes();
         if changes.is_empty() {
             return false;
+        }
+        if let Some(field) = &mut self.field {
+            field.markdown.take();
         }
         self.touch.content_changed = true;
         self.touch.cancel();
@@ -328,10 +364,30 @@ impl NoteEditor {
 
     /// The caret or the selection is somewhere else.
     fn moved(&mut self, cx: &mut Context<Self>) {
+        self.blink.pause();
+        self.destination = None;
         self.stop_composing();
         self.dismissed = None;
         self.reveal = 3;
         cx.notify();
+    }
+
+    fn accepts_inline_object(&self, selection: Selection) -> bool {
+        let (a, b) = (selection.anchor, selection.head);
+        if a.block != b.block || a.cell != b.cell {
+            return false;
+        }
+        let Some(index) = self.document().index_of(a.block) else {
+            return false;
+        };
+        let Some(text) = self.document().blocks()[index].text_at(a.cell) else {
+            return false;
+        };
+        !text.marks.iter().any(|mark| {
+            mark.kind == MarkKind::Code
+                && mark.range.start < a.offset.max(b.offset)
+                && mark.range.end > a.offset.min(b.offset)
+        })
     }
 
     fn after_edit(&mut self, cx: &mut Context<Self>) {
@@ -363,13 +419,17 @@ impl NoteEditor {
                 self.pending_lines = None;
                 self.moved(cx);
             }
-            cx.emit(NoteEvent::Edited);
+            cx.emit(if is_undo {
+                NoteEvent::Undo
+            } else {
+                NoteEvent::Redo
+            });
             cx.notify();
         }
     }
 
     fn erase(&mut self, step: Step, cx: &mut Context<Self>) {
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         let line_start = self.line_edge(false).position;
         match step {
             Step::Word { forward: false } => self.state.backspace(Unit::Word, now),
@@ -400,22 +460,21 @@ impl NoteEditor {
     }
 
     fn paste(&mut self, is_literal: bool, cx: &mut Context<Self>) {
-        let Some(item) = cx.read_from_clipboard() else {
+        let selection = self.state.selection();
+        let allow_images = !is_literal && self.accepts_inline_object(selection);
+        let Some(paste) = clipboard::read(cx, allow_images) else {
             return;
         };
-        if !is_literal && self.paste_image(&item, cx) {
-            return;
+        match paste {
+            clipboard::Paste::Images(sources) => self.import_images(selection, Some(sources), cx),
+            clipboard::Paste::Text(text) => self.edit(cx, |state| {
+                if is_literal {
+                    state.paste_literal(&text);
+                } else {
+                    state.paste(&text);
+                }
+            }),
         }
-        let Some(text) = item.text() else {
-            return;
-        };
-        self.edit(cx, |state| {
-            if is_literal {
-                state.paste_literal(&text);
-            } else {
-                state.paste(&text);
-            }
-        });
     }
 
     /// Gives the keyboard back to the rest of the app.
@@ -451,20 +510,23 @@ impl NoteEditor {
         let head = self.state.selection().head;
         let composing = self.composing.as_ref().filter(|_| head.block == block.id());
         let composing = composing.map(|composing| (head.cell, &composing.range));
+        let is_shown = |block: &&Block| !blocks::is_hidden(block);
+        let previous = blocks[..index].iter().rfind(is_shown);
+        let metrics = blocks::RowMetrics::new(block, previous, self.field.as_ref());
         let leaves = self.rows[index]
             .get_or_insert_with(|| {
-                blocks::leaves(block, &self.host, &self.numbering, composing).into()
+                blocks::leaves(block, &self.host, &self.numbering, metrics, composing).into()
             })
             .clone();
-        let is_shown = |block: &&Block| !blocks::is_hidden(block);
         let layout = RowLayout {
+            metrics,
             accessible: self.accessible_row(block, window),
             scroll: matches!(block.content(), castle_runtime::Content::Table(_))
                 .then(|| self.tables.entry(block.id()).or_default().clone()),
-            previous: blocks[..index].iter().rfind(is_shown),
+            previous,
             next: blocks[index + 1..].iter().find(is_shown),
         };
-        blocks::row(
+        let row = blocks::row(
             block,
             &leaves,
             layout,
@@ -472,7 +534,20 @@ impl NoteEditor {
             &self.context,
             window,
             cx,
-        )
+        );
+        if let Some((id, start)) = self.destination
+            && block.id() == id
+            && let Some(color) = super::motion::destination_tint(start, window, cx)
+        {
+            return div()
+                .debug_selector(|| "note-jump-highlight".into())
+                .w_full()
+                .rounded_sm()
+                .bg(color)
+                .child(row)
+                .into_any_element();
+        }
+        row
     }
 }
 
@@ -487,43 +562,62 @@ impl Focusable for NoteEditor {
 impl Render for NoteEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.window = Some(window.window_handle());
-        self.prepare_header(window, cx);
+        if self.field.is_some() {
+            self.refresh_field_links(cx);
+        } else {
+            self.prepare_header(window, cx);
+            self.activation.get_or_insert_with(|| {
+                cx.observe_window_activation(window, |_, window, cx| {
+                    cx.emit(if window.is_window_active() {
+                        NoteEvent::Returned
+                    } else {
+                        NoteEvent::Left
+                    });
+                })
+            });
+        }
         if std::mem::take(&mut self.focus_new_body) {
             self.enter_body(window, cx);
         }
         self.update_input(window);
-        self.activation.get_or_insert_with(|| {
-            cx.observe_window_activation(window, |_, window, cx| {
-                cx.emit(if window.is_window_active() {
-                    NoteEvent::Returned
-                } else {
-                    NoteEvent::Left
-                });
-            })
-        });
         let view = cx.entity();
-        let inset = FormFactor::current().metrics().reader_inset_x;
+        let inset = self.horizontal_inset(window);
+        let embedded = self.field.is_some();
+        let auto_height = self.field.as_ref().and_then(|field| field.auto_height);
+        let auto_grow = auto_height.is_some();
+        let vertical = self.field.as_ref().map_or(px(0.), |field| {
+            field.card_zoom.map_or(px(6.), |zoom| px(14. * zoom))
+        });
         let rows = list(self.list.clone(), {
             let view = view.clone();
             move |index, window, cx| {
                 let content = view.update(cx, |editor, cx| {
                     let blocks = editor.rows.len();
                     match index.checked_sub(HEADER_ROWS) {
+                        None if embedded => div().h(vertical).into_any_element(),
                         None => editor.render_header(window, cx),
                         Some(block) if block < blocks => editor.row(block, window, cx),
+                        Some(_) if embedded => div().h(vertical).into_any_element(),
                         Some(_) => editor.footer(cx),
                     }
                 });
-                let page = div().w_full().max_w(PAGE_WIDTH).px(inset).child(content);
+                let page = div()
+                    .w_full()
+                    .when(!embedded, |el| el.max_w(PAGE_WIDTH))
+                    .px(inset)
+                    .child(content);
                 let row = div().w_full().flex().justify_center().child(page);
                 row.into_any_element()
             }
         })
-        .size_full();
+        .w_full()
+        .when(!auto_grow, |rows| rows.h_full())
+        .when_some(auto_height, |rows, height| rows.h(height));
         let editor = div()
             .id("note-editor")
             .debug_selector(|| "note-editor".into())
             .role(Role::Document)
+            .when_some(self.field.as_ref(), |el, field| el.aria_label(field.label))
             .key_context("CastleTextInput CastleNoteEditor")
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
@@ -582,25 +676,45 @@ impl Render for NoteEditor {
             .on_action(cx.listener(|this, _: &Undo, _, cx| this.undo(true, cx)))
             .on_action(cx.listener(|this, _: &Redo, _, cx| this.undo(false, cx)))
             .on_action(cx.listener(|this, _: &Cancel, window, cx| this.cancel_tools(window, cx)))
+            .on_drop(cx.listener(Self::drop_tab_link))
             .on_drop(
                 cx.listener(|view, paths: &gpui::ExternalPaths, window, cx| {
                     view.drop_images(paths, window, cx)
                 }),
             )
-            .size_full()
-            .min_h_0()
-            .flex_1()
-            .bg(rgb(CANVAS))
+            .w_full()
+            .when(!auto_grow, |el| el.h_full().min_h_0().flex_1())
+            .when(auto_grow, |el| el.relative().flex_none())
+            .when_some(
+                self.field.as_ref().filter(|_| {
+                    auto_grow && !self.focus.is_focused(window) && self.markdown().is_empty()
+                }),
+                |el, field| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .left(inset)
+                            .top(vertical)
+                            .text_sm()
+                            .text_color(rgb(MUTED))
+                            .child(field.label),
+                    )
+                },
+            )
+            .when(!embedded, |el| el.bg(rgb(CANVAS)))
             .child(Surface {
                 view,
                 child: rows.into_any_element(),
             });
         div()
+            .when_some(self.field.as_ref(), |el, field| {
+                el.track_focus(&field.scope)
+            })
             .flex()
             .flex_col()
-            .size_full()
-            .min_h_0()
-            .flex_1()
+            .w_full()
+            .when(!auto_grow, |el| el.h_full().min_h_0().flex_1())
+            .when(auto_grow, |el| el.flex_none())
             .on_action(cx.listener(|view, _: &FocusSearch, window, cx| view.open_find(window, cx)))
             .on_action(cx.listener(|view, _: &FindNext, window, cx| view.step_find(1, window, cx)))
             .on_action(

@@ -1,4 +1,5 @@
-//! Versioned Castle project files. Each acknowledged write includes a WAL checkpoint.
+//! Versioned Castle project files. Live edits commit to the journal. Portable
+//! copies also require the journal to be checkpointed into the main file.
 mod file_identity;
 mod media;
 mod reconcile_worktree;
@@ -17,7 +18,7 @@ use std::{
     fs::{self, File, FileTimes},
     io::{Read, Write},
     path::{Path, PathBuf},
-    time::{Duration, UNIX_EPOCH},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 pub use sync::{CloudPoller, Transfer};
 
@@ -296,7 +297,11 @@ impl Project {
 
     fn checkpoint(&self) -> Result<()> {
         // A media reader holds a read transaction only while fetching one chunk.
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        self.checkpoint_with_timeout(Duration::from_secs(3))
+    }
+
+    fn checkpoint_with_timeout(&self, timeout: Duration) -> Result<()> {
+        let deadline = Instant::now() + timeout;
         loop {
             let status = self.rt.block_on(async {
                 let mut rows = self.db.query("PRAGMA wal_checkpoint(TRUNCATE)", ()).await?;
@@ -313,9 +318,9 @@ impl Project {
                 {
                     return Err(error);
                 }
-                _ if std::time::Instant::now() >= deadline => bail!(
-                    "Project checkpoint is busy. Keep the project and its journal together and retry."
-                ),
+                _ if Instant::now() >= deadline => {
+                    bail!("Project checkpoint is busy. Keep the project and its journal together.")
+                }
                 _ => std::thread::sleep(Duration::from_millis(10)),
             }
         }
@@ -755,6 +760,7 @@ fn destination_parent(path: &Path) -> Result<PathBuf> {
 
 /// A project and its private working tree for file-based editors.
 pub struct Library {
+    pending_checkpoint: Option<PendingCheckpoint>,
     upload_requested: bool,
     cloud_error: Option<String>,
     server: Option<media::MediaServer>,
@@ -764,6 +770,12 @@ pub struct Library {
     known: BTreeMap<String, Stamp>,
     moves: HashMap<String, String>,
 }
+
+struct PendingCheckpoint {
+    warning: String,
+    retry_at: Instant,
+}
+
 impl Library {
     pub fn open(path: &Path) -> Result<Self> {
         Self::open_mode(path, false, false)
@@ -793,6 +805,7 @@ impl Library {
         project.extract(&root, defer_media)?;
         let known = scan(&root)?;
         Ok(Self {
+            pending_checkpoint: None,
             server,
             cloud_error: None,
             upload_requested: false,
@@ -805,12 +818,6 @@ impl Library {
     }
     /// Stage an original media file and publish a project-relative link in one edit.
     pub fn add_media(&mut self, source: &Path) -> Result<String> {
-        let relative = self.commit_media(source)?;
-        self.checkpoint()?;
-        Ok(relative)
-    }
-
-    pub fn commit_media(&mut self, source: &Path) -> Result<String> {
         let name = source
             .file_name()
             .and_then(|s| s.to_str())
@@ -897,7 +904,7 @@ impl Library {
             "Invalid project file"
         );
         let identity = file_identity::read(path, &written)?;
-        if let Err(error) = self.commit_changes() {
+        if let Err(error) = self.commit_live_edit() {
             let current = path.symlink_metadata()?;
             ensure!(
                 current.is_file()
@@ -938,6 +945,45 @@ impl Library {
         self.checkpoint()
     }
 
+    /// Once the transaction succeeds, replaying the edit could create a
+    /// duplicate task or toggle a checkbox twice. Only retry the checkpoint.
+    pub fn commit_live_edit(&mut self) -> Result<()> {
+        self.commit_changes()?;
+        self.try_live_checkpoint(Duration::from_millis(100));
+        Ok(())
+    }
+
+    pub fn checkpoint_warning(&self) -> Option<&str> {
+        self.pending_checkpoint
+            .as_ref()
+            .map(|pending| pending.warning.as_str())
+    }
+
+    /// Called by both live session loops, including when there are no edits.
+    pub fn retry_checkpoint(&mut self) {
+        if self
+            .pending_checkpoint
+            .as_ref()
+            .is_some_and(|pending| Instant::now() >= pending.retry_at)
+        {
+            // A busy reader must not stall the session loop on every retry.
+            self.try_live_checkpoint(Duration::ZERO);
+        }
+    }
+
+    fn try_live_checkpoint(&mut self, timeout: Duration) {
+        self.pending_checkpoint =
+            self.project
+                .checkpoint_with_timeout(timeout)
+                .err()
+                .map(|error| PendingCheckpoint {
+                    warning: format!(
+                        "Changes saved. Castle will retry the checkpoint automatically. {error:#}"
+                    ),
+                    retry_at: Instant::now() + Duration::from_millis(500),
+                });
+    }
+
     /// Atomic replacement can change the file ID before a rename. Keep the
     /// original committed path through chained moves, including a move back.
     pub fn record_move(&mut self, from: &str, to: &str) {
@@ -951,7 +997,7 @@ impl Library {
 
     /// Commit the database transaction before checkpointing. Callers that
     /// roll back working files must distinguish these two failure points.
-    pub fn commit_changes(&mut self) -> Result<()> {
+    fn commit_changes(&mut self) -> Result<()> {
         let current = scan(&self.root)?;
         if self
             .project
@@ -965,8 +1011,10 @@ impl Library {
         Ok(())
     }
 
-    pub fn checkpoint(&self) -> Result<()> {
-        self.project.checkpoint()
+    pub fn checkpoint(&mut self) -> Result<()> {
+        self.project.checkpoint()?;
+        self.pending_checkpoint = None;
+        Ok(())
     }
 }
 async fn copy_bytes(

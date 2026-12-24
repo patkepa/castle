@@ -1,9 +1,7 @@
 //! Commands that keep the keyboard in the text. A query is ordinary text
 //! until a choice replaces it. Escape leaves exactly what was typed.
 
-use castle_runtime::{
-    ATOM, Alignment, Atom, BlockKind, Content, MarkKind, Position, ResolvedNoteLink, Selection,
-};
+use castle_runtime::{ATOM, Alignment, Atom, BlockKind, Content, MarkKind, Position, Selection};
 use gpui::{
     Anchor, AnyElement, Bounds, Context, Div, FontWeight, MouseButton, Pixels, Role, ScrollHandle,
     Window, anchored, deferred, div, point, prelude::*, px, rgb, size,
@@ -36,6 +34,7 @@ enum Command {
     Style(BlockKind),
     Table,
     Divider,
+    Math { display: bool },
     Image,
     Notes,
     Link(String),
@@ -91,6 +90,8 @@ fn styles(insert: bool) -> Vec<Choice> {
             Choice::new("Divider", "–––", Command::Divider),
             Choice::new("Image", "", Command::Image),
             Choice::new("Link to note", "[[", Command::Notes),
+            Choice::new("Inline math", "LaTeX  $", Command::Math { display: false }),
+            Choice::new("Block math", "LaTeX  $$", Command::Math { display: true }),
         ]);
     }
     items
@@ -155,21 +156,7 @@ impl NoteEditor {
         notes
             .into_iter()
             .filter_map(|(_, _, note)| {
-                // Prefer a stable path to an ambiguous title. Check the exact
-                // destination with the same resolver used when following it.
-                let file = note
-                    .source_file
-                    .strip_suffix(".md")
-                    .unwrap_or(&note.source_file);
-                let target = [file, &note.id, &note.title]
-                    .into_iter()
-                    .find(|candidate| {
-                        !candidate.contains(['[', ']', '|', '#', '\n'])
-                            && matches!(
-                                self.host.resolve(candidate, false),
-                                Some(ResolvedNoteLink::Note { route, .. }) if route == note.route
-                            )
-                    })?;
+                let target = self.note_link_target(note)?;
                 Some(Choice::new(
                     &note.title,
                     &note.source_file,
@@ -236,7 +223,11 @@ impl NoteEditor {
             Kind::Insert => styles(true)
                 .into_iter()
                 .filter(|item| {
-                    item.label.to_lowercase().contains(&query) || item.hint.contains(&query)
+                    head.cell.is_none() || !matches!(item.command, Command::Math { display: true })
+                })
+                .filter(|item| {
+                    item.label.to_lowercase().contains(&query)
+                        || item.hint.to_lowercase().contains(&query)
                 })
                 .collect(),
         };
@@ -356,6 +347,15 @@ impl NoteEditor {
             self.choose_image(selection.unwrap_or(self.state.selection()), cx);
             return true;
         }
+        if let Command::Math { display } = item.command {
+            self.insert_math(
+                selection.unwrap_or(self.state.selection()),
+                display,
+                window,
+                cx,
+            );
+            return true;
+        }
         self.edit(cx, |state| {
             if let Some(selection) = selection {
                 state.select(selection);
@@ -375,7 +375,7 @@ impl NoteEditor {
                 Command::RemoveRow => state.remove_table_row(),
                 Command::RemoveColumn => state.remove_table_column(),
                 Command::Align(alignment) => state.align_table_column(*alignment),
-                Command::Notes | Command::Image => unreachable!(),
+                Command::Notes | Command::Image | Command::Math { .. } => unreachable!(),
             }
         });
         true
@@ -640,6 +640,7 @@ impl NoteEditor {
         {
             let index = text.text[..start.offset].matches(ATOM).count();
             let label = match text.atoms.get(index)? {
+                Atom::Math { .. } => "Edit equation",
                 Atom::Image { .. } | Atom::NoteLink { embed: true, .. } => "Edit caption",
                 Atom::NoteLink { .. } => "Edit note link",
                 Atom::Footnote { .. } => return None,
@@ -698,6 +699,7 @@ pub(super) fn floating(
     placement: Placement,
     body: impl IntoElement,
 ) -> AnyElement {
+    let body = crate::ui::motion::popover("editor-popup-in", div().child(body));
     let gap = if window.last_input_was_touch() {
         px(12.)
     } else {

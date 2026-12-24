@@ -138,7 +138,12 @@ impl CastleService {
             }
         }
         let path = &item.original_path;
-        let parents = prepare_validated_parent(&self.library_root, path)?;
+        let parents = if path.contains('/') {
+            self.ensure_collection_exists(path)?;
+            Some(prepare_validated_parent(&self.library_root, path)?)
+        } else {
+            None
+        };
         let destination = self.library_root.join(path);
         ensure!(
             !destination.try_exists()?,
@@ -150,7 +155,9 @@ impl CastleService {
             return Err(error);
         }
         self.record_rename(&source, &destination);
-        self.keep_parents(parents);
+        if let Some(parents) = parents {
+            self.keep_parents(parents);
+        }
         prune_empty_trash_directories(source.parent().unwrap_or(&trash), &trash);
         Ok(())
     }

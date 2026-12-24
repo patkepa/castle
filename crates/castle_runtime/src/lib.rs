@@ -13,7 +13,7 @@ use std::{
     ops::Deref,
     path::{Path, PathBuf},
     sync::{
-        Arc, OnceLock,
+        Arc, OnceLock, Weak,
         atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     },
@@ -44,8 +44,8 @@ pub use castle_core::{
     TableRow, Text, TitleSource, Unit,
 };
 pub use castle_core::{
-    BacklinkGroup, BacklinkOccurrence, Heading, NoteContent, TrashItem, github_slug,
-    source_revision,
+    BacklinkGroup, BacklinkOccurrence, Heading, NO_EXCERPT, NoteContent, TrashItem, github_slug,
+    parse_markdown_ast, source_revision,
 };
 pub use castle_core::{
     CalendarEventEdit, CalendarEventFields, CastleCreation, CastleCreationResult,
@@ -61,7 +61,8 @@ pub use castle_core::{
 };
 pub use castle_core::{NoteForm, Property, PropertyValue};
 pub use castle_core::{
-    is_library_section, locale_compare, normalize_search_text, read_person_fields,
+    folder_label, is_custom_collection, is_library_section, locale_compare, normalize_search_text,
+    read_person_fields,
 };
 pub use castle_index::{EmbeddingRuntimeState, SearchRequest, SearchResponse};
 pub use chat::{
@@ -144,6 +145,13 @@ pub struct AppSnapshot {
     relationship_views: OnceLock<Option<RelationshipViews>>,
     note_links: OnceLock<NoteLinkIndex>,
     normalized_search_entries: OnceLock<Vec<String>>,
+    indexes: Arc<SnapshotIndexes>,
+}
+
+/// Positions into a compilation. Body edits usually leave every key and
+/// position unchanged, even though note content and links must be refreshed.
+#[derive(Debug)]
+struct SnapshotIndexes {
     note_indexes_by_id: HashMap<String, usize>,
     note_indexes_by_route: HashMap<String, usize>,
     note_indexes_by_source: HashMap<String, usize>,
@@ -152,22 +160,27 @@ pub struct AppSnapshot {
     folder_indexes_by_directory: HashMap<DirectoryKey, Vec<usize>>,
 }
 
-impl AppSnapshot {
-    fn from_service(epoch: SessionEpoch, service: &CastleService) -> Self {
-        Self::new(
-            epoch,
-            service.publication_compilation(),
-            service.project_library.identity().to_owned(),
-            service.project_library.media_base().map(str::to_owned),
-        )
+impl SnapshotIndexes {
+    fn same_positions(before: &CastleCompilation, after: &CastleCompilation) -> bool {
+        let old = &before.knowledge_base;
+        let new = &after.knowledge_base;
+        old.folders == new.folders
+            && old.notes.len() == new.notes.len()
+            && old.notes.iter().zip(&new.notes).all(|(a, b)| {
+                a.id == b.id
+                    && a.route == b.route
+                    && a.source_file == b.source_file
+                    && a.section == b.section
+                    && a.relative_path == b.relative_path
+            })
+            && before
+                .note_resources
+                .iter()
+                .map(|r| &r.content.id)
+                .eq(after.note_resources.iter().map(|r| &r.content.id))
     }
 
-    fn new(
-        epoch: SessionEpoch,
-        compilation: Arc<CastleCompilation>,
-        project_path: PathBuf,
-        media_base: Option<String>,
-    ) -> Self {
+    fn new(compilation: &CastleCompilation) -> Self {
         let note_indexes_by_id = compilation
             .knowledge_base
             .notes
@@ -227,6 +240,42 @@ impl AppSnapshot {
         }
 
         Self {
+            note_indexes_by_id,
+            note_indexes_by_route,
+            note_indexes_by_source,
+            note_resource_indexes_by_id,
+            note_indexes_by_directory,
+            folder_indexes_by_directory,
+        }
+    }
+}
+
+impl AppSnapshot {
+    fn from_service(epoch: SessionEpoch, service: &CastleService, previous: Option<&Self>) -> Self {
+        Self::new(
+            epoch,
+            service.publication_compilation(),
+            service.project_library.identity().to_owned(),
+            service.project_library.media_base().map(str::to_owned),
+            previous,
+        )
+    }
+
+    fn new(
+        epoch: SessionEpoch,
+        compilation: Arc<CastleCompilation>,
+        project_path: PathBuf,
+        media_base: Option<String>,
+        previous: Option<&Self>,
+    ) -> Self {
+        let indexes = previous
+            .filter(|old| {
+                old.epoch == epoch
+                    && SnapshotIndexes::same_positions(&old.compilation, &compilation)
+            })
+            .map(|old| Arc::clone(&old.indexes))
+            .unwrap_or_else(|| Arc::new(SnapshotIndexes::new(&compilation)));
+        Self {
             project_path,
             media_base,
             epoch,
@@ -235,12 +284,7 @@ impl AppSnapshot {
             relationship_views: OnceLock::new(),
             note_links: OnceLock::new(),
             normalized_search_entries: OnceLock::new(),
-            note_indexes_by_id,
-            note_indexes_by_route,
-            note_indexes_by_source,
-            note_resource_indexes_by_id,
-            note_indexes_by_directory,
-            folder_indexes_by_directory,
+            indexes,
         }
     }
 
@@ -288,23 +332,26 @@ impl AppSnapshot {
     }
 
     pub fn note_by_id(&self, note_id: &str) -> Option<&CatalogNote> {
-        self.note_indexes_by_id
+        self.indexes
+            .note_indexes_by_id
             .get(note_id)
             .and_then(|index| self.notes.get(*index))
     }
 
     pub fn note_index_by_id(&self, note_id: &str) -> Option<usize> {
-        self.note_indexes_by_id.get(note_id).copied()
+        self.indexes.note_indexes_by_id.get(note_id).copied()
     }
 
     pub fn note_by_route(&self, route: &str) -> Option<&CatalogNote> {
-        self.note_indexes_by_route
+        self.indexes
+            .note_indexes_by_route
             .get(route)
             .and_then(|index| self.notes.get(*index))
     }
 
     pub fn note_by_source(&self, source: &str) -> Option<&CatalogNote> {
-        self.note_indexes_by_source
+        self.indexes
+            .note_indexes_by_source
             .get(source)
             .and_then(|index| self.notes.get(*index))
     }
@@ -314,7 +361,7 @@ impl AppSnapshot {
     }
 
     pub fn note_content(&self, note_id: &str) -> Option<&NoteContent> {
-        let resource_index = self.note_resource_indexes_by_id.get(note_id)?;
+        let resource_index = self.indexes.note_resource_indexes_by_id.get(note_id)?;
         self.compilation
             .note_resources
             .get(*resource_index)
@@ -346,7 +393,8 @@ impl AppSnapshot {
     }
 
     pub fn notes_in_directory(&self, section: &str, directory: &[String]) -> Vec<usize> {
-        self.note_indexes_by_directory
+        self.indexes
+            .note_indexes_by_directory
             .get(&DirectoryKey {
                 section: section.to_owned(),
                 directory: directory.to_vec(),
@@ -377,7 +425,8 @@ impl AppSnapshot {
     }
 
     pub fn folders_in_directory(&self, section: &str, directory: &[String]) -> Vec<usize> {
-        self.folder_indexes_by_directory
+        self.indexes
+            .folder_indexes_by_directory
             .get(&DirectoryKey {
                 section: section.to_owned(),
                 directory: directory.to_vec(),
@@ -489,6 +538,10 @@ impl RuntimeServiceStatus {
 
 #[derive(Debug, Clone)]
 pub enum RuntimeEvent {
+    CheckpointChanged {
+        epoch: SessionEpoch,
+        pending: bool,
+    },
     ServiceStatus {
         epoch: SessionEpoch,
         status: RuntimeServiceStatus,
@@ -511,7 +564,8 @@ pub enum RuntimeEvent {
 impl RuntimeEvent {
     pub fn epoch(&self) -> SessionEpoch {
         match self {
-            Self::ServiceStatus { epoch, .. }
+            Self::CheckpointChanged { epoch, .. }
+            | Self::ServiceStatus { epoch, .. }
             | Self::LibraryReady { epoch, .. }
             | Self::ViewPreferencesChanged { epoch, .. }
             | Self::ContentChanged { epoch, .. } => *epoch,
@@ -520,7 +574,9 @@ impl RuntimeEvent {
 }
 
 type RuntimeResult<T> = std::result::Result<T, String>;
-type Reply<T> = mpsc::Sender<RuntimeResult<T>>;
+// Request replies stay in-process. Preserve the error type and its context
+// so clients can distinguish a stale revision from a failed write.
+type Reply<T> = mpsc::Sender<Result<T>>;
 
 enum LibraryCommand {
     RecoverCloud {
@@ -651,6 +707,13 @@ enum LibraryCommand {
     MutateTask {
         input: MutateTaskInput,
         expected_revision: Option<String>,
+        reply: Reply<TaskMutationResult>,
+    },
+    ChangeTaskRelation {
+        task_id: String,
+        target_task_id: String,
+        from: TaskRelationKind,
+        to: TaskRelationKind,
         reply: Reply<TaskMutationResult>,
     },
     MoveTask {
@@ -939,6 +1002,24 @@ impl LibraryClient {
         })
     }
 
+    /// Replaces how `target_task_id` relates to `task_id` in one write. If the
+    /// library refuses the new relation, the old one stays.
+    pub fn change_task_relation(
+        &self,
+        task_id: String,
+        target_task_id: String,
+        from: TaskRelationKind,
+        to: TaskRelationKind,
+    ) -> Result<TaskMutationResult> {
+        self.request(|reply| LibraryCommand::ChangeTaskRelation {
+            task_id,
+            target_task_id,
+            from,
+            to,
+            reply,
+        })
+    }
+
     pub fn create_task(&self, input: CreateTaskInput) -> Result<TaskMutationResult> {
         self.request(|reply| LibraryCommand::CreateTask { input, reply })
     }
@@ -973,7 +1054,6 @@ impl LibraryClient {
         reply_receiver
             .recv()
             .map_err(|_| anyhow!("Castle's library session stopped before replying."))?
-            .map_err(anyhow::Error::msg)
     }
 }
 
@@ -1064,7 +1144,8 @@ fn run_library_session(
             return;
         }
     };
-    let snapshot = Arc::new(AppSnapshot::from_service(epoch, &service));
+    let snapshot = Arc::new(AppSnapshot::from_service(epoch, &service, None));
+    let previous = Arc::downgrade(&snapshot);
     let library_root = snapshot.library_root().to_owned();
     let preferences = view_preferences::read(&library_root).map_err(|error| format!("{error:#}"));
     if events
@@ -1081,18 +1162,21 @@ fn run_library_session(
         return;
     }
 
-    let mut writes = SessionWrites {
+    let mut updates = SessionUpdates {
         epoch,
         events: &events,
+        previous,
         checkpoint_pending: false,
     };
     loop {
+        service.project_library.retry_checkpoint();
+        updates.checkpoint_changed(service.project_library.checkpoint_warning().is_some());
         if let Err(error) = cloud
             .tick(&mut service.project_library)
             .and_then(|changed| {
                 if changed {
                     service.refresh()?;
-                    publish_current(&service, epoch, &events)?;
+                    updates.publish_current(&service)?;
                 }
                 Ok(())
             })
@@ -1101,13 +1185,7 @@ fn run_library_session(
         }
         let command = match commands.recv_timeout(Duration::from_millis(500)) {
             Ok(command) => command,
-            Err(RecvTimeoutError::Timeout) => {
-                if writes.checkpoint_pending && service.project_library.checkpoint().is_ok() {
-                    writes.checkpoint_pending = false;
-                    let _ = send_status(&events, epoch, RuntimeServiceStatus::ready());
-                }
-                continue;
-            }
+            Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => break,
         };
         match command {
@@ -1132,11 +1210,10 @@ fn run_library_session(
                 send_reply(reply, service.project_library.enable_cloud(&endpoint))
             }
             LibraryCommand::AddMedia { source, reply } => {
-                let result = service.project_library.commit_media(&source).inspect(|_| {
-                    writes.checkpoint(&service);
+                let result = service.project_library.add_media(&source).inspect(|_| {
                     if let Err(error) = service
                         .refresh()
-                        .and_then(|()| publish_current(&service, epoch, &events))
+                        .and_then(|()| updates.publish_current(&service))
                     {
                         let _ =
                             send_status(&events, epoch, RuntimeServiceStatus::unavailable(&error));
@@ -1153,7 +1230,6 @@ fn run_library_session(
                     .commit_replacement(".castle/settings.toml", || {
                         view_preferences::update(&library_root, update)
                     })
-                    .inspect(|_| writes.checkpoint(&service))
                     .map_err(|error| format!("{error:#}"));
                 if events
                     .send(RuntimeEvent::ViewPreferencesChanged { epoch, preferences })
@@ -1168,7 +1244,7 @@ fn run_library_session(
             LibraryCommand::RunCreationAction { action, reply } => {
                 let result = service.commit_write(|service| service.run_creation_action(action));
                 if result.as_ref().is_ok_and(|result| result.created) {
-                    writes.finish_mutation(&service, reply, result);
+                    updates.finish_mutation(&service, reply, result);
                 } else {
                     send_reply(reply, result);
                 }
@@ -1180,7 +1256,7 @@ fn run_library_session(
             } => {
                 let result =
                     service.commit_write(|service| service.create_titled_note(&directory, &title));
-                writes.finish_mutation(&service, reply, result);
+                updates.finish_mutation(&service, reply, result);
             }
             LibraryCommand::CreateNamedFolder {
                 directory,
@@ -1189,7 +1265,7 @@ fn run_library_session(
             } => {
                 let result =
                     service.commit_write(|service| service.create_named_folder(&directory, &name));
-                writes.finish_mutation(&service, reply, result);
+                updates.finish_mutation(&service, reply, result);
             }
             LibraryCommand::SaveSheet {
                 path,
@@ -1202,7 +1278,7 @@ fn run_library_session(
                     .commit_replacement(&format!("sheets/{path}"), || {
                         SheetLibrary::new(&library_root).save(&path, &revision, &workbook)
                     });
-                writes.finish_file(&service, reply, result);
+                send_reply(reply, result);
             }
             LibraryCommand::ListSheets { reply } => {
                 let root = &service.publication_compilation().library_root;
@@ -1218,7 +1294,7 @@ fn run_library_session(
                         service.project_library.commit_created_file(&relative)?;
                         Ok(relative)
                     });
-                writes.finish_file(&service, reply, result);
+                send_reply(reply, result);
             }
             LibraryCommand::ListCanvases { reply } => {
                 send_reply(
@@ -1241,7 +1317,7 @@ fn run_library_session(
                             .commit_created_file(&format!("canvas/{}", value.file.relative_path))?;
                         Ok(value)
                     });
-                writes.finish_file(&service, reply, result);
+                send_reply(reply, result);
             }
             LibraryCommand::SaveCanvas {
                 path,
@@ -1254,7 +1330,7 @@ fn run_library_session(
                     .commit_replacement(&format!("canvas/{path}"), || {
                         CanvasLibrary::new(&library_root).save(&path, &revision, data)
                     });
-                writes.finish_file(&service, reply, result);
+                send_reply(reply, result);
             }
             LibraryCommand::ReadCalendarEvent { note_id, reply } => {
                 send_reply(reply, service.read_calendar_event(&note_id));
@@ -1266,15 +1342,15 @@ fn run_library_session(
             } => {
                 let result =
                     service.commit_write(|service| service.save_calendar_event(fields, edit));
-                writes.finish_mutation(&service, reply, result);
+                updates.finish_mutation(&service, reply, result);
             }
             LibraryCommand::SaveSource { input, reply } => {
                 let result = service.commit_write(|service| service.save_source(input));
-                writes.finish_mutation(&service, reply, result);
+                updates.finish_mutation(&service, reply, result);
             }
             LibraryCommand::CreateSource { input, reply } => {
                 let result = service.commit_write(|service| service.create_source(input));
-                writes.finish_mutation(&service, reply, result);
+                updates.finish_mutation(&service, reply, result);
             }
             LibraryCommand::SaveCopy {
                 source_file,
@@ -1283,30 +1359,30 @@ fn run_library_session(
             } => {
                 let result =
                     service.commit_write(|service| service.save_copy(&source_file, &markdown));
-                writes.finish_mutation(&service, reply, result);
+                updates.finish_mutation(&service, reply, result);
             }
             LibraryCommand::MoveSource { input, reply } => {
                 let result = service.commit_write(|service| service.move_source(input));
-                writes.finish_mutation(&service, reply, result);
+                updates.finish_mutation(&service, reply, result);
             }
             LibraryCommand::DeleteSource { input, reply } => {
                 let result = service.commit_write(|service| service.delete_source(input));
-                writes.finish_mutation(&service, reply, result);
+                updates.finish_mutation(&service, reply, result);
             }
             LibraryCommand::DeleteFolder { input, reply } => {
                 let result = service.commit_write(|service| service.delete_folder(input));
-                writes.finish_mutation(&service, reply, result);
+                updates.finish_mutation(&service, reply, result);
             }
             LibraryCommand::ListTrash { reply } => {
                 send_reply(reply, service.trash_items());
             }
             LibraryCommand::RestoreTrash { id, reply } => {
                 let result = service.commit_write(|service| service.restore_trash_item(&id));
-                writes.finish_mutation(&service, reply, result);
+                updates.finish_mutation(&service, reply, result);
             }
             LibraryCommand::RestoreSource { input, reply } => {
                 let result = service.commit_write(|service| service.restore_source(input));
-                writes.finish_mutation(&service, reply, result);
+                updates.finish_mutation(&service, reply, result);
             }
             LibraryCommand::MutateTask {
                 input,
@@ -1316,7 +1392,32 @@ fn run_library_session(
                 let result = service.commit_write(|service| {
                     service.mutate_task_at_revision(input, expected_revision.as_deref())
                 });
-                writes.finish_mutation(&service, reply, result);
+                updates.finish_mutation(&service, reply, result);
+            }
+            LibraryCommand::ChangeTaskRelation {
+                task_id,
+                target_task_id,
+                from,
+                to,
+                reply,
+            } => {
+                let result = service.commit_write(|service| {
+                    service.mutate_task(MutateTaskInput {
+                        task_id: task_id.clone(),
+                        command: TaskCommand::RemoveRelation {
+                            relation: from,
+                            target_task_id: target_task_id.clone(),
+                        },
+                    })?;
+                    service.mutate_task(MutateTaskInput {
+                        task_id,
+                        command: TaskCommand::AddRelation {
+                            relation: to,
+                            target_task_id,
+                        },
+                    })
+                });
+                updates.finish_mutation(&service, reply, result);
             }
             LibraryCommand::MoveTask {
                 task_id,
@@ -1326,7 +1427,7 @@ fn run_library_session(
             } => {
                 let result = (|| {
                     if service.refresh_if_changed()? {
-                        publish_current(&service, epoch, &events)?;
+                        updates.publish_current(&service)?;
                     }
                     let compilation = service.publication_compilation();
                     let Some((status, sort_order)) = task_order::resolve_move(
@@ -1352,20 +1453,20 @@ fn run_library_session(
                 if matches!(result, Ok(None)) {
                     send_reply(reply, result);
                 } else {
-                    writes.finish_mutation(&service, reply, result);
+                    updates.finish_mutation(&service, reply, result);
                 }
             }
             LibraryCommand::CreateTask { input, reply } => {
                 let result = service.commit_write(|service| service.create_task(input));
-                writes.finish_mutation(&service, reply, result);
+                updates.finish_mutation(&service, reply, result);
             }
             LibraryCommand::DeleteTask { input, reply } => {
                 let result = service.commit_write(|service| service.delete_task(input));
-                writes.finish_mutation(&service, reply, result);
+                updates.finish_mutation(&service, reply, result);
             }
             LibraryCommand::RestoreTask { input, reply } => {
                 let result = service.commit_write(|service| service.restore_task(input));
-                writes.finish_mutation(&service, reply, result);
+                updates.finish_mutation(&service, reply, result);
             }
             LibraryCommand::UpdatePerson {
                 input,
@@ -1375,7 +1476,7 @@ fn run_library_session(
                 let result = service.commit_write(|service| {
                     service.update_person_at_revision(input, Some(&expected_revision))
                 });
-                writes.finish_mutation(&service, reply, result);
+                updates.finish_mutation(&service, reply, result);
             }
             LibraryCommand::CloudWake => {}
             LibraryCommand::Shutdown => break,
@@ -1392,58 +1493,45 @@ fn run_library_session(
     );
 }
 
-struct SessionWrites<'a> {
+struct SessionUpdates<'a> {
     epoch: SessionEpoch,
     events: &'a SyncSender<RuntimeEvent>,
+    previous: Weak<AppSnapshot>,
     checkpoint_pending: bool,
 }
 
-impl SessionWrites<'_> {
+impl SessionUpdates<'_> {
     fn finish_mutation<T>(&mut self, service: &CastleService, reply: Reply<T>, result: Result<T>) {
         if result.is_ok() {
-            self.checkpoint(service);
-            let _ = publish_current(service, self.epoch, self.events);
+            let _ = self.publish_current(service);
         }
         send_reply(reply, result);
     }
 
-    fn finish_file<T>(&mut self, service: &CastleService, reply: Reply<T>, result: Result<T>) {
-        if result.is_ok() {
-            self.checkpoint(service);
-        }
-        send_reply(reply, result);
-    }
-
-    fn checkpoint(&mut self, service: &CastleService) {
-        // The WAL transaction has committed. Retrying the command could
-        // create a second record or toggle a checkbox twice.
-        match service.project_library.checkpoint() {
-            Err(error) => {
-                self.checkpoint_pending = true;
-                let warning = error.context("Changes saved. Keep the project and its journal together while Castle retries the checkpoint.");
-                let _ = send_status(
-                    self.events,
-                    self.epoch,
-                    RuntimeServiceStatus::unavailable(&warning),
-                );
-            }
-            Ok(()) if std::mem::take(&mut self.checkpoint_pending) => {
-                let _ = send_status(self.events, self.epoch, RuntimeServiceStatus::ready());
-            }
-            Ok(()) => {}
+    fn checkpoint_changed(&mut self, pending: bool) {
+        if self.checkpoint_pending != pending {
+            self.checkpoint_pending = pending;
+            let _ = self.events.send(RuntimeEvent::CheckpointChanged {
+                epoch: self.epoch,
+                pending,
+            });
         }
     }
-}
 
-fn publish_current(
-    service: &CastleService,
-    epoch: SessionEpoch,
-    events: &SyncSender<RuntimeEvent>,
-) -> Result<()> {
-    let snapshot = Arc::new(AppSnapshot::from_service(epoch, service));
-    events
-        .send(RuntimeEvent::ContentChanged { epoch, snapshot })
-        .map_err(|_| anyhow!("Castle's runtime event receiver was closed."))
+    fn publish_current(&mut self, service: &CastleService) -> Result<()> {
+        let snapshot = Arc::new(AppSnapshot::from_service(
+            self.epoch,
+            service,
+            self.previous.upgrade().as_deref(),
+        ));
+        self.previous = Arc::downgrade(&snapshot);
+        self.events
+            .send(RuntimeEvent::ContentChanged {
+                epoch: self.epoch,
+                snapshot,
+            })
+            .map_err(|_| anyhow!("Castle's runtime event receiver was closed."))
+    }
 }
 
 fn send_status(
@@ -1457,7 +1545,7 @@ fn send_status(
 }
 
 fn send_reply<T>(reply: Reply<T>, result: Result<T>) {
-    let _ = reply.send(result.map_err(|reason| format!("{reason:#}")));
+    let _ = reply.send(result);
 }
 
 pub fn create_project_file(path: &Path) -> Result<()> {
@@ -1519,6 +1607,7 @@ mod tests {
             match events.recv_timeout(Duration::from_secs(30)).unwrap() {
                 RuntimeEvent::LibraryReady { snapshot, .. } => return snapshot,
                 RuntimeEvent::ServiceStatus { .. }
+                | RuntimeEvent::CheckpointChanged { .. }
                 | RuntimeEvent::ViewPreferencesChanged { .. } => {}
                 RuntimeEvent::ContentChanged { .. } => {
                     panic!("content changed before the library became ready")
@@ -1539,6 +1628,7 @@ mod tests {
                     return snapshot;
                 }
                 RuntimeEvent::ServiceStatus { .. }
+                | RuntimeEvent::CheckpointChanged { .. }
                 | RuntimeEvent::ViewPreferencesChanged { .. } => {}
                 RuntimeEvent::LibraryReady { .. } => panic!("received two ready snapshots"),
             }
@@ -1571,6 +1661,22 @@ mod tests {
             expected_revision: read.revision,
             markdown: read.markdown.replace("Before", "After"),
         })?;
+        let saved = receive_change(&session, &events);
+        assert!(Arc::ptr_eq(&snapshot.indexes, &saved.indexes));
+        assert!(
+            snapshot
+                .note_content("hello")
+                .unwrap()
+                .content
+                .contains("Before")
+        );
+        assert!(
+            saved
+                .note_content("hello")
+                .unwrap()
+                .content
+                .contains("After")
+        );
         let movie = temp.path().join("clip.mp4");
         fs::write(&movie, vec![42; 1_050_000])?;
         assert_eq!(client.add_media(movie)?, "assets/clip.mp4");
@@ -1674,6 +1780,79 @@ mod tests {
         assert_eq!(reopened.data.nodes[0].text("file"), Some(file.as_str()));
         let resolved = resolve_canvas_media(snapshot.library_root(), &file).unwrap();
         assert_eq!(fs::read(resolved).unwrap(), b"%PDF-1.7");
+    }
+
+    #[test]
+    fn empty_collections_survive_reopening_and_support_folder_and_note_edits() -> Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let project = temporary.path().join("Library.castle");
+        create_project_file(&project)?;
+        let open = || {
+            LibrarySession::spawn(LibrarySessionOptions::new(
+                &project,
+                repository_root(),
+                temporary.path().join("cache"),
+            ))
+        };
+        let (session, events) = open();
+        receive_ready(&events);
+        let folder = session
+            .client()
+            .create_named_folder(String::new(), "field_work".into())?;
+        assert_eq!(folder.source_directory, "field_work");
+        let snapshot = receive_change(&session, &events);
+        let section = snapshot.section("field_work").unwrap();
+        assert_eq!(section.label, "Field work");
+        assert_eq!(section.count, 0);
+        session.shutdown();
+
+        let (session, events) = open();
+        assert_eq!(
+            receive_ready(&events).section("field_work").unwrap().count,
+            0
+        );
+        let client = session.client();
+        let folder = client.create_named_folder("field_work".into(), "summer".into())?;
+        let snapshot = receive_change(&session, &events);
+        assert_eq!(snapshot.folders_in_directory("field_work", &[]).len(), 1);
+        assert!(snapshot.section("summer").is_none());
+        let note = client.create_titled_note(folder.source_directory, "Trip".into())?;
+        let snapshot = receive_change(&session, &events);
+        assert_eq!(snapshot.section("field_work").unwrap().count, 1);
+        assert_eq!(
+            snapshot
+                .notes_in_directory("field_work", &["summer".into()])
+                .len(),
+            1
+        );
+        client.save_source(SaveSourceInput {
+            note_id: note.note_id.clone(),
+            source_file: note.source_file,
+            expected_revision: note.revision,
+            markdown: "# Trip\n\nUpdated.\n".into(),
+        })?;
+        let snapshot = receive_change(&session, &events);
+        assert_eq!(
+            snapshot.note_content(&note.note_id).unwrap().content,
+            "Updated."
+        );
+        let removed = client.delete_folder(DeleteFolderInput {
+            source_directory: "field_work".into(),
+            recursive: true,
+        })?;
+        assert!(
+            receive_change(&session, &events)
+                .section("field_work")
+                .is_none()
+        );
+        client.restore_trash_item(removed.trash_id.unwrap())?;
+        let snapshot = receive_change(&session, &events);
+        assert_eq!(
+            snapshot.note_content(&note.note_id).unwrap().content,
+            "Updated."
+        );
+        session.shutdown();
+        Ok(())
     }
 
     #[test]
@@ -1947,6 +2126,7 @@ mod tests {
             Arc::clone(&updated.compilation),
             updated.project_path.clone(),
             updated.media_base.clone(),
+            None,
         );
         assert!(
             client
@@ -1974,6 +2154,7 @@ mod tests {
             SessionEpoch::next(),
             Arc::new(compile_library(&options).unwrap()),
             library.clone(),
+            None,
             None,
         );
         let route = &snapshot.note_by_id("notes/plans/garden").unwrap().route;
@@ -2101,7 +2282,7 @@ mod tests {
             daemon_cache: None,
         })
         .unwrap();
-        let snapshot = AppSnapshot::from_service(SessionEpoch::next(), &service);
+        let snapshot = AppSnapshot::from_service(SessionEpoch::next(), &service, None);
 
         let direct_note_indexes = snapshot.notes_in_directory("notes", &[]);
         assert!(
@@ -2195,6 +2376,7 @@ mod tests {
 
         let snapshot = receive_change(&session, &events);
         assert!(snapshot.sequence() > before.sequence());
+        assert!(!Arc::ptr_eq(&before.indexes, &snapshot.indexes));
         assert!(before.note_by_id("notes/runtime_created").is_none());
         assert!(snapshot.note_by_id("notes/runtime_created").is_some());
         assert!(!cache_root.join("public").exists());
@@ -2422,6 +2604,79 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_relation_replaces_the_old_one_or_leaves_it() {
+        use TaskRelationKind::*;
+        let temporary = tempfile::tempdir().unwrap();
+        let library = temporary.path().join("library");
+        fs::create_dir_all(library.join("tasks")).unwrap();
+        for slug in ["design", "build", "launch"] {
+            fs::write(
+                library.join(format!("tasks/{slug}.md")),
+                format!("---\ntype: task\nschema_version: 1\nid: task_{slug}\nstatus: todo\n---\n\n# {slug}\n"),
+            )
+            .unwrap();
+        }
+        let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
+            import_fixture(&library),
+            temporary.path(),
+            temporary.path().join("cache"),
+        ));
+        receive_ready(&events);
+        let client = session.client();
+        let add = |task: &str, relation, target: &str| {
+            client
+                .mutate_task(MutateTaskInput {
+                    task_id: task.into(),
+                    command: TaskCommand::AddRelation {
+                        relation,
+                        target_task_id: target.into(),
+                    },
+                })
+                .unwrap();
+            receive_change(&session, &events)
+        };
+        let change = |from, to| {
+            client.change_task_relation("task_design".into(), "task_build".into(), from, to)
+        };
+        let task = |snapshot: &AppSnapshot, id: &str| {
+            let found = snapshot.tasks.iter().find(|task| task.id == id);
+            found.unwrap().clone()
+        };
+        add("task_design", Blocking, "task_build");
+
+        change(Blocking, Child).unwrap();
+        let snapshot = receive_change(&session, &events);
+        let build = task(&snapshot, "task_build");
+        assert_eq!(build.parent_task_id, "task_design");
+        assert!(build.blocked_by_task_ids.is_empty());
+
+        change(Child, BlockedBy).unwrap();
+        let snapshot = receive_change(&session, &events);
+        assert_eq!(
+            task(&snapshot, "task_design").blocked_by_task_ids,
+            ["task_build"]
+        );
+        assert_eq!(task(&snapshot, "task_build").parent_task_id, "");
+
+        // Launch waits on Design, and Build on Launch, so Design can't also
+        // wait on Build.
+        change(BlockedBy, Related).unwrap();
+        receive_change(&session, &events);
+        add("task_design", Blocking, "task_launch");
+        add("task_launch", Blocking, "task_build");
+        let refused = change(Related, BlockedBy).unwrap_err();
+        assert!(
+            refused.to_string().contains("wait on each other"),
+            "{refused}"
+        );
+        let snapshot = add("task_design", Related, "task_launch");
+        let design = task(&snapshot, "task_design");
+        assert_eq!(design.related_task_ids, ["task_build", "task_launch"]);
+        assert!(design.blocked_by_task_ids.is_empty());
+        session.shutdown();
+    }
+
+    #[test]
     fn task_form_mutations_preserve_external_edits_and_publish_a_new_revision() {
         let temporary = tempfile::tempdir().unwrap();
         let library = temporary.path().join("library");
@@ -2635,7 +2890,8 @@ mod tests {
         fs::remove_file(blocker).unwrap();
         save("# Hello\n\nThird try\n").unwrap();
         // The acknowledged save ends the exception for the old revision.
-        assert!(save("# Hello\n\nStale\n").is_err());
+        let stale = save("# Hello\n\nStale\n").unwrap_err();
+        assert!(stale.is::<SourceConflict>(), "{stale:#}");
 
         session.shutdown();
         let exported = temporary.path().join("exported");

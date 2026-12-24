@@ -80,6 +80,24 @@ impl WebPreviews {
         self.pending.retain(|key| wanted.contains(key));
     }
 
+    // A live preview may already have followed a redirect or jumped to a
+    // fragment. Use that document's coordinates when drawing on its still.
+    #[cfg(target_os = "macos")]
+    pub(super) fn drawing_page(&self, key: &PreviewKey) -> Option<super::drawing::Page> {
+        let Preview::Loading {
+            page: Some(page),
+            image: Some(_),
+            ..
+        } = self.entries.get(key)?
+        else {
+            return None;
+        };
+        Some(page.drawing_page(gpui::size(
+            gpui::px(key.width as f32),
+            gpui::px(key.height as f32),
+        )))
+    }
+
     // Transfer ownership even before the first snapshot. Removing the task
     // cancels future captures; duplicates get a separate private page.
     #[cfg(target_os = "macos")]

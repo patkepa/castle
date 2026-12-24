@@ -1,12 +1,15 @@
 mod board;
 mod browser;
+mod card_drag;
 mod context_menu;
+pub(super) mod fields;
 mod form;
 mod ordering;
 mod phone;
 mod presentation;
 mod recovery;
 mod reminders;
+mod transitions;
 pub(crate) use reminders::install_task_notifications;
 pub(super) mod relations;
 mod sidebar;
@@ -16,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 
 use castle_runtime::{
     DeleteTaskInput, DeleteTaskResult, MutateTaskInput, RestoreTaskInput, TaskCommand,
-    TaskMoveTarget, TaskStatus, TaskViewMode,
+    TaskMoveTarget, TaskRelationKind, TaskStatus, TaskViewMode,
 };
 use chrono::Local;
 use gpui::{
@@ -26,10 +29,14 @@ use gpui::{
 
 use gpui_kit::component::input::InputState;
 
-use super::{CastleApp, form_factor::Policy, icons::icon};
+use super::{CastleApp, form_factor::Policy, icons::icon, motion};
 use crate::theme::*;
+pub(super) use browser::due_color;
+pub(super) use form::quick::date_choices;
 use presentation::TaskGroup;
-pub(super) use presentation::deadline_date;
+pub(super) use presentation::{deadline_date, due_label, task_date};
+
+const INSPECTOR_WIDTH: f32 = 360.;
 
 #[derive(Default)]
 pub(super) struct TasksState {
@@ -37,6 +44,10 @@ pub(super) struct TasksState {
     /// Tasks just completed on the phone, kept crossed out in the section
     /// they were in until they settle into Completed.
     lingering: HashMap<String, presentation::DateGroup>,
+    completing: HashMap<String, transitions::Completion>,
+    keyboard_landing: Option<(String, std::time::Instant)>,
+    card_drag: Option<card_drag::CardDrag>,
+    board_scroll: [ScrollHandle; TASK_STATUSES.len()],
     /// Whether the phone list shows its completed tasks, or only a row
     /// counting them.
     completed_open: bool,
@@ -58,6 +69,7 @@ pub(super) struct TasksState {
     form: Option<form::TaskForm>,
     forms: form::FormRecovery,
     selected: Option<form::SelectedTask>,
+    inspector_dismissed: bool,
     notice: Option<String>,
     reminders: reminders::ReminderState,
     pending_delete: Option<String>,
@@ -76,6 +88,18 @@ pub(super) struct TasksState {
 }
 
 impl TasksState {
+    /// Navigation has already checked for unsaved edits. Close transient
+    /// controls, leaving the selected row and scroll position intact.
+    pub(super) fn leave(&mut self) {
+        self.completing.clear();
+        self.keyboard_landing = None;
+        self.card_drag = None;
+        self.relation_picker = None;
+        self.form = None;
+        self.pending_delete = None;
+        self.group_draft = None;
+    }
+
     /// A fresh state, open on Today or on all tasks.
     pub(super) fn new(policy: &Policy) -> Self {
         Self {
@@ -92,6 +116,7 @@ impl TasksState {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PanelLayout {
     Sidebar,
+    Closing,
     FullScreen,
 }
 
@@ -101,10 +126,15 @@ enum TaskEdit {
         target: TaskMoveTarget,
         revision: String,
     },
+    Relation {
+        target_task_id: String,
+        from: TaskRelationKind,
+        to: TaskRelationKind,
+    },
 }
 
 impl CastleApp {
-    pub(super) fn render_tasks(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_tasks(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(library) = self.library_state.snapshot() else {
             return div().p_8().child("Tasks are loading…").into_any_element();
         };
@@ -124,6 +154,69 @@ impl CastleApp {
         } else {
             self.render_task_panel(library, cx)
         };
+        let selection = self
+            .tasks
+            .selected
+            .as_ref()
+            .filter(|_| panel.is_some() && self.tasks.form.is_none())
+            .cloned();
+        let swap = motion::change(selection.clone(), motion::FADE, window, cx);
+        let width = if compact {
+            self.task_content_width(window)
+        } else {
+            INSPECTOR_WIDTH
+        };
+        let exit = if self.tasks.inspector_dismissed
+            && panel.is_none()
+            && self.tasks.selected.is_none()
+            && let Some((Some(old), t)) = &swap
+            && let Some(task) = library.tasks.iter().find(|task| task.id == old.id)
+        {
+            Some(
+                div()
+                    .debug_selector(|| "task-inspector-exit".into())
+                    .relative()
+                    .flex()
+                    .flex_none()
+                    .w(px(width))
+                    .opacity(1. - gpui::ease_in_out(*t))
+                    .child(
+                        self.render_task_inspector(task, old, PanelLayout::Closing, cx)
+                            .w_full(),
+                    )
+                    .child(div().absolute().inset_0().occlude()),
+            )
+        } else {
+            None
+        };
+        let panel = panel.map(|panel| {
+            let mut layers = div()
+                .relative()
+                .flex()
+                .w(px(width))
+                .bg(rgb(PANEL))
+                .occlude();
+            let mut opacity = 1.;
+            if selection.is_some()
+                && let Some((Some(old), t)) = swap
+                && let Some(task) = library.tasks.iter().find(|task| task.id == old.id)
+            {
+                opacity = gpui::ease_in_out(t);
+                layers = layers.child(
+                    div()
+                        .id("prior-task")
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .opacity(1. - opacity)
+                        .child(
+                            self.render_task_inspector(task, &old, PanelLayout::Sidebar, cx)
+                                .w_full(),
+                        ),
+                );
+            }
+            layers.child(panel.w_full().occlude().opacity(opacity))
+        });
         div()
             .id("tasks-page")
             .min_h_0()
@@ -172,18 +265,25 @@ impl CastleApp {
                     .min_w_0()
                     .relative()
                     .child(browser)
-                    .when_some(panel, |row, panel| {
+                    .map(|row| {
                         if compact {
-                            row.child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .flex()
-                                    .justify_end()
-                                    .child(panel.w_full().max_w_full().occlude()),
-                            )
+                            row.child(div().absolute().inset_0().flex().justify_end().child(
+                                motion::inspector_with_exit(
+                                    "compact-task-panel",
+                                    width,
+                                    PANEL,
+                                    panel,
+                                    exit,
+                                ),
+                            ))
                         } else {
-                            row.child(panel)
+                            row.child(motion::inspector_with_exit(
+                                "task-panel",
+                                width,
+                                PANEL,
+                                panel,
+                                exit,
+                            ))
                         }
                     }),
             )
@@ -243,6 +343,16 @@ impl CastleApp {
         if !self.tasks.busy.insert(task_id.clone()) {
             return;
         }
+        let moving = matches!(edit, TaskEdit::Move { .. });
+        let card_drop = moving
+            && self
+                .tasks
+                .card_drag
+                .as_ref()
+                .is_some_and(|drag| drag.task.id == task_id);
+        if let TaskEdit::Command(TaskCommand::ChangeStatus { status }) = &edit {
+            self.prepare_completion(&task_id, *status, cx);
+        }
         let added_title = match &edit {
             TaskEdit::Command(TaskCommand::AddSubtask { title }) => Some(title.clone()),
             _ => None,
@@ -266,6 +376,13 @@ impl CastleApp {
                         TaskEdit::Move { target, revision } => {
                             client.move_task(edited_task, target, revision)
                         }
+                        TaskEdit::Relation {
+                            target_task_id,
+                            from,
+                            to,
+                        } => client
+                            .change_task_relation(edited_task, target_task_id, from, to)
+                            .map(Some),
                     }
                 })
                 .await;
@@ -274,6 +391,22 @@ impl CastleApp {
                     return;
                 }
                 this.tasks.busy.remove(&task_id);
+                if result.is_err() {
+                    this.tasks.completing.remove(&task_id);
+                }
+                if card_drop {
+                    if !matches!(result, Ok(Some(_))) {
+                        this.return_card(&task_id, cx);
+                    }
+                } else if moving
+                    && result.is_ok()
+                    && this.route.is_tasks()
+                    && !cx.reduce_motion()
+                    && this.library_state.preferences().task_view_mode == TaskViewMode::Kanban
+                {
+                    this.tasks.keyboard_landing =
+                        Some((task_id.clone(), cx.background_executor().now()));
+                }
                 if result.is_ok()
                     && let Some(title) = &added_title
                     && let Some(selection) = this
@@ -296,13 +429,22 @@ impl CastleApp {
                         cx,
                     );
                 } else {
-                    this.tasks.notice = error;
+                    this.report_task_result(error);
                 }
                 cx.notify();
             });
         })
         .detach();
         cx.notify();
+    }
+
+    /// Shows why a task edit failed where it was made. The Tasks page's
+    /// notice is out of sight from a canvas.
+    fn report_task_result(&mut self, error: Option<String>) {
+        if self.route == crate::route::Route::Canvas {
+            self.canvas.report_task_error(error.clone());
+        }
+        self.tasks.notice = error;
     }
 
     fn request_delete_task(&mut self, task_id: String, cx: &mut Context<Self>) {
@@ -458,26 +600,43 @@ impl CastleApp {
         }
         if self.tasks.form.take().is_none() {
             self.close_phone_task_detail(cx);
-            self.tasks.selected = None;
+            if self.tasks.selected.take().is_some() && !self.on_phone() {
+                self.tasks.inspector_dismissed = true;
+            }
         }
         self.tasks.pending_delete = None;
         cx.notify();
     }
 }
 
-pub(super) const TASK_STATUSES: [TaskStatus; 4] = [
+pub(super) const TASK_STATUSES: [TaskStatus; 7] = [
     TaskStatus::Todo,
     TaskStatus::InProgress,
+    TaskStatus::InReview,
     TaskStatus::Blocked,
     TaskStatus::Done,
+    TaskStatus::Failed,
+    TaskStatus::Cancelled,
 ];
 
-fn status_label(status: TaskStatus) -> &'static str {
+pub(super) fn readable_status(status: TaskStatus) -> &'static str {
     match status {
-        TaskStatus::Todo => "TO DO",
-        TaskStatus::InProgress => "IN PROGRESS",
-        TaskStatus::Blocked => "BLOCKED",
-        TaskStatus::Done => "DONE",
+        TaskStatus::Todo => "To do",
+        TaskStatus::InProgress => "In progress",
+        TaskStatus::InReview => "In review",
+        TaskStatus::Blocked => "Blocked",
+        TaskStatus::Done => "Done",
+        TaskStatus::Failed => "Failed",
+        TaskStatus::Cancelled => "Cancelled",
+    }
+}
+
+pub(super) fn status_icon(status: TaskStatus) -> &'static str {
+    match status {
+        TaskStatus::Done => "tick-circle",
+        TaskStatus::Failed => "error",
+        TaskStatus::Cancelled => "delete",
+        _ => "circle",
     }
 }
 
@@ -485,8 +644,11 @@ pub(super) fn status_color(status: TaskStatus) -> u32 {
     match status {
         TaskStatus::Todo => TEXT_SECONDARY,
         TaskStatus::InProgress => ACCENT_HOVER,
+        TaskStatus::InReview => 0xb69aee,
         TaskStatus::Blocked => 0xd28c55,
         TaskStatus::Done => 0x6faa87,
+        TaskStatus::Failed => DANGER,
+        TaskStatus::Cancelled => MUTED,
     }
 }
 

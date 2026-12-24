@@ -1,33 +1,68 @@
 use gpui::{
-    Context, MouseButton, NavigationDirection, Render, Window, deferred, div, prelude::*, rgb,
+    Context, MouseButton, NavigationDirection, Render, Window, deferred, div, prelude::*, px, rgb,
 };
 
 use super::{
     CastleApp,
     actions::{
         FocusNext, FocusPrevious, FocusRegionLeft, FocusRegionRight, FocusSidebar, NavigateBack,
-        NavigateForward, ToggleAiChat, TogglePlaylistFullscreen, ToggleSidebar,
+        NavigateForward, NextAppTab, PreviousAppTab, ToggleAiChat, TogglePlaylistFullscreen,
+        ToggleSidebar,
     },
-    app_menu::{MarkdownHelp, Minimize, OpenFile, SwitchLibrary, Zoom},
+    app_menu::{
+        MarkdownHelp, Minimize, NewNote, NewProject, OpenFile, OpenSettings, SaveProjectCopy,
+        SwitchLibrary, Zoom,
+    },
+    file_dialog::ProjectSave,
+    library_creation::EntryKind,
+    motion,
     route_history::HistoryDirection,
 };
 use crate::theme::{CANVAS, LINE, NAV, TEXT};
 
 impl Render for CastleApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if cfg!(target_os = "macos") {
+            let title = self
+                .project_name()
+                .map_or_else(|| "Castle".into(), |name| format!("{name} — Castle"));
+            if window.window_title() != title {
+                window.set_window_title(&title);
+            }
+        }
+        // The chooser's focused row disappears while a project opens. Keep
+        // keyboard commands routed through this window between projects.
+        if self.switching_library && !self.shell_focus.is_focused(window) {
+            self.focus_shell(window, cx);
+        }
         self.journal_task_form(cx);
         self.observe_task_activation(window, cx);
         self.refresh_phone_task_text(window, cx);
         self.open_pending_request(window, cx);
         let heading = self.pending_heading.take();
         self.open_linked_calendar_event(window, cx);
-        self.animate_people_graph(window);
-        self.animate_canvas(window);
+        self.animate_people_graph(window, cx);
+        self.animate_canvas(window, cx);
         self.ensure_canvas_catalog(cx);
         self.ensure_sheets(cx);
         self.ensure_knowledge_insights(cx);
         self.reconcile_playlist_note_panel();
         self.sync_view_settings(window);
+        self.animate_sidebar(window, cx);
+        self.animate_library(window, cx);
+        self.animate_tasks(window, cx);
+        let search = self.render_search_palette(window, cx);
+        let feedback = self.library_context_feedback.clone().or_else(|| {
+            self.library_state.checkpoint_pending().then(|| {
+                "Changes saved. Keep the project and its journal together while Castle retries the checkpoint.".into()
+            })
+        });
+        let fade = motion::change(feedback.clone(), motion::FADE, window, cx);
+        let toast = match (feedback, fade) {
+            (Some(message), fade) => Some((message, fade.map_or(1., |(_, t)| t))),
+            (None, Some((Some(message), t))) => Some((message, 1. - t)),
+            _ => None,
+        };
         if self.search_palette.is_some()
             || self.view_settings.open
             || self.chat_visible()
@@ -47,6 +82,33 @@ impl Render for CastleApp {
         let shell = div()
             .key_context(self.playlist_key_context())
             .track_focus(&self.shell_focus)
+            .on_action(cx.listener(|this, _: &NewNote, window, cx| {
+                if this.can_create_library_entry(EntryKind::Note)
+                    && this.search_palette.is_none()
+                    && !this.chat_visible()
+                {
+                    this.close_view_settings(window, cx);
+                    this.open_library_creation(EntryKind::Note, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                if this.library_state.snapshot().is_some()
+                    && !this.library_chooser_visible
+                    && this.search_palette.is_none()
+                {
+                    this.view_settings.trigger().focus(window, cx);
+                    this.view_settings.open = true;
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NewProject, _, cx| {
+                this.save_project_as(ProjectSave::Create, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SaveProjectCopy, _, cx| {
+                if this.client.is_some() {
+                    this.save_project_as(ProjectSave::Copy, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &OpenFile, _, cx| this.pick_desktop_file(cx)))
             .on_action(cx.listener(|this, _: &SwitchLibrary, _, cx| this.show_library_chooser(cx)))
             .on_action(cx.listener(|this, _: &MarkdownHelp, window, cx| {
@@ -102,6 +164,22 @@ impl Render for CastleApp {
                     }))
                     .on_action(cx.listener(|this, _: &FocusRegionRight, window, cx| {
                         this.focus_main_region(window, cx);
+                    }))
+                    .on_action(cx.listener(
+                        |this, _: &super::actions::PreviousDocument, window, cx| {
+                            this.step_document(-1, window, cx)
+                        },
+                    ))
+                    .on_action(
+                        cx.listener(|this, _: &super::actions::NextDocument, window, cx| {
+                            this.step_document(1, window, cx)
+                        }),
+                    )
+                    .on_action(cx.listener(|this, _: &PreviousAppTab, window, cx| {
+                        this.step_app_tab(-1, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &NextAppTab, window, cx| {
+                        this.step_app_tab(1, window, cx);
                     }))
                     .on_action(cx.listener(Self::library_up))
                     .on_action(cx.listener(Self::library_down))
@@ -187,7 +265,7 @@ impl Render for CastleApp {
                             .relative()
                             .flex()
                             .when(!self.view_settings.narrow, |row| {
-                                row.children(self.render_sidebar(cx))
+                                row.children(self.render_sidebar_beside(cx))
                             })
                             .child(self.render_main(heading.as_deref(), window, cx))
                             .when(self.view_settings.narrow, |row| {
@@ -196,18 +274,19 @@ impl Render for CastleApp {
                     ),
             ),
         }
-        .when_some(self.search_palette.as_ref(), |shell, palette| {
-            shell.child(deferred(self.render_search_palette(palette, cx)))
-        })
+        .children(search.map(deferred))
         .when(self.view_settings.open, |shell| {
             // Keep the outside click that dismisses the popover off the page underneath.
             shell.child(div().absolute().inset_0().occlude())
         })
-        .when_some(self.library_context_feedback.clone(), |shell, message| {
+        .when_some(toast, |shell, (message, shown)| {
             shell.child(deferred(
                 div()
                     .absolute()
-                    .bottom_4()
+                    .bottom(px(6. + 10. * shown))
+                    .opacity(shown)
+                    .debug_selector(|| "feedback-toast".into())
+                    .max_w(gpui::relative(0.9))
                     .right_4()
                     .p_3()
                     .text_sm()
@@ -221,9 +300,8 @@ impl Render for CastleApp {
         .when_some(self.library_context.as_ref(), |shell, menu| {
             shell.child(deferred(self.render_library_context(menu, cx)))
         })
-        .when(
-            !self.on_phone() && self.chat_visible() && !self.library_chooser_visible,
-            |shell| shell.child(deferred(self.render_ai_chat(cx))),
-        )
+        .when(!self.on_phone(), |shell| {
+            shell.children(self.render_ai_chat(window, cx).map(deferred))
+        })
     }
 }

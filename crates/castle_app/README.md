@@ -8,6 +8,39 @@ Browse notes and folders in **Library** (**Documents** on iPhone). Open
 The former Shortcuts collection is ignored. Its files remain in existing
 projects and can be retrieved with `castle project export`.
 
+On Mac and iPad, choose **Add → New folder** on Library home to create a
+collection. Inside a collection, the same command creates a subfolder.
+Use lowercase names like `field_notes`. Search finds empty folders too,
+including folders saved under **Notes** by earlier versions.
+If you edit an exported project, keep the hidden `.castle-collection.toml`
+file in each custom collection so Castle recognizes it on import.
+
+Click or tap a name in the path above a folder or note
+to browse other items at that level. With a menu open, hover over another
+name to switch levels. Choose **Open** to go up to that folder, or
+**Shift-click** its name to go there directly. **Esc** closes the menu.
+
+## Document tabs
+
+On Mac and iPad, drag the toolbar above a note, person, canvas or project
+sheet to **Drop to add tab** between the app buttons and search. You can
+also drag the selected app button. Opening other items leaves your tabs
+in place. Switching projects clears them.
+
+In **Calendar**, drag the date heading to keep a day, week, month or year
+in a tab. Each tab returns to that period and view. Click **Calendar** to
+return to the date you were browsing before opening a tab.
+
+Click **Canvas** to browse or create boards when the current board has a
+tab. Click the tab to return to that board. **People** and **Library**
+also let you browse without reopening a tabbed profile or note.
+
+Click a tab to return to its item, drag it to reorder, or click **×** to
+close it. **Control-Tab** and **Control-Shift-Tab** cycle through tabs.
+Outside text fields, **⌘⇧←** and **⌘⇧→** also cycle through tabs.
+On Mac, **⌘W** closes the current tab when the item has one. Otherwise
+it closes the window.
+
 ## Castle chat
 
 Open Castle chat in the top bar or **Agents Chat** on iPhone. You can
@@ -36,8 +69,18 @@ after sending. See [agent and data access](../../docs/gpui-agent-panel.md).
 
 Double-click empty space and start typing, or right-click to place a card.
 Press **F** to place a note or file, then search by title or path. Use the
-arrow keys to highlight a result and **Return** to add it. **Esc** cancels
-placement or reverts an unapplied inspector edit.
+arrow keys to highlight a result and **Return** to add it. **Esc** clears
+the selection and returns focus to the board. It also cancels placement
+or reverts an unapplied inspector edit.
+
+Double-click a text card to edit it in place. Markdown turns into formatting as
+you type, just as it does in Notes. In **Card properties**, choose **Apply** to
+commit a draft or **Revert field** to restore the card.
+
+On a library board, press **⌘V** to add a copied image at the center of the
+view, or right-click empty space and choose **Paste image** to place it there.
+You can also choose **Paste image** from the board menu. While you edit a
+text card, pasting inserts the image at the cursor.
 
 - **⌘F** finds cards on the current board. **Return** or **↓** moves to the
   next match, **↑** to the previous one.
@@ -46,11 +89,69 @@ placement or reverts an unapplied inspector edit.
   ten units. Dragging a group moves cards fully inside its frame when the
   drag begins. Resizing the frame leaves its contents in place.
 
+Use the tools on the right edge to draw over the board. Choose **Pen (P)**,
+**Highlighter (H)** or **Arrow**, then drag across empty space, cards or
+connections. While drawing, press **A** to switch to arrows.
+The color dot opens the ink and thickness controls. Use
+**Eraser (E)** to remove whole strokes. Each stroke or eraser swipe undoes
+in one step. Press **V** or **Esc** to return to selection.
+
+Start and finish a stroke on the same card to attach it. The drawing moves,
+copies and deletes with that card. Where cards overlap, the front card
+takes the stroke. If either end lands on empty canvas or the ends land on
+different cards, the stroke stays on the board above the cards.
+
+- Underline a paragraph on a note or text card. Hold **Option** while
+  scrolling to read the rest of the card. The underline follows the
+  paragraph as you scroll. The source note stays unchanged.
+- Choose **Pinned location** to search for an address or enter coordinates.
+  Draw a route on the map, then press **V**, select the map and drag inside
+  it. The route follows the same geographic locations as you pan and zoom.
+  Use **+** and **−** to zoom the map or drag **Move card** to move it.
+
+Hold **Space** and drag to pan the board while drawing. On a touch screen,
+draw with one finger and use two fingers to pan or zoom. **Shift+1** fits
+the board. Castle saves ink in the `castleDrawings` extension on the
+document or its cards. Other readers may ignore or discard this extension.
+
+Select a card to resize it. Drag one of its corners, or any point along a
+side. Hold **Shift** on a corner to keep the card's proportions. **Esc**
+abandons the resize. On iPhone and iPad, drag a corner.
+
+Bring the pointer near the middle of a card's side and a point appears just
+outside it. Drag from the point to another card to draw an arrow, or to
+empty space to add a connected card. Groups have points too.
+
+Press **K** to place a task. A task card is edited in place:
+
+- Click the status to change it, or the round mark to finish or reopen the
+  task. The card's outline takes the colour of the status.
+- Click the date or the estimate to set it. The date also takes a time, and
+  an estimate can be typed, such as `45m` or `1h 30m`.
+- Double-click the title to rename the task. Tick checklist items on the
+  card, and make the card taller to list more of them.
+- Point at the card to add a sub-task or open the task's details.
+
+An arrow between two task cards is a relation between the tasks: one blocks
+the other (solid), is its parent (dashed), or is related to it (dotted).
+The arrow takes the colour of the status of the task it leaves. Click it to
+change what it means, swap its direction, or remove it. Relations are saved
+in the tasks, so every canvas that shows both tasks draws the same arrow.
+
+Press **M** or drop a PDF onto a library board to read it in Canvas. On Mac
+and iPad, pages fit the card's width. Select the card and scroll over the
+pages, drag the scrollbar, or use the arrows beside the page number.
+**Page Up** and **Page Down** move by one screen with a little overlap.
+**Home** and **End** jump to the beginning and end of the document.
+**Option-scroll** works without selecting the card. On iPad, swipe inside
+the selected PDF to scroll and drag its header to move it. Ink follows the
+document as you scroll. Double-click the card to open the original file.
+
 Try the standalone [Field visits board](../../examples/canvas/field_visits.canvas)
 with **Open .canvas**. It contains three sample locations and a tally.
 
-Use **+** or press **A** to search for an element and add it at the center
-of the view. To connect it to another card, drag a connector into empty
+Use **+** or press **A** in selection mode to search for an element and add
+it at the center of the view. To connect it to another card, drag a connector into empty
 space and choose **Add element**. Right-clicking empty space also lets
 you place an element there.
 
@@ -64,9 +165,11 @@ you place an element there.
   and **Subtract** change its count. A duplicate keeps an independent count.
 
 Choose **Interact** or double-click to use a widget. Drag its header to move
-the card. **Done** returns to the board. **Esc** first cancels any in-progress
-action. Change the caption through **Card properties**. Panning and zooming
-a map leave the document and its undo history unchanged.
+the card. **Done** keeps the card selected. **Esc** leaves the widget and
+clears the selection, even during a drag. If a pin form is open, **Esc**
+closes the form first. Change the caption through **Card properties**.
+Panning and zooming the **Map** widget leave the document and its undo
+history unchanged.
 
 On desktop, press **L** to place a web link. Double-click a link card or
 choose **Browse in Canvas** in its inspector to interact with the page.
@@ -75,6 +178,17 @@ and the arrows to navigate. **Close** returns to the saved preview.
 Navigation is temporary. To change the saved link, edit its URL in the
 inspector and click **Apply**. Changing the link or leaving the board ends
 the session. **Open link** still opens the saved URL externally.
+
+On macOS, draw on a web page at its current scroll position. Castle shows
+a still of the page while drawing when one is available. Press **V** to
+browse again. Ink follows the page as you scroll. It hides when you
+navigate to another page and returns when you go back. Links to sections
+of the same page share ink. Castle keeps the ink outside the website.
+
+Note and page drawings use positions within the content. Text that
+rewraps, a changed page layout or a separate scrolling pane can move
+content away from the ink. A board stroke crossing a browser still hides
+the live page until you erase it or move the card clear.
 
 The browser uses Wry with the system WebView. The desktop backends target
 macOS WebKit, Windows WebView2, and Linux X11 with GTK 3 and WebKitGTK 4.1.
@@ -99,10 +213,23 @@ cargo xtask check-gpui
 
 `cargo xtask dev` opens `examples/Library.castle` by default. Editing a note
 saves changes to that project. Use `-- --library` with a copy to experiment.
+At launch, the Dock and the app read `resources/app-icons/castle.png` from
+the current checkout. Packaged builds embed the artwork.
 
-The app reads and writes through a background library session. Open an
-existing project from **Switch library** in settings (the Castle icon), create an empty one, or use the
-[CLI](../README.md) to import a Markdown folder.
+Click the project icon in the top bar or press **⌘,** to open Settings.
+Choose **Project icon** to change the icon saved with this project. The default is **Castle**.
+Projects saved with the former Book default now show Castle. Select **Book** to keep using it.
+Choose **Switch project** to open or create a project.
+The [CLI](../README.md) can import a Markdown folder.
+Use **⌘N** to create a note in the current folder or in Notes.
+Press **⌥⌘←** or **⌥⌘→** to move to the previous or next app in the top bar.
+The shortcuts wrap between Library and Canvas. Switching tabs keeps your place.
+Select Library again to return to its home page.
+
+Keyword search works immediately. On macOS, enable **Semantic search for chat**
+in the project chooser or Settings to let chat find notes by meaning. The next project you
+open uses a one-time model download of about 465 MiB. This setting stays on
+your device. Installations with a complete model cache keep it enabled.
 
 ## Package for macOS
 
@@ -117,9 +244,9 @@ cargo xtask package --make
 Pass `--identity "Developer ID Application: …"` to sign with a distribution
 identity. The default `-` identity is appropriate for local smoke testing.
 
-On first launch the bundled app opens the library chooser. On later launches
-it reopens the most recently used library if it is available. Double-clicking
-a `.castle` file in Finder opens that project through the same library switcher.
+On first launch the bundled app opens the project chooser. On later launches
+it reopens the most recently used project if it is available. Double-clicking
+a `.castle` file in Finder opens that project through the same project switcher.
 Rebuild the app bundle with `cargo xtask package` to update its file associations.
 The bundle stores its desktop state and caches under `~/Library/Application Support/Castle/castle_data`.
 Use `--cache` or the absolute `CASTLE_DESKTOP_DATA_ROOT` environment variable
@@ -152,7 +279,7 @@ On iPhone, the bottom tabs open Todo, Calendar, Documents, People, and
 Agents Chat.
 The chat tab opens note citations in Documents.
 
-In **Switch Library**, **Open a copy from Files** imports a project into
+In **Switch Project**, **Open a copy from Files** imports a project into
 Castle’s Documents folder. New and recovered projects also live there.
 Reopen a local project from recents to keep editing the same copy. **Save a copy**
 and **Export pending edits** let you choose a destination in Files.
@@ -160,6 +287,7 @@ and **Export pending edits** let you choose a destination in Files.
 ### Developing phone screens
 
 Desktop and iPad share the shell in `src/ui/top_bar.rs` and `src/ui/sidebar.rs`.
+The sidebar and its button in the top bar slide together, driven by `src/ui/sidebar/motion.rs`.
 Each app supplies its sidebar's contents from its own `sidebar` module. The iPhone shell in `src/ui/phone/`
 owns the bottom tabs, their route histories, and document navigation. Each
 route maps explicitly to a phone tab in `phone/navigation.rs`.
@@ -196,6 +324,14 @@ over an existing installation preserves edits to that copy. Mobile builds use le
 Markdown notes open in place on Mac, iPhone and iPad. Click or tap the text to
 edit it. A new note opens with the cursor in the body. Castle saves automatically.
 Use ⌘S to save immediately. Built-in help and MDX files open in the reader.
+
+Task and event descriptions and profile notes use the same formatting tools.
+Select text to format it, type `/` to insert a block or `[[` to link a note.
+Save the form to keep your changes. Task notes on iPhone save automatically.
+
+Choose **Copy Image** in a browser, then press **⌘V** or tap **Paste** in the
+editor. Castle saves the image in the project so you can view it offline.
+Use **Copy Image Address** to paste just the URL.
 
 See the [device checks](../../docs/superpowers/specs/2026-12-22-unified-note-editor-design.md#device-checks)
 for keyboard, selection and VoiceOver scenarios.

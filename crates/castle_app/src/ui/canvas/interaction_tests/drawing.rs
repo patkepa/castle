@@ -1,0 +1,736 @@
+use super::*;
+use gpui::{Pixels, Point, TouchEvent, TouchId, TouchPhase, VisualTestContext};
+use gpui_kit::test::TestWindowExt;
+use serde_json::{Value, json};
+
+fn click(cx: &mut VisualTestContext, id: &'static str) {
+    let center = cx
+        .debug_bounds(id)
+        .unwrap_or_else(|| panic!("missing {id}"))
+        .center();
+    cx.simulate_click(center, Modifiers::default());
+}
+
+fn drag(cx: &mut VisualTestContext, start: Point<Pixels>, end: Point<Pixels>) {
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(
+        start + (end - start) * 0.5,
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+}
+
+fn data(app: &Entity<CastleApp>, cx: &VisualTestContext) -> JsonCanvas {
+    cx.read(|cx| {
+        app.read(cx)
+            .canvas
+            .active
+            .as_ref()
+            .unwrap()
+            .document
+            .data
+            .clone()
+    })
+}
+
+#[gpui::test]
+fn right_edge_tools_draw_over_cards_and_edges_and_export_in_board_coordinates(
+    cx: &mut TestAppContext,
+) {
+    let (app, cx, fixture) = canvas_window(cx);
+    let original = data(&app, cx);
+    let start = position(&app, cx, 50, 60);
+    let end = position(&app, cx, 420, 60);
+    cx.simulate_click(start, Modifiers::default());
+    let pen = cx.debug_bounds("canvas-pen").unwrap();
+    let bounds = cx.read(|cx| app.read(cx).canvas.active.as_ref().unwrap().scroll.bounds());
+    assert!(bounds.right() - pen.right() < px(25.));
+    assert!(bounds.contains(&pen.center()));
+    click(cx, "canvas-pen");
+    click(cx, "canvas-ink");
+    click(cx, "Blue");
+    click(cx, "Thick");
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(
+        position(&app, cx, 250, 60),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    assert_eq!(data(&app, cx), original);
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    let drawn = data(&app, cx);
+    assert_eq!(drawn.nodes, original.nodes);
+    assert_eq!(drawn.edges, original.edges);
+    let marks = drawn.extensions["castleDrawings"].as_array().unwrap();
+    assert_eq!(marks.len(), 1);
+    assert_eq!(marks[0]["kind"], "pen");
+    assert_eq!(marks[0]["color"], "#65b3ff");
+    cx.read(|cx| {
+        let board = app.read(cx).canvas.active.as_ref().unwrap();
+        assert_eq!(board.undo.len(), 1);
+        assert!(board.selected.is_empty() && board.selected_edge.is_none());
+        assert_eq!(board.scroll.bounds(), bounds);
+        assert!((marks[0]["width"].as_f64().unwrap() * board.viewport.zoom - 8.).abs() < 0.01);
+        let area = board.drawing.bounds().unwrap();
+        assert!(area.x < 50 && area.x + area.width > 420 && area.height < 30);
+    });
+    let path = fixture.path().join("export.canvas");
+    CanvasDocument::export_local(&path, None, drawn.clone()).unwrap();
+    let reopened = CanvasDocument::open_local(&path).unwrap();
+    assert_eq!(reopened.data, drawn);
+    app.update(cx, |view, cx| {
+        view.canvas.active = Some(OpenCanvas::new(reopened, Some(path), cx.focus_handle()));
+        let board = view.canvas.active.as_mut().unwrap();
+        board.initial_fit = false;
+        board.viewport = CanvasViewport {
+            x: -40.,
+            y: -70.,
+            zoom: 0.75,
+        };
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.simulate_next_frame(cx);
+        window.render_frame(cx);
+    });
+    click(cx, "canvas-eraser");
+    cx.read(|cx| {
+        assert!(matches!(
+            app.read(cx).canvas.active.as_ref().unwrap().drawing.tool,
+            Some(super::super::drawing::Tool::Erase)
+        ))
+    });
+    cx.simulate_click(position(&app, cx, 180, 60), Modifiers::default());
+    assert_eq!(data(&app, cx), original);
+    cx.simulate_keystrokes("cmd-z v");
+    assert_eq!(data(&app, cx), drawn);
+    cx.simulate_click(position(&app, cx, 100, 60), Modifiers::default());
+    cx.read(|cx| {
+        assert!(
+            app.read(cx)
+                .canvas
+                .active
+                .as_ref()
+                .unwrap()
+                .selected
+                .contains("a")
+        )
+    });
+}
+
+#[gpui::test]
+fn short_boards_keep_the_tools_and_palette_above_zoom_controls(cx: &mut TestAppContext) {
+    let (app, cx, _dir) = canvas_window(cx);
+    cx.simulate_resize(gpui::size(px(740.), px(330.)));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.simulate_next_frame(cx);
+        window.render_frame(cx);
+    });
+    click(cx, "canvas-ink");
+    let board = cx.read(|cx| app.read(cx).canvas.active.as_ref().unwrap().scroll.bounds());
+    for id in ["canvas-pen", "canvas-eraser", "canvas-ink", "Red", "Thick"] {
+        let control = cx
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("missing {id}"));
+        assert!(
+            control.top() >= board.top() && control.left() >= board.left(),
+            "{id} {control:?} in {board:?}"
+        );
+        assert!(
+            control.bottom() < board.bottom() - px(50.),
+            "{id} {control:?} in {board:?}"
+        );
+    }
+    click(cx, "Red");
+    click(cx, "Thick");
+    cx.simulate_click(board.center(), Modifiers::default());
+    assert_eq!(
+        data(&app, cx).extensions["castleDrawings"][0]["color"],
+        "#ff746b"
+    );
+}
+
+#[gpui::test]
+fn an_oversized_stroke_leaves_the_board_and_history_intact(cx: &mut TestAppContext) {
+    let (app, cx, _dir) = canvas_window(cx);
+    let start = position(&app, cx, 50, 60);
+    app.update(cx, |view, _| {
+        let data = &mut view.canvas.active.as_mut().unwrap().document.data;
+        data.extensions.insert("metadata".into(), json!(""));
+        let remaining = 8 * 1024 * 1024 - data.serialize().unwrap().len();
+        data.extensions
+            .insert("metadata".into(), Value::String("x".repeat(remaining)));
+    });
+    click(cx, "canvas-pen");
+    cx.simulate_click(start, Modifiers::default());
+    cx.read(|cx| {
+        let canvas = &app.read(cx).canvas;
+        assert!(
+            canvas
+                .error
+                .as_ref()
+                .is_some_and(|error| error.contains("8 MB"))
+        );
+        let board = canvas.active.as_ref().unwrap();
+        assert!(board.drawing.is_empty() && board.undo.is_empty());
+        assert!(
+            !board
+                .document
+                .data
+                .extensions
+                .contains_key("castleDrawings")
+        );
+        assert!(!board.dirty(cx));
+    });
+}
+
+#[gpui::test]
+fn a_single_eraser_sweep_has_one_undo_and_leaves_future_marks_intact(cx: &mut TestAppContext) {
+    let (app, cx, _dir) = canvas_window(cx);
+    app.update(cx, |view, _| {
+        let board = view.canvas.active.as_mut().unwrap();
+        board.document.data.extensions.insert("castleDrawings".into(), json!([
+            {"kind":"stencil","version":2,"id":"drawing-1","data":{"shape":"hill"}},
+            {"kind":"pen","version":1,"id":"invalid","color":"#fefefe","width":4,"points":"NaN,0"}
+        ]));
+        board.document.data.nodes[0].properties.insert(
+            "castleDrawings".into(),
+            json!([
+                {"kind":"pen", "version":1, "id":"future", "color":"#fefefe", "width":4,
+                 "points":"60,60", "anchor":{"type":"cell","row":1}}
+            ]),
+        );
+        board.drawing.restore(&board.document.data);
+    });
+    let before = data(&app, cx);
+    click(cx, "canvas-highlighter");
+    // A board stroke and two card strokes share one eraser sweep.
+    drag(cx, position(&app, cx, 240, 61), position(&app, cx, 30, 61));
+    drag(cx, position(&app, cx, 30, 30), position(&app, cx, 180, 30));
+    cx.simulate_keystrokes("a");
+    drag(cx, position(&app, cx, 30, 95), position(&app, cx, 180, 95));
+    let drawn = data(&app, cx);
+    assert_eq!(drawn.extensions["castleDrawings"][2]["kind"], "highlighter");
+    let marks = &drawn.nodes[0].properties["castleDrawings"];
+    assert_eq!(marks[1]["kind"], "highlighter");
+    assert_eq!(marks[2]["kind"], "arrow");
+    assert_eq!(
+        marks[2]["points"]
+            .as_str()
+            .unwrap()
+            .split_whitespace()
+            .count(),
+        2
+    );
+    cx.simulate_keystrokes("e");
+    cx.simulate_click(position(&app, cx, 250, 150), Modifiers::default());
+    drag(cx, position(&app, cx, 60, 0), position(&app, cx, 60, 125));
+    assert_eq!(data(&app, cx), before);
+    cx.read(|cx| assert_eq!(app.read(cx).canvas.active.as_ref().unwrap().undo.len(), 4));
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(data(&app, cx), drawn);
+    cx.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(data(&app, cx), before);
+}
+
+#[gpui::test]
+fn touch_taps_draw_dots_and_cancelled_drags_leave_no_edit(cx: &mut TestAppContext) {
+    let (app, cx, _dir) = canvas_window(cx);
+    let start = position(&app, cx, 100, 50);
+    let end = position(&app, cx, 400, 50);
+    let original = data(&app, cx);
+    click(cx, "canvas-pen");
+    let touch = |phase, position, cx: &mut VisualTestContext| {
+        cx.simulate_event(TouchEvent {
+            id: TouchId(1),
+            position,
+            phase,
+            ..Default::default()
+        });
+    };
+    for phase in [TouchPhase::Cancelled, TouchPhase::Ended] {
+        touch(TouchPhase::Started, start, cx);
+        touch(TouchPhase::Moved, end, cx);
+        touch(phase, end, cx);
+        if phase == TouchPhase::Cancelled {
+            assert_eq!(data(&app, cx), original);
+        }
+    }
+    touch(TouchPhase::Started, start, cx);
+    touch(TouchPhase::Ended, start, cx);
+    let drawn = data(&app, cx);
+    let marks = drawn
+        .extensions
+        .get("castleDrawings")
+        .and_then(Value::as_array)
+        .unwrap();
+    assert_eq!(marks.len(), 1);
+    let dot = &drawn.nodes[0].properties["castleDrawings"][0];
+    assert_eq!(
+        dot["points"].as_str().unwrap().split_whitespace().count(),
+        1
+    );
+    assert_eq!(drawn.nodes[1], original.nodes[1]);
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+    cx.simulate_keystrokes("escape");
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    assert_eq!(data(&app, cx), drawn);
+    cx.read(|cx| {
+        assert!(
+            app.read(cx)
+                .canvas
+                .active
+                .as_ref()
+                .unwrap()
+                .drawing
+                .tool
+                .is_none()
+        )
+    });
+}
+
+#[gpui::test]
+fn fit_all_includes_ink_on_a_board_without_cards(cx: &mut TestAppContext) {
+    let (app, cx, _dir) = canvas_window(cx);
+    cx.simulate_click(position(&app, cx, 100, 50), Modifiers::default());
+    cx.simulate_keystrokes("cmd-a backspace p");
+    app.update(cx, |view, cx| {
+        view.canvas.active.as_mut().unwrap().viewport.x = 9_000.;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    drag(
+        cx,
+        position(&app, cx, 9100, 40),
+        position(&app, cx, 9250, 60),
+    );
+    cx.simulate_keystrokes("v");
+    app.update(cx, |view, cx| {
+        view.fit_canvas(false, cx);
+        let board = view.canvas.active.as_ref().unwrap();
+        assert!(board.document.data.nodes.is_empty());
+        let (x, y) = board.canvas_world_point(None);
+        assert!((x - 9175.).abs() < 2. && (y - 50.).abs() < 2., "{x} {y}");
+    });
+}
+
+#[gpui::test]
+fn ink_paints_above_the_card_and_the_toolbar_is_fixed_while_panning(cx: &mut TestAppContext) {
+    let (app, cx, _dir) = canvas_window(cx);
+    click(cx, "canvas-pen");
+    let pen = cx.debug_bounds("canvas-pen").unwrap();
+    let start = position(&app, cx, 100, 50);
+    cx.simulate_click(start, Modifiers::default());
+    let after_dot = data(&app, cx);
+    let dot_above_card = |cx: &mut VisualTestContext| {
+        let center = position(&app, cx, 100, 50);
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let center = center.scale(window.scale_factor());
+            let painted = window.painted_quads();
+            // GPUI splits a rounded card into strips sharing the same outer
+            // bounds. Only the strip whose mask contains the sample is visible.
+            let top = painted
+                .iter()
+                .filter(|q| {
+                    q.bounds.contains(&center)
+                        && q.content_mask.bounds.contains(&center)
+                        && !q.background.is_transparent()
+                })
+                .max_by_key(|q| q.order)
+                .unwrap();
+            assert_eq!(top.background, rgb(0xff746b).into());
+        });
+    };
+    dot_above_card(cx);
+    let end = start + point(px(53.), px(26.));
+    cx.simulate_mouse_down(start, MouseButton::Middle, Modifiers::default());
+    cx.simulate_mouse_move(end, MouseButton::Middle, Modifiers::default());
+    cx.simulate_mouse_up(end, MouseButton::Middle, Modifiers::default());
+    assert_eq!(position(&app, cx, 100, 50), end);
+    dot_above_card(cx);
+    assert_eq!(cx.debug_bounds("canvas-pen"), Some(pen));
+    assert_eq!(data(&app, cx), after_dot);
+}
+
+#[gpui::test]
+fn drawing_on_a_live_task_control_leaves_the_task_alone(cx: &mut TestAppContext) {
+    let (app, cx, _fixture, _events) = task_canvas_window(cx);
+    let before = data(&app, cx);
+    let status = cx.debug_bounds("canvas-task-status-a").unwrap().center();
+    click(cx, "canvas-pen");
+    cx.simulate_click(status, Modifiers::default());
+    cx.read(|cx| {
+        let board = app.read(cx).canvas.active.as_ref().unwrap();
+        assert!(board.task_menu.is_none() && board.selected.is_empty());
+        let mut nodes = board.document.data.nodes.clone();
+        let card = nodes.iter_mut().find(|node| node.id == "a").unwrap();
+        assert_eq!(
+            card.properties.remove("castleDrawings").unwrap()[0]["kind"],
+            "pen"
+        );
+        assert_eq!(nodes, before.nodes);
+        assert!(board.drawing.bounds().is_none());
+    });
+}
+
+#[gpui::test]
+fn a_drawing_autosaves_in_a_managed_canvas(cx: &mut TestAppContext) {
+    let (app, cx, (_dir, session), _events) = task_canvas_window(cx);
+    let client = session.client();
+    let file = client.create_canvas("Sketch".into()).unwrap();
+    let path = file.file.relative_path.clone();
+    app.update(cx, |view, cx| {
+        view.canvas.active = Some(OpenCanvas::new(file, None, cx.focus_handle()));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.render_frame(cx));
+    app.update(cx, |view, cx| view.restore_canvas_view(cx));
+    cx.run_until_parked();
+    click(cx, "canvas-pen");
+    drag(cx, position(&app, cx, -50, 0), position(&app, cx, 60, 50));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    let saved = client.open_canvas(path).unwrap().data;
+    assert!(saved.extensions.contains_key("castleDrawings"));
+    assert_eq!(saved, data(&app, cx));
+    cx.read(|cx| assert!(!app.read(cx).canvas.active.as_ref().unwrap().dirty(cx)));
+}
+
+#[gpui::test]
+fn same_card_ink_copies_moves_deletes_and_undoes_with_its_owner(cx: &mut TestAppContext) {
+    let (app, cx, _dir) = canvas_window(cx);
+    let initial = data(&app, cx);
+    click(cx, "canvas-pen");
+    drag(cx, position(&app, cx, 20, 78), position(&app, cx, 165, 78));
+    let owned = data(&app, cx);
+    assert!(owned.extensions.is_empty());
+    let saved = &owned.nodes[0].properties["castleDrawings"];
+    assert_eq!(saved[0]["anchor"]["type"], "card");
+    assert_eq!(saved[0]["points"], "20,78 92.5,78 165,78");
+    cx.simulate_keystrokes("v");
+    drag(cx, position(&app, cx, 80, 40), position(&app, cx, 180, 120));
+    let moved = data(&app, cx);
+    assert_eq!(moved.nodes[0].x, 100);
+    assert_eq!(moved.nodes[0].properties["castleDrawings"], *saved);
+    cx.simulate_keystrokes("cmd-d");
+    let copied = data(&app, cx);
+    assert_eq!(copied.nodes.len(), 3);
+    assert_eq!(copied.nodes[2].properties["castleDrawings"], *saved);
+    cx.simulate_keystrokes("backspace");
+    assert_eq!(data(&app, cx), moved);
+    cx.simulate_keystrokes("e");
+    cx.simulate_click(position(&app, cx, 50, 78), Modifiers::default());
+    assert_eq!(data(&app, cx), moved);
+    cx.simulate_click(position(&app, cx, 150, 158), Modifiers::default());
+    assert_eq!(
+        data(&app, cx).nodes[0].properties,
+        initial.nodes[0].properties
+    );
+    cx.simulate_keystrokes("cmd-z cmd-z");
+    assert_eq!(data(&app, cx), copied);
+    cx.simulate_click(position(&app, cx, 220, 188), Modifiers::default());
+    let erased = data(&app, cx);
+    assert_eq!(erased.nodes[0], copied.nodes[0]);
+    assert!(!erased.nodes[2].properties.contains_key("castleDrawings"));
+}
+
+#[gpui::test]
+fn only_the_two_endpoints_decide_ownership_and_the_front_card_wins(cx: &mut TestAppContext) {
+    let (app, cx, _dir) = canvas_window(cx);
+    app.update(cx, |view, cx| {
+        let board = view.canvas.active.as_mut().unwrap();
+        board.document.data.nodes[1].x = 100;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click(cx, "canvas-pen");
+    let on_top = position(&app, cx, 150, 70);
+    let on_a = position(&app, cx, 45, 70);
+    let blank = position(&app, cx, 70, 160);
+    drag(cx, blank, on_top);
+    drag(cx, on_a, on_top);
+    drag(cx, on_a, blank);
+    cx.simulate_mouse_down(on_top, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(blank, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(
+        position(&app, cx, 190, 80),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    let drawn = data(&app, cx);
+    assert_eq!(
+        drawn.extensions["castleDrawings"].as_array().unwrap().len(),
+        3
+    );
+    assert!(!drawn.nodes[0].properties.contains_key("castleDrawings"));
+    assert_eq!(
+        drawn.nodes[1].properties["castleDrawings"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let reloaded = JsonCanvas::parse(&drawn.serialize().unwrap()).unwrap();
+    assert_eq!(reloaded, drawn);
+}
+
+#[gpui::test]
+fn geographic_ink_tracks_live_pan_zoom_reopen_and_erase(cx: &mut TestAppContext) {
+    let (app, cx, _dir) = canvas_window(cx);
+    app.update(cx, |view, cx| {
+        let board = view.canvas.active.as_mut().unwrap();
+        board.initial_fit = false;
+        board.viewport = CanvasViewport {
+            x: -55.,
+            y: -45.,
+            zoom: 1.,
+        };
+        let data = &mut board.document.data;
+        data.edges.clear();
+        data.nodes.truncate(1);
+        let map = &mut data.nodes[0];
+        map.width = 480;
+        map.height = 320;
+        let pin = json!({"id": "p1", "latitude": 52.23, "longitude": 21.01});
+        map.properties.insert(
+            "castleElement".into(),
+            json!({
+                "kind": "castle.map", "version": 1, "data": {"zoom": 12, "pins": [pin]}
+            }),
+        );
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click(cx, "canvas-pen");
+    cx.simulate_click(position(&app, cx, 260, 170), Modifiers::default());
+    cx.simulate_keystrokes("v");
+    let drawn = data(&app, cx);
+    let mark = &drawn.nodes[0].properties["castleDrawings"][0];
+    assert_eq!(mark["anchor"]["type"], "map");
+    let ink_at = |cx: &mut VisualTestContext, x, y| {
+        let center = position(&app, cx, x, y);
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let center = center.scale(window.scale_factor());
+            window.painted_quads().iter().any(|q| {
+                q.bounds.contains(&center)
+                    && q.content_mask.bounds.contains(&center)
+                    && q.background == rgb(0xff746b).into()
+            })
+        })
+    };
+    assert!(ink_at(cx, 260, 170));
+    let pan_start = position(&app, cx, 100, 130);
+    let pan_end = position(&app, cx, 150, 150);
+    cx.simulate_click(pan_start, Modifiers::default());
+    cx.simulate_mouse_down(pan_start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(pan_end, MouseButton::Left, Modifiers::default());
+    assert!(ink_at(cx, 310, 190));
+    cx.simulate_mouse_up(pan_end, MouseButton::Left, Modifiers::default());
+    assert!(ink_at(cx, 310, 190));
+    assert!(!ink_at(cx, 260, 170));
+    click(cx, "map-zoom-1");
+    assert!(ink_at(cx, 380, 220));
+    let zoomed = data(&app, cx);
+    assert_eq!(zoomed.nodes[0].x, 0);
+    assert_eq!(zoomed.nodes[0].properties["castleDrawings"][0], *mark);
+    assert_eq!(
+        zoomed.nodes[0].properties["castleElement"]["data"]["zoom"],
+        13
+    );
+    app.update(cx, |view, cx| {
+        let board = view.canvas.active.as_mut().unwrap();
+        board.document.data = JsonCanvas::parse(&zoomed.serialize().unwrap()).unwrap();
+        board.drawing.restore(&board.document.data);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(ink_at(cx, 380, 220));
+    click(cx, "canvas-eraser");
+    cx.simulate_click(position(&app, cx, 260, 170), Modifiers::default());
+    assert!(ink_at(cx, 380, 220));
+    cx.simulate_click(position(&app, cx, 380, 220), Modifiers::default());
+    assert!(
+        !data(&app, cx).nodes[0]
+            .properties
+            .contains_key("castleDrawings")
+    );
+    cx.simulate_keystrokes("cmd-z");
+    assert!(ink_at(cx, 380, 220));
+}
+
+#[gpui::test]
+fn underlines_scroll_with_virtual_note_blocks(cx: &mut TestAppContext) {
+    let (app, cx, _dir) = canvas_window(cx);
+    app.update(cx, |view, cx| {
+        let board = view.canvas.active.as_mut().unwrap();
+        board.initial_fit = false;
+        board.viewport = CanvasViewport {
+            x: -70.,
+            y: -50.,
+            zoom: 1.,
+        };
+        let data = &mut board.document.data;
+        data.nodes.truncate(1);
+        data.edges.clear();
+        data.nodes[0].height = 210;
+        data.nodes[0].set_text("text", "Paragraph.\n\n".repeat(36));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click(cx, "canvas-pen");
+    let line = cx.debug_bounds("canvas-markdown-block-3").unwrap();
+    let start = point(line.left() + px(6.), line.bottom() - px(1.));
+    drag(cx, start, start + point(px(65.), px(0.)));
+    let drawn = data(&app, cx);
+    let mark = &drawn.nodes[0].properties["castleDrawings"][0];
+    assert_eq!(mark["anchor"], json!({"type":"block","index":3}));
+    cx.simulate_keystrokes("v");
+    let pointer = position(&app, cx, 100, 95);
+    // The virtual list measures newly exposed rows incrementally.
+    for _ in 0..4 {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: pointer,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-16.))),
+            modifiers: Modifiers {
+                alt: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+    let moved = cx.debug_bounds("canvas-markdown-block-3").unwrap();
+    assert!(
+        moved.bottom() < line.bottom() - px(12.),
+        "{line:?} {moved:?}"
+    );
+    click(cx, "canvas-eraser");
+    cx.simulate_click(start, Modifiers::default());
+    assert_eq!(data(&app, cx), drawn);
+    cx.simulate_click(
+        point(start.x, moved.bottom() - px(1.)),
+        Modifiers::default(),
+    );
+    assert!(
+        !data(&app, cx).nodes[0]
+            .properties
+            .contains_key("castleDrawings")
+    );
+}
+
+#[gpui::test]
+fn a_file_note_underline_uses_the_rendered_paragraph_after_moving_and_zooming(
+    cx: &mut TestAppContext,
+) {
+    let (app, cx, _dir) = canvas_fixture(cx, true);
+    let path = "notes/research/third_places.md";
+    app.update(cx, |view, cx| {
+        let board = view.canvas.active.as_mut().unwrap();
+        board.initial_fit = false;
+        board.viewport = CanvasViewport {
+            x: -25.,
+            y: -50.,
+            zoom: 1.,
+        };
+        let data = &mut board.document.data;
+        data.nodes.truncate(1);
+        data.edges.clear();
+        let card = &mut data.nodes[0];
+        card.kind = CanvasNodeKind::File;
+        card.width = 580;
+        card.height = 500;
+        card.set_text("file", path);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let before = data(&app, cx);
+    click(cx, "canvas-pen");
+    let row = cx.debug_bounds("canvas-markdown-block-0").unwrap();
+    let start = point(row.left() + px(15.), row.bottom() - px(1.));
+    drag(cx, start, start + point(px(100.), px(0.)));
+    let drawn = data(&app, cx);
+    assert_eq!(drawn.nodes[0].text("file"), Some(path));
+    assert_eq!(
+        drawn.nodes[0].properties["castleDrawings"][0]["anchor"]["type"],
+        "block"
+    );
+    app.update(cx, |view, cx| {
+        let board = view.canvas.active.as_mut().unwrap();
+        board.viewport.zoom = 0.75;
+        board.document.data.nodes[0].x += 125;
+        board.document.data.nodes[0].y += 90;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click(cx, "canvas-eraser");
+    let row = cx.debug_bounds("canvas-markdown-block-0").unwrap();
+    cx.simulate_click(
+        point(row.left() + px(30.), row.bottom() - px(1.)),
+        Modifiers::default(),
+    );
+    assert_eq!(
+        data(&app, cx).nodes[0].properties,
+        before.nodes[0].properties
+    );
+}
+
+#[gpui::test]
+fn web_ink_survives_export_and_is_inactive_on_a_different_page(cx: &mut TestAppContext) {
+    let (app, cx, dir) = canvas_window(cx);
+    let address = "https://example.test/one";
+    app.update(cx, |view, cx| {
+        let board = view.canvas.active.as_mut().unwrap();
+        let node = &mut board.document.data.nodes[0];
+        node.kind = CanvasNodeKind::Link;
+        node.set_text("url", address);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click(cx, "canvas-pen");
+    let p = position(&app, cx, 70, 50);
+    cx.simulate_click(p, Modifiers::default());
+    let saved = data(&app, cx);
+    assert_eq!(
+        saved.nodes[0].properties["castleDrawings"][0]["anchor"]["type"],
+        "page"
+    );
+    let path = dir.path().join("page.canvas");
+    CanvasDocument::export_local(&path, None, saved.clone()).unwrap();
+    let loaded = CanvasDocument::open_local(&path).unwrap();
+    app.update(cx, |view, cx| {
+        let board = view.canvas.active.as_mut().unwrap();
+        board.document = loaded;
+        board.drawing.restore(&board.document.data);
+        board.document.data.nodes[0].set_text("url", "https://example.test/two");
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click(cx, "canvas-eraser");
+    cx.simulate_click(p, Modifiers::default());
+    assert!(
+        data(&app, cx).nodes[0]
+            .properties
+            .contains_key("castleDrawings")
+    );
+    app.update(cx, |view, cx| {
+        view.canvas.active.as_mut().unwrap().document.data.nodes[0].set_text("url", address);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.simulate_click(p, Modifiers::default());
+    assert!(
+        !data(&app, cx).nodes[0]
+            .properties
+            .contains_key("castleDrawings")
+    );
+}

@@ -2,11 +2,11 @@ pub(super) mod footnotes;
 
 use std::{path::PathBuf, time::Duration};
 
-use castle_runtime::{AppSnapshot, CatalogNote, NoteContent, UpdateViewPreference, github_slug};
+use castle_runtime::{AppSnapshot, CatalogNote, NoteContent, github_slug};
 use gpui::{
-    Anchor, AnyElement, App, Context, Div, FocusHandle, FontWeight, ScrollAnchor, ScrollHandle,
-    SharedString, Stateful, Task, Window, anchored, canvas, deferred, div, fill, point, prelude::*,
-    px, rgb,
+    Anchor, AnyElement, App, Context, Div, FocusHandle, FontWeight, Pixels, ScrollAnchor,
+    ScrollHandle, SharedString, Stateful, Task, Window, anchored, canvas, deferred, div, fill,
+    point, prelude::*, px, rgb,
 };
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 
@@ -34,20 +34,44 @@ impl TableAlignment {
 /// The narrowest page that fits the outline beside a note.
 const OUTLINE_MIN_WIDTH: f32 = 760.;
 
+pub(super) const LIST_MARGIN: f32 = 12.;
+pub(super) const LIST_ITEM_GAP: f32 = 4.;
+pub(super) const BULLET_INDENT: f32 = 16.;
+
+/// Center the bullet in the first part of the hanging indent.
+pub(super) fn bullet_column(indent: Pixels) -> Div {
+    div()
+        .flex_none()
+        .w(indent)
+        .pr(indent * 0.25)
+        .text_center()
+        .text_color(rgb(MUTED))
+}
+
+pub(super) fn horizontal_rule() -> Div {
+    div()
+        .debug_selector(|| "note-horizontal-rule".into())
+        .w_full()
+        .h(px(1.))
+        .bg(rgb(MUTED).opacity(0.4))
+}
+
 struct MentionTarget<'a> {
     position: LinkPosition,
     scroll: &'a ScrollHandle,
 }
 
-struct ReaderAnchors<'a> {
+struct ReaderLayout<'a> {
     heading: Option<ScrollAnchor>,
     inline: InlineNavigation<'a>,
+    after_list: bool,
 }
 
 #[derive(Clone, Copy, Default)]
 struct InlineNavigation<'a> {
     mention: Option<&'a MentionTarget<'a>>,
     footnotes: Option<&'a FootnoteNavigation>,
+    highlight: Option<(LinkPosition, gpui::Rgba)>,
 }
 
 impl CastleApp {
@@ -78,11 +102,13 @@ impl CastleApp {
                 .child("Note content is unavailable")
                 .into_any_element();
         };
+        let outline =
+            self.library_state.preferences().table_of_contents && !content.headings.is_empty();
+        let has_aside = outline || !content.backlinks.is_empty();
         let beside =
             !self.on_phone() && window.viewport_size().width >= px(760. + self.sidebar_width());
         if let Some(editor) = self.render_open_note(library, note, heading, beside, cx) {
-            let outline = self.library_state.preferences().table_of_contents;
-            if !beside || (!outline && content.backlinks.is_empty()) {
+            if !beside || !has_aside {
                 return editor;
             }
             let aside = div()
@@ -156,18 +182,43 @@ impl CastleApp {
                 scroll: &self.note_scroll,
             });
         let mut requested_heading = heading.filter(|_| mention.is_none());
+        // The scroll request lasts one frame. Keep just the destination
+        // around for the tint, without asking the reader to scroll again.
+        let destination = window.use_keyed_state(
+            SharedString::from(format!("reader-destination-{note_id}")),
+            cx,
+            |_, _| None::<(String, std::time::Instant)>,
+        );
+        if let Some(anchor) = heading {
+            destination.update(cx, |last, cx| {
+                *last = Some((anchor.to_owned(), cx.background_executor().now()));
+            });
+        }
+        let tint = destination.read(cx).as_ref().and_then(|(anchor, start)| {
+            super::motion::destination_tint(*start, window, cx).map(|color| (anchor.clone(), color))
+        });
         let blocks = markdown::parse(&content.content);
         let footnotes = matches!(blocks.last(), Some(Block::Footnotes(_)))
             .then(|| FootnoteNavigation::for_scroll(self.note_scroll.clone()));
         let inline = InlineNavigation {
             mention: mention.as_ref(),
             footnotes: footnotes.as_ref(),
+            highlight: tint.as_ref().and_then(|(anchor, color)| {
+                LinkPosition::from_anchor(anchor).map(|position| (position, *color))
+            }),
         };
+        let mut after_list = false;
         for (index, mut block) in blocks.into_iter().enumerate() {
             let mut anchor = None;
+            let mut background = None;
             if let Block::Heading { line, id, .. } = &mut block {
                 if let Some(compiled_id) = headings.get(line) {
                     id.clone_from(compiled_id);
+                }
+                if let Some((target, color)) = &tint
+                    && target == id
+                {
+                    background = Some(*color);
                 }
                 if requested_heading == Some(id.as_str()) {
                     let target = ScrollAnchor::for_handle(self.note_scroll.clone());
@@ -177,24 +228,31 @@ impl CastleApp {
                     requested_heading = None;
                 }
             }
-            article = article.child(div().id(("markdown-block", index)).child(
-                self.render_reader_block(
-                    block,
-                    index,
-                    ReaderAnchors {
-                        heading: anchor,
-                        inline,
-                    },
-                    note_id,
-                    library,
-                    cx,
-                ),
-            ));
+            let is_list = matches!(block, Block::List { .. });
+            article = article.child(
+                div()
+                    .id(("markdown-block", index))
+                    .when_some(background, |row, color| row.bg(color).rounded_sm())
+                    .child(self.render_reader_block(
+                        block,
+                        index,
+                        ReaderLayout {
+                            heading: anchor,
+                            inline,
+                            after_list,
+                        },
+                        note_id,
+                        library,
+                        cx,
+                    )),
+            );
+            after_list = is_list;
         }
 
         // Without room beside the note, its connections go below it. The phone
         // shows neither.
-        let outline_beside = !self.on_phone() && self.page_width(window) >= OUTLINE_MIN_WIDTH;
+        let outline_beside =
+            has_aside && !self.on_phone() && self.page_width(window) >= OUTLINE_MIN_WIDTH;
         let outline_below = !self.on_phone() && !outline_beside && !content.backlinks.is_empty();
         let reader = div()
             .id(SharedString::from(format!("note-reader-{note_id}")))
@@ -206,7 +264,7 @@ impl CastleApp {
             .pb(self.scroll_clearance())
             .child(
                 div()
-                    .max_w(px(1120.0))
+                    .max_w(px(if outline_beside { 1120. } else { 780. }))
                     .mx_auto()
                     .flex()
                     .map(|layout| {
@@ -263,45 +321,15 @@ impl CastleApp {
             .into_any_element()
     }
 
-    pub(super) fn note_reading_progress_button(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> Option<gpui_kit::component::button::Button> {
-        self.client.as_ref()?;
-        let enabled = self.library_state.preferences().reading_progress;
-        Some(
-            self.toolbar_pill("note-reading-progress", "READING PROGRESS", enabled)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.update_preference(UpdateViewPreference::ToggleReadingProgress, cx);
-                })),
-        )
-    }
-
     pub(super) fn note_header(&self, note: &CatalogNote) -> impl IntoElement {
-        div()
-            .pb_7()
-            .border_b_1()
-            .border_color(rgb(LINE))
-            .child(
-                div()
-                    .text_size(px(9.0))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(ACCENT_HOVER))
-                    .child(note.section_label.to_uppercase()),
-            )
-            .child(
-                div()
-                    .mt_3()
-                    .text_size(self.metrics().note_title_size)
-                    .line_height(self.metrics().note_title_line_height)
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(TEXT))
-                    .child(note.title.clone()),
-            )
-            .child(div().mt_4().text_xs().text_color(rgb(MUTED)).child(format!(
-                "{} words  ·  {} min read  ·  {}",
-                note.word_count, note.reading_minutes, note.relative_path
-            )))
+        div().pb_7().border_b_1().border_color(rgb(LINE)).child(
+            div()
+                .text_size(self.metrics().note_title_size)
+                .line_height(self.metrics().note_title_line_height)
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(TEXT))
+                .child(note.title.clone()),
+        )
     }
 
     pub(super) fn render_markdown_block(
@@ -316,9 +344,10 @@ impl CastleApp {
         self.render_reader_block(
             block,
             index,
-            ReaderAnchors {
+            ReaderLayout {
                 heading,
                 inline: InlineNavigation::default(),
+                after_list: false,
             },
             source_id,
             library,
@@ -330,7 +359,7 @@ impl CastleApp {
         &self,
         block: Block,
         index: usize,
-        anchors: ReaderAnchors<'_>,
+        layout: ReaderLayout<'_>,
         source_id: &str,
         library: &AppSnapshot,
         cx: &mut Context<Self>,
@@ -340,7 +369,7 @@ impl CastleApp {
                 level, id, parts, ..
             } => div()
                 .id(SharedString::from(format!("heading-{id}-{index}")))
-                .anchor_scroll(anchors.heading)
+                .anchor_scroll(layout.heading)
                 .mt(px(if level == 1 { 38.0 } else { 28.0 }))
                 .mb_3()
                 .text_size(px(match level {
@@ -357,13 +386,13 @@ impl CastleApp {
                 .font_weight(FontWeight::BOLD)
                 .text_color(rgb(TEXT))
                 .child(
-                    self.inline_row(parts, source_id, anchors.inline, cx)
+                    self.inline_row(parts, source_id, layout.inline, cx)
                         .text_color(rgb(TEXT)),
                 )
                 .into_any_element(),
             Block::Paragraph(parts) => self
-                .inline_row(parts, source_id, anchors.inline, cx)
-                .mt_5()
+                .inline_row(parts, source_id, layout.inline, cx)
+                .mt(px(if layout.after_list { LIST_MARGIN } else { 20. }))
                 .text_base()
                 .line_height(px(28.0))
                 .into_any_element(),
@@ -378,13 +407,14 @@ impl CastleApp {
                     blocks,
                     source_id,
                     library,
-                    anchors.inline,
+                    layout.inline,
                     cx,
                 ))
                 .into_any_element(),
-            Block::List { start, items } => {
-                self.render_markdown_list(items, start, source_id, library, anchors.inline, cx)
-            }
+            Block::List { start, items } => self
+                .render_markdown_list(items, start, source_id, library, layout.inline, cx)
+                .mt(px(LIST_MARGIN))
+                .into_any_element(),
             Block::Code { language, code } => div()
                 .mt_6()
                 .border_1()
@@ -428,7 +458,7 @@ impl CastleApp {
                         &alignments,
                         index,
                         source_id,
-                        anchors.inline,
+                        layout.inline,
                         cx,
                     ));
                 }
@@ -438,16 +468,12 @@ impl CastleApp {
                 self.render_note_asset(library, source_id, &source, &alt, cx)
             }
             Block::Footnotes(notes) => {
-                footnotes::render_section(notes, anchors.inline.footnotes, false, |blocks| {
-                    self.render_markdown_children(blocks, source_id, library, anchors.inline, cx)
+                footnotes::render_section(notes, layout.inline.footnotes, false, |blocks| {
+                    self.render_markdown_children(blocks, source_id, library, layout.inline, cx)
                 })
                 .into_any_element()
             }
-            Block::Rule => div()
-                .mt_8()
-                .border_t_1()
-                .border_color(rgb(LINE))
-                .into_any_element(),
+            Block::Rule => horizontal_rule().mt_5().into_any_element(),
         }
     }
 
@@ -627,30 +653,61 @@ impl CastleApp {
         library: &AppSnapshot,
         inline: InlineNavigation<'_>,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let mut list = div().mt_5().flex().flex_col().gap_2();
+    ) -> Div {
+        let mut list = div().flex().flex_col().gap(px(LIST_ITEM_GAP));
         for (item_index, item) in items.into_iter().enumerate() {
+            let marker = if start.is_none() && item.checked.is_none() {
+                bullet_column(px(BULLET_INDENT))
+            } else {
+                div()
+                    .w(px(22.))
+                    .mr_3()
+                    .flex_none()
+                    .text_color(rgb(ACCENT_HOVER))
+            };
             list = list.child(
                 div()
                     .id(("list-item", item_index))
                     .flex()
                     .items_start()
-                    .gap_3()
                     .text_base()
                     .line_height(px(26.0))
-                    .child(
-                        div()
-                            .w(px(22.0))
-                            .flex_none()
-                            .text_color(rgb(ACCENT_HOVER))
-                            .child(markdown::list_marker_label(start, item_index, item.checked)),
-                    )
+                    .child(marker.child(markdown::list_marker_label(
+                        start,
+                        item_index,
+                        item.checked,
+                    )))
                     .child(div().min_w_0().flex_1().flex().flex_col().gap_1().children(
                         self.render_markdown_children(item.blocks, source_id, library, inline, cx),
                     )),
             );
         }
-        list.into_any_element()
+        list
+    }
+
+    /// Descriptions in record details use the same reader as other embedded notes.
+    pub(super) fn render_description(
+        &self,
+        description: &str,
+        note_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let body = div()
+            .text_sm()
+            .line_height(px(20.))
+            .flex()
+            .flex_col()
+            .gap_1();
+        let Some(library) = self.library_state.snapshot() else {
+            return body.child(description.to_owned());
+        };
+        body.children(self.render_markdown_children(
+            markdown::parse(description),
+            note_id,
+            library,
+            InlineNavigation::default(),
+            cx,
+        ))
     }
 
     fn render_markdown_children(
@@ -669,12 +726,16 @@ impl CastleApp {
                     Block::Paragraph(parts) => self
                         .inline_row(parts, source_id, inline, cx)
                         .into_any_element(),
+                    Block::List { start, items } => self
+                        .render_markdown_list(items, start, source_id, library, inline, cx)
+                        .into_any_element(),
                     other => self.render_reader_block(
                         other,
                         index,
-                        ReaderAnchors {
+                        ReaderLayout {
                             heading: None,
                             inline,
+                            after_list: false,
                         },
                         source_id,
                         library,
@@ -746,6 +807,7 @@ impl CastleApp {
             InlineNavigation {
                 mention: None,
                 footnotes,
+                highlight: None,
             },
             cx,
         )
@@ -769,7 +831,15 @@ impl CastleApp {
                 .whitespace_normal()
                 .child(CanvasText::new(text.clone(), zoom));
         }
-        let line = || div().min_w_0().flex().flex_wrap();
+        let has_math = parts.iter().any(|part| matches!(part, Inline::Math { .. }));
+        let alone = parts.len() == 1;
+        let line = || {
+            div()
+                .min_w_0()
+                .flex()
+                .flex_wrap()
+                .when(has_math, |row| row.items_center())
+        };
         let mut lines = Vec::new();
         let mut row = line();
         for (index, part) in parts.into_iter().enumerate() {
@@ -818,6 +888,18 @@ impl CastleApp {
                         inside_canvas,
                     ))
                 }
+                Inline::Math { latex, display } => row.child(
+                    div()
+                        .id(("math", index))
+                        .role(gpui::Role::Math)
+                        .aria_label(latex.clone())
+                        .max_w_full()
+                        .when(display && alone, |el| el.w_full().flex().justify_center())
+                        .child(markdown::math::Formula {
+                            latex: latex.into(),
+                            display,
+                        }),
+                ),
                 Inline::Code(text) => row.child(
                     div()
                         .mx_1()
@@ -896,6 +978,12 @@ impl CastleApp {
                     );
                     let source_id = source_id.to_owned();
                     let link = markdown_link(id.clone(), inside_canvas)
+                        .when_some(
+                            inline
+                                .highlight
+                                .filter(|(target, _)| Some(*target) == position),
+                            |link, (_, color)| link.bg(color).rounded_sm(),
+                        )
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if inside_canvas {
                                 cx.stop_propagation();
@@ -978,6 +1066,12 @@ impl CastleApp {
         let Some(library) = self.library_state.snapshot() else {
             return;
         };
+        if !self.on_phone()
+            && let Some(document) = super::document_tabs::Document::from_address(target)
+        {
+            self.open_document(document, window, cx);
+            return;
+        }
         match resolve_reader_link(library, source_id, target) {
             ReaderLink::Attachment(route, label) => {
                 self.open_note_attachment(&route, label, false, cx);
@@ -1014,7 +1108,9 @@ impl CastleApp {
                 }
             });
 
-        let show_outline = beside && self.library_state.preferences().table_of_contents;
+        let show_outline = beside
+            && self.library_state.preferences().table_of_contents
+            && !content.headings.is_empty();
         self.outline_items(aside, library, note_id, content, show_outline, cx)
     }
 
@@ -1028,7 +1124,7 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> Div {
         aside = aside.when(show_outline, |aside| {
-            aside.child(self.outline_label("ON THIS PAGE"))
+            aside.child(self.outline_label("On this page"))
         });
         for heading in content.headings.iter().filter(|_| show_outline) {
             let heading_id = heading.id.clone();
@@ -1060,56 +1156,81 @@ impl CastleApp {
         if content.backlinks.is_empty() {
             return aside;
         }
-        let total_mentions = content
-            .backlinks
-            .iter()
-            .map(|group| group.occurrences.len())
-            .sum::<usize>();
-        let total_notes = content.backlinks.len();
-        aside = aside
-            .child(div().mt_7().child(self.outline_label("CONNECTIONS")))
-            .child(div().mt_1().text_xs().text_color(rgb(MUTED)).child(format!(
-                "{total_mentions} {} from {total_notes} {}",
-                if total_mentions == 1 {
-                    "mention"
-                } else {
-                    "mentions"
-                },
-                if total_notes == 1 { "note" } else { "notes" },
-            )));
+        aside = aside.child(
+            div()
+                .mt_6()
+                .mb_1()
+                .child(self.outline_label(format!("Connections ({})", content.backlinks.len()))),
+        );
         for backlink in &content.backlinks {
-            if let Some(note) = library.note_by_id(&backlink.source_note_id) {
-                let route = Route::Note(note.id.clone());
-                let count = backlink.occurrences.len();
-                let mut group = div()
-                    .id(SharedString::from(format!("backlink-{}", note.id)))
-                    .mt_3()
-                    .child(
-                        markdown_link("source-note".into(), false)
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .on_click(cx.listener({
-                                let route = route.clone();
-                                move |this, _, window, cx| {
-                                    this.follow_reader_route(route.clone(), None, window, cx)
-                                }
-                            }))
-                            .child(note.title.clone()),
-                    )
-                    .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
-                        "{} · {count} {}",
-                        note.section_label,
-                        if count == 1 { "mention" } else { "mentions" },
-                    )));
+            let Some(note) = library.note_by_id(&backlink.source_note_id) else {
+                continue;
+            };
+            let route = Route::Note(note.id.clone());
+            let id = note.id.clone();
+            let expanded = self.expanded_backlink.as_ref() == Some(&id);
+            let count = backlink.occurrences.len();
+            let title = markdown_link("source-note".into(), false)
+                .min_w_0()
+                .flex_1()
+                .truncate()
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .on_click(cx.listener({
+                    let route = route.clone();
+                    move |this, _, window, cx| {
+                        this.follow_reader_route(route.clone(), None, window, cx)
+                    }
+                }))
+                .child(note.title.clone());
+            let toggle =
+                super::controls::toolbar_button(SharedString::from(format!("mentions-{id}")))
+                    .size(px(26.))
+                    .p_0()
+                    .accessibility_label(format!(
+                        "{} mentions in {}",
+                        if expanded { "Hide" } else { "Show" },
+                        note.title
+                    ))
+                    .aria_expanded(expanded)
+                    .child(super::icons::motion::disclosure(expanded, 14, MUTED))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.expanded_backlink = (!expanded).then(|| id.clone());
+                        if let Some(open) = &this.open_note {
+                            open.refresh_connections(cx);
+                        }
+                        cx.notify();
+                    }));
+            let mut group = div()
+                .id(SharedString::from(format!("backlink-{}", note.id)))
+                .child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .items_center()
+                        .min_h(px(30.))
+                        .child(title)
+                        .when(count > 1, |row| {
+                            row.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(MUTED))
+                                    .child(count.to_string()),
+                            )
+                        })
+                        .when(count > 0, |row| row.child(toggle)),
+                );
+            if expanded {
                 for (index, occurrence) in backlink.occurrences.iter().enumerate() {
                     let anchor = occurrence.anchor_id.clone();
                     let route = route.clone();
+                    let excerpt = super::preview::plain_preview(&occurrence.context);
                     group = group.child(
                         markdown_link(anchor.clone(), false)
-                            .mt_2()
-                            .pl_2()
+                            .mb_2()
                             .text_xs()
-                            .line_clamp(3)
+                            .text_color(rgb(TEXT_SECONDARY))
+                            .line_clamp(4)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.follow_reader_route(
                                     route.clone(),
@@ -1118,25 +1239,25 @@ impl CastleApp {
                                     cx,
                                 );
                             }))
-                            .child(if occurrence.context.is_empty() {
+                            .child(if excerpt.is_empty() {
                                 format!("Mention {}", index + 1)
                             } else {
-                                occurrence.context.clone()
+                                excerpt
                             }),
                     );
                 }
-                aside = aside.child(group);
             }
+            aside = aside.child(group);
         }
         aside
     }
 
-    fn outline_label(&self, label: &'static str) -> impl IntoElement {
+    fn outline_label(&self, label: impl Into<SharedString>) -> impl IntoElement {
         div()
-            .text_size(px(9.0))
-            .font_weight(FontWeight::BOLD)
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(MUTED))
-            .child(label)
+            .child(label.into())
     }
 }
 
@@ -1276,15 +1397,14 @@ fn markdown_link(id: String, inside_canvas: bool) -> gpui::Stateful<gpui::Div> {
 }
 
 fn note_link_preview(note: &CatalogNote) -> NoteLinkPreview {
-    let excerpt = note.excerpt.trim();
+    let excerpt = super::preview::plain_preview(&note.excerpt);
     NoteLinkPreview {
         title: note.title.clone().into(),
         section_label: note.section_label.clone().into(),
-        reading_minutes: note.reading_minutes,
         excerpt: if excerpt.is_empty() {
             "No preview available.".into()
         } else {
-            excerpt.to_owned().into()
+            excerpt.into()
         },
     }
 }
@@ -1410,7 +1530,7 @@ impl RenderOnce for NoteLinkElement {
                                 .anchor(Anchor::BottomLeft)
                                 .offset(point(px(0.), px(-6.)))
                                 .snap_to_window()
-                                .child(card),
+                                .child(super::motion::popover("note-preview-in", card)),
                         )),
                     )
                 })
@@ -1442,7 +1562,6 @@ impl RenderOnce for NoteLinkElement {
 struct NoteLinkPreview {
     title: SharedString,
     section_label: SharedString,
-    reading_minutes: usize,
     excerpt: SharedString,
 }
 
@@ -1463,15 +1582,9 @@ impl NoteLinkPreview {
             .text_color(rgb(TEXT))
             .child(
                 div()
-                    .flex()
-                    .justify_between()
-                    .gap_2()
                     .text_xs()
                     .text_color(rgb(MUTED))
-                    .child(self.section_label.clone())
-                    .when(self.reading_minutes > 0, |row| {
-                        row.child(format!("{} min read", self.reading_minutes))
-                    }),
+                    .child(self.section_label.clone()),
             )
             .child(
                 div()
@@ -1515,7 +1628,6 @@ mod asset_tests {
                     preview: Some(NoteLinkPreview {
                         title: "Destination".into(),
                         section_label: "Notes".into(),
-                        reading_minutes: 1,
                         excerpt: "Linked note excerpt.".into(),
                     }),
                     jump: None,

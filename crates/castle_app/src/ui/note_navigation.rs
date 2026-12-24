@@ -3,12 +3,11 @@ use std::collections::HashSet;
 use castle_runtime::{CatalogNote, is_library_section};
 use gpui::{Context, Div, SharedString, Window, div, prelude::*, rgb};
 
-use gpui_kit::component::{Disableable, button::Button};
+use gpui_kit::component::button::Button;
 
 use super::{
     CastleApp,
-    controls::{button, icon_button, toolbar_button},
-    icons::icon,
+    controls::{icon_button, toolbar_button},
 };
 use crate::{route::Route, theme::*};
 
@@ -31,6 +30,15 @@ impl NoteHistory {
         }
     }
 
+    pub(super) fn recent(&self) -> impl Iterator<Item = &str> {
+        let mut seen = HashSet::new();
+        self.entries
+            .iter()
+            .rev()
+            .map(String::as_str)
+            .filter(move |id| seen.insert(*id))
+    }
+
     fn previous(&self) -> impl Iterator<Item = (usize, &str)> {
         let mut seen = HashSet::new();
         self.entries
@@ -50,33 +58,33 @@ impl CastleApp {
             (Route::Note(note_id), Some(library)) => library.adjacent_notes(note_id),
             _ => (None, None),
         };
-        let editing = self.editor.is_some();
-        let latest_jump = self.previous_note_jumps().next().map(|(index, _)| index);
-        let back_target = latest_jump.filter(|_| !editing);
-        let back = icon_button("note-back", "arrow-left", "Back to previous note", false)
-            .disabled(back_target.is_none())
-            .when(back_target.is_none(), |button| button.opacity(0.45))
-            .when_some(back_target, |button, index| {
-                button.on_click(cx.listener(move |this, _, window, cx| {
-                    this.jump_to_note(index, window, cx);
-                }))
-            });
+        let history = self.previous_note_jumps().next().is_some();
         div()
             .flex()
+            .flex_none()
             .items_center()
             .gap_1()
-            .child(back)
-            .child(
-                button("note-history", "History")
+            .when(history, |row| {
+                row.child(
+                    icon_button(
+                        "note-history",
+                        "time",
+                        "Note history",
+                        self.note_history_open,
+                    )
                     .aria_expanded(self.note_history_open)
-                    .disabled(back_target.is_none())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.note_history_open = !this.note_history_open;
                         cx.notify();
                     })),
-            )
-            .child(self.adjacent_note_button("previous-note", previous, true, cx))
-            .child(self.adjacent_note_button("next-note", next, false, cx))
+                )
+            })
+            .when_some(previous, |row, note| {
+                row.child(self.adjacent_note_button("previous-note", note, true, cx))
+            })
+            .when_some(next, |row, note| {
+                row.child(self.adjacent_note_button("next-note", note, false, cx))
+            })
     }
 
     pub(super) fn render_note_history(&self, cx: &mut Context<Self>) -> Div {
@@ -113,35 +121,19 @@ impl CastleApp {
     fn adjacent_note_button(
         &self,
         id: &'static str,
-        note: Option<&CatalogNote>,
+        note: &CatalogNote,
         previous: bool,
         cx: &mut Context<Self>,
     ) -> Button {
-        let destination = note
-            .filter(|_| self.editor.is_none())
-            .map(|note| Route::Note(note.id.clone()));
-        let color = if destination.is_some() {
-            TEXT_SECONDARY
+        let route = Route::Note(note.id.clone());
+        let (name, label) = if previous {
+            ("chevron-left", "Previous note")
         } else {
-            MUTED
+            ("chevron-right", "Next note")
         };
-        let label = if previous { "Previous" } else { "Next" };
-        let button = toolbar_button(id)
-            .disabled(destination.is_none())
-            .accessibility_label(format!("{label} note"))
-            .when(previous, |button| {
-                button.child(icon("chevron-left", 16, color))
-            })
-            .child(label)
-            .when(!previous, |button| {
-                button.child(icon("chevron-right", 16, color))
-            });
-        match destination {
-            Some(route) => button.on_click(cx.listener(move |this, _, _, cx| {
-                this.navigate(route.clone(), cx);
-            })),
-            None => button,
-        }
+        icon_button(id, name, label, false)
+            .tooltip(format!("{label} · {}", note.title))
+            .on_click(cx.listener(move |this, _, _, cx| this.navigate(route.clone(), cx)))
     }
 
     fn jump_to_note(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {

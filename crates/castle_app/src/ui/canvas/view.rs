@@ -1,11 +1,11 @@
 use super::{CastleApp, OpenCanvas, canvas_button, canvas_file_name};
-use super::{PlacementTool, elements::tools};
+use super::{PlacementTool, drawing::Tool, elements::tools};
 use crate::{
     theme::*,
     ui::{
         actions::*,
         icons::icon,
-        text_input::{Redo, SelectAll, Undo},
+        text_input::{Paste, Redo, SelectAll, Undo},
     },
 };
 use castle_runtime::{AppSnapshot, CanvasNodeKind};
@@ -14,6 +14,15 @@ use gpui_kit::component::{
     Sizable,
     button::{Button, ButtonVariants},
 };
+
+pub(in crate::ui) fn board_title(file: &str) -> String {
+    let stem = file.strip_suffix(".canvas").unwrap_or(file);
+    if stem.contains(['_', '-']) {
+        crate::ui::library::title_case(stem)
+    } else {
+        stem.to_owned()
+    }
+}
 
 impl CastleApp {
     pub(in crate::ui) fn render_canvas(
@@ -39,6 +48,7 @@ impl CastleApp {
                             && a.card_dialog.is_none()
                             && a.tool.is_none()
                             && a.drag.is_none()
+                            && !a.menu_open()
                     })
                 {
                     "CastleCanvas CastleCanvasSelection"
@@ -58,16 +68,22 @@ impl CastleApp {
                         .find
                         .as_ref()
                         .is_some_and(|find| find.focused(window, cx))
-                    || active.value.as_ref().is_some_and(|input| {
-                        gpui::Focusable::focus_handle(input, cx).is_focused(window)
-                    })
+                    || active
+                        .value
+                        .as_ref()
+                        .is_some_and(|input| input.contains_focus(window, cx))
                     || event.keystroke.modifiers.modified()
                 {
                     return;
                 }
                 match event.keystroke.key.as_str() {
                     "v" => this.choose_canvas_tool(None, cx),
-                    "a" => this.open_element_picker(None, window, cx),
+                    "a" if active.drawing.tool.is_none() => {
+                        this.open_element_picker(None, window, cx)
+                    }
+                    key @ ("home" | "end" | "pageup" | "pagedown") if active.pdf_key(key) => {
+                        cx.notify()
+                    }
                     "space" => {
                         if let Some(active) = &mut this.canvas.active {
                             active.space_pan = true;
@@ -75,12 +91,17 @@ impl CastleApp {
                         cx.notify();
                     }
                     key => {
-                        let Some(spec) = tools(active.local_path.is_none())
+                        if let Some(tool) = Tool::shortcut(key) {
+                            if active.drawing.tool != Some(tool) {
+                                this.choose_drawing_tool(tool, window, cx);
+                            }
+                        } else if let Some(spec) = tools(active.local_path.is_none())
                             .find(|s| s.shortcut.is_some_and(|(k, _)| k == key))
-                        else {
+                        {
+                            this.select_element_tool(spec.tool, cx);
+                        } else {
                             return;
-                        };
-                        this.select_element_tool(spec.tool, cx);
+                        }
                     }
                 }
                 cx.stop_propagation();
@@ -94,6 +115,13 @@ impl CastleApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all_canvas_nodes(cx)))
+            .on_action(cx.listener(|this, _: &Paste, window, cx| {
+                if let Some(active) = &this.canvas.active
+                    && active.focus.is_focused(window)
+                {
+                    this.paste_canvas_image(None, window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, nudge: &CanvasNudge, _, cx| {
                 this.nudge_canvas_selection(nudge.0, nudge.1, cx)
             }))
@@ -103,8 +131,10 @@ impl CastleApp {
             .on_action(
                 cx.listener(|this, _: &CanvasDelete, _, cx| this.delete_canvas_selection(cx)),
             )
-            .on_action(cx.listener(|this, _: &CanvasFitAll, _, cx| this.fit_canvas(false, cx)))
-            .on_action(cx.listener(|this, _: &CanvasFitSelection, _, cx| this.fit_canvas(true, cx)))
+            .on_action(cx.listener(|this, _: &CanvasFitAll, _, cx| this.focus_canvas(false, cx)))
+            .on_action(
+                cx.listener(|this, _: &CanvasFitSelection, _, cx| this.focus_canvas(true, cx)),
+            )
             .on_action(cx.listener(|this, _: &Undo, _, cx| this.canvas_history_step(false, cx)))
             .on_action(cx.listener(|this, _: &Redo, _, cx| this.canvas_history_step(true, cx)))
             .flex()
@@ -112,10 +142,6 @@ impl CastleApp {
             .min_w_0()
             .min_h_0()
             .flex_col()
-            .when(
-                self.canvas.active.is_none() || self.canvas.opening,
-                |page| page.child(self.canvas_toolbar(cx)),
-            )
             .child(
                 div()
                     .flex()
@@ -132,6 +158,30 @@ impl CastleApp {
                                 .border_b_1()
                                 .border_color(rgb(LINE))
                                 .child(error.clone()),
+                        )
+                    })
+                    .when_some(self.canvas.task_error.clone(), |canvas, error| {
+                        canvas.child(
+                            div()
+                                .debug_selector(|| "canvas-task-error".into())
+                                .px_3()
+                                .py_2()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .text_sm()
+                                .text_color(rgb(DANGER))
+                                .border_b_1()
+                                .border_color(rgb(LINE))
+                                .child(div().flex_1().min_w_0().child(error))
+                                .child(
+                                    canvas_button("dismiss-canvas-task-error", "Dismiss", false)
+                                        .debug_selector(|| "dismiss-canvas-task-error".into())
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.canvas.task_error = None;
+                                            cx.notify();
+                                        })),
+                                ),
                         )
                     })
                     .when(self.canvas.opening, |canvas| {
@@ -159,7 +209,12 @@ impl CastleApp {
                     .as_ref()
                     .and_then(|a| a.card_dialog.as_ref()),
                 |page, dialog| {
-                    page.child(self.canvas_dialog(self.render_card_dialog(dialog, library, cx), cx))
+                    page.child(
+                        self.canvas_dialog(
+                            self.render_card_dialog(dialog, library, window, cx),
+                            cx,
+                        ),
+                    )
                 },
             )
             .when_some(
@@ -234,7 +289,7 @@ impl CastleApp {
             .when(!loading, |welcome| welcome.child(actions))
     }
 
-    fn canvas_toolbar(&self, cx: &Context<Self>) -> Div {
+    fn canvas_toolbar(&self) -> Div {
         div()
             .h(px(48.))
             .flex_none()
@@ -245,7 +300,6 @@ impl CastleApp {
             .bg(rgb(NAV))
             .border_b_1()
             .border_color(rgb(LINE))
-            .children(self.sidebar_toggle(cx))
     }
 
     fn canvas_dialog(&self, form: Div, cx: &mut Context<Self>) -> Div {
@@ -327,6 +381,10 @@ impl CastleApp {
         } else {
             "Saved"
         };
+        let toolbar = self
+            .canvas_toolbar()
+            .id("board-toolbar")
+            .debug_selector(|| "board-toolbar".into());
         div()
             .flex()
             .flex_col()
@@ -334,24 +392,26 @@ impl CastleApp {
             .min_h_0()
             .min_w_0()
             .child(
-                self.canvas_toolbar(cx)
+                self.document_drag_source(toolbar, cx)
                     .child(
                         div()
+                            .id("canvas-board-title")
                             .ml_2()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(12.))
+                            .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(active.document.file.name.clone()),
+                            .tooltip({
+                                let filename = active.document.file.name.clone();
+                                move |_, cx| {
+                                    cx.new(|_| CanvasTooltip(filename.clone().into())).into()
+                                }
+                            })
+                            .child(board_title(&active.document.file.name)),
                     )
                     .when(status != "Saved", |bar| {
-                        bar.child(
-                            div()
-                                .text_size(px(10.))
-                                .text_color(rgb(MUTED))
-                                .child(status),
-                        )
+                        bar.child(div().text_xs().text_color(rgb(MUTED)).child(status))
                     })
                     .children(
                         [
@@ -388,8 +448,8 @@ impl CastleApp {
                         Button::new("canvas-find")
                             .ghost()
                             .small()
-                            .accessibility_label("Find on canvas")
-                            .tooltip("Find on canvas (⌘F)")
+                            .accessibility_label("Find on board")
+                            .tooltip("Find on board")
                             .child(icon("search", 16, MUTED))
                             .on_click(cx.listener(|this, _, w, cx| this.open_canvas_find(w, cx))),
                     )
@@ -437,6 +497,7 @@ impl CastleApp {
                     .overflow_hidden()
                     .child(self.render_canvas_surface(library, active, window, cx))
                     .child(self.render_canvas_tools(active, cx))
+                    .child(self.render_drawing_tools(active, cx))
                     .when_some(active.tool, |stage, tool| {
                         let target = tool.spec().hint;
                         stage.child(
@@ -458,11 +519,13 @@ impl CastleApp {
                     .child(self.render_canvas_zoom(active, cx))
                     .when(
                         !active.inline_text
+                            && !active.menu_open()
                             && (!active.selected.is_empty() || active.selected_edge.is_some()),
                         |stage| stage.child(self.render_selection_controls(active, cx)),
                     )
                     .when(active.details_open, |stage| {
-                        stage.child(
+                        stage.child(crate::ui::motion::floating_panel(
+                            "canvas-inspector-in",
                             div()
                                 .absolute()
                                 .top_2()
@@ -478,10 +541,15 @@ impl CastleApp {
                                 .when_some(active.selected_edge(), |pane, edge| {
                                     pane.child(self.render_edge_inspector(active, edge, cx))
                                 }),
-                        )
+                            px(8.),
+                        ))
                     })
                     .when(active.document_menu, |stage| {
-                        stage.child(self.canvas_document_menu(active, cx))
+                        stage.child(crate::ui::motion::floating_panel(
+                            "canvas-menu-in",
+                            self.canvas_document_menu(active, cx),
+                            px(8.),
+                        ))
                     })
                     .when_some(active.find.as_ref(), |stage, find| {
                         stage.child(self.render_canvas_find(find, cx))
@@ -517,6 +585,14 @@ impl CastleApp {
                         },
                     )),
                 )
+                .child(
+                    canvas_button("canvas-paste-image", "Paste image", false).on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.close_canvas_menu(cx);
+                            this.paste_canvas_image(None, window, cx);
+                        }),
+                    ),
+                )
             })
             .child(
                 canvas_button("canvas-export", "Export .canvas…", false).on_click(cx.listener(
@@ -550,8 +626,13 @@ impl CastleApp {
     }
 
     fn render_canvas_tools(&self, active: &OpenCanvas, cx: &mut Context<Self>) -> Div {
-        let tools = tools(active.local_path.is_none())
-            .filter_map(|s| s.shortcut.map(|(_, label)| (s.icon, label, Some(s.tool))));
+        let tools = tools(active.local_path.is_none()).filter_map(|s| {
+            let label = match s.tool {
+                PlacementTool::Map => "Pinned location",
+                _ => s.shortcut?.1,
+            };
+            Some((s.icon, label, Some(s.tool)))
+        });
         let tools = std::iter::once(("select", "Select (V)", None))
             .chain(tools)
             .collect::<Vec<_>>();
@@ -573,10 +654,11 @@ impl CastleApp {
             .border_color(rgb(LINE))
             .occlude()
             .children(tools.into_iter().map(|(name, label, tool)| {
-                icon_button(name, name, label, active.tool == tool, size)
-                    .aria_toggled((active.tool == tool).into())
+                let selected = active.tool == tool && active.drawing.tool.is_none();
+                icon_button(name, name, label, selected, size)
+                    .aria_toggled((selected).into())
                     .border_r_1()
-                    .border_color(rgb(if active.tool == tool { ACCENT } else { LINE }))
+                    .border_color(rgb(if selected { ACCENT } else { LINE }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(tool) = tool {
                             this.select_element_tool(tool, cx);
@@ -593,7 +675,11 @@ impl CastleApp {
                     .ghost()
                     .size(px(size))
                     .accessibility_label("Add element")
-                    .tooltip("Add element (A)")
+                    .tooltip(if active.drawing.tool.is_some() {
+                        "Add element"
+                    } else {
+                        "Add element (A)"
+                    })
                     .child(icon("plus", 16, TEXT_SECONDARY))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_element_picker(None, window, cx)
@@ -624,7 +710,7 @@ impl CastleApp {
                     } else {
                         control(name, label, false, 34.)
                             .w(px(52.))
-                            .text_size(px(9.))
+                            .text_xs()
                             .child(format!("{:.0}%", active.viewport.zoom * 100.))
                     };
                     b.border_r_1().border_color(rgb(LINE)).on_click(cx.listener(
@@ -643,7 +729,7 @@ impl CastleApp {
             )
             .child(
                 icon_button("canvas-fit", "zoom-to-fit", "Zoom to fit", false, 34.)
-                    .on_click(cx.listener(|this, _, _, cx| this.fit_canvas(false, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.focus_canvas(false, cx))),
             )
             .when(!active.selected.is_empty(), |bar| {
                 bar.child(
@@ -653,13 +739,13 @@ impl CastleApp {
                         .accessibility_label("Zoom to selection")
                         .tooltip("Zoom to selection (Shift+2)")
                         .child(icon("maximize", 16, MUTED))
-                        .on_click(cx.listener(|this, _, _, cx| this.fit_canvas(true, cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.focus_canvas(true, cx))),
                 )
             })
     }
 }
 
-struct CanvasTooltip(&'static str);
+pub(super) struct CanvasTooltip(pub(super) gpui::SharedString);
 impl gpui::Render for CanvasTooltip {
     fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
@@ -670,7 +756,7 @@ impl gpui::Render for CanvasTooltip {
             .border_color(rgb(LINE))
             .text_color(rgb(TEXT))
             .text_size(px(11.))
-            .child(self.0)
+            .child(self.0.clone())
     }
 }
 
@@ -682,6 +768,7 @@ pub(super) fn control(
 ) -> gpui::Stateful<Div> {
     div()
         .id(id)
+        .role(gpui::Role::Button)
         .aria_label(label)
         .tab_index(0)
         .cursor_pointer()
@@ -694,8 +781,8 @@ pub(super) fn control(
             b.bg(rgb(0x18232f)).border_t_2().border_color(rgb(ACCENT))
         })
         .hover(|b| b.bg(rgb(ACTIVE)))
-        .focus(|b| b.bg(rgb(ACTIVE)))
-        .tooltip(move |_, cx| cx.new(|_| CanvasTooltip(label)).into())
+        .focus_visible(|b| b.bg(rgb(ACTIVE)).border_1().border_color(rgb(ACCENT_HOVER)))
+        .tooltip(move |_, cx| cx.new(|_| CanvasTooltip(label.into())).into())
 }
 
 pub(super) fn icon_button(

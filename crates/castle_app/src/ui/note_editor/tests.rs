@@ -179,6 +179,52 @@ fn lines_wrap_through_bold_text_and_links(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn bullets_keep_a_short_hanging_indent_through_nested_items(cx: &mut TestAppContext) {
+    let source = "Intro\n\n- First\n  - Nested\n\n    More detail\n- Second\n\nAfter\n\nNext\n";
+    let (editor, cx) = open_sized(source, 360., 800., cx);
+    editor.read_with(cx, |editor, _| {
+        let blocks = editor.document().blocks();
+        let bounds = |i: usize| editor.geometry[&leaf_key(blocks[i].id(), None)].bounds();
+        let [intro, first, nested, detail, second, after, next] = [0, 1, 2, 3, 4, 5, 6].map(bounds);
+
+        let indent = first.left() - intro.left();
+        assert!(indent > px(0.) && indent <= px(18.));
+        assert_eq!(nested.left(), first.left() + indent);
+        assert_eq!(detail.left(), nested.left());
+        assert_eq!(second.left(), first.left());
+        assert_eq!(after.left(), intro.left());
+
+        let margin = first.top() - intro.bottom();
+        assert!(nested.top() - first.bottom() < margin);
+        assert_eq!(after.top() - second.bottom(), margin);
+        assert!(margin < next.top() - after.bottom());
+    });
+}
+
+#[gpui::test]
+fn typing_three_dashes_draws_a_rule_and_undo_restores_the_text(cx: &mut TestAppContext) {
+    let (editor, cx) = input::open("", cx);
+    cx.simulate_input("Before");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("---");
+    draw(cx);
+    let before = editor.read_with(cx, |editor, _| {
+        let block = &editor.document().blocks()[0];
+        editor.geometry[&leaf_key(block.id(), None)].bounds()
+    });
+    let rule = cx.debug_bounds("note-horizontal-rule").unwrap();
+    assert_eq!(rule.left(), before.left());
+    assert_eq!(
+        rule.right(),
+        cx.debug_bounds("note-editor").unwrap().right() - before.left()
+    );
+    assert_eq!(rule.size.height, px(1.));
+    assert_eq!(input::shown(&editor, cx), "|");
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(input::shown(&editor, cx), "---|");
+}
+
+#[gpui::test]
 fn lists_and_footnotes_are_numbered_as_markdown_counts_them(cx: &mut TestAppContext) {
     let source = "a[^late] b[^early]\n\n3. three\n3. four\n   1. one\n3. five\n\n[^early]: E\n\n[^late]: L\n\n[^LATE]: x\n";
     let (editor, cx) = open_sized(source, 800., 2_000., cx);
@@ -303,6 +349,87 @@ fn open_file<'a>(
     };
     library.settle(cx);
     (library, cx)
+}
+
+#[gpui::test]
+fn back_restores_the_reading_position_in_an_editable_note(cx: &mut TestAppContext) {
+    use crate::ui::route_history::{HistoryDirection, Navigation};
+    let (library, cx) = open_in_app(
+        &format!("# Walk\n\n{}", "Over the bridge.\n\n".repeat(90)),
+        cx,
+    );
+    library.app.update(cx, |app, _| {
+        let route = app.route.clone();
+        app.history_mut().commit(Navigation::push(route, None));
+    });
+    let editor = library.editor(cx);
+    editor.update(cx, |editor, cx| {
+        editor.list.scroll_to(gpui::ListOffset {
+            item_ix: 32,
+            offset_in_item: px(6.),
+        });
+        cx.notify();
+    });
+    library.settle(cx);
+    let before = editor.read_with(cx, |editor, _| editor.list.logical_scroll_top());
+    assert_eq!(before.item_ix, 32);
+    library
+        .app
+        .update(cx, |app, cx| app.navigate(Route::Tasks, cx));
+    library.settle(cx);
+    cx.update(|window, cx| {
+        library.app.update(cx, |app, cx| {
+            app.traverse_route_history(HistoryDirection::Back, window, cx)
+        });
+    });
+    library.settle(cx);
+    assert_eq!(
+        library
+            .editor(cx)
+            .read_with(cx, |editor, _| editor.list.logical_scroll_top()),
+        before
+    );
+}
+
+#[gpui::test]
+fn a_search_passage_scrolls_and_highlights_without_selecting_or_editing(cx: &mut TestAppContext) {
+    let source = format!(
+        "# Walk\n\n{}A quiet garden.\n\n{}",
+        "Over the bridge.\n\n".repeat(52),
+        "Onward.\n\n".repeat(50)
+    );
+    let (library, cx) = open_in_app(&source, cx);
+    let editor = library.editor(cx);
+    let before = editor.read_with(cx, |editor, _| editor.state.selection());
+    cx.update(|_, cx| cx.set_reduce_motion(false));
+    library
+        .app
+        .update(cx, |app, cx| app.reveal_search_passage("GARDEN".into(), cx));
+    cx.run_until_parked();
+    editor.read_with(cx, |editor, _| {
+        assert!(editor.list.logical_scroll_top().item_ix > 40);
+        assert_eq!(editor.state.selection(), before);
+    });
+    assert!(cx.debug_bounds("note-jump-highlight").is_some());
+    assert_eq!(library.read("notes/walk.md", cx), source);
+}
+
+#[gpui::test]
+fn heading_jumps_highlight_the_destination_without_editing_the_note(cx: &mut TestAppContext) {
+    let source = "# Walk\n\nSome text.\n\n## Harbor\n\nMore text.\n";
+    let (library, cx) = open_in_app(source, cx);
+    let editor = library.editor(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(false));
+    editor.update(cx, |editor, cx| editor.jump_to("harbor", cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("note-jump-highlight").is_some());
+    crate::ui::motion::advance_frame(cx, 800);
+    assert!(cx.debug_bounds("note-jump-highlight").is_none());
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    editor.update(cx, |editor, cx| editor.jump_to("harbor", cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("note-jump-highlight").is_none());
+    assert_eq!(library.read("notes/walk.md", cx), source);
 }
 
 #[gpui::test]

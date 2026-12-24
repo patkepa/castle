@@ -1,21 +1,21 @@
 use std::{cell::Cell, rc::Rc};
 
-use castle_runtime::{SessionEpoch, Task, TaskDropEdge, TaskMoveTarget};
+use castle_runtime::{SessionEpoch, Task, TaskDropEdge, TaskMoveTarget, TaskStatus};
 use chrono::Local;
 use gpui::{
     App, Bounds, Context, Div, Entity, Pixels, Point, Render, ScrollHandle, Stateful, Window,
     canvas, div, point, prelude::*, px, rgb, size,
 };
 
-use super::{CastleApp, TASK_STATUSES, TaskEdit};
+use super::{CastleApp, TASK_STATUSES, TaskEdit, card_drag::CardDrag};
 use crate::{
     theme::*,
     ui::actions::{ReorderTaskDown, ReorderTaskLeft, ReorderTaskRight, ReorderTaskUp},
 };
 
-struct DraggedTask {
+pub(super) struct DraggedTask {
     epoch: SessionEpoch,
-    id: String,
+    pub id: String,
     revision: String,
 }
 
@@ -23,17 +23,15 @@ struct DraggedTask {
 #[derive(Clone, Copy)]
 pub(super) enum TaskFace {
     Row,
-    Card,
+    Card(usize),
 }
 
-/// Where a dragged task would land. The hovered task records it while it is
-/// laid out, and the preview takes it to draw above itself: the framework
-/// paints the preview over everything else.
+/// The hovered list row records a line for the preview to draw above itself.
 pub(super) type DropLine = Rc<Cell<Option<Bounds<Pixels>>>>;
 
 pub(super) struct TaskDragPreview {
     app: Entity<CastleApp>,
-    task: Task,
+    task: Rc<Task>,
     face: TaskFace,
     width: Pixels,
     /// Where the pointer holds the task, from its top left corner.
@@ -47,8 +45,8 @@ impl Render for TaskDragPreview {
         let line = app.tasks.drop_line.take();
         let today = Local::now().date_naive();
         let face = match self.face {
-            TaskFace::Row => app.task_row_preview(&self.task, today),
-            TaskFace::Card => app.task_card_face(&self.task, today),
+            TaskFace::Row => app.task_row_preview(&self.task, today).shadow_lg(),
+            TaskFace::Card(_) => app.lifted_card(&self.task, today, 1.),
         };
         // The preview is drawn outside the shell, so it repeats its text style.
         div()
@@ -57,11 +55,7 @@ impl Render for TaskDragPreview {
             .font_family(".SystemUIFont")
             .text_size(px(14.))
             .text_color(rgb(TEXT))
-            .child(
-                face.debug_selector(|| "task-drag-preview".into())
-                    .w_full()
-                    .shadow_lg(),
-            )
+            .child(face.debug_selector(|| "task-drag-preview".into()).w_full())
             .when_some(line, |preview, line| {
                 preview.child(
                     div()
@@ -133,19 +127,32 @@ impl CastleApp {
         if let Some(dragged) = self.task_drag(task) {
             let app = cx.entity();
             let task = task.clone();
-            // Only measures the element, so the preview can match its width.
+            // Measure the actual face, including wrapped titles and metadata.
             let measured = ScrollHandle::new();
             element = element.track_scroll(&measured).on_drag(
                 dragged,
-                move |_: &DraggedTask, grab, _, cx| {
+                move |dragged: &DraggedTask, grab, window, cx| {
+                    let bounds = measured.bounds();
+                    let task = Rc::new(task.clone());
                     let preview = cx.new(|_| TaskDragPreview {
                         app: app.clone(),
                         task: task.clone(),
                         face,
-                        width: measured.bounds().size.width,
+                        width: bounds.size.width,
                         grab,
                     });
                     app.update(cx, |app, cx| {
+                        app.tasks.keyboard_landing = None;
+                        if let TaskFace::Card(index) = face {
+                            app.tasks.card_drag = Some(CardDrag::new(
+                                task,
+                                index,
+                                bounds,
+                                grab,
+                                dragged.revision.clone(),
+                                window,
+                            ));
+                        }
                         app.tasks.drag = Some(preview.downgrade());
                         cx.notify();
                     });
@@ -154,6 +161,10 @@ impl CastleApp {
             );
         }
 
+        // The entire column accepts board drops, including the space between cards.
+        if matches!(face, TaskFace::Card(_)) {
+            return element;
+        }
         let dragged = self.dragged_task(cx);
         let lifted = dragged == Some(task.id.as_str());
         let accepts = dragged.is_some() && !lifted;
@@ -167,9 +178,8 @@ impl CastleApp {
                     .absolute()
                     .left_0()
                     .right_0()
-                    .h(gpui::relative(0.5))
-                    .when(upper, |zone| zone.top_0())
-                    .when(!upper, |zone| zone.bottom_0())
+                    .when(upper, |zone| zone.top_0().bottom(gpui::relative(0.5)))
+                    .when(!upper, |zone| zone.bottom_0().top(gpui::relative(0.5)))
                     .when(accepts, |zone| {
                         zone.child(drop_line_probe(self.tasks.drop_line.clone(), edge))
                     })
@@ -189,20 +199,29 @@ impl CastleApp {
             }))
     }
 
-    pub(super) fn task_drop_target(
+    pub(super) fn task_filter_drop_target(
         &self,
         element: Stateful<Div>,
-        target: TaskMoveTarget,
+        status: TaskStatus,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         element
             .drag_over(|style, _: &DraggedTask, _, _| style.bg(rgb(RAISED)))
-            .on_drop(cx.listener(move |this, dragged: &DraggedTask, _, cx| {
-                this.drop_task(dragged, target.clone(), cx);
+            .on_drop(cx.listener(move |this, dragged: &DraggedTask, window, cx| {
+                if this.tasks.card_drag.is_some() {
+                    this.drop_card(dragged, status, None, window, cx);
+                } else {
+                    this.drop_task(dragged, TaskMoveTarget::End(status), cx);
+                }
             }))
     }
 
-    fn drop_task(&mut self, dragged: &DraggedTask, target: TaskMoveTarget, cx: &mut Context<Self>) {
+    pub(super) fn drop_task(
+        &mut self,
+        dragged: &DraggedTask,
+        target: TaskMoveTarget,
+        cx: &mut Context<Self>,
+    ) {
         if self.library_state.active_epoch() != Some(dragged.epoch) {
             return;
         }

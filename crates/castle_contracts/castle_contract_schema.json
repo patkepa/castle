@@ -1005,7 +1005,7 @@
           "default": []
         },
         "waiting": {
-          "description": "True while this task is unfinished and at least one blocker is unfinished.",
+          "description": "True while this task is open and at least one blocker has not been completed.",
           "type": "boolean",
           "default": false
         }
@@ -1034,8 +1034,11 @@
       "enum": [
         "todo",
         "in_progress",
+        "in_review",
         "blocked",
-        "done"
+        "done",
+        "failed",
+        "cancelled"
       ]
     },
     "TaskRecurrence": {

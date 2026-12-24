@@ -10,6 +10,8 @@ Castle stores your notes as Markdown. Click or tap a note to start typing. Castl
 
 Select text to format it. Type `/` at the start of a line or after a space to insert a block, image or link. Type `[[` to look up another note. On the onscreen keyboard, use **Aa** for formatting and **+** to insert.
 
+You can use the same formatting in Canvas text cards, profile notes, task descriptions and event descriptions. Double-click a text card to edit it in place. When editing in **Card properties**, choose **Apply** to keep your changes.
+
 ## Text and headings
 
 Use `##` through `####` for sections below a document title. Add **bold**, *italic*, or `inline code` wherever it helps.
@@ -19,6 +21,12 @@ Use `##` through `####` for sections below a document title. Add **bold**, *ital
 
 Write ordinary paragraphs here.
 ```
+
+Type a hyphen followed by a space to start a bulleted list. Press Enter twice to end the list.
+
+Type `---` on an empty line to insert a horizontal rule and continue writing below it. Undo once to keep the three hyphens as text.
+
+---
 
 ## Links
 
@@ -52,6 +60,24 @@ You can also use Obsidian links such as `[[wiki/my_note]]` in library files. Cas
 | Image | `![Description](path)` |
 
 Fenced code blocks keep formatting and are horizontally scrollable when needed.
+
+## LaTeX math
+
+Put single dollar signs around an inline formula. For example, `$E=mc^2$` gives $E=mc^2$.
+
+Use double dollar signs for a centered equation. You can put the delimiters on separate lines.
+
+```md
+$$
+x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}
+$$
+```
+
+$$
+x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}
+$$
+
+Type `/math` to insert an equation with a live preview. Select a formula and choose **Edit equation** to change it. Unsupported expressions stay visible as LaTeX. Use `\$` for a literal dollar sign or backticks to show the source.
 
 ## Built-in documents and overrides
 

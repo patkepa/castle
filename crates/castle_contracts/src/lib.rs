@@ -243,8 +243,11 @@ pub enum TaskStatus {
     #[default]
     Todo,
     InProgress,
+    InReview,
     Blocked,
     Done,
+    Failed,
+    Cancelled,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -270,9 +273,17 @@ impl TaskStatus {
         match self {
             Self::Todo => "todo",
             Self::InProgress => "in_progress",
+            Self::InReview => "in_review",
             Self::Blocked => "blocked",
             Self::Done => "done",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
         }
+    }
+
+    /// Closed tasks leave the active workload. Only Done records completion.
+    pub fn is_closed(self) -> bool {
+        matches!(self, Self::Done | Self::Failed | Self::Cancelled)
     }
 }
 
@@ -333,7 +344,7 @@ pub struct Task {
     /// Tasks related in either direction through `related` frontmatter.
     #[serde(default)]
     pub related_task_ids: Vec<String>,
-    /// True while this task is unfinished and at least one blocker is unfinished.
+    /// True while this task is open and at least one blocker has not been completed.
     #[serde(default)]
     pub waiting: bool,
 }

@@ -42,75 +42,89 @@ static MARKDOWN_LINK_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[[^\]]*\]\(([^)]+)\)").unwrap());
 
 struct SectionDefinition {
-    id: &'static str,
-    label: &'static str,
+    id: String,
+    label: String,
     kind: SectionKind,
 }
 
+#[derive(Clone, Copy)]
 enum SectionKind {
     Collection(&'static str),
+    Custom,
     Records,
 }
 
-const SECTIONS: [SectionDefinition; 9] = [
-    SectionDefinition {
-        id: "personal",
-        label: "Personal",
-        kind: SectionKind::Collection("person"),
-    },
-    SectionDefinition {
-        id: "people",
-        label: "People",
-        kind: SectionKind::Records,
-    },
-    SectionDefinition {
-        id: "wiki",
-        label: "Wiki",
-        kind: SectionKind::Collection("book"),
-    },
-    SectionDefinition {
-        id: "journal",
-        label: "Journal",
-        kind: SectionKind::Collection("calendar"),
-    },
-    SectionDefinition {
-        id: "events",
-        label: "Events",
-        kind: SectionKind::Records,
-    },
-    SectionDefinition {
-        id: "notes",
-        label: "Notes",
-        kind: SectionKind::Collection("document"),
-    },
-    SectionDefinition {
-        id: "playlists",
-        label: "Playlists",
-        kind: SectionKind::Collection("video"),
-    },
-    SectionDefinition {
-        id: "projects",
-        label: "Projects",
-        kind: SectionKind::Collection("folder-open"),
-    },
-    SectionDefinition {
-        id: "tasks",
-        label: "Tasks",
-        kind: SectionKind::Records,
-    },
+const BUILT_IN_SECTIONS: [(&str, SectionKind); 9] = [
+    ("personal", SectionKind::Collection("person")),
+    ("people", SectionKind::Records),
+    ("wiki", SectionKind::Collection("book")),
+    ("journal", SectionKind::Collection("calendar")),
+    ("events", SectionKind::Records),
+    ("notes", SectionKind::Collection("document")),
+    ("playlists", SectionKind::Collection("video")),
+    ("projects", SectionKind::Collection("folder-open")),
+    ("tasks", SectionKind::Records),
 ];
 
-fn collections() -> impl Iterator<Item = (&'static SectionDefinition, &'static str)> {
-    SECTIONS.iter().filter_map(|section| match section.kind {
-        SectionKind::Collection(icon) => Some((section, icon)),
-        SectionKind::Records => None,
-    })
+fn section_kind(id: &str) -> Option<SectionKind> {
+    if let Some((_, kind)) = BUILT_IN_SECTIONS.iter().find(|(name, _)| *name == id) {
+        return Some(*kind);
+    }
+    // Exclude other apps, attachments, legacy shortcuts and the Trash folder namespace.
+    if matches!(id, "assets" | "canvas" | "sheets" | "shortcuts" | "folders") {
+        return None;
+    }
+    crate::library_creation::valid_folder_name(id).then_some(SectionKind::Custom)
+}
+
+/// A custom collection ID is valid only for a marked folder in the project.
+pub fn is_custom_collection(id: &str) -> bool {
+    matches!(section_kind(id), Some(SectionKind::Custom))
 }
 
 /// Record sources still participate in links, editing and search. Only
 /// collections supply folders and notes for the Library browser.
 pub fn is_library_section(id: &str) -> bool {
-    collections().any(|(section, _)| section.id == id)
+    matches!(
+        section_kind(id),
+        Some(SectionKind::Collection(_) | SectionKind::Custom)
+    )
+}
+
+pub(crate) fn is_source_section(id: &str) -> bool {
+    section_kind(id).is_some()
+}
+
+fn source_sections(root: &Path) -> Result<Vec<SectionDefinition>> {
+    let mut sections = Vec::new();
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let Ok(id) = entry.file_name().into_string() else {
+            continue;
+        };
+        let Some(kind) = section_kind(&id) else {
+            continue;
+        };
+        if matches!(kind, SectionKind::Custom)
+            && !crate::library_creation::has_collection_marker(&entry.path())
+        {
+            continue;
+        }
+        let label = crate::library_creation::folder_label(&id);
+        sections.push(SectionDefinition { id, label, kind });
+    }
+    // Preserve Castle's collection order and append custom collections by name.
+    let rank = |id: &str| {
+        BUILT_IN_SECTIONS
+            .iter()
+            .position(|(name, _)| *name == id)
+            .unwrap_or(BUILT_IN_SECTIONS.len())
+    };
+    sections.sort_by(|a, b| rank(&a.id).cmp(&rank(&b.id)).then_with(|| a.id.cmp(&b.id)));
+    Ok(sections)
 }
 
 #[derive(Debug, Clone)]
@@ -147,11 +161,9 @@ pub fn compile_library(options: &CompileOptions) -> Result<CastleCompilation> {
         .unwrap_or_else(|_| options.repository_root.clone());
     let mut notes = Vec::new();
 
-    for section in &SECTIONS {
-        let section_root = library_root.join(section.id);
-        if !section_root.is_dir() {
-            continue;
-        }
+    let sections = source_sections(&library_root)?;
+    for section in &sections {
+        let section_root = library_root.join(&section.id);
         for source_path in list_markdown_files(&section_root)? {
             notes.push(read_note(
                 section,
@@ -163,7 +175,7 @@ pub fn compile_library(options: &CompileOptions) -> Result<CastleCompilation> {
         }
     }
 
-    compile_notes(library_root, repository_root, notes)
+    compile_notes(library_root, repository_root, &sections, notes)
 }
 
 pub(crate) fn compile_source_override(
@@ -185,17 +197,18 @@ pub fn compile_source_overrides(
         anyhow::bail!("Castle requires at least one changed source document");
     }
 
+    let sections = source_sections(&previous.library_root)?;
     let mut source_notes = previous.source_notes.clone();
     let mut changed_indexes = Vec::with_capacity(source_overrides.len());
     let mut obsidian_identity_changed = false;
     for source_path in source_overrides.keys() {
         let source_file = slash_path(source_path.strip_prefix(&previous.library_root)?);
         let section_id = source_file.split('/').next().unwrap_or_default();
-        let section = SECTIONS
+        let section = sections
             .iter()
             .find(|section| section.id == section_id)
             .with_context(|| format!("unsupported Castle section for {source_file}"))?;
-        let section_root = previous.library_root.join(section.id);
+        let section_root = previous.library_root.join(&section.id);
         let replacement = read_note(
             section,
             &section_root,
@@ -219,6 +232,7 @@ pub fn compile_source_overrides(
         return compile_notes(
             previous.library_root.clone(),
             previous.repository_root.clone(),
+            &sections,
             source_notes,
         );
     }
@@ -262,6 +276,7 @@ pub fn compile_source_overrides(
     let compilation = finalize_compilation(
         previous.library_root.clone(),
         previous.repository_root.clone(),
+        &sections,
         source_notes,
         compiled_notes,
         previous.asset_files.clone(),
@@ -292,20 +307,22 @@ pub fn compile_changed_sources(
 fn compile_notes(
     library_root: PathBuf,
     repository_root: PathBuf,
+    sections: &[SectionDefinition],
     mut notes: Vec<SourceNote>,
 ) -> Result<CastleCompilation> {
     let compile_started = Instant::now();
-    let section_order = SECTIONS
+    let section_order = sections
         .iter()
         .enumerate()
-        .map(|(index, section)| (section.id, index))
+        .map(|(index, section)| (section.id.as_str(), index))
         .collect::<HashMap<_, _>>();
     notes.sort_by(|left, right| {
         if left.section == "journal" && right.section == "journal" {
             return locale_compare(&right.relative_path, &left.relative_path);
         }
-        section_order[left.section.as_str()]
-            .cmp(&section_order[right.section.as_str()])
+        section_order
+            .get(left.section.as_str())
+            .cmp(&section_order.get(right.section.as_str()))
             .then_with(|| locale_compare(&left.relative_path, &right.relative_path))
     });
     let source_notes = notes.clone();
@@ -348,6 +365,7 @@ fn compile_notes(
     let compilation = finalize_compilation(
         library_root,
         repository_root,
+        sections,
         source_notes,
         notes,
         asset_files,
@@ -364,6 +382,7 @@ fn compile_notes(
 fn finalize_compilation(
     library_root: PathBuf,
     repository_root: PathBuf,
+    sections: &[SectionDefinition],
     source_notes: Vec<SourceNote>,
     mut notes: Vec<SourceNote>,
     asset_files: Vec<PathBuf>,
@@ -414,24 +433,26 @@ fn finalize_compilation(
         .iter_mut()
         .map(create_note_resource)
         .collect::<Result<Vec<_>>>()?;
-    let sections = collections()
-        .filter_map(|(section, icon)| {
-            let count = notes
-                .iter()
-                .filter(|note| note.section == section.id)
-                .count();
-            library_root
-                .join(section.id)
-                .is_dir()
-                .then(|| SectionSummary {
-                    id: section.id.to_owned(),
-                    label: section.label.to_owned(),
-                    icon: icon.to_owned(),
-                    count,
-                })
+    let sections = sections
+        .iter()
+        .filter_map(|section| {
+            let icon = match section.kind {
+                SectionKind::Collection(icon) => icon,
+                SectionKind::Custom => "folder-open",
+                SectionKind::Records => return None,
+            };
+            Some(SectionSummary {
+                id: section.id.clone(),
+                label: section.label.clone(),
+                icon: icon.to_owned(),
+                count: notes
+                    .iter()
+                    .filter(|note| note.section == section.id)
+                    .count(),
+            })
         })
         .collect::<Vec<_>>();
-    let folders = collect_library_folders(&library_root, &notes)?;
+    let folders = collect_library_folders(&library_root, &sections, &notes)?;
     let catalog_notes = notes.iter().map(to_catalog_note).collect::<Vec<_>>();
     let source_files_by_note_id = notes
         .iter()
@@ -490,15 +511,13 @@ fn finalize_compilation(
 
 fn collect_library_folders(
     library_root: &Path,
+    sections: &[SectionSummary],
     notes: &[SourceNote],
 ) -> Result<Vec<LibraryFolder>> {
     let mut folders = Vec::new();
 
-    for (section, _) in collections() {
-        let section_root = library_root.join(section.id);
-        if !section_root.is_dir() {
-            continue;
-        }
+    for section in sections {
+        let section_root = library_root.join(&section.id);
 
         for entry in WalkDir::new(&section_root)
             .min_depth(1)
@@ -663,7 +682,7 @@ fn read_note(
             .or_else(|| parsed.frontmatter.get("alias")),
     );
     let status =
-        normalize_person_status(section.id, first_string(parsed.frontmatter.get("status")));
+        normalize_person_status(&section.id, first_string(parsed.frontmatter.get("status")));
     let avatar_url = resolve_asset_url(parsed.frontmatter.get("avatar"), &source_file);
     let modified_at = note_modified_at(&parsed.frontmatter, &metadata)?;
     let content = parsed.content;
@@ -837,6 +856,9 @@ fn extract_headings(content: &str) -> Vec<Heading> {
     headings
 }
 
+/// The excerpt of a note without text to take one from.
+pub const NO_EXCERPT: &str = "Open this note to read more.";
+
 fn create_excerpt(content: &str) -> String {
     let mut inside_fence = false;
     for line in content.split('\n').map(|line| line.trim_end_matches('\r')) {
@@ -861,7 +883,7 @@ fn create_excerpt(content: &str) -> String {
             strip_markdown(trimmed)
         };
         if plain.is_empty() {
-            return "Open this note to read more.".to_owned();
+            return NO_EXCERPT.to_owned();
         }
         if plain.chars().count() > 180 {
             return format!(
@@ -871,7 +893,7 @@ fn create_excerpt(content: &str) -> String {
         }
         return plain;
     }
-    "Open this note to read more.".to_owned()
+    NO_EXCERPT.to_owned()
 }
 
 fn resolve_asset_url(value: Option<&Value>, source_file: &str) -> String {
@@ -1036,10 +1058,18 @@ fn update_note_connections(notes: &mut [SourceNote], changed_indexes: Option<&Ha
         let mut seen = HashSet::new();
         outgoing[index].clear();
         let mut occurrences = Vec::new();
+        let math = std::cell::LazyCell::new(|| crate::markdown_math::math_ranges(&note.content));
         for captures in MARKDOWN_LINK_PATTERN.captures_iter(&note.content) {
             let Some(link_match) = captures.get(0) else {
                 continue;
             };
+            let at = link_match.start();
+            if math
+                .get(math.partition_point(|span| span.end <= at))
+                .is_some_and(|span| span.contains(&at))
+            {
+                continue;
+            }
             let href = captures[1].trim();
             if href.starts_with('#')
                 || href.starts_with("http:")
@@ -1466,7 +1496,7 @@ mod tests {
         fs::create_dir_all(&notes).unwrap();
         fs::write(
             notes.join("a.md"),
-            "# A\n\nOpening sentence. Zażółć 😀 [B](b.md) appears here. A second [B mention](b.md) closes the thought.\n",
+            "# A\n\nOpening sentence. Zażółć 😀 [B](b.md) appears here. A second [B mention](b.md) closes the thought.\n\n$[x](b.md)$\n",
         )
         .unwrap();
         fs::write(notes.join("b.md"), "# B\n\nTarget body.\n").unwrap();

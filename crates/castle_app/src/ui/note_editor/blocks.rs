@@ -22,8 +22,9 @@ use gpui_kit::{
 };
 
 pub(super) use self::objects::Host;
-use super::{NoteEditor, accessibility::AccessibleRow};
+use super::{NoteEditor, accessibility::AccessibleRow, field::Field};
 use crate::theme::*;
+use crate::ui::notes::{BULLET_INDENT, LIST_ITEM_GAP, LIST_MARGIN, bullet_column, horizontal_rule};
 
 pub(super) type Cell = Option<(usize, usize)>;
 
@@ -183,9 +184,11 @@ pub(super) fn leaves(
     block: &Block,
     host: &Host,
     numbering: &Numbering,
+    metrics: RowMetrics,
     composing: Option<(Cell, &Range<usize>)>,
 ) -> Vec<BlockNode> {
-    let is_alone = matches!(block.content(), Content::Paragraph(text) if is_lone_asset(text));
+    let is_alone =
+        matches!(block.content(), Content::Paragraph(text) if text.text.trim() == ATOM.to_string());
     block
         .leaves()
         .map(|(cell, shown)| {
@@ -193,7 +196,7 @@ pub(super) fn leaves(
             let key = leaf_key(block.id(), cell);
             let paragraph = match block.text_at(cell) {
                 Some(text) => paragraph(text, composing, |atom| {
-                    host.object(atom, is_alone, room(block), numbering)
+                    host.object(atom, is_alone, room(block, metrics), numbering)
                 }),
                 None => {
                     let marks = composing.map(|range| (range.clone(), underlined()));
@@ -291,10 +294,6 @@ fn runs(
         .collect()
 }
 
-const MARKER_WIDTH: Pixels = px(22.);
-const MARKER_GAP: Pixels = px(12.);
-const QUOTE_INSET: Pixels = px(20.);
-
 /// How much of the page's width a text has.
 #[derive(Clone, Copy)]
 pub(super) struct Room {
@@ -314,13 +313,25 @@ impl Room {
     }
 }
 
-fn room(block: &Block) -> Room {
+fn is_bullet(container: &Container) -> bool {
+    matches!(
+        container,
+        Container::Item {
+            marker: Marker::Bullet(_),
+            checked: None,
+            ..
+        }
+    )
+}
+
+fn room(block: &Block, metrics: RowMetrics) -> Room {
     let inset = block
         .containers()
         .iter()
         .fold(px(0.), |inset, container| match container {
-            Container::Quote { .. } => inset + QUOTE_INSET + px(2.),
-            _ => inset + MARKER_WIDTH + MARKER_GAP,
+            Container::Quote { .. } => inset + metrics.quote_inset + metrics.quote_border,
+            _ if is_bullet(container) => inset + metrics.bullet_indent,
+            _ => inset + metrics.marker_width + metrics.marker_gap,
         });
     let columns = match block.content() {
         Content::Table(table) => table.alignments.len().max(1),
@@ -347,6 +358,10 @@ fn gap(block: &Block, previous: Option<&Block>) -> Pixels {
     let containers = block.containers();
     let after_heading =
         previous.is_some_and(|previous| matches!(previous.content(), Content::Heading { .. }));
+    let after_list = matches!(
+        previous.and_then(|block| block.containers().first()),
+        Some(Container::Item { .. })
+    );
     let above = match (containers.get(level), block.content()) {
         (Some(Container::Item { .. }), _) => {
             let previous = previous.and_then(|previous| previous.containers().get(level));
@@ -354,7 +369,11 @@ fn gap(block: &Block, previous: Option<&Block>) -> Pixels {
             let is_nested = containers[..level]
                 .iter()
                 .any(|container| matches!(container, Container::Item { .. }));
-            if is_later || is_nested { 8. } else { 20. }
+            if is_later || is_nested {
+                LIST_ITEM_GAP
+            } else {
+                LIST_MARGIN
+            }
         }
         (Some(Container::Footnote { .. }), _) if begins_footnotes(block, previous) => 20.,
         (Some(Container::Footnote { .. }), _) => 12.,
@@ -362,10 +381,11 @@ fn gap(block: &Block, previous: Option<&Block>) -> Pixels {
         (None, Content::Heading { level: 1, .. }) => 38.,
         (None, Content::Heading { .. }) => 28.,
         (None, Content::Code { .. } | Content::Table(_)) => 24.,
-        (None, Content::Divider) => 32.,
+        (None, Content::Divider) => 20.,
         (None, Content::Paragraph(_) | Content::Raw { .. }) => match containers.last() {
             Some(Container::Item { .. } | Container::Footnote { .. }) => 4.,
             Some(Container::Quote { .. }) => 12.,
+            None if after_list => LIST_MARGIN,
             None => 20.,
         },
     };
@@ -403,8 +423,71 @@ fn type_size(block: &Block) -> (Pixels, Pixels) {
     (px(line), px(text))
 }
 
+/// Text and embedded objects must agree on how much width remains in a list
+/// or quote. Cards use the same type sizes and insets as their board preview.
+#[derive(Clone, Copy)]
+pub(super) struct RowMetrics {
+    line_height: Pixels,
+    text_size: Pixels,
+    heading_weight: FontWeight,
+    gap: Pixels,
+    bullet_indent: Pixels,
+    marker_width: Pixels,
+    marker_gap: Pixels,
+    quote_inset: Pixels,
+    quote_border: Pixels,
+    compact: bool,
+}
+
+impl RowMetrics {
+    pub(super) fn new(block: &Block, previous: Option<&Block>, field: Option<&Field>) -> Self {
+        let Some(field) = field else {
+            let (line_height, text_size) = type_size(block);
+            return Self {
+                line_height,
+                text_size,
+                heading_weight: FontWeight::BOLD,
+                gap: gap(block, previous),
+                bullet_indent: px(BULLET_INDENT),
+                marker_width: px(22.),
+                marker_gap: px(12.),
+                quote_inset: px(20.),
+                quote_border: px(2.),
+                compact: false,
+            };
+        };
+        let zoom = field.card_zoom.unwrap_or(1.);
+        let card = field.card_zoom.is_some();
+        let (height, size) = match block.content() {
+            Content::Heading { level: 1, .. } => (23., 17.),
+            Content::Heading { level: 2, .. } => (21., 15.),
+            Content::Heading { .. } => (20., 13.),
+            _ => (19., if card { 12. } else { 13. }),
+        };
+        // Canvas headings share the preview's line height with body text.
+        let height = if card { 18. } else { height };
+        Self {
+            line_height: px(height * zoom),
+            text_size: px(size * zoom),
+            heading_weight: if card {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::BOLD
+            },
+            gap: px(if previous.is_some() { 6. * zoom } else { 0. }),
+            bullet_indent: px(BULLET_INDENT * zoom),
+            marker_width: px(22. * zoom),
+            marker_gap: px(4. * zoom),
+            quote_inset: px(7. * zoom),
+            quote_border: px(2. * zoom),
+            compact: true,
+        }
+    }
+}
+
 /// Space around the visible row and any horizontal scroll inside it.
 pub(super) struct RowLayout<'a> {
+    pub(super) metrics: RowMetrics,
     pub(super) accessible: AccessibleRow,
     pub(super) scroll: Option<gpui::ScrollHandle>,
     pub(super) previous: Option<&'a Block>,
@@ -423,8 +506,19 @@ pub(super) fn row(
     if is_hidden(block) {
         return div().into_any_element();
     }
-    let (line_height, text_size) = type_size(block);
-    let context = &link_colors(block, context.clone());
+    let metrics = layout.metrics;
+    let RowMetrics {
+        text_size,
+        line_height,
+        gap,
+        ..
+    } = metrics;
+    let context = if metrics.compact {
+        context.clone().with_body_font_size(text_size)
+    } else {
+        context.clone()
+    };
+    let context = &link_colors(block, context);
     let block_id = block.id();
     let control =
         match block.content() {
@@ -475,12 +569,12 @@ pub(super) fn row(
         control,
         layout.scroll,
         accessible.label.clone(),
+        metrics.heading_weight,
     )
     .text_size(text_size)
     .line_height(line_height);
     drop(texts);
 
-    let gap = gap(block, layout.previous);
     let first = shared(block);
     let mut row = content.into_any_element();
     if first == block.containers().len() {
@@ -492,27 +586,38 @@ pub(super) fn row(
                 let goes_on = layout.next.is_some_and(|next| shared(next) > level);
                 div()
                     .w_full()
-                    .pl(QUOTE_INSET)
-                    .when(container.is_first(), |quote| quote.pt_2())
-                    .when(!goes_on, |quote| quote.pb_2())
-                    .border_l_2()
+                    .pl(metrics.quote_inset)
+                    .when(!metrics.compact && container.is_first(), |quote| {
+                        quote.pt_2()
+                    })
+                    .when(!metrics.compact && !goes_on, |quote| quote.pb_2())
+                    .border_l(metrics.quote_border)
                     .border_color(rgb(ACCENT))
                     .child(row)
             }
             Container::Item { .. } | Container::Footnote { .. } => {
                 let is_footnote = matches!(container, Container::Footnote { .. });
+                let column = if is_bullet(container) {
+                    bullet_column(metrics.bullet_indent)
+                } else {
+                    div()
+                        .w(metrics.marker_width)
+                        .mr(metrics.marker_gap)
+                        .flex_none()
+                        .text_color(rgb(if is_footnote { MUTED } else { ACCENT_HOVER }))
+                };
                 div()
                     .w_full()
                     .flex()
                     .items_start()
-                    .gap(MARKER_GAP)
                     .child(
-                        div()
-                            .w(MARKER_WIDTH)
-                            .flex_none()
-                            .text_size(px(if is_footnote { 14. } else { 16. }))
+                        column
+                            .text_size(if metrics.compact {
+                                text_size
+                            } else {
+                                px(if is_footnote { 14. } else { 16. })
+                            })
                             .line_height(line_height)
-                            .text_color(rgb(if is_footnote { MUTED } else { ACCENT_HOVER }))
                             .when(container.is_first(), |marker| {
                                 marker.child(self::marker(
                                     block,
@@ -601,15 +706,20 @@ fn content(
     control: Option<gpui::Div>,
     scroll: Option<gpui::ScrollHandle>,
     label: SharedString,
+    heading_weight: FontWeight,
 ) -> gpui::Stateful<gpui::Div> {
-    let id = ("note-block", block.id().number());
-    let row = div().id(id).w_full().min_w_0();
+    let number = block.id().number();
+    let row = div()
+        .id(("note-block", number))
+        .debug_selector(move || format!("note-block-{number}"))
+        .w_full()
+        .min_w_0();
     match block.content() {
         Content::Heading { level, .. } => row
             .role(Role::Heading)
             .aria_level(usize::from(*level))
             .aria_label(label)
-            .font_weight(FontWeight::BOLD)
+            .font_weight(heading_weight)
             .text_color(rgb(TEXT))
             .children(texts),
         Content::Code { .. } => row
@@ -666,10 +776,7 @@ fn content(
             }
             drawn.child(grid).text_color(rgb(TEXT_SECONDARY))
         }
-        Content::Divider => row
-            .role(Role::Splitter)
-            .border_t_1()
-            .border_color(rgb(LINE)),
+        Content::Divider => row.role(Role::Splitter).child(horizontal_rule()),
         Content::Paragraph(_) | Content::Raw { .. } => row
             .role(Role::Paragraph)
             .aria_label(label)

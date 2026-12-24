@@ -1,22 +1,19 @@
 use castle_runtime::{
-    AppSnapshot, CalendarEventEdit, CalendarEventFields, CalendarEventKind,
+    AppSnapshot, CalendarEvent, CalendarEventEdit, CalendarEventFields, CalendarEventKind,
     CalendarEventRecurrence, DeleteSourceInput, DeleteSourceResult, RestoreSourceInput,
     SourceDocument,
 };
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use gpui::{
     Context, Div, Entity, Focusable, SharedString, Stateful, Window, div, prelude::*, px, rgb,
 };
 
-use gpui_kit::component::{
-    Sizable,
-    input::{InputState, Textarea, TextareaState},
-};
+use gpui_kit::component::input::InputState;
 
-use super::{CastleApp, calendar_button};
+use super::{CastleApp, View, calendar_button, popover::EventAnchor, selection::Selection};
 use crate::{
     theme::*,
-    ui::{actions::SaveNote, controls::form_input},
+    ui::{actions::SaveNote, controls::form_input, note_editor::FieldInput},
 };
 
 const FIELDS: [(&str, &str, &str); 6] = [
@@ -38,7 +35,7 @@ pub(super) struct EventForm {
     initial: CalendarEventFields,
     fields: CalendarEventFields,
     inputs: [Entity<InputState>; FIELDS.len()],
-    description: Entity<TextareaState>,
+    description: FieldInput,
     source: Option<SourceDocument>,
     confirmation: Option<Confirmation>,
     people_open: bool,
@@ -50,12 +47,14 @@ pub(super) struct TrashedEvent {
 }
 
 enum Mutation {
+    Reschedule(Box<CalendarEvent>, CalendarEventFields),
     Save(CalendarEventFields, Option<CalendarEventEdit>),
     Delete(DeleteSourceInput, String),
     Restore(RestoreSourceInput),
 }
 
 enum MutationResult {
+    Rescheduled,
     Saved(NaiveDate),
     Deleted(TrashedEvent),
     Restored,
@@ -83,8 +82,8 @@ impl EventForm {
                     .default_value(values[index].clone())
             })
         });
-        let description =
-            cx.new(|cx| TextareaState::new(window, cx).default_value(fields.description.clone()));
+        let note_id = source.as_ref().map_or("", |source| source.note_id.as_str());
+        let description = FieldInput::markdown(&fields.description, "Description", note_id, cx);
         Self {
             initial: fields.clone(),
             fields,
@@ -108,9 +107,14 @@ impl EventForm {
             start_time,
             end_time,
             repeat_until,
-            description: self.description.read(cx).value().to_string(),
+            description: self.description.text(cx).to_owned(),
             ..self.fields.clone()
         }
+    }
+
+    /// The event as filled in so far, unless it edits a saved one.
+    pub(super) fn new_event_values(&self, cx: &gpui::App) -> Option<CalendarEventFields> {
+        self.source.is_none().then(|| self.values(cx))
     }
 
     fn field(&self, index: usize) -> Div {
@@ -162,44 +166,27 @@ impl CastleApp {
 
     pub(super) fn new_calendar_event(
         &mut self,
-        date: NaiveDate,
-        minute: u32,
-        end_minute: Option<u32>,
+        selection: Selection,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.calendar.busy() || !self.can_leave_calendar_form(cx) {
             return;
         }
-        let end = end_minute.unwrap_or(minute + 60);
-        let end_date = if end >= 24 * 60 {
-            date.succ_opt()
-                .map(|date| date.to_string())
-                .unwrap_or_default()
-        } else {
-            String::new()
-        };
-        let clock = |minute| format!("{:02}:{:02}", minute / 60 % 24, minute % 60);
-        let fields = CalendarEventFields {
-            title: String::new(),
-            description: String::new(),
-            date: date.to_string(),
-            start_time: clock(minute),
-            end_time: clock(end),
-            end_date,
-            recurrence: None,
-            repeat_until: String::new(),
-            kind: CalendarEventKind::Work,
-            people_ids: Vec::new(),
-        };
         self.calendar.selected_event = None;
-        self.calendar.anchor = date;
-        self.show_event_form(fields, None, window, cx);
+        self.calendar.popover = EventAnchor::new(selection.pointer_day());
+        // A trailing or leading day belongs to the grid already on screen.
+        let date = selection.first_day();
+        if self.calendar.view != View::Month || date.month() == self.calendar.anchor.month() {
+            self.calendar.browse(date, self.calendar.view);
+        }
+        self.show_event_form(selection.fields(), None, window, cx);
     }
 
     pub(super) fn edit_calendar_event(
         &mut self,
         note_id: String,
+        day: NaiveDate,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -210,6 +197,7 @@ impl CastleApp {
             return;
         };
         self.calendar.selected_event = Some(note_id.clone());
+        self.calendar.popover = EventAnchor::new(day);
         self.calendar.form = None;
         self.calendar.loading = true;
         self.calendar.error = None;
@@ -332,6 +320,18 @@ impl CastleApp {
         );
     }
 
+    pub(super) fn save_calendar_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = &self.calendar.event_drag else {
+            return;
+        };
+        // Keep showing the preview while the library writes the change.
+        let mutation = Mutation::Reschedule(
+            Box::new(drag.original.clone()),
+            CalendarEventFields::from(&drag.preview),
+        );
+        self.mutate_calendar(mutation, window, cx);
+    }
+
     fn mutate_calendar(&mut self, mutation: Mutation, window: &mut Window, cx: &mut Context<Self>) {
         if self.calendar.busy() {
             return;
@@ -348,6 +348,20 @@ impl CastleApp {
             let result: anyhow::Result<MutationResult> = background
                 .spawn(async move {
                     match mutation {
+                        Mutation::Reschedule(original, fields) => {
+                            let (current, source) =
+                                client.read_calendar_event(original.note_id.clone())?;
+                            anyhow::ensure!(
+                                current == *original,
+                                "This event changed. Try dragging it again."
+                            );
+                            let edit = CalendarEventEdit {
+                                note_id: source.note_id,
+                                expected_revision: source.revision,
+                            };
+                            client.save_calendar_event(fields, Some(edit))?;
+                            Ok(MutationResult::Rescheduled)
+                        }
                         Mutation::Save(values, edit) => {
                             let date = NaiveDate::parse_from_str(&values.date, "%Y-%m-%d")?;
                             client.save_calendar_event(values, edit)?;
@@ -369,9 +383,13 @@ impl CastleApp {
                     return;
                 }
                 this.calendar.saving = false;
+                this.calendar.event_drag = None;
                 match result {
+                    Ok(MutationResult::Rescheduled) => {
+                        this.dismiss_calendar_details(window, cx);
+                    }
                     Ok(MutationResult::Saved(date)) => {
-                        this.calendar.anchor = date;
+                        this.calendar.browse(date, this.calendar.view);
                         this.dismiss_calendar_details(window, cx);
                     }
                     Ok(MutationResult::Deleted(event)) => {
@@ -399,8 +417,15 @@ impl CastleApp {
         let editing = form.source.is_some();
         let weekly = form.fields.recurrence.is_some();
         let busy = self.calendar.busy();
+        let floating = self.calendar.uses_popover();
         let row = || div().flex().gap_2();
         let label = |text| div().text_xs().text_color(rgb(TEXT_SECONDARY)).child(text);
+        let choices = |name| {
+            row()
+                .when(floating, |row| row.items_center())
+                .when(!floating, |row| row.flex_col())
+                .child(label(name).when(floating, |label| label.w(px(56.))))
+        };
         let attrs = div()
             .flex()
             .flex_col()
@@ -408,45 +433,52 @@ impl CastleApp {
             .child(form.field(0))
             .child(row().child(form.field(1)).child(form.field(2)))
             .child(row().child(form.field(3)).child(form.field(4)))
-            .child(label("Repeat"))
             .child(
-                row().children([(false, "Does not repeat"), (true, "Every week")].map(
-                    |(repeat, text)| {
-                        calendar_button(text, text, weekly == repeat)
-                            .toggled(weekly == repeat)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let Some(form) = &mut this.calendar.form else {
-                                    return;
-                                };
-                                form.fields.recurrence =
-                                    repeat.then_some(CalendarEventRecurrence::Weekly);
-                                if !repeat {
-                                    form.inputs[5]
-                                        .update(cx, |input, cx| input.set_value("", window, cx));
-                                }
-                                cx.notify();
-                            }))
-                    },
-                )),
+                choices("Repeat").child(
+                    row().children(
+                        [
+                            (false, "Does not repeat", "Never"),
+                            (true, "Every week", "Weekly"),
+                        ]
+                        .map(|(repeat, id, label)| {
+                            calendar_button(id, label, weekly == repeat)
+                                .toggled(weekly == repeat)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let Some(form) = &mut this.calendar.form else {
+                                        return;
+                                    };
+                                    form.fields.recurrence =
+                                        repeat.then_some(CalendarEventRecurrence::Weekly);
+                                    if !repeat {
+                                        form.inputs[5].update(cx, |input, cx| {
+                                            input.set_value("", window, cx)
+                                        });
+                                    }
+                                    cx.notify();
+                                }))
+                        }),
+                    ),
+                ),
             )
             .when(weekly, |attrs| attrs.child(form.field(5)))
-            .child(label("Kind"))
             .child(
-                row().children(
-                    [
-                        (CalendarEventKind::Work, "Work"),
-                        (CalendarEventKind::Social, "Social"),
-                    ]
-                    .map(|(kind, text)| {
-                        calendar_button(text, text, form.fields.kind == kind)
-                            .toggled(form.fields.kind == kind)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(form) = &mut this.calendar.form {
-                                    form.fields.kind = kind;
-                                    cx.notify();
-                                }
-                            }))
-                    }),
+                choices("Kind").child(
+                    row().children(
+                        [
+                            (CalendarEventKind::Work, "Work"),
+                            (CalendarEventKind::Social, "Social"),
+                        ]
+                        .map(|(kind, text)| {
+                            calendar_button(text, text, form.fields.kind == kind)
+                                .toggled(form.fields.kind == kind)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(form) = &mut this.calendar.form {
+                                        form.fields.kind = kind;
+                                        cx.notify();
+                                    }
+                                }))
+                        }),
+                    ),
                 ),
             )
             .child(self.render_event_people(library, form, cx))
@@ -455,14 +487,11 @@ impl CastleApp {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .key_context("CastleTextInput")
                     .child(label("Description"))
                     .child(
-                        Textarea::new(&form.description)
-                            .aria_label("Description")
-                            .small()
-                            .h(px(132.))
-                            .bg(rgb(PANEL)),
+                        div()
+                            .h(px(if floating { 84. } else { 132. }))
+                            .child(form.description.clone()),
                     ),
             )
             .when_some(form.source.as_ref().filter(|_| !busy), |attrs, source| {
@@ -493,6 +522,9 @@ impl CastleApp {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .when(floating, |header| {
+                        header.text_sm().font_weight(gpui::FontWeight::SEMIBOLD)
+                    })
                     .child(if editing { "Edit event" } else { "New event" })
                     .child(
                         calendar_button("calendar-close-form", "Close", false).on_click(
@@ -599,7 +631,8 @@ impl CastleApp {
                     .when(!busy && form.confirmation.is_none(), |footer| {
                         footer.child(
                             row()
-                                .justify_between()
+                                .when(floating && !editing, |row| row.justify_end())
+                                .when(!floating || editing, |row| row.justify_between())
                                 .when(editing, |row| {
                                     row.child(
                                         calendar_button(

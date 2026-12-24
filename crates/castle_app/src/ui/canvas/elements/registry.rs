@@ -57,6 +57,16 @@ const TOOLS: &[InsertSpec] = &[
         wire: Some("From library"),
     },
     InsertSpec {
+        tool: PlacementTool::Map,
+        label: "Pinned location…",
+        icon: "map-marker",
+        shortcut: None,
+        hint: "a pinned location",
+        size: (480, 320),
+        managed: false,
+        wire: None,
+    },
+    InsertSpec {
         tool: PlacementTool::Task,
         label: "Task…",
         icon: "tick-circle",

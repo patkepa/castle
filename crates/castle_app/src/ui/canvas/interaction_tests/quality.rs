@@ -1,10 +1,8 @@
 use super::*;
+use crate::ui::motion::advance_frame;
 use gpui_kit::test::TestWindowExt;
 
-#[gpui::test]
-fn double_click_types_immediately_and_undo_groups_continuous_typing(cx: &mut TestAppContext) {
-    let (app, cx, _fixture) = canvas_window(cx);
-    let at = position(&app, cx, 220, 180);
+fn second_click(cx: &mut gpui::VisualTestContext, at: gpui::Point<gpui::Pixels>) {
     cx.simulate_event(gpui::MouseDownEvent {
         button: MouseButton::Left,
         position: at,
@@ -18,6 +16,66 @@ fn double_click_types_immediately_and_undo_groups_continuous_typing(cx: &mut Tes
         modifiers: Modifiers::default(),
         click_count: 2,
     });
+}
+
+#[gpui::test]
+fn selecting_and_editing_keep_the_card_content_in_place(cx: &mut TestAppContext) {
+    let (app, cx, _fixture) = canvas_window(cx);
+    advance_frame(cx, 16);
+    app.update(cx, |view, cx| {
+        let board = view.canvas.active.as_mut().unwrap();
+        board.document.data.nodes.truncate(1);
+        board.document.data.edges.clear();
+        board.document.data.nodes[0].set_text(
+            "text",
+            "# Title\n\nA paragraph long enough to wrap across lines.",
+        );
+        cx.notify();
+    });
+    for zoom in [0.713, 0.75, 1., 1.2, 1.5] {
+        app.update(cx, |view, cx| {
+            let board = view.canvas.active.as_mut().unwrap();
+            board.viewport = CanvasViewport {
+                x: -180.,
+                y: -110.,
+                zoom,
+            };
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let at = position(&app, cx, 100, 50);
+        let preview = cx.debug_bounds("canvas-card-markdown").unwrap();
+        let heading = cx.debug_bounds("canvas-markdown-block-0").unwrap();
+        let paragraph = cx.debug_bounds("canvas-markdown-block-1").unwrap();
+        cx.simulate_click(at, Modifiers::default());
+        assert_eq!(cx.debug_bounds("canvas-markdown-block-1"), Some(paragraph));
+        second_click(cx, at);
+        assert_eq!(cx.debug_bounds("note-editor"), Some(preview));
+        assert_eq!(cx.debug_bounds("note-block-0"), Some(heading));
+        assert_eq!(cx.debug_bounds("note-block-1"), Some(paragraph));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(cx.debug_bounds("canvas-markdown-block-1"), Some(paragraph));
+        cx.simulate_click(position(&app, cx, 250, 140), Modifiers::default());
+    }
+}
+
+#[gpui::test]
+fn new_cards_open_at_their_final_size_and_position(cx: &mut TestAppContext) {
+    let (app, cx, _fixture) = canvas_window(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(false));
+    advance_frame(cx, 16);
+    let at = position(&app, cx, 220, 180);
+    second_click(cx, at);
+    let first = cx.debug_bounds("note-editor").unwrap();
+    advance_frame(cx, 250);
+    assert_eq!(cx.debug_bounds("note-editor"), Some(first));
+}
+
+#[gpui::test]
+fn double_click_types_immediately_and_undo_groups_continuous_typing(cx: &mut TestAppContext) {
+    let (app, cx, _fixture) = canvas_window(cx);
+    let at = position(&app, cx, 220, 180);
+    second_click(cx, at);
     let text = |cx: &gpui::VisualTestContext| {
         cx.read(|cx| {
             let active = app.read(cx).canvas.active.as_ref().unwrap();
@@ -63,6 +121,34 @@ fn double_click_types_immediately_and_undo_groups_continuous_typing(cx: &mut Tes
 }
 
 #[gpui::test]
+fn escape_clears_selected_cards_and_connections_without_editing(cx: &mut TestAppContext) {
+    let (app, cx, _fixture) = canvas_window(cx);
+    cx.simulate_click(position(&app, cx, 100, 50), Modifiers::default());
+    cx.simulate_keystrokes("cmd-a");
+    assert!(cx.debug_bounds("group-canvas-selection").is_some());
+    cx.simulate_keystrokes("escape backspace");
+    cx.read(|cx| {
+        let active = app.read(cx).canvas.active.as_ref().unwrap();
+        assert!(active.selected.is_empty());
+        assert_eq!(active.document.data.nodes.len(), 2);
+    });
+
+    let label = cx.debug_bounds("canvas-edge-ab").unwrap().center();
+    cx.simulate_click(label, Modifiers::default());
+    cx.read(|cx| {
+        let active = app.read(cx).canvas.active.as_ref().unwrap();
+        assert_eq!(active.selected_edge.as_deref(), Some("ab"));
+    });
+    cx.simulate_keystrokes("escape backspace");
+    cx.read(|cx| {
+        let active = app.read(cx).canvas.active.as_ref().unwrap();
+        assert!(active.selected_edge.is_none() && active.value.is_none());
+        assert_eq!(active.document.data.edges.len(), 1);
+        assert!(active.undo.is_empty());
+    });
+}
+
+#[gpui::test]
 fn escape_reverts_a_pending_inspector_field_and_releases_selection(cx: &mut TestAppContext) {
     let (app, cx, _fixture) = canvas_window(cx);
     cx.simulate_click(position(&app, cx, 100, 50), Modifiers::default());
@@ -71,6 +157,11 @@ fn escape_reverts_a_pending_inspector_field_and_releases_selection(cx: &mut Test
     cx.simulate_input("unapplied");
     cx.read(|cx| assert!(app.read(cx).canvas.active.as_ref().unwrap().has_draft(cx)));
     cx.simulate_keystrokes("escape");
+    cx.read(|cx| {
+        let active = app.read(cx).canvas.active.as_ref().unwrap();
+        assert!(active.selected.is_empty() && active.value.is_none());
+        assert_eq!(active.document.data.nodes[0].text("text"), Some("First"));
+    });
     cx.simulate_click(position(&app, cx, 400, 50), Modifiers::default());
     cx.read(|cx| {
         let view = app.read(cx);
@@ -114,6 +205,75 @@ fn group_drag_and_nudge_move_only_cards_inside_the_original_frame(cx: &mut TestA
         assert_eq!(active.document.data.edges.len(), 1);
         assert_eq!(active.movement_ids(), active.selected);
     });
+}
+
+#[gpui::test]
+fn resizing_a_board_keeps_the_same_world_center(cx: &mut TestAppContext) {
+    let (app, cx, _fixture) = canvas_window(cx);
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    let center = app.update(cx, |view, cx| {
+        let board = view.canvas.active.as_mut().unwrap();
+        board.viewport = CanvasViewport {
+            x: 120.,
+            y: -280.,
+            zoom: 0.8,
+        };
+        cx.notify();
+        board.canvas_world_point(None)
+    });
+    cx.simulate_resize(gpui::size(px(740.), px(510.)));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.simulate_next_frame(cx);
+    });
+    cx.run_until_parked();
+    let after = app.read_with(cx, |app, _| {
+        app.canvas.active.as_ref().unwrap().canvas_world_point(None)
+    });
+    assert!(
+        (center.0 - after.0).abs() < 1. && (center.1 - after.1).abs() < 1.,
+        "{center:?} -> {after:?}"
+    );
+}
+
+#[gpui::test]
+fn panning_interrupts_a_camera_move_and_reduced_motion_finishes_it(cx: &mut TestAppContext) {
+    let (app, cx, _fixture) = canvas_window(cx);
+    cx.update(|window, cx| {
+        cx.set_reduce_motion(false);
+        window.simulate_next_frame(cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_click(position(&app, cx, 100, 50), Modifiers::default());
+    let view = |cx: &gpui::VisualTestContext| {
+        cx.read(|cx| app.read(cx).canvas.active.as_ref().unwrap().viewport)
+    };
+    let start = view(cx);
+    cx.simulate_keystrokes("shift-2");
+    assert_eq!(view(cx), start);
+    advance_frame(cx, 100);
+    let moving = view(cx);
+    assert_ne!(moving, start);
+    app.update(cx, |view, cx| {
+        view.canvas
+            .active
+            .as_mut()
+            .unwrap()
+            .pan_canvas(gpui::point(px(24.), px(0.)));
+        cx.notify();
+    });
+    let panned = view(cx);
+    advance_frame(cx, 500);
+    assert_eq!(view(cx), panned);
+    cx.simulate_keystrokes("shift-2");
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    advance_frame(cx, 16);
+    let end = view(cx);
+    assert_ne!(moving, end);
+    app.update(cx, |app, cx| app.fit_canvas(true, cx));
+    assert_eq!(view(cx), end);
 }
 
 #[gpui::test]
@@ -174,8 +334,14 @@ fn find_cycles_cards_without_modifying_them(cx: &mut TestAppContext) {
     assert_eq!(selection(cx), "a");
     cx.simulate_keystrokes("up");
     assert_eq!(selection(cx), "b");
+    cx.update(|window, cx| window.click("canvas-find-close", cx));
+    assert_eq!(selection(cx), "b");
+    cx.simulate_keystrokes("cmd-f");
     cx.simulate_keystrokes("escape");
-    cx.read(|cx| assert!(app.read(cx).canvas.active.as_ref().unwrap().find.is_none()));
+    cx.read(|cx| {
+        let active = app.read(cx).canvas.active.as_ref().unwrap();
+        assert!(active.find.is_none() && active.selected.is_empty());
+    });
 }
 
 #[gpui::test]
@@ -318,7 +484,7 @@ fn board_switch_waits_for_the_latest_save_and_restores_the_view(cx: &mut TestApp
     cx.simulate_keystrokes("t");
     cx.simulate_click(center, Modifiers::default());
     cx.simulate_input("saved");
-    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes("escape cmd-a");
     let original = app.update(cx, |view, cx| {
         let active = view.canvas.active.as_mut().unwrap();
         active.viewport = CanvasViewport {
@@ -377,5 +543,117 @@ fn board_switch_waits_for_the_latest_save_and_restores_the_view(cx: &mut TestApp
         assert!(active.dirty(cx));
         assert!(active.after_save.is_none());
         assert!(state.error.is_some());
+    });
+}
+
+#[gpui::test]
+fn canvas_markdown_formats_while_typing_and_keeps_its_toolbar_and_links(cx: &mut TestAppContext) {
+    let (app, cx, _fixture) = canvas_window(cx);
+    cx.update(|window, cx| {
+        window.activate_window();
+        app.update(cx, |view, cx| view.activate_canvas_card("a", window, cx));
+    });
+    cx.simulate_accessibility_activation();
+    cx.simulate_keystrokes("cmd-a");
+    for ch in "**Plan**".chars() {
+        cx.simulate_input(&ch.to_string());
+    }
+    let text = |cx: &gpui::VisualTestContext| {
+        cx.read(|cx| {
+            let active = app.read(cx).canvas.active.as_ref().unwrap();
+            assert!(active.inline_text);
+            assert!(!active.has_draft(cx));
+            active.selected_text().unwrap().to_owned()
+        })
+    };
+    assert_eq!(text(cx), "**Plan**");
+    assert!(cx.debug_bounds("note-title").is_none());
+    let displayed = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let tree: serde_json::Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            let focused = tree["active_descendant_focus"].as_str().unwrap();
+            tree["nodes"][focused]["aria"]["value"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+    };
+    assert_eq!(displayed(cx), "Plan");
+    let width = cx.debug_bounds("note-editor").unwrap().size.width;
+    app.update(cx, |view, cx| {
+        view.canvas.active.as_mut().unwrap().viewport.zoom *= 0.75;
+        cx.notify();
+    });
+    assert_eq!(displayed(cx), "Plan");
+    assert!(cx.debug_bounds("note-editor").unwrap().size.width < width);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(displayed(cx), "**Plan**");
+    let literal = text(cx);
+    cx.simulate_keystrokes("cmd-shift-z cmd-a");
+    assert!(cx.debug_bounds("note-toolbar").is_some());
+    cx.simulate_keystrokes("cmd-b");
+    assert_eq!(text(cx), "Plan");
+    cx.simulate_keystrokes("cmd-k");
+    assert!(cx.debug_bounds("note-link-form").is_some());
+    cx.simulate_input("https://example.com");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(text(cx), "[Plan](https://example.com)");
+    cx.simulate_keystrokes("escape cmd-z cmd-z cmd-z");
+    let card = |cx: &gpui::VisualTestContext| {
+        cx.read(|cx| {
+            let active = app.read(cx).canvas.active.as_ref().unwrap();
+            assert!(!active.inline_text);
+            active.document.data.nodes[0]
+                .text("text")
+                .unwrap()
+                .to_owned()
+        })
+    };
+    assert_eq!(card(cx), literal);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(card(cx), "First");
+    cx.simulate_keystrokes("cmd-shift-z cmd-shift-z");
+    assert_eq!(card(cx), "**Plan**");
+}
+
+#[gpui::test]
+fn canvas_markdown_inspector_keeps_the_first_heading_and_applies_one_board_edit(
+    cx: &mut TestAppContext,
+) {
+    let (app, cx, _fixture) = canvas_window(cx);
+    let source = "# First\r\n\r\n- [ ] **Walk**\r\n";
+    app.update(cx, |view, cx| {
+        view.canvas.active.as_mut().unwrap().document.data.nodes[0].set_text("text", source);
+        cx.notify();
+    });
+    cx.simulate_click(position(&app, cx, 100, 50), Modifiers::default());
+    let properties = cx.debug_bounds("canvas-properties").unwrap().center();
+    cx.simulate_click(properties, Modifiers::default());
+    cx.read(|cx| {
+        let active = app.read(cx).canvas.active.as_ref().unwrap();
+        assert_eq!(active.value.as_ref().unwrap().text(cx), source);
+        assert!(!active.dirty(cx));
+    });
+    cx.simulate_keystrokes("cmd-right");
+    cx.simulate_input(" steps");
+    cx.read(|cx| {
+        let active = app.read(cx).canvas.active.as_ref().unwrap();
+        assert_eq!(active.selected_text(), Some(source));
+        assert_eq!(
+            active.value.as_ref().unwrap().text(cx),
+            source.replace("First", "First steps")
+        );
+        assert!(active.has_draft(cx));
+    });
+    app.update(cx, |view, cx| assert!(view.apply_canvas_value(cx)));
+    cx.read(|cx| {
+        let active = app.read(cx).canvas.active.as_ref().unwrap();
+        assert_eq!(
+            active.selected_text().unwrap(),
+            source.replace("First", "First steps")
+        );
+        assert_eq!(active.undo.len(), 1);
     });
 }

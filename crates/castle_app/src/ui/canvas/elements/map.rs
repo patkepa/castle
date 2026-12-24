@@ -156,7 +156,6 @@ impl Instance for MapInstance {
     fn contains(&self, point: Point<Pixels>, cx: &App) -> bool {
         !self.list.get() && self.surface.read(cx).contains(point)
     }
-    #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
     fn magnify(&self, point: Point<Pixels>, delta: f64, cx: &mut Context<CastleApp>) {
         self.surface
             .update(cx, |map, cx| map.magnify(point, delta, cx));

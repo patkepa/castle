@@ -1,13 +1,19 @@
-use super::*;
+use super::{edge_path::Side, *};
 use castle_app::SessionLauncher;
 use castle_runtime::{LibrarySession, LibrarySessionOptions, RuntimeEvent};
 use gpui::{Modifiers, MouseButton, TestAppContext, point, px};
 use std::{fs, path::Path};
 
+mod clipboard;
+mod drawing;
+mod pan;
+mod ports;
 mod quality;
+mod resize;
+mod tasks;
 mod widgets;
 
-fn canvas_window(
+pub(super) fn canvas_window(
     cx: &mut TestAppContext,
 ) -> (
     Entity<CastleApp>,
@@ -78,6 +84,8 @@ fn canvas_fixture(
             app.library_chooser_visible = false;
             app.library_state.activate(session.epoch());
             app.library_state.apply(ready);
+            // Image cards resolve files in the session's temporary working tree.
+            app.session = Some(session);
             app.route = Route::Canvas;
             app.canvas.active = Some(OpenCanvas::new(document, Some(path), cx.focus_handle()));
             app
@@ -430,10 +438,7 @@ fn canvas_connects_ports_and_creates_connected_cards_atomically(cx: &mut TestApp
     let (app, cx, fixture) = canvas_window(cx);
     let click = position(&app, cx, 70, 50);
     cx.simulate_click(click, Modifiers::default());
-    let port = cx
-        .debug_bounds("canvas-selected-port-right")
-        .unwrap()
-        .center();
+    let port = ports::approach(&app, cx, "a", Side::Right);
     let target = position(&app, cx, 300, 65);
     cx.simulate_mouse_down(port, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(target, MouseButton::Left, Modifiers::default());
@@ -447,10 +452,7 @@ fn canvas_connects_ports_and_creates_connected_cards_atomically(cx: &mut TestApp
     });
     let click = position(&app, cx, 70, 50);
     cx.simulate_click(click, Modifiers::default());
-    let port = cx
-        .debug_bounds("canvas-selected-port-right")
-        .unwrap()
-        .center();
+    let port = ports::approach(&app, cx, "a", Side::Right);
     let empty = position(&app, cx, 225, -45);
     cx.simulate_mouse_down(port, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(empty, MouseButton::Left, Modifiers::default());
@@ -688,11 +690,11 @@ fn task_canvas_window(
     let dir = tempfile::tempdir().unwrap();
     let library = dir.path().join("library");
     fs::create_dir_all(library.join("tasks")).unwrap();
-    for (slug, title) in [("design", "Design"), ("build", "Build")] {
+    for (slug, title, body) in [("design", "Design", "- [ ] Sketch"), ("build", "Build", "")] {
         fs::write(
             library.join(format!("tasks/{slug}.md")),
             format!(
-                "---\ntype: task\nschema_version: 1\nid: task_{slug}\nstatus: todo\n---\n\n# {title}\n\n- [ ] Sketch\n"
+                "---\ntype: task\nschema_version: 1\nid: task_{slug}\nstatus: todo\ndescription: '**Review** the plan'\n---\n\n# {title}\n\n{body}\n"
             ),
         )
         .unwrap();
@@ -790,12 +792,9 @@ fn wiring_two_task_cards_relates_the_tasks_and_draws_their_arrow(cx: &mut TestAp
                 .all(|node| super::task_cards::task_for_node(library, node).is_some())
         );
     });
-    let click = position(&app, cx, 150, 140);
+    let click = position(&app, cx, 150, 110);
     cx.simulate_click(click, Modifiers::default());
-    let port = cx
-        .debug_bounds("canvas-selected-port-right")
-        .unwrap()
-        .center();
+    let port = ports::approach(&app, cx, "a", Side::Right);
     let target = position(&app, cx, 650, 85);
     cx.simulate_mouse_down(port, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(target, MouseButton::Left, Modifiers::default());
@@ -836,12 +835,9 @@ fn wiring_two_task_cards_relates_the_tasks_and_draws_their_arrow(cx: &mut TestAp
 #[gpui::test]
 fn a_sub_task_dropped_from_a_task_card_is_created_placed_and_joined(cx: &mut TestAppContext) {
     let (app, cx, _fixture, events) = task_canvas_window(cx);
-    let click = position(&app, cx, 150, 140);
+    let click = position(&app, cx, 150, 110);
     cx.simulate_click(click, Modifiers::default());
-    let port = cx
-        .debug_bounds("canvas-selected-port-bottom")
-        .unwrap()
-        .center();
+    let port = ports::approach(&app, cx, "a", Side::Bottom);
     let empty = position(&app, cx, 150, 420);
     cx.simulate_mouse_down(port, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(empty, MouseButton::Left, Modifiers::default());

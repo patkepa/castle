@@ -221,6 +221,7 @@ mod tests {
     fn key_controls_and_cancelled_consent_work_in_both_layouts(cx: &mut gpui::TestAppContext) {
         cx.update(crate::theme::init_kit);
         cx.update(crate::ui::bind_keys);
+        cx.update(|cx| cx.set_reduce_motion(true));
         for layout in [FormFactor::Desktop, FormFactor::Phone] {
             let temp = tempfile::tempdir().unwrap();
             let library = temp.path().join("library");

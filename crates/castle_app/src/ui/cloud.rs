@@ -6,6 +6,72 @@ use gpui_kit::component::Disableable;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use management::Screen;
 
+/// Sync information belongs to the project and outlives the settings panel.
+#[derive(Default)]
+pub(super) struct ProjectCloud {
+    status: SyncStatus,
+    reviews: Vec<castle_runtime::CloudConflict>,
+    reviews_more: bool,
+}
+
+#[derive(Default, PartialEq, Eq)]
+struct SyncStatus {
+    label: Option<&'static str>,
+    tasks: Vec<String>,
+    endpoint: Option<String>,
+    project: Option<String>,
+}
+
+impl SyncStatus {
+    fn from_response(status: &serde_json::Value) -> Self {
+        if !status["enabled"].as_bool().unwrap_or(false) {
+            return Self::default();
+        }
+        let label = if status["conflicts"].as_u64().unwrap_or(0) > 0 {
+            "Review sync conflicts"
+        } else if status["error"].is_string() {
+            "Offline · saved on device"
+        } else if status["pending"].as_u64().unwrap_or(0) > 0 {
+            "Saved on this device"
+        } else {
+            "Synced"
+        };
+        Self {
+            label: Some(label),
+            tasks: status["taskConflicts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|s| s.as_str().map(str::to_owned))
+                .collect(),
+            endpoint: status["endpoint"].as_str().map(str::to_owned),
+            project: status["project"].as_str().map(str::to_owned),
+        }
+    }
+}
+
+impl ProjectCloud {
+    fn update(&mut self, status: SyncStatus) -> bool {
+        if self.status == status {
+            return false;
+        }
+        if self.status.endpoint != status.endpoint || self.status.project != status.project {
+            self.reviews.clear();
+            self.reviews_more = false;
+        }
+        self.status = status;
+        true
+    }
+
+    pub(super) fn label(&self) -> Option<&'static str> {
+        self.status.label
+    }
+
+    pub(super) fn task_has_conflict(&self, id: &str) -> bool {
+        self.status.tasks.iter().any(|task| task == id)
+    }
+}
+
 pub(super) struct CloudPanel {
     endpoint: Entity<TextInput>,
     ticket: Entity<TextInput>,
@@ -87,7 +153,10 @@ impl CastleApp {
                     .disabled(panel.busy)
                     .on_click(cx.listener(|app, _, _, cx| app.cloud_connect(cx))),
             );
-        if panel.loaded_from.is_some() && self.client.is_some() && self.cloud_project.is_none() {
+        if panel.loaded_from.is_some()
+            && self.client.is_some()
+            && self.project_cloud.status.project.is_none()
+        {
             view = view.child(
                 Button::new("cloud-enable")
                     .label("Enable sync for this project")
@@ -95,7 +164,7 @@ impl CastleApp {
                     .on_click(cx.listener(|app, _, _, cx| app.cloud_enable(cx))),
             );
         }
-        if self.cloud_project.is_some() {
+        if self.project_cloud.status.project.is_some() {
             view = view.child(
                 Button::new("cloud-conflicts")
                     .label("Review conflicts")
@@ -150,7 +219,8 @@ impl CastleApp {
             );
         }
         for review in self
-            .cloud_reviews
+            .project_cloud
+            .reviews
             .iter()
             .filter(|r| task.is_none_or(|id| r.task.as_deref() == Some(id)))
         {
@@ -194,8 +264,8 @@ impl CastleApp {
                         })),
                 );
         }
-        if self.cloud_reviews_more
-            && let Some(last) = self.cloud_reviews.last()
+        if self.project_cloud.reviews_more
+            && let Some(last) = self.project_cloud.reviews.last()
         {
             let after = last.cursor;
             view = view.child(
@@ -393,37 +463,13 @@ impl CastleApp {
                 let epoch = client.epoch();
                 let result = bg.spawn(async move { client.cloud_status() }).await;
                 let Ok(status) = result else { continue };
-                let enabled = status["enabled"].as_bool().unwrap_or(false);
-                let label = if !enabled {
-                    String::new()
-                } else if status["conflicts"].as_u64().unwrap_or(0) > 0 {
-                    "Review sync conflicts".into()
-                } else if status["error"].is_string() {
-                    "Offline · saved on device".into()
-                } else if status["pending"].as_u64().unwrap_or(0) > 0 {
-                    "Saved on this device".into()
-                } else {
-                    "Synced".into()
-                };
+                let status = SyncStatus::from_response(&status);
                 if this
                     .update(cx, |app, cx| {
                         if app.library_state.active_epoch() != Some(epoch) {
                             return;
                         }
-                        let tasks = status["taskConflicts"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|s| s.as_str().map(str::to_owned))
-                            .collect::<Vec<_>>();
-                        if app.cloud_tasks != tasks {
-                            app.cloud_tasks = tasks;
-                            cx.notify();
-                        }
-                        app.cloud_endpoint = status["endpoint"].as_str().map(str::to_owned);
-                        app.cloud_project = status["project"].as_str().map(str::to_owned);
-                        if app.cloud_label != label {
-                            app.cloud_label = label;
+                        if app.project_cloud.update(status) {
                             cx.notify();
                         }
                     })
@@ -438,7 +484,7 @@ impl CastleApp {
 
     pub(super) fn show_cloud(&mut self, cx: &mut Context<Self>) {
         let panel = CloudPanel::new(cx);
-        if let Some(endpoint) = &self.cloud_endpoint {
+        if let Some(endpoint) = &self.project_cloud.status.endpoint {
             panel
                 .endpoint
                 .update(cx, |field, cx| field.set_text(endpoint, cx));
@@ -446,7 +492,7 @@ impl CastleApp {
         self.trash = None;
         self.cloud = Some(panel);
         self.library_chooser_visible = true;
-        if self.cloud_endpoint.is_some() {
+        if self.project_cloud.status.endpoint.is_some() {
             self.cloud_connect(cx);
         }
         cx.notify();
@@ -455,8 +501,8 @@ impl CastleApp {
     fn cloud_review_origin(&self) -> Option<(castle_runtime::SessionEpoch, String, String)> {
         Some((
             self.library_state.active_epoch()?,
-            self.cloud_endpoint.clone()?,
-            self.cloud_project.clone()?,
+            self.project_cloud.status.endpoint.clone()?,
+            self.project_cloud.status.project.clone()?,
         ))
     }
 
@@ -480,11 +526,13 @@ impl CastleApp {
                 }
                 match result {
                     Ok(reviews) => {
-                        app.cloud_reviews_more = reviews.more;
-                        app.cloud_reviews = reviews.items;
+                        app.project_cloud.reviews_more = reviews.more;
+                        app.project_cloud.reviews = reviews.items;
                         if let Some(p) = &mut app.cloud {
-                            p.message =
-                                format!("{} conflicts on this page", app.cloud_reviews.len());
+                            p.message = format!(
+                                "{} conflicts on this page",
+                                app.project_cloud.reviews.len()
+                            );
                         }
                     }
                     Err(e) => {
@@ -540,12 +588,10 @@ impl CastleApp {
     pub(super) fn cloud_trigger(&self, cx: &mut Context<Self>) -> AnyElement {
         Button::new("cloud-status")
             .label(
-                if self.cloud_label.is_empty() {
-                    "Cloud projects"
-                } else {
-                    self.cloud_label.as_str()
-                }
-                .to_owned(),
+                self.project_cloud
+                    .label()
+                    .unwrap_or("Cloud projects")
+                    .to_owned(),
             )
             .on_click(cx.listener(|app, _, _, cx| app.show_cloud(cx)))
             .into_any_element()
@@ -589,5 +635,31 @@ impl CastleApp {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ProjectCloud, SyncStatus};
+    use serde_json::json;
+
+    #[test]
+    fn changing_projects_clears_the_previous_conflict_page() {
+        let mut cloud = ProjectCloud::default();
+        let status = |project| {
+            SyncStatus::from_response(&json!({
+                "enabled": true, "project": project, "conflicts": 1, "taskConflicts": ["task_1"]
+            }))
+        };
+        assert!(cloud.update(status("first")));
+        cloud.reviews_more = true;
+        assert!(!cloud.update(status("first")));
+        assert!(cloud.reviews_more);
+        assert!(cloud.update(status("second")));
+        assert!(!cloud.reviews_more);
+        assert!(cloud.task_has_conflict("task_1"));
+        assert!(cloud.update(SyncStatus::from_response(&json!({"enabled": false}))));
+        assert!(!cloud.task_has_conflict("task_1"));
+        assert_eq!(cloud.label(), None);
     }
 }

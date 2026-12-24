@@ -7,6 +7,14 @@ use gpui::Context;
 use std::collections::{HashMap, HashSet};
 
 impl OpenCanvas {
+    pub(super) fn clear_selection(&mut self) {
+        self.selected.clear();
+        self.selected_edge = None;
+        self.value = None;
+        self.live = None;
+        self.blur = None;
+    }
+
     /// JSON Canvas groups are spatial. Freeze membership at drag start so
     /// crossing another card does not pick it up mid-gesture.
     pub(super) fn movement_ids(&self) -> HashSet<String> {
@@ -64,10 +72,7 @@ impl CastleApp {
         };
         active.details_open = false;
         active.inline_text = false;
-        active.value = None;
-        active.live = None;
-        active.selected.clear();
-        active.selected_edge = None;
+        active.clear_selection();
         active.connection = Default::default();
         if ids.len() == 1 {
             self.select_canvas_node(ids.iter().next().unwrap(), cx);
@@ -87,7 +92,9 @@ impl CastleApp {
         self.set_canvas_selection(ids, cx);
     }
     pub(super) fn select_all_canvas_nodes(&mut self, cx: &mut Context<Self>) {
-        if let Some(active) = &self.canvas.active {
+        if let Some(active) = &self.canvas.active
+            && active.drawing.tool.is_none()
+        {
             self.set_canvas_selection(
                 active
                     .document
@@ -116,6 +123,7 @@ impl CastleApp {
         active.form = None;
         let ids = std::mem::take(&mut active.selected);
         active.document.data.nodes.retain(|n| !ids.contains(&n.id));
+        active.drawing.restore(&active.document.data);
         active
             .document
             .data
@@ -176,7 +184,7 @@ impl CastleApp {
             })
             .collect();
         for e in &mut edges {
-            e.id = active.unique_id("edge");
+            e.id = active.new_edge_id("edge");
         }
         let previous = active.document.data.clone();
         active.document.data.nodes.extend(copies);
@@ -186,6 +194,7 @@ impl CastleApp {
             cx.notify();
             return;
         }
+        active.drawing.restore(&active.document.data);
         self.change_canvas(cx);
         self.set_canvas_selection(ids.into_values().collect(), cx);
         if reveal {
@@ -257,11 +266,24 @@ impl CastleApp {
                 right = right.max(f32::from(active.viewport.position(r.x + r.width, r.y).x));
             }
         }
+        // The points above the cards stay within reach below the controls.
+        let gap = if edge.is_some() {
+            10.
+        } else {
+            super::ports::room(active.viewport.zoom)
+        };
         let room = active.scroll.bounds().size;
         // Anchor to the selection in world space, size controls in screen space.
         let size = f32::from(self.metrics().canvas_action);
-        let width =
-            super::edges::PALETTE_WIDTH + 10. + (size + 3.) * if edge.is_some() { 2. } else { 3. };
+        // A relation's arrow takes its colour from the task it leaves.
+        let palette =
+            edge.is_none_or(|edge| super::task_relations::EdgeRelation::of(edge).is_none());
+        let width = if palette {
+            super::edges::PALETTE_WIDTH
+        } else {
+            0.
+        } + 10.
+            + (size + 3.) * if edge.is_some() { 2. } else { 3. };
         let button = |id, name, label, selected| icon_button(id, name, label, selected, size);
         let x = if left.is_finite() {
             (left + right - width) / 2.
@@ -276,7 +298,7 @@ impl CastleApp {
             .absolute()
             .left(px(x.clamp(4., (f32::from(room.width) - width - 4.).max(4.))))
             .top(px(
-                (top - size - 20.).clamp(4., (f32::from(room.height) - size - 80.).max(4.))
+                (top - size - 10. - gap).clamp(4., (f32::from(room.height) - size - 80.).max(4.))
             ))
             .occlude()
             .flex()
@@ -286,7 +308,9 @@ impl CastleApp {
             .bg(rgb(0x101010))
             .border_1()
             .border_color(rgb(LINE))
-            .child(self.canvas_color_controls(selected, cx))
+            .when(palette, |bar| {
+                bar.child(self.canvas_color_controls(selected, cx))
+            })
             .when(edge.is_none(), |bar| {
                 bar.child(
                     button(

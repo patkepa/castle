@@ -34,7 +34,7 @@ fn active_map_owns_gestures_and_pin_edits_share_the_board_history(cx: &mut TestA
     let center = position(&app, cx, x, y);
     let (zoom, before) = cx.read(|cx| {
         let a = app.read(cx).canvas.active.as_ref().unwrap();
-        assert!(a.widget_at(center, cx));
+        assert!(a.live_widget_at(center, cx));
         (a.viewport.zoom, a.change)
     });
     let wheel = |cx: &mut gpui::VisualTestContext| {
@@ -72,6 +72,7 @@ fn active_map_owns_gestures_and_pin_edits_share_the_board_history(cx: &mut TestA
     cx.read(|cx| {
         let a = app.read(cx).canvas.active.as_ref().unwrap();
         assert!(a.live.is_none());
+        assert!(a.selected.is_empty() && a.value.is_none());
         assert!(a.viewport.zoom < zoom);
     });
     cx.simulate_keystrokes("cmd-z");
@@ -98,15 +99,16 @@ fn tally_buttons_edit_only_the_active_copy_and_undo_cleanly(cx: &mut TestAppCont
     pick(&app, cx, "tally");
     cx.update(|w, cx| w.click(("widget-button", 1usize), cx));
     cx.simulate_keystrokes("backspace");
-    cx.read(|cx| {
+    let (x, y) = cx.read(|cx| {
         let a = app.read(cx).canvas.active.as_ref().unwrap();
-        assert_eq!(
-            a.selected_node().unwrap().element().unwrap().unwrap().data["count"],
-            1
-        );
+        let card = a.selected_node().unwrap();
+        assert_eq!(card.element().unwrap().unwrap().data["count"], 1);
         assert_eq!(a.undo.len(), 2);
+        (card.x + card.width / 2, card.y + card.height / 2)
     });
-    cx.simulate_keystrokes("escape cmd-d");
+    cx.simulate_keystrokes("escape");
+    cx.simulate_click(position(&app, cx, x, y), Modifiers::default());
+    cx.simulate_keystrokes("cmd-d");
     let copy = cx.read(|cx| {
         app.read(cx)
             .canvas
@@ -184,10 +186,7 @@ fn managed_only_tools_are_unavailable_by_shortcut_on_a_standalone_board(cx: &mut
 fn a_widget_and_its_wire_are_inserted_atomically(cx: &mut TestAppContext) {
     let (app, cx, _fixture) = canvas_window(cx);
     cx.simulate_click(position(&app, cx, 70, 50), Modifiers::default());
-    let port = cx
-        .debug_bounds("canvas-selected-port-right")
-        .unwrap()
-        .center();
+    let port = ports::approach(&app, cx, "a", Side::Right);
     let empty = position(&app, cx, 225, -45);
     cx.simulate_mouse_down(port, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(empty, MouseButton::Left, Modifiers::default());
@@ -457,6 +456,15 @@ fn dragging_a_pin_is_a_single_edit_and_escape_cancels_the_preview(cx: &mut TestA
     cx.simulate_keystrokes("escape");
     cx.simulate_mouse_up(dest, MouseButton::Left, Modifiers::default());
     assert_eq!(pin(cx), original);
+    cx.update(|window, cx| {
+        app.update(cx, |this, cx| {
+            let active = this.canvas.active.as_ref().unwrap();
+            assert!(active.live.is_none() && active.selected.is_empty());
+            let id = active.document.data.nodes.last().unwrap().id.clone();
+            this.start_widget(&id, window, cx);
+        });
+    });
+    cx.run_until_parked();
     drag(cx);
     cx.simulate_mouse_up(dest, MouseButton::Left, Modifiers::default());
     cx.run_until_parked();

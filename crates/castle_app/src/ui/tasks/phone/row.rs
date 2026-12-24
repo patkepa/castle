@@ -21,14 +21,16 @@ use gpui_kit::component::{
 use super::super::{
     form::{fields_from_task, is_reserved},
     presentation::{DateGroup, GROUP_TAG, TaskGroup, due_label, tag_value, task_date},
+    readable_status,
     relations::{parent_title, waiting_label},
+    status_color, status_icon,
 };
 use crate::{
     theme::*,
     ui::{
         CastleApp,
         haptics::{self, Impact},
-        icons::icon,
+        icons::{icon, motion},
     },
 };
 
@@ -38,7 +40,6 @@ const CHECK: f32 = 24.;
 /// Apple's minimum comfortable touch target.
 const TARGET: f32 = 44.;
 const RING: u32 = 0x6e6e73;
-const BLOCKED: u32 = 0xd28c55;
 /// Fills the checkbox with a little bounce.
 const FILL: SpringConfig = SpringConfig::new(520.0, 20.0, 1.0);
 /// How long a task just added stays lit.
@@ -81,24 +82,24 @@ pub(super) fn row_details(
     today: NaiveDate,
     list: &TaskGroup,
 ) -> Vec<Detail> {
-    let done = task.status == TaskStatus::Done;
     let mut details = Vec::new();
     if let Some(waiting) = waiting_label(all, task) {
         details.push(Detail::new(Some("time"), waiting, WAITING));
     }
     if task_date(task).is_some() {
         let color = match DateGroup::for_task(task, today) {
-            _ if done => MUTED,
             DateGroup::Overdue => DANGER,
             DateGroup::Today => ACCENT_HOVER,
             _ => MUTED,
         };
         details.push(Detail::new(None, due_label(task, today), color));
     }
-    match task.status {
-        TaskStatus::InProgress => details.push(Detail::new(None, "In progress", ACCENT_HOVER)),
-        TaskStatus::Blocked => details.push(Detail::new(None, "Blocked", BLOCKED)),
-        TaskStatus::Todo | TaskStatus::Done => {}
+    if !matches!(task.status, TaskStatus::Todo | TaskStatus::Done) {
+        details.push(Detail::new(
+            None,
+            readable_status(task.status),
+            status_color(task.status),
+        ));
     }
     if let Some(parent) = parent_title(all, task) {
         details.push(Detail::new(Some("diagram-tree"), parent, MUTED));
@@ -238,9 +239,7 @@ impl CastleApp {
         self.task_context_menu(track, task, cx).into_any_element()
     }
 
-    /// The checkbox: a ring for a task to do, a ring around a dot while in
-    /// progress, an orange ring with a bar while blocked, and filled with a
-    /// tick once done.
+    /// The checkbox shows the task's current status and toggles completion.
     fn phone_task_check(&self, task: &Task, cx: &mut Context<Self>) -> Button {
         let id = task.id.clone();
         let done = task.status == TaskStatus::Done;
@@ -352,9 +351,8 @@ pub(super) fn row_label(task: &Task, today: NaiveDate) -> String {
     let mut parts = vec![task.title.clone()];
     match task.status {
         TaskStatus::Done => parts.push("completed".into()),
-        TaskStatus::InProgress => parts.push("in progress".into()),
-        TaskStatus::Blocked => parts.push("blocked".into()),
         TaskStatus::Todo => {}
+        status => parts.push(readable_status(status).to_lowercase()),
     }
     if task_date(task).is_some() {
         let label = due_label(task, today);
@@ -386,32 +384,22 @@ pub(super) fn row_label(task: &Task, today: NaiveDate) -> String {
     parts.join(", ")
 }
 
-/// The checkbox's face for `status`, `size` across: a ring to do, a ring
-/// around a dot in progress, an orange ring with a bar when blocked, and
-/// filled with a tick once done. Given the id of a task just completed, the
-/// fill springs in.
+/// The status mark shared by the list and details. A new completion springs in.
 pub(super) fn status_mark(status: TaskStatus, animate: Option<&str>, size: f32) -> AnyElement {
     let ring = match status {
-        TaskStatus::InProgress => ACCENT_HOVER,
-        TaskStatus::Blocked => BLOCKED,
         TaskStatus::Todo | TaskStatus::Done => RING,
+        status => status_color(status),
     };
     let mark = div()
+        .relative()
         .size(px(size))
         .flex()
         .items_center()
         .justify_center()
         .rounded_full();
-    match status {
+    let mark = match status {
         TaskStatus::Done => {
-            let fill = div()
-                .size(px(size))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(rgb(ACCENT))
-                .child(icon("small-tick", 18, TEXT));
+            let fill = div().size(px(size)).rounded_full().bg(rgb(ACCENT));
             if let Some(id) = animate {
                 mark.child(
                     fill.with_spring(
@@ -423,23 +411,32 @@ pub(super) fn status_mark(status: TaskStatus, animate: Option<&str>, size: f32) 
                         move |fill, scale: f32| fill.size(px(size * scale)),
                     ),
                 )
-                .into_any_element()
             } else {
-                mark.child(fill).into_any_element()
+                mark.child(fill)
             }
         }
         TaskStatus::InProgress => mark
             .border_2()
             .border_color(rgb(ring))
-            .child(div().size(px(10.)).rounded_full().bg(rgb(ring)))
-            .into_any_element(),
+            .child(div().size(px(10.)).rounded_full().bg(rgb(ring))),
+        TaskStatus::InReview => mark.border_2().border_color(rgb(ring)).child(
+            div()
+                .size(px(10.))
+                .rounded_full()
+                .border_2()
+                .border_color(rgb(ring)),
+        ),
         TaskStatus::Blocked => mark
             .border_2()
             .border_color(rgb(ring))
-            .child(div().w(px(10.)).h(px(2.)).rounded_full().bg(rgb(ring)))
-            .into_any_element(),
-        TaskStatus::Todo => mark.border_2().border_color(rgb(ring)).into_any_element(),
-    }
+            .child(div().w(px(10.)).h(px(2.)).rounded_full().bg(rgb(ring))),
+        TaskStatus::Todo => mark.border_2().border_color(rgb(ring)),
+        TaskStatus::Failed | TaskStatus::Cancelled => {
+            mark.child(icon(status_icon(status), 20, ring).size(px(size)))
+        }
+    };
+    mark.child(motion::check(status == TaskStatus::Done, px(18.), TEXT))
+        .into_any_element()
 }
 
 #[cfg(test)]

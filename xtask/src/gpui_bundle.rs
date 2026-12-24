@@ -174,6 +174,7 @@ fn desktop_info_plist(name: &str, bundle_id: &str, version: &str) -> String {
     <dict>
       <key>UTTypeIdentifier</key><string>{bundle_id}.project</string>
       <key>UTTypeDescription</key><string>Castle Project</string>
+      <key>UTTypeIconFile</key><string>Castle.icns</string>
       <key>UTTypeConformsTo</key><array><string>public.data</string></array>
       <key>UTTypeTagSpecification</key>
       <dict><key>public.filename-extension</key><array><string>castle</string></array></dict>
@@ -183,6 +184,7 @@ fn desktop_info_plist(name: &str, bundle_id: &str, version: &str) -> String {
   <array>
     <dict>
       <key>CFBundleTypeName</key><string>Castle Project</string>
+      <key>CFBundleTypeIconFile</key><string>Castle.icns</string>
       <key>CFBundleTypeRole</key><string>Editor</string>
       <key>LSItemContentTypes</key><array><string>{bundle_id}.project</string></array>
       <key>LSHandlerRank</key><string>Owner</string>
@@ -229,6 +231,9 @@ mod tests {
             plist.contains("<key>CFBundleURLSchemes</key><array><string>castle</string></array>")
         );
         assert!(plist.contains("<key>CFBundleDocumentTypes</key>"));
+        assert!(plist.contains("<key>CFBundleIconFile</key><string>Castle</string>"));
+        assert!(plist.contains("<key>UTTypeIconFile</key><string>Castle.icns</string>"));
+        assert!(plist.contains("<key>CFBundleTypeIconFile</key><string>Castle.icns</string>"));
         assert!(
             plist.contains("<key>public.filename-extension</key><array><string>castle</string>")
         );

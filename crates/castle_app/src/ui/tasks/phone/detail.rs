@@ -3,11 +3,17 @@
 
 use castle_runtime::{Task, TaskFields};
 use chrono::{Datelike, NaiveDate};
-use gpui::{AppContext as _, Context, Entity, Subscription, Window};
+use gpui::{AppContext as _, Context, Entity, Focusable, Subscription, Window};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 
-use super::super::presentation::{DEADLINE_TAG, GROUP_TAG, tag_value};
-use crate::ui::CastleApp;
+use super::super::{
+    form::editable_description,
+    presentation::{DEADLINE_TAG, GROUP_TAG, tag_value},
+};
+use crate::ui::{
+    CastleApp,
+    note_editor::{NoteEditor, NoteEvent},
+};
 
 /// A row on the task screen that opens an editor beneath it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,7 +32,7 @@ pub(in crate::ui::tasks) enum DetailRow {
 pub(in crate::ui) struct TaskDetail {
     pub(super) id: String,
     pub(super) title: Entity<TextareaState>,
-    pub(super) notes: Entity<TextareaState>,
+    pub(super) notes: Entity<NoteEditor>,
     pub(super) new_tag: Entity<InputState>,
     /// The row whose editor shows, if any.
     pub(super) open: Option<DetailRow>,
@@ -52,12 +58,10 @@ impl TaskDetail {
                 .placeholder("Title")
                 .default_value(fields.title.clone())
         });
-        let notes = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(1, 12)
-                .placeholder("Notes")
-                .default_value(fields.description.clone())
-        });
+        let description = editable_description(&fields.description);
+        let notes = NoteEditor::field(description, "Notes", &task.note_id, cx);
+        notes.update(cx, |notes, _| notes.auto_grow());
+        let scope = notes.read(cx).scope().clone();
         let new_tag = cx.new(|cx| InputState::new(window, cx).placeholder("Add a tag"));
         let subscriptions = vec![
             cx.subscribe_in(&title, window, |this, title, event, window, cx| {
@@ -74,10 +78,13 @@ impl TaskDetail {
                     _ => {}
                 }
             }),
-            cx.subscribe_in(&notes, window, |this, _, event, _, cx| {
-                if matches!(event, InputEvent::Change | InputEvent::Blur) {
-                    this.capture_phone_task_text(matches!(event, InputEvent::Change), cx);
+            cx.subscribe(&notes, |this, _, event, cx| {
+                if matches!(event, NoteEvent::Edited | NoteEvent::Undo | NoteEvent::Redo) {
+                    this.capture_phone_task_text(true, cx);
                 }
+            }),
+            cx.on_focus_out(&scope, window, |this, _, _, cx| {
+                this.save_phone_detail_text(cx)
             }),
             cx.subscribe_in(&new_tag, window, |this, input, event, window, cx| {
                 if let InputEvent::PressEnter { .. } = event {
@@ -95,7 +102,7 @@ impl TaskDetail {
             open: None,
             month: month_of(task),
             last_title: fields.title,
-            last_notes: fields.description,
+            last_notes: description.to_owned(),
             _subscriptions: subscriptions,
         }
     }
@@ -225,7 +232,7 @@ impl CastleApp {
         };
         let id = detail.id.clone();
         let title = detail.title.read(cx).value().to_string();
-        let notes = detail.notes.read(cx).value().to_string();
+        let notes = detail.notes.read(cx).markdown().to_owned();
         let changed_title = title != detail.last_title && !title.trim().is_empty();
         let changed_notes = notes != detail.last_notes;
         detail.last_title = title.clone();
@@ -268,17 +275,24 @@ impl CastleApp {
             return;
         };
         let detail = self.tasks.detail.as_mut().unwrap();
-        for (input, last, value) in [
-            (&detail.title, &mut detail.last_title, task.title),
-            (&detail.notes, &mut detail.last_notes, task.description),
-        ] {
-            if *last != value
-                && input.read(cx).value().as_ref() == last.as_str()
-                && !gpui::Focusable::focus_handle(input, cx).is_focused(window)
-            {
-                last.clone_from(&value);
-                input.update(cx, |input, cx| input.set_value(value, window, cx));
-            }
+        if detail.last_title != task.title
+            && detail.title.read(cx).value().as_ref() == detail.last_title.as_str()
+            && !detail.title.focus_handle(cx).is_focused(window)
+        {
+            detail.last_title.clone_from(&task.title);
+            detail
+                .title
+                .update(cx, |input, cx| input.set_value(task.title, window, cx));
+        }
+        let description = editable_description(&task.description);
+        if detail.last_notes != description
+            && detail.notes.read(cx).markdown() == detail.last_notes
+            && !detail.notes.read(cx).scope().contains_focused(window, cx)
+        {
+            description.clone_into(&mut detail.last_notes);
+            detail.notes.update(cx, |input, cx| {
+                input.reset_field(description.to_owned(), cx)
+            });
         }
     }
 

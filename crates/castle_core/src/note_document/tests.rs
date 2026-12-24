@@ -5,6 +5,50 @@ use walkdir::WalkDir;
 
 use super::*;
 
+#[test]
+fn math_keeps_tex_and_its_surrounding_markdown_through_edits() {
+    let source = "Cost $5 to $10. **See** $a_i^2 + b_j^2$ or `$literal$`.\r\n\r\n$$\r\n\\frac{1}{\\sqrt{2}}\r\n$$\r\n\r\nNext";
+    let mut doc = NoteDocument::read(source);
+    assert_eq!(doc.try_write().unwrap(), source);
+    let [first, display, _] = doc.blocks() else {
+        panic!("{doc:?}")
+    };
+    let text = first.text().unwrap();
+    assert_eq!(
+        text.text,
+        format!("Cost $5 to $10. See {ATOM} or $literal$.")
+    );
+    assert!(
+        matches!(&text.atoms[..], [Atom::Math { latex, display: false }] if latex=="a_i^2 + b_j^2")
+    );
+    assert!(
+        matches!(&display.text().unwrap().atoms[..], [Atom::Math { latex, display: true }] if latex==r"\frac{1}{\sqrt{2}}")
+    );
+    let id = first.id();
+    doc.block_mut(id)
+        .unwrap()
+        .text_mut()
+        .unwrap()
+        .replace(0..4, "Price");
+    assert_eq!(
+        doc.try_write().unwrap(),
+        source.replacen("Cost", "Price", 1)
+    );
+}
+
+#[test]
+fn incomplete_math_does_not_consume_later_blocks() {
+    let doc = NoteDocument::read(
+        "$$\nunfinished\n\n## Still a heading\n\n\\$x\\$ and $y$\n\n```\n$x$\n```",
+    );
+    let [_, heading, paragraph, code] = doc.blocks() else {
+        panic!("{doc:?}")
+    };
+    assert!(matches!(heading.content(), Content::Heading { .. }));
+    assert_eq!(paragraph.text().unwrap().text, format!("$x$ and {ATOM}"));
+    assert!(matches!(code.content(), Content::Code { code, .. } if code == "$x$"));
+}
+
 pub(super) fn markdown_soup() -> impl Strategy<Value = String> {
     const PIECES: &[&str] = &[
         "a",

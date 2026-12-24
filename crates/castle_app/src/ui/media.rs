@@ -1,3 +1,4 @@
+pub(super) mod clipboard;
 pub(super) mod image_decode;
 pub(super) mod markdown_image;
 pub(super) mod svg;

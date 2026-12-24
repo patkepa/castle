@@ -27,12 +27,26 @@ struct Placement {
 pub(super) struct Browser {
     pub(super) source: String,
     location: Rc<RefCell<String>>,
+    viewport: Rc<Cell<Option<[f64; 4]>>>,
+    #[cfg(target_os = "macos")]
+    ink: RefCell<super::drawing::PageInk>,
     #[cfg(target_os = "macos")]
     pub(super) committed: Rc<Cell<bool>>,
+    #[cfg(target_os = "macos")]
+    drawing_preview: RefCell<Option<mac::DrawingPreview>>,
     pub(super) view: WebView,
     frame: Cell<Option<Placement>>,
     blocked: Cell<bool>,
     _events: gpui::Task<()>,
+}
+
+fn viewport_message(body: &str) -> Option<[f64; 4]> {
+    if body.len() > 160 {
+        return None;
+    }
+    let [x, y, w, h]: [f64; 4] = serde_json::from_str(body).ok()?;
+    (x.abs() <= 1e9 && y.abs() <= 1e9 && (1.0..=65536.).contains(&w) && (1.0..=65536.).contains(&h))
+        .then_some([x, y, w, h])
 }
 
 fn allowed(address: &str) -> bool {
@@ -104,6 +118,7 @@ impl CastleApp {
             || active.form.is_some()
             || active.picker.is_some()
             || active.tool.is_some()
+            || active.drawing.tool.is_some()
             || active.space_pan
             || active.connection.picking()
             || active.connection.drop_menu().is_some();
@@ -116,6 +131,7 @@ impl CastleApp {
                     .is_some_and(|index| {
                         let r = active.rect_for(&data[nodes[index]]);
                         active.visible_rect(r)
+                            && !active.drawing.covers(r)
                             && !nodes[index + 1..].iter().any(|&i| {
                                 let other = active.rect_for(&data[i]);
                                 data[i].kind != CanvasNodeKind::Group
@@ -135,6 +151,12 @@ impl CastleApp {
 
 // These insets correspond to the floating tools, inspector and selection bar.
 fn page_area(mut area: Bounds<Pixels>, details: bool, selected: bool) -> Bounds<Pixels> {
+    // Native child windows would otherwise cover the drawing tools, which
+    // wrap into several columns on a short board.
+    let action = crate::ui::form_factor::FormFactor::current()
+        .metrics()
+        .canvas_action;
+    let tools = super::drawing::Drawing::toolbar_layout(area.size, action);
     area.size.height -= if area.size.width < px(440.) {
         px(112.)
     } else {
@@ -142,6 +164,8 @@ fn page_area(mut area: Bounds<Pixels>, details: bool, selected: bool) -> Bounds<
     };
     if details {
         area.size.width -= px(244.);
+    } else {
+        area.size.width -= tools.width + px(16.);
     }
     if selected {
         area.origin.y += px(48.);
@@ -174,6 +198,10 @@ impl Browser {
         let location = Rc::new(RefCell::new(url.to_string()));
         let current = location.clone();
         let (tx, rx) = async_channel::bounded(1);
+        let viewport = Rc::new(Cell::new(None));
+        let geometry = viewport.clone();
+        let scroll = tx.clone();
+        let loading = viewport.clone();
         #[cfg(target_os = "macos")]
         let committed = Rc::new(Cell::new(false));
         #[cfg(target_os = "macos")]
@@ -192,7 +220,17 @@ impl Browser {
             .with_permission_handler(|_| wry::PermissionResponse::Deny)
             .with_download_started_handler(|_, _| false)
             .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
-            .with_on_page_load_handler(move |_, address| {
+            .with_initialization_script(include_str!("browser/viewport.js"))
+            .with_ipc_handler(move |request| {
+                if let Some(frame) = viewport_message(request.body()) {
+                    geometry.set(Some(frame));
+                    let _ = scroll.try_send(());
+                }
+            })
+            .with_on_page_load_handler(move |phase, address| {
+                if matches!(phase, wry::PageLoadEvent::Started) {
+                    loading.set(None);
+                }
                 #[cfg(target_os = "macos")]
                 loaded.set(true);
                 *current.borrow_mut() = address;
@@ -229,12 +267,33 @@ impl Browser {
             source: url.clone(),
             #[cfg(target_os = "macos")]
             committed,
+            #[cfg(target_os = "macos")]
+            drawing_preview: RefCell::default(),
             location,
+            viewport,
+            #[cfg(target_os = "macos")]
+            ink: RefCell::default(),
             view,
             frame: Cell::new(None),
             blocked: Cell::new(false),
             _events: events,
         })
+    }
+
+    pub(super) fn drawing_page(&self, size: gpui::Size<Pixels>) -> super::drawing::Page {
+        let [x, y, w, h] = self.viewport.get().unwrap_or([
+            0.,
+            0.,
+            f32::from(size.width) as f64,
+            f32::from(size.height) as f64,
+        ]);
+        let address = self
+            .view
+            .url()
+            .ok()
+            .filter(|url| allowed(url))
+            .unwrap_or_else(|| self.location());
+        super::drawing::Page::new(&address, (x, y), (w, h))
     }
 
     pub(super) fn location(&self) -> String {
@@ -343,62 +402,135 @@ impl Browser {
                 })),
             );
         }
-        let page = Rc::downgrade(self);
-        let scroll = active.scroll.clone();
-        let details = active.details_open;
-        let selected = !active.selected.is_empty() || active.selected_edge.is_some();
-        div()
+        let card = div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
             .overflow_hidden()
-            .child(bar)
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .justify_center()
-                            .items_center()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child(if self.blocked.get() {
-                                "Page hidden while covered"
-                            } else {
-                                "Resize or zoom in to view page"
-                            }),
+            .child(bar);
+        #[cfg(target_os = "macos")]
+        if let Some(image) = self.drawing_preview(active, rect, cx) {
+            use gpui::StyledImage;
+            return card.child(
+                div().flex_1().min_h_0().overflow_hidden().child(
+                    gpui::img(image)
+                        .size_full()
+                        .object_fit(gpui::ObjectFit::Fill),
+                ),
+            );
+        }
+        #[cfg(target_os = "macos")]
+        let ink = if !self.blocked.get()
+            && (active.drawing.has_widget_ink(id) || !self.ink.borrow().is_empty())
+        {
+            let frame = self.drawing_page(viewport);
+            self.ink.borrow_mut().update(&active.drawing, id, &frame);
+            Some(frame)
+        } else {
+            None
+        };
+        let page = Rc::downgrade(self);
+        let scroll = active.scroll.clone();
+        let details = active.details_open;
+        let selected = !active.selected.is_empty() || active.selected_edge.is_some();
+        card.child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .justify_center()
+                        .items_center()
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .child(if self.blocked.get() {
+                            "Page hidden while covered"
+                        } else {
+                            "Resize or zoom in to view page"
+                        }),
+                )
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, (), window, _| {
+                            let Some(page) = page.upgrade() else { return };
+                            let area = page_area(scroll.bounds(), details, selected);
+                            page.place(
+                                bounds,
+                                area.intersect(&window.content_mask().bounds),
+                                viewport,
+                            );
+                            #[cfg(target_os = "macos")]
+                            if let Some(frame) = &ink
+                                && page.frame.get().is_some()
+                            {
+                                mac::paint_ink(&page, frame);
+                            }
+                        },
                     )
-                    .child(
-                        canvas(
-                            |_, _, _| (),
-                            move |bounds, (), window, _| {
-                                let Some(page) = page.upgrade() else { return };
-                                let area = page_area(scroll.bounds(), details, selected);
-                                page.place(
-                                    bounds,
-                                    area.intersect(&window.content_mask().bounds),
-                                    viewport,
-                                );
-                            },
-                        )
-                        .size_full(),
-                    ),
-            )
+                    .size_full(),
+                ),
+        )
     }
 }
 
 #[cfg(target_os = "macos")]
 mod mac {
     use super::*;
-    use std::ffi::c_void;
+    use std::{ffi::c_void, sync::Arc};
     use wry::WebViewExtMacOS;
+
+    pub(super) struct DrawingPreview {
+        _capture: gpui::Task<()>,
+        image: Option<Arc<gpui::RenderImage>>,
+    }
+
+    impl Browser {
+        // WKWebView sits above GPUI. Keep one still of the current page and
+        // scroll position under the ink, without reloading the URL or saving
+        // any web content into the board.
+        pub(super) fn drawing_preview(
+            self: &Rc<Self>,
+            active: &OpenCanvas,
+            rect: Rect,
+            cx: &mut Context<CastleApp>,
+        ) -> Option<Arc<gpui::RenderImage>> {
+            if active.drawing.tool.is_none() && !active.drawing.covers(rect) {
+                self.drawing_preview.take();
+                return None;
+            }
+            if let Some(preview) = &*self.drawing_preview.borrow() {
+                return preview.image.clone();
+            }
+            // WebKit captures the full page viewport at device scale.
+            if !self.committed.get() || rect.width.saturating_mul(rect.height) > 2_500_000 {
+                return None;
+            }
+            let job = crate::ui::media::web_snapshot::Job::browser(&self.view)?;
+            let background = cx.background_executor().clone();
+            let page = Rc::downgrade(self);
+            let capture = cx.spawn(async move |this, cx| {
+                if let Some(image) = job.frame(&background).await
+                    && let Some(page) = page.upgrade()
+                    && let Some(preview) = page.drawing_preview.borrow_mut().as_mut()
+                {
+                    preview.image = Some(image);
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                }
+            });
+            self.drawing_preview.replace(Some(DrawingPreview {
+                _capture: capture,
+                image: None,
+            }));
+            None
+        }
+    }
 
     unsafe extern "C" {
         fn castle_browser_place(
@@ -413,6 +545,15 @@ mod mac {
             ch: f64,
             width: f64,
             height: f64,
+        );
+        fn castle_browser_ink(
+            view: *mut c_void,
+            x: f64,
+            y: f64,
+            width: f64,
+            height: f64,
+            data: *const u8,
+            len: usize,
         );
         fn castle_browser_release_focus(view: *mut c_void);
         fn castle_browser_detach(view: *mut c_void);
@@ -445,6 +586,25 @@ mod mac {
         }
     }
 
+    pub(super) fn paint_ink(page: &Browser, frame: &super::super::drawing::Page) {
+        let native = page.view.webview();
+        let mut layer = page.ink.borrow_mut();
+        let data = layer.take_update();
+        let bytes = data.as_deref().unwrap_or_default();
+        // Synchronous AppKit call. The native overlay retains only decoded paths.
+        unsafe {
+            castle_browser_ink(
+                &*native as *const _ as *mut c_void,
+                frame.offset.0,
+                frame.offset.1,
+                frame.size.0,
+                frame.size.1,
+                bytes.as_ptr(),
+                bytes.len(),
+            );
+        }
+    }
+
     pub(super) fn release_focus(view: &WebView) {
         let native = view.webview();
         unsafe {
@@ -467,6 +627,24 @@ mod mac {
 mod tests {
     use super::*;
     use gpui::{point, size};
+
+    #[test]
+    fn accepts_only_bounded_numeric_page_viewports() {
+        assert_eq!(
+            viewport_message("[12,250.75,840,560]"),
+            Some([12., 250.75, 840., 560.])
+        );
+        for invalid in [
+            "{}",
+            "[]",
+            "[0,2,0,50]",
+            "[0,2,1,-1]",
+            "[0,2,3,1e100]",
+            "[0,2,3,4,5]",
+        ] {
+            assert!(viewport_message(invalid).is_none());
+        }
+    }
 
     #[test]
     fn page_navigation_requires_an_absolute_web_url() {
@@ -497,7 +675,7 @@ mod tests {
         assert_eq!(visible.size, size(px(716.), px(250.)));
         assert_eq!(
             page_area(board, false, false).size,
-            size(px(960.), px(626.))
+            size(px(896.), px(626.))
         );
     }
 
@@ -505,6 +683,8 @@ mod tests {
     fn compact_board_keeps_both_tool_rows_accessible() {
         let board = Bounds::new(point(px(0.), px(0.)), size(px(400.), px(520.)));
         assert_eq!(page_area(board, false, false).size.height, px(408.));
+        let short = Bounds::new(point(px(0.), px(0.)), size(px(600.), px(240.)));
+        assert_eq!(page_area(short, false, false).size.width, px(496.));
         let tiny = Bounds::new(point(px(0.), px(0.)), size(px(200.), px(80.)));
         assert!(page_area(tiny, true, true).is_empty());
     }

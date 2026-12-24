@@ -310,25 +310,12 @@ impl CastleApp {
         let note_id = note.map(|note| note.id.clone());
         let graph_id = node.id.clone();
         let mut actions = Vec::new();
-        if let Some(id) = note_id.clone() {
+        if let Some(id) = note_id {
             actions.push(
                 quick_action("phone-person-note", "document-open", "Note").on_click(cx.listener(
                     move |this, _, window, cx| {
                         this.navigate(Route::Note(id.clone()), cx);
                         this.focus_shell(window, cx);
-                    },
-                )),
-            );
-        }
-        if let Some(id) = note_id {
-            actions.push(
-                quick_action("phone-person-markdown", "edit", "Markdown").on_click(cx.listener(
-                    move |this, _, window, cx| {
-                        let route = Route::Note(id.clone());
-                        this.navigate(route.clone(), cx);
-                        if this.route == route {
-                            this.start_editing(window, cx);
-                        }
                     },
                 )),
             );

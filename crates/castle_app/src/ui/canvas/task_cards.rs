@@ -3,39 +3,29 @@
 //! it as the live task, edits the task from it, and creates tasks in place.
 
 use castle_runtime::{
-    AppSnapshot, CanvasNode, CanvasNodeKind, Task, TaskCommand, TaskRelationKind, TaskStatus,
+    AppSnapshot, CanvasNode, CanvasNodeKind, Task, TaskCommand, TaskRelationKind,
 };
-use gpui::{
-    AnyElement, Context, Div, Focusable, FontWeight, MouseButton, SharedString, Window, div,
-    prelude::*, px, rgb,
-};
+use gpui::{Context, Div, Focusable, SharedString, Window, div, prelude::*, px, rgb};
 
 use super::{
-    CastleApp, OpenCanvas, canvas_button,
+    CastleApp, canvas_button,
     cards::{CardDialog, CardPurpose},
     connections::Source,
     geometry::Rect,
-    viewport::zoomed_font_size,
 };
+pub(super) mod face;
+pub(super) mod menu;
+
 use crate::{
     theme::*,
     ui::{
-        icons::icon,
-        tasks::{
-            TASK_STATUSES,
-            relations::{NewRelatedTask, parent_title, status_text, waiting_label},
-            status_color,
-        },
+        tasks::{TASK_STATUSES, readable_status, relations::NewRelatedTask},
         text_input::{TextInput, TextInputKind},
     },
 };
 
 /// The size a task card takes when placed with a click.
 pub(super) const TASK_CARD_SIZE: (i64, i64) = (300, 170);
-/// Board units the title, status line and footer take on a task card.
-const TASK_CARD_CHROME: f64 = 88.;
-/// Board units one checklist label takes on a task card.
-const TASK_CARD_LINE: f64 = 19.;
 /// The most matching tasks the add-task dialog lists.
 const MAX_MATCHES: usize = 60;
 
@@ -52,13 +42,6 @@ pub(super) fn task_source_file(library: &AppSnapshot, task: &Task) -> Option<Str
     library
         .note_by_id(&task.note_id)
         .map(|note| note.source_file.clone())
-}
-
-/// How many checklist items fit on a card `height` board units tall.
-pub(super) fn checklist_lines(height: i64) -> usize {
-    ((height as f64 - TASK_CARD_CHROME) / TASK_CARD_LINE)
-        .floor()
-        .max(0.) as usize
 }
 
 /// A relation a task placed from a wire takes to the task the wire came
@@ -115,7 +98,7 @@ impl CastleApp {
         };
         let link = match &dialog.purpose {
             CardPurpose::Task(link) => link.clone(),
-            CardPurpose::Card | CardPurpose::Note(_) => {
+            CardPurpose::Map(_) | CardPurpose::Card | CardPurpose::Note(_) => {
                 active.card_dialog = Some(dialog);
                 return;
             }
@@ -217,7 +200,7 @@ impl CastleApp {
             .iter()
             .filter(|task| query.is_empty() || task.title.to_lowercase().contains(&query))
             .collect::<Vec<_>>();
-        matches.sort_by_key(|task| task.status == TaskStatus::Done);
+        matches.sort_by_key(|task| task.status.is_closed());
         let exact = matches
             .iter()
             .any(|task| task.title.to_lowercase() == query);
@@ -271,7 +254,7 @@ impl CastleApp {
                             format!(
                                 "{} · {}{}",
                                 task.title,
-                                status_text(task.status),
+                                readable_status(task.status),
                                 if on_canvas { " · on this canvas" } else { "" }
                             ),
                             false,
@@ -348,279 +331,6 @@ impl CastleApp {
         self.sync_canvas_task_relations(cx);
     }
 
-    /// Marks a task done, or back to do.
-    fn toggle_canvas_task(&mut self, task_id: String, done: bool, cx: &mut Context<Self>) {
-        self.mutate_task(
-            task_id,
-            TaskCommand::ChangeStatus {
-                status: if done {
-                    TaskStatus::Todo
-                } else {
-                    TaskStatus::Done
-                },
-            },
-            cx,
-        );
-    }
-
-    /// The body of a task card: a checkbox and the title, its status and
-    /// parent, its checklist items as labels, and what it waits on.
-    pub(super) fn render_canvas_task_body(
-        &self,
-        library: &AppSnapshot,
-        active: &OpenCanvas,
-        node: &CanvasNode,
-        task: &Task,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let zoom = active.viewport.zoom;
-        let scale = |size: f64| px(super::geometry::display(size * zoom));
-        let text = |size: f64| zoomed_font_size(size, zoom);
-        let done = task.status == TaskStatus::Done;
-        let editable = self.client.is_some()
-            && active.tool.is_none()
-            && !active.connection.picking()
-            && !self.tasks_busy(&task.id);
-        let fits = checklist_lines(active.rect_for(node).height);
-        let shown = task.subtasks.len().min(fits);
-        let hidden = task.subtasks.len() - shown;
-        let complete = task.subtasks.iter().filter(|item| item.completed).count();
-        let line = |content: AnyElement| {
-            div()
-                .flex()
-                .items_center()
-                .gap(scale(6.))
-                .min_w_0()
-                .text_size(text(11.))
-                .line_height(scale(TASK_CARD_LINE))
-                .child(content)
-        };
-        let checkbox_id = task.id.clone();
-        let checkbox = div()
-            .id(SharedString::from(format!("canvas-task-check-{}", node.id)))
-            .size(scale(18.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .border(scale(1.5))
-            .border_color(rgb(status_color(task.status)))
-            .when(done, |check| check.bg(rgb(status_color(task.status))))
-            .when(done, |check| {
-                check.child(icon("tick", 12, CANVAS).size(scale(12.)))
-            })
-            .when(editable, |check| {
-                check
-                    .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.toggle_canvas_task(checkbox_id.clone(), done, cx);
-                    }))
-            });
-        let mut body = div()
-            .size_full()
-            .min_h_0()
-            .px(scale(14.))
-            .py(scale(12.))
-            .flex()
-            .flex_col()
-            .gap(scale(4.))
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(scale(9.))
-                    .child(checkbox)
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .text_size(text(14.))
-                            .line_height(scale(18.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(if done { MUTED } else { TEXT }))
-                            .when(done, |title| title.line_through())
-                            .line_clamp(2)
-                            .child(super::CanvasText::new(task.title.clone(), zoom)),
-                    )
-                    .when(!task.target_date.is_empty(), |row| {
-                        row.child(
-                            div()
-                                .flex_none()
-                                .text_size(text(10.))
-                                .line_height(scale(18.))
-                                .text_color(rgb(ACCENT_HOVER))
-                                .child(super::CanvasText::new(
-                                    format!("{} {}", task.target_date, task.target_time)
-                                        .trim_end()
-                                        .to_owned(),
-                                    zoom,
-                                )),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .pl(scale(27.))
-                    .flex()
-                    .items_center()
-                    .gap(scale(8.))
-                    .text_size(text(10.))
-                    .line_height(scale(14.))
-                    .child(
-                        div()
-                            .text_color(rgb(status_color(task.status)))
-                            .child(super::CanvasText::new(status_text(task.status), zoom)),
-                    )
-                    .when_some(parent_title(&library.tasks, task), |row, parent| {
-                        row.child(
-                            div()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap(scale(3.))
-                                .text_color(rgb(MUTED))
-                                .child(icon("diagram-tree", 11, MUTED).size(scale(11.)))
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .child(super::CanvasText::new(parent.to_owned(), zoom)),
-                                ),
-                        )
-                    }),
-            );
-        let mut items = div().pl(scale(27.)).pt(scale(2.)).flex().flex_col();
-        for (index, item) in task.subtasks.iter().take(shown).enumerate() {
-            let (task_id, item_id) = (task.id.clone(), item.id.clone());
-            let color = if item.completed {
-                MUTED
-            } else {
-                TEXT_SECONDARY
-            };
-            items = items.child(line(
-                div()
-                    .id(SharedString::from(format!(
-                        "canvas-task-item-{}-{index}",
-                        node.id
-                    )))
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(scale(6.))
-                    .text_color(rgb(color))
-                    .when(item.completed, |label| label.line_through())
-                    .when(editable, |label| {
-                        label
-                            .cursor_pointer()
-                            .hover(|label| label.text_color(rgb(TEXT)))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.mutate_task(
-                                    task_id.clone(),
-                                    TaskCommand::ToggleSubtask {
-                                        subtask_id: item_id.clone(),
-                                    },
-                                    cx,
-                                );
-                            }))
-                    })
-                    .child(
-                        icon(
-                            if item.completed {
-                                "small-tick"
-                            } else {
-                                "circle"
-                            },
-                            12,
-                            color,
-                        )
-                        .size(scale(if item.completed { 12. } else { 8. })),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .child(super::CanvasText::new(item.title.clone(), zoom)),
-                    )
-                    .into_any_element(),
-            ));
-        }
-        if hidden > 0 {
-            items = items.child(line(
-                div()
-                    .text_color(rgb(MUTED))
-                    .child(super::CanvasText::new(format!("+{hidden} more"), zoom))
-                    .into_any_element(),
-            ));
-        }
-        body = body.child(items).child(div().flex_1());
-        let waiting = waiting_label(&library.tasks, task);
-        if waiting.is_some() || !task.subtasks.is_empty() || !task.child_task_ids.is_empty() {
-            let children_done = task
-                .child_task_ids
-                .iter()
-                .filter_map(|id| library.tasks.iter().find(|other| &other.id == id))
-                .filter(|child| child.status == TaskStatus::Done)
-                .count();
-            body = body.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(scale(10.))
-                    .text_size(text(10.))
-                    .line_height(scale(14.))
-                    .when_some(waiting, |row, waiting| {
-                        row.child(
-                            div()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap(scale(4.))
-                                .text_color(rgb(WAITING))
-                                .child(icon("time", 11, WAITING).size(scale(11.)))
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .child(super::CanvasText::new(waiting, zoom)),
-                                ),
-                        )
-                    })
-                    .child(div().flex_1())
-                    .when(!task.child_task_ids.is_empty(), |row| {
-                        row.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(scale(3.))
-                                .text_color(rgb(MUTED))
-                                .child(icon("diagram-tree", 11, MUTED).size(scale(11.)))
-                                .child(super::CanvasText::new(
-                                    format!("{children_done}/{}", task.child_task_ids.len()),
-                                    zoom,
-                                )),
-                        )
-                    })
-                    .when(!task.subtasks.is_empty(), |row| {
-                        row.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(scale(3.))
-                                .text_color(rgb(MUTED))
-                                .child(icon("small-tick", 11, MUTED).size(scale(11.)))
-                                .child(super::CanvasText::new(
-                                    format!("{complete}/{}", task.subtasks.len()),
-                                    zoom,
-                                )),
-                        )
-                    }),
-            );
-        }
-        body.into_any_element()
-    }
-
     /// The inspector's task controls: its status, the Tasks page, and its
     /// relations with the Add relation menu.
     pub(super) fn render_canvas_task_inspector(
@@ -690,7 +400,7 @@ impl CastleApp {
                         let id = task.id.clone();
                         canvas_button(
                             SharedString::from(format!("canvas-task-status-{}", status.as_str())),
-                            status_text(status),
+                            readable_status(status),
                             task.status == status,
                         )
                         .when(
@@ -882,12 +592,5 @@ mod tests {
             .map(|(_, rect)| (rect.x, rect.y))
             .collect::<Vec<_>>();
         assert_eq!(placed, [(0, 270), (340, 270), (-440, 0), (0, -270)]);
-    }
-
-    #[test]
-    fn taller_task_cards_show_more_checklist_items() {
-        assert_eq!(checklist_lines(TASK_CARD_SIZE.1), 4);
-        assert_eq!(checklist_lines(80), 0);
-        assert_eq!(checklist_lines(300), 11);
     }
 }

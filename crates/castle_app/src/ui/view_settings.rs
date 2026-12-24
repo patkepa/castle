@@ -1,20 +1,23 @@
 use castle_runtime::UpdateViewPreference;
 use gpui::{Context, Div, FocusHandle, FontWeight, SharedString, Window, div, prelude::*, px, rgb};
 
-use gpui_kit::component::{Disableable, button::Button, popover::Popover};
+use gpui_kit::component::{Disableable, Selectable, button::Button, popover::Popover};
 
 use super::{
     CastleApp,
     actions::OpenSelected,
     controls::{switch, toolbar_button},
+    icons::{ProjectIcon, motion},
     markdown_help,
-    sidebar::sidebar_overlaps,
+    sidebar::{SidebarMotion, sidebar_overlaps},
 };
 use crate::{route::Route, theme::*};
 
 pub(super) struct ViewSettings {
     pub(super) open: bool,
+    choosing_icon: bool,
     pub(super) sidebar_revealed: bool,
+    pub(super) sidebar_motion: SidebarMotion,
     /// The window has no room for a sidebar beside the page.
     pub(super) narrow: bool,
     trigger: FocusHandle,
@@ -24,7 +27,9 @@ impl ViewSettings {
     pub(super) fn new(cx: &mut Context<CastleApp>) -> Self {
         Self {
             open: false,
+            choosing_icon: false,
             sidebar_revealed: false,
+            sidebar_motion: SidebarMotion::default(),
             narrow: false,
             trigger: cx.focus_handle(),
         }
@@ -39,6 +44,9 @@ impl CastleApp {
     pub(super) fn sync_view_settings(&mut self, window: &Window) {
         if self.search_palette.is_some() || self.library_chooser_visible {
             self.view_settings.open = false;
+        }
+        if !self.view_settings.open {
+            self.view_settings.choosing_icon = false;
         }
         let narrow = !self.on_phone() && sidebar_overlaps(window.viewport_size().width.into());
         let resized = std::mem::replace(&mut self.view_settings.narrow, narrow) != narrow;
@@ -82,6 +90,41 @@ impl CastleApp {
         cx.notify();
     }
 
+    pub(super) fn search_model_setting(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let enabled = self.launcher.semantic_search()?;
+        let description = if self.client.is_some() {
+            "Chat can find notes by meaning on this device. Applies on next project open. Downloads about 465 MiB once."
+        } else {
+            "Chat can find notes by meaning on this device. Optional download of about 465 MiB. Keyword search works without it."
+        };
+        Some(
+            div()
+                .flex_none()
+                .child(setting(
+                    "semantic-search",
+                    "Semantic search for chat",
+                    enabled,
+                    !self.switching_library,
+                    cx.listener(|this, checked, _, cx| {
+                        if let Err(error) = this.launcher.set_semantic_search(*checked) {
+                            this.show_context_feedback(
+                                format!("Could not save search settings. {error}"),
+                                cx,
+                            );
+                        }
+                        cx.notify();
+                    }),
+                ))
+                .child(
+                    div()
+                        .px_2()
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .child(description),
+                ),
+        )
+    }
+
     fn render_view_settings(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let preferences = self.library_state.preferences();
         let available = self.client.is_some();
@@ -102,11 +145,7 @@ impl CastleApp {
                 || UpdateViewPreference::ToggleAutoHideSidebar,
                 cx,
             ));
-        let cloud = if self.cloud_label.is_empty() {
-            "Not connected"
-        } else {
-            self.cloud_label.as_str()
-        };
+        let cloud = self.project_cloud.label().unwrap_or("Not connected");
         let notes = settings_section("Notes")
             .child(self.view_setting(
                 "view-reading-progress",
@@ -144,9 +183,10 @@ impl CastleApp {
                     .child("Settings"),
             )
             .child(
-                settings_section("Library")
+                settings_section("Project")
+                    .child(self.project_icon_setting(cx))
                     .child(
-                        setting_row("view-switch-library", "Switch library").on_click(cx.listener(
+                        setting_row("view-switch-library", "Switch project").on_click(cx.listener(
                             |this, _, window, cx| {
                                 this.close_view_settings(window, cx);
                                 this.show_library_chooser(cx);
@@ -197,6 +237,7 @@ impl CastleApp {
             )
             .child(interface)
             .child(notes)
+            .children(self.search_model_setting(cx))
             .child(settings_section("Help").child(
                 setting_row("view-markdown-help", "Markdown help").on_click(cx.listener(
                     |this, _, window, cx| {
@@ -212,12 +253,83 @@ impl CastleApp {
             ))
             .child(
                 settings_section("Shortcuts")
-                    .child(shortcut_row("Search", "⌘ / Ctrl + K"))
-                    .child(shortcut_row("Sidebar", "⌘ / Ctrl + B"))
-                    .child(shortcut_row("Castle AI", "⌘ / Ctrl + Shift + B"))
+                    .when(cfg!(target_os = "macos"), |section| {
+                        section
+                            .child(shortcut_row("New note", "⌘N"))
+                            .child(shortcut_row("Settings", "⌘,"))
+                            .child(shortcut_row("Search", "⌘K"))
+                            .child(shortcut_row("Sidebar", "⌘B"))
+                            .child(shortcut_row("Castle AI", "⇧⌘B"))
+                    })
+                    .when(!cfg!(target_os = "macos"), |section| {
+                        section
+                            .child(shortcut_row("Search", "Ctrl + K"))
+                            .child(shortcut_row("Sidebar", "Ctrl + B"))
+                            .child(shortcut_row("Castle AI", "Ctrl + Shift + B"))
+                    })
                     .child(shortcut_row("Focus sidebar", "F6"))
                     .child(shortcut_row("Move focus region", "⇧ + ← / →")),
             )
+            .map(|menu| super::motion::popover("settings-in", menu))
+    }
+
+    fn project_icon_setting(&self, cx: &mut Context<Self>) -> Div {
+        let current = self.project_icon();
+        let expanded = self.view_settings.choosing_icon;
+        let disabled = self.client.is_none() || self.switching_library;
+        let trigger = setting_row("view-project-icon", "Project icon")
+            .accessibility_label(format!("Project icon, {}", current.label))
+            .aria_expanded(expanded)
+            .disabled(disabled)
+            .child(current.render(TEXT_SECONDARY))
+            .child(motion::disclosure(expanded, 14, MUTED))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.view_settings.choosing_icon = !this.view_settings.choosing_icon;
+                cx.notify();
+            }));
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(trigger)
+            .when(expanded, |row| {
+                let choices = ProjectIcon::ALL.into_iter().map(|item| {
+                    let selected = item.key == current.key;
+                    let id = SharedString::from(format!("project-icon-{}", item.key));
+                    toolbar_button(id.clone())
+                        .debug_selector(move || id.to_string())
+                        .size(px(44.))
+                        .p_0()
+                        .rounded(px(6.))
+                        .accessibility_label(item.label)
+                        .tooltip(item.label)
+                        .disabled(disabled)
+                        .selected(selected)
+                        .toggled(selected)
+                        .when(selected, |button| {
+                            button.border_1().border_color(rgb(ACCENT)).bg(rgb(ACTIVE))
+                        })
+                        .child(item.render(if selected {
+                            ACCENT_HOVER
+                        } else {
+                            TEXT_SECONDARY
+                        }))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.update_preference(
+                                UpdateViewPreference::ProjectIcon(item.key.into()),
+                                cx,
+                            );
+                        }))
+                });
+                row.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .justify_center()
+                        .gap_1()
+                        .children(choices),
+                )
+            })
     }
 
     fn view_setting(

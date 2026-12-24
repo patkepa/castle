@@ -1,15 +1,23 @@
-use castle_runtime::{AppSnapshot, SidebarNoteView, UpdateViewPreference, is_library_section};
-use gpui::{Context, Div, SharedString, div, prelude::*};
+use castle_runtime::{
+    AppSnapshot, CatalogNote, SidebarNoteView, UpdateViewPreference, is_library_section,
+};
+use gpui::{Context, Div, SharedString, div, prelude::*, px, rgb};
 
 use crate::{
     route::Route,
+    theme::{ACCENT_HOVER, LINE_SOFT, MUTED, TEXT},
     ui::{
         CastleApp,
+        icons::{icon, motion},
         library::{recent_notes, title_case},
         preferences::preference_button,
-        sidebar::{sidebar_label, sidebar_message},
+        sidebar::{SIDEBAR_ROW_HEIGHT, sidebar_label, sidebar_message},
     },
 };
+
+/// How many notes the bottom of the sidebar has room for. More pinned notes
+/// scroll.
+const SIDEBAR_NOTES: usize = 5;
 
 struct PinnedFolder<'a> {
     path: &'a str,
@@ -23,22 +31,10 @@ impl CastleApp {
         library: &AppSnapshot,
         cx: &mut Context<Self>,
     ) -> Div {
-        let preferences = self.library_state.preferences();
         let folders = self.pinned_folders(library);
-        let notes: Vec<_> = match preferences.sidebar_note_view {
-            SidebarNoteView::Recent => recent_notes(library, 5),
-            SidebarNoteView::Pinned => preferences
-                .pinned_note_ids
-                .iter()
-                .filter_map(|id| library.note_by_id(id))
-                .filter(|note| is_library_section(&note.section))
-                .collect(),
-        };
         // One row stands for the page: its own entry, or else its collection.
-        let listed = match &self.route {
-            Route::Note(id) => notes.iter().any(|note| note.id == *id),
-            route => folders.iter().any(|folder| folder.route == *route),
-        };
+        let listed = self.sidebar_lists_open_note(library)
+            || folders.iter().any(|folder| folder.route == self.route);
         let section = match &self.route {
             _ if listed => None,
             Route::Library { section, .. } => section.as_deref(),
@@ -59,7 +55,9 @@ impl CastleApp {
                     entry.label.clone(),
                     selected,
                 );
+                let row = self.library_context_target(row, destination.clone(), true, cx);
                 self.first_sidebar_row(row, index == 0, selected)
+                    .debug_selector(|| format!("sidebar-section-{}", entry.id))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.navigate(destination.clone(), cx);
                     }))
@@ -69,51 +67,116 @@ impl CastleApp {
             })
             .children(folders.into_iter().map(|folder| {
                 let route = folder.route;
-                self.sidebar_row(
+                let selected = self.route == route;
+                let row = self.sidebar_row(
                     SharedString::from(format!("pinned-folder-{}", folder.path)),
-                    Some("folder-close"),
+                    Some(
+                        motion::folder(selected, if selected { TEXT } else { MUTED })
+                            .into_any_element(),
+                    ),
                     folder.label,
-                    self.route == route,
-                )
-                .debug_selector(|| format!("pinned-folder-{}", folder.path))
-                .on_click(cx.listener(move |this, _, _, cx| this.navigate(route.clone(), cx)))
+                    selected,
+                );
+                self.library_context_target(row, route.clone(), true, cx)
+                    .debug_selector(|| format!("pinned-folder-{}", folder.path))
+                    .on_click(cx.listener(move |this, _, _, cx| this.navigate(route.clone(), cx)))
             }))
-            .child(
-                div().mt_3().mb_1().flex().gap_1().children(
-                    [
-                        (SidebarNoteView::Recent, "time", "Recent"),
-                        (SidebarNoteView::Pinned, "pin", "Pinned"),
-                    ]
-                    .map(|(view, icon_name, label)| {
-                        preference_button(
-                            label,
-                            icon_name,
-                            label,
-                            view == preferences.sidebar_note_view,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.update_preference(UpdateViewPreference::SidebarNotes(view), cx);
-                        }))
-                    }),
-                ),
-            )
+    }
+
+    /// The recent or pinned notes. They keep the same place and height at the
+    /// bottom of the sidebar, whatever is listed in them or above them.
+    pub(in crate::ui) fn library_sidebar_notes(
+        &self,
+        library: &AppSnapshot,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let view = self.library_state.preferences().sidebar_note_view;
+        let notes = self.sidebar_notes(library);
+        // The space below the last row shows the top of the next when there are more.
+        let bottom_space = px(12.);
+        let list = div()
+            .id("sidebar-notes")
+            .debug_selector(|| "sidebar-notes".into())
+            .track_scroll(&self.focus_regions.sidebar_notes_scroll)
+            .h(SIDEBAR_ROW_HEIGHT * SIDEBAR_NOTES as f32 + bottom_space)
+            .overflow_y_scroll()
+            .px_2()
+            .pb(bottom_space)
             .when(
-                notes.is_empty() && preferences.sidebar_note_view == SidebarNoteView::Pinned,
-                |list| list.child(sidebar_message("No pinned notes")),
+                notes.is_empty() && view == SidebarNoteView::Pinned,
+                |list| list.child(sidebar_message("Pin a note to keep it here.")),
             )
             .children(notes.into_iter().map(|note| {
                 let destination = Route::Note(note.id.clone());
+                let selected = self.route == destination;
                 self.sidebar_row(
                     SharedString::from(format!("sidebar-note-{}", note.id)),
                     None,
                     note.title.clone(),
-                    self.route == destination,
+                    selected,
                 )
+                .flex_none()
+                .when(selected, |row| {
+                    row.anchor_scroll(Some(self.focus_regions.sidebar_notes_anchor.clone()))
+                })
                 .debug_selector(|| format!("sidebar-note-{}", note.id))
+                .when_some(self.pinned_tint(&note.id), |row, tint| {
+                    row.bg(tint).relative().left(px(32. * tint.a))
+                })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.navigate(destination.clone(), cx);
                 }))
-            }))
+            }));
+        div()
+            .border_t_1()
+            .border_color(rgb(LINE_SOFT))
+            .child(crate::ui::motion::selection(
+                "sidebar-notes-selection",
+                div().px_2().pt_2().pb_1().flex().gap_1().children(
+                    [
+                        (SidebarNoteView::Recent, "time", "Recent"),
+                        (SidebarNoteView::Pinned, "pin", "Pinned"),
+                    ]
+                    .map(|(choice, icon_name, label)| {
+                        let selected = choice == view;
+                        preference_button(
+                            label,
+                            icon(icon_name, 14, if selected { ACCENT_HOVER } else { MUTED }),
+                            label,
+                            selected,
+                        )
+                        .when(selected, |button| button.bg(gpui::transparent_black()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.update_preference(UpdateViewPreference::SidebarNotes(choice), cx);
+                        }))
+                    }),
+                ),
+                Some(usize::from(view == SidebarNoteView::Pinned)),
+            ))
+            .child(list)
+    }
+
+    fn sidebar_notes<'a>(&self, library: &'a AppSnapshot) -> Vec<&'a CatalogNote> {
+        let preferences = self.library_state.preferences();
+        match preferences.sidebar_note_view {
+            SidebarNoteView::Recent => recent_notes(library, SIDEBAR_NOTES),
+            SidebarNoteView::Pinned => preferences
+                .pinned_note_ids
+                .iter()
+                .filter_map(|id| library.note_by_id(id))
+                .filter(|note| is_library_section(&note.section))
+                .collect(),
+        }
+    }
+
+    /// Whether the open note is one of the recent or pinned notes shown.
+    pub(in crate::ui) fn sidebar_lists_open_note(&self, library: &AppSnapshot) -> bool {
+        let Route::Note(id) = &self.route else {
+            return false;
+        };
+        self.sidebar_notes(library)
+            .iter()
+            .any(|note| note.id == *id)
     }
 
     /// The pinned folders that still exist.

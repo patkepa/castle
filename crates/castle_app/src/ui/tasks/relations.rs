@@ -21,7 +21,7 @@ use gpui_kit::component::{
     menu::{DropdownMenu, PopupMenuItem},
 };
 
-use super::{CastleApp, status_color};
+use super::{CastleApp, TaskEdit, readable_status, status_color, status_icon};
 use crate::{
     theme::*,
     ui::{actions::SaveNote, controls::form_input, icons::icon},
@@ -44,11 +44,6 @@ pub(in crate::ui) const RELATION_KINDS: [TaskRelationKind; 5] = [
 
 /// The most tasks the picker lists at once.
 const MAX_CANDIDATES: usize = 40;
-
-/// A status as a sentence would name it.
-pub(in crate::ui) fn status_text(status: TaskStatus) -> &'static str {
-    super::form::readable_status(status)
-}
 
 /// The heading over a task's relations of one kind.
 pub(in crate::ui) fn relation_heading(kind: TaskRelationKind) -> &'static str {
@@ -200,8 +195,9 @@ pub(in crate::ui) fn relation_candidates<'a>(
         .filter(|other| !would_loop(tasks, task, other, kind))
         .collect::<Vec<_>>();
     candidates.sort_by(|left, right| {
-        (left.status == TaskStatus::Done)
-            .cmp(&(right.status == TaskStatus::Done))
+        left.status
+            .is_closed()
+            .cmp(&right.status.is_closed())
             .then_with(|| castle_runtime::locale_compare(&left.title, &right.title))
     });
     candidates.truncate(MAX_CANDIDATES);
@@ -306,6 +302,27 @@ impl CastleApp {
         );
     }
 
+    /// Replaces how two tasks relate, keeping the old relation if the library
+    /// refuses the new one.
+    pub(in crate::ui) fn change_task_relation(
+        &mut self,
+        task_id: String,
+        target_task_id: String,
+        from: TaskRelationKind,
+        to: TaskRelationKind,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_task_edit(
+            task_id,
+            TaskEdit::Relation {
+                target_task_id,
+                from,
+                to,
+            },
+            cx,
+        );
+    }
+
     /// Picks the first task the picker lists, or creates one titled as typed.
     pub(in crate::ui) fn submit_relation_picker(&mut self, cx: &mut Context<Self>) {
         let Some(picker) = self.tasks.relation_picker.as_ref() else {
@@ -378,7 +395,9 @@ impl CastleApp {
                 match result {
                     Ok(saved) => created(this, &saved, cx),
                     Err(reason) => {
-                        this.tasks.notice = Some(format!("Could not create the task: {reason:#}"));
+                        this.report_task_result(Some(format!(
+                            "Could not create the task: {reason:#}"
+                        )));
                     }
                 }
                 cx.notify();
@@ -570,7 +589,11 @@ impl CastleApp {
             .flex()
             .items_center()
             .gap_2()
-            .child(icon("circle", 10, status_color(other.status)))
+            .child(icon(
+                status_icon(other.status),
+                10,
+                status_color(other.status),
+            ))
             .child(
                 div()
                     .id(SharedString::from(format!(
@@ -678,7 +701,7 @@ impl CastleApp {
                     .aria_label(format!(
                         "{}, {}",
                         candidate.title,
-                        status_text(candidate.status)
+                        readable_status(candidate.status)
                     ))
                     .tab_index(0)
                     .min_h(row_height)
@@ -692,7 +715,11 @@ impl CastleApp {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.add_task_relation(task_id.clone(), kind, target.clone(), cx)
                     }))
-                    .child(icon("circle", 10, status_color(candidate.status)))
+                    .child(icon(
+                        status_icon(candidate.status),
+                        10,
+                        status_color(candidate.status),
+                    ))
                     .child(
                         div()
                             .flex_1()
@@ -712,7 +739,7 @@ impl CastleApp {
                                 .flex_none()
                                 .text_xs()
                                 .text_color(rgb(status_color(candidate.status)))
-                                .child(status_text(candidate.status)),
+                                .child(readable_status(candidate.status)),
                         )
                     }),
             );

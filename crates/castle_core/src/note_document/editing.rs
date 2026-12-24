@@ -81,11 +81,24 @@ pub struct EditorState {
     pending: Option<Vec<MarkKind>>,
     /// A block that Enter would convert, had that not been undone.
     declined: Option<BlockId>,
+    /// The third dash already started the paragraph that Enter would add.
+    just_typed_divider: bool,
     history: History,
     changes: Vec<(Range<usize>, usize)>,
 }
 
 impl EditorState {
+    /// A Markdown field owns only the body. A first heading belongs to the text,
+    /// and typing into an empty field shouldn't add a file's final newline.
+    pub fn for_field(source: &str) -> Self {
+        let mut document = NoteDocument::read_fragment(source);
+        document.frame.field = true;
+        if source.is_empty() {
+            document.frame.ends_open = true;
+        }
+        Self::new(document)
+    }
+
     pub fn new(mut document: NoteDocument) -> Self {
         let is_text = |block: &Block| !leaves(block).is_empty();
         if !document.blocks.iter().any(is_text) {
@@ -98,6 +111,7 @@ impl EditorState {
             selection: Selection::caret(start),
             pending: None,
             declined: None,
+            just_typed_divider: false,
             history: History::default(),
             changes: Vec::new(),
         }
@@ -113,6 +127,7 @@ impl EditorState {
 
     /// Ends the undo step.
     pub fn select(&mut self, selection: Selection) {
+        self.just_typed_divider = false;
         self.selection = Selection {
             anchor: self.nearest(selection.anchor),
             head: self.nearest(selection.head),
@@ -317,16 +332,17 @@ impl EditorState {
 
     /// Adds text at the caret, with the formatting that is due there.
     fn put(&mut self, text: &str) {
-        let at = self.selection.head;
-        let index = self.caret_index();
-        let content = &self.document.blocks[index].content;
         let mut text = text.replace(ATOM, "");
-        if matches!(content, Content::Heading { .. } | Content::Table(_)) {
-            text = text.replace('\n', " ");
-        }
         let pending = self.pending.take();
         if text.is_empty() {
             return;
+        }
+        self.make_room_beside_math();
+        let at = self.selection.head;
+        let index = self.caret_index();
+        let content = &self.document.blocks[index].content;
+        if matches!(content, Content::Heading { .. } | Content::Table(_)) {
+            text = text.replace('\n', " ");
         }
         let range = at.offset..at.offset + text.len();
         self.change(index, |block| {
@@ -380,7 +396,7 @@ impl EditorState {
         }
         let mut tail = closing.clone();
         cut(&mut tail, None, Some(end));
-        let joins = head.text().is_some() && tail.text().is_some();
+        let joins = head.accepts_prose() && tail.accepts_prose();
         let is_empty = tail.text().is_some_and(|text| text.text.is_empty());
 
         let mut kept = Vec::new();

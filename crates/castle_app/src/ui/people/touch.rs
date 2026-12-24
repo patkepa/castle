@@ -98,6 +98,7 @@ impl CastleApp {
         people.touch.tap = None;
         people.touch.last_tap = None;
         people.auto_fit = false;
+        people.centering = None;
         let node = people.touch.node.take();
         people.drag = if multiple_fingers { None } else { node };
         Some(if people.drag.is_some() {
@@ -124,6 +125,7 @@ impl CastleApp {
 
     pub(in crate::ui) fn pan_people_graph(&mut self, delta: Point<Pixels>, cx: &mut Context<Self>) {
         self.people.graph_origin += delta;
+        self.people.centering = None;
         self.people.auto_fit = false;
         cx.notify();
     }

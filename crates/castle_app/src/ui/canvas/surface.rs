@@ -1,16 +1,17 @@
 use super::{
-    CastleApp, OpenCanvas, PlacementTool, canvas_button,
-    edge_path::{EdgeCurve, edge_arrow},
-    edges::canvas_color,
-    geometry::display,
+    CastleApp, OpenCanvas, PlacementTool, arrows::Arrow, canvas_button, edge_path::EdgeCurve,
+    geometry::display, gestures::Click, task_cards::task_for_node, task_relations::arrow_inks,
 };
 use crate::theme::*;
 use castle_runtime::{AppSnapshot, CanvasNodeKind};
 use gpui::{
-    AnyElement, Bounds, Context, ExternalPaths, MouseButton, MouseDownEvent, PathBuilder,
-    RenderImage, SharedString, canvas, div, point, prelude::*, px, rgb, rgba, size,
+    AnyElement, Bounds, Context, ExternalPaths, MouseButton, MouseDownEvent, RenderImage, canvas,
+    div, point, prelude::*, px, rgb, rgba, size,
 };
-use std::sync::{Arc, OnceLock};
+use std::{
+    collections::HashMap,
+    sync::{Arc, OnceLock},
+};
 impl CastleApp {
     pub(super) fn render_canvas_surface(
         &self,
@@ -20,6 +21,7 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         active.markdown.borrow_mut().begin_frame();
+        active.drawing.begin_frame();
         active.suspend_offscreen_widget(window, cx);
         let viewport = active.viewport;
 
@@ -30,6 +32,8 @@ impl CastleApp {
         #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
         self.prepare_browsers(active, &nodes);
         let room = active.scroll.bounds().size;
+        // The tasks the arrows on screen join, by card.
+        let mut tasks = HashMap::new();
         let connections = edge_indices
             .into_iter()
             .filter_map(|i| {
@@ -46,33 +50,33 @@ impl CastleApp {
                     .get("label")
                     .and_then(|v| v.as_str())
                     .is_some_and(|s| !s.is_empty());
-                (active.initial_fit || curve.visible_in(room, viewport.zoom as f32, labeled))
-                    .then_some((edge, curve))
+                if !active.initial_fit && !curve.visible_in(room, viewport.zoom as f32, labeled) {
+                    return None;
+                }
+                let mut task = |index: usize| {
+                    *tasks
+                        .entry(index)
+                        .or_insert_with(|| task_for_node(library, &data.nodes[index]))
+                };
+                let inks = arrow_inks(edge, task(from), task(to));
+                Some((edge, curve, inks))
             })
             .collect::<Vec<_>>();
         let hit_paths = connections
             .iter()
-            .map(|(edge, curve)| (edge.id.clone(), *curve))
+            .map(|(edge, curve, _)| (edge.id.clone(), *curve))
             .collect::<Vec<_>>();
         let mut lines = connections
             .iter()
-            .map(|(edge, curve)| {
-                let property = |key| edge.properties.get(key).and_then(|value| value.as_str());
-                let selected = active.selected_edge.as_deref() == Some(edge.id.as_str());
-                (
-                    *curve,
-                    canvas_color(property("color"), 0x717171),
-                    selected,
-                    property("fromEnd") == Some("arrow"),
-                    property("toEnd") != Some("none"),
-                    super::task_relations::EdgeRelation::of(edge).and_then(|r| r.dash()),
-                )
+            .map(|(edge, curve, inks)| {
+                let drawn = curve.prefix(active.motion.reveal(&edge.id));
+                Arrow::new(active, edge, drawn, *inks)
             })
             .collect::<Vec<_>>();
         let wire = active.wire_preview();
         let target = wire.and_then(|(_, target)| target);
         if let Some((curve, _)) = wire {
-            lines.push((curve, ACCENT, true, false, true, None));
+            lines.push(Arrow::wire(curve));
         }
         let initial_fit = active.initial_fit;
         let board = active.focus.clone();
@@ -85,7 +89,8 @@ impl CastleApp {
             move |bounds, window, _cx| {
                 #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
                 super::magnify::listen(weak.clone(), window, _cx);
-                if initial_fit || previews_changed || start_previews {
+                let resized = !initial_fit && room != bounds.size;
+                if initial_fit || resized || previews_changed || start_previews {
                     window.on_next_frame(move |window, cx| {
                         let _ = weak.update(cx, |this, cx| {
                             if let Some(active) = &mut this.canvas.active
@@ -106,12 +111,31 @@ impl CastleApp {
                                             active.space_pan = false;
                                             active.drag = None;
                                             active.gesture = None;
+                                            active.map_zoom = Default::default();
                                             active.connection = Default::default();
                                             cx.notify();
                                         }
                                     },
                                 ));
                                 this.restore_canvas_view(cx);
+                            }
+                            if resized
+                                && let Some(active) = &mut this.canvas.active
+                                && active.focus == board
+                                && !active.initial_fit
+                            {
+                                let size = active.scroll.bounds().size;
+                                if size != room {
+                                    active.motion.stop_camera();
+                                    active.viewport = active.viewport.resized(
+                                        &active.document.data.nodes,
+                                        active.drawing.bounds(),
+                                        room,
+                                        size,
+                                    );
+                                    active.min_zoom = active.min_zoom.min(active.viewport.zoom);
+                                    cx.notify();
+                                }
                             }
                             if previews_changed {
                                 this.refresh_canvas_web_previews(cx);
@@ -127,36 +151,67 @@ impl CastleApp {
             move |bounds, hitbox, window, _| {
                 // Every touch passes here first, even one a control over the
                 // board claims, so a pan never starts from a control.
-                #[cfg(target_os = "ios")]
                 {
                     let touch_owner = zoom_owner.clone();
                     let hitbox = hitbox.clone();
                     window.on_mouse_event(
                         move |event: &gpui::TouchDragEvent, phase, window, cx| {
-                            if phase != gpui::DispatchPhase::Capture
-                                || event.phase != gpui::TouchPhase::Started
-                            {
+                            if phase != gpui::DispatchPhase::Capture {
                                 return;
                             }
                             let on_board = hitbox.should_handle_scroll(window);
-                            let _ = touch_owner.update(cx, |this, _| {
-                                if let Some(active) = &mut this.canvas.active {
-                                    active
-                                        .touch
-                                        .touch_started(on_board.then_some(event.start_position));
-                                }
+                            let _ = touch_owner.update(cx, |this, cx| {
+                                this.touch_canvas(event, on_board, window, cx);
                             });
                         },
                     );
                 }
-                // Only an active widget may claim wheel input before the board.
+                let board = hitbox.clone();
+                let pinch_owner = zoom_owner.clone();
+                window.on_mouse_event(move |event: &gpui::PinchEvent, phase, _, cx| {
+                    if phase == gpui::DispatchPhase::Capture {
+                        let _ = pinch_owner.update(cx, |this, cx| {
+                            if this.pinch_canvas(
+                                event.position,
+                                f64::from(event.delta),
+                                event.phase == gpui::TouchPhase::Started,
+                                matches!(
+                                    event.phase,
+                                    gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled
+                                ),
+                                cx,
+                            ) {
+                                cx.stop_propagation();
+                            }
+                        });
+                    }
+                });
+                // A selected map or the dialog preview owns wheel zoom over
+                // its bounds. Elsewhere the board keeps its usual shortcuts.
                 window.on_mouse_event(move |event: &gpui::ScrollEvent, phase, window, cx| {
-                    if phase != gpui::DispatchPhase::Capture || !hitbox.should_handle_scroll(window)
-                    {
+                    if phase != gpui::DispatchPhase::Capture {
                         return;
                     }
+                    let on_board = hitbox.should_handle_scroll(window);
                     let _ = zoom_owner.update(cx, |this, cx| {
+                        let dialog = this
+                            .canvas
+                            .active
+                            .as_ref()
+                            .is_some_and(|active| active.card_dialog.is_some());
+                        if (on_board || dialog) && this.scroll_canvas_map(event, cx) {
+                            cx.stop_propagation();
+                            return;
+                        }
+                        if !on_board || dialog {
+                            return;
+                        }
                         if let Some(active) = &mut this.canvas.active {
+                            if active.scroll_pdf(event) {
+                                cx.stop_propagation();
+                                cx.notify();
+                                return;
+                            }
                             // GPUI locks a finger's scroll to one axis, so
                             // fingers pan and pinch the board through UIKit,
                             // in `magnify`, instead.
@@ -165,7 +220,21 @@ impl CastleApp {
                                 cx.stop_propagation();
                                 return;
                             }
-                            if active.widget_at(event.position, cx) {
+                            if active.live_widget_at(event.position, cx) {
+                                return;
+                            }
+                            // Leave Option-wheel to scrollable card content.
+                            if event.modifiers.alt
+                                && active.gesture.is_none()
+                                && active
+                                    .widget_at(active.canvas_world_point(Some(event.position)))
+                                    .is_some_and(|node| {
+                                        matches!(
+                                            node.kind,
+                                            CanvasNodeKind::Text | CanvasNodeKind::File
+                                        )
+                                    })
+                            {
                                 return;
                             }
                             let delta = f64::from(f32::from(event.delta.pixel_delta(px(16.)).y));
@@ -179,43 +248,9 @@ impl CastleApp {
                         }
                     });
                 });
-                super::gestures::capture_pointer(pointer_owner, window);
-                for (curve, color, selected, from_arrow, to_arrow, dash) in lines {
-                    let mut path = PathBuilder::stroke(px(
-                        (if selected { 2.5 } else { 2. }) * viewport.zoom as f32
-                    ));
-                    let start = bounds.origin + curve.from;
-                    let end = bounds.origin + curve.to;
-                    let ctrl_from = bounds.origin + curve.control_from;
-                    let ctrl_to = bounds.origin + curve.control_to;
-                    match dash {
-                        Some(dash) => dashed_curve(
-                            &mut path,
-                            curve,
-                            bounds.origin,
-                            dash * viewport.zoom as f32,
-                        ),
-                        None => {
-                            path.move_to(start);
-                            path.cubic_bezier_to(end, ctrl_from, ctrl_to);
-                        }
-                    }
-                    let ink = rgb(if selected { ACCENT_HOVER } else { color });
-                    if let Ok(path) = path.build() {
-                        window.paint_path(path, ink);
-                    }
-                    if from_arrow || to_arrow {
-                        let mut arrows = PathBuilder::fill();
-                        if from_arrow {
-                            edge_arrow(&mut arrows, ctrl_from, start, viewport.zoom as f32);
-                        }
-                        if to_arrow {
-                            edge_arrow(&mut arrows, ctrl_to, end, viewport.zoom as f32);
-                        }
-                        if let Ok(path) = arrows.build() {
-                            window.paint_path(path, ink);
-                        }
-                    }
+                super::gestures::capture_pointer(pointer_owner, board, window);
+                for line in lines {
+                    line.paint(bounds.origin, viewport.zoom as f32, window);
                 }
             },
         )
@@ -223,6 +258,12 @@ impl CastleApp {
         .top_0()
         .left_0()
         .size_full();
+        let map_visible = nodes.iter().any(|&i| {
+            let node = &data.nodes[i];
+            node.properties.contains_key("castleElement")
+                && active.visible_rect(active.rect_for(node))
+                && super::map_card::Location::read(node).is_some()
+        });
         let stage = div()
             .relative()
             .flex_none()
@@ -251,7 +292,7 @@ impl CastleApp {
                         )
                     }),
             )
-            .when(data.nodes.is_empty() && active.tool.is_none(), |stage| {
+            .when(data.nodes.is_empty() && active.tool.is_none() && active.drawing.tool.is_none() && active.drawing.is_empty(), |stage| {
                 stage.child(
                     div()
                         .absolute()
@@ -277,7 +318,7 @@ impl CastleApp {
                                     div()
                                         .text_size(px(12.))
                                         .text_color(rgb(TEXT))
-                                        .child("Start with a card"),
+                                        .child("Start with a card or drawing"),
                                 )
                                 .text_size(px(10.))
                                 .child(if active.local_path.is_none() {
@@ -289,53 +330,9 @@ impl CastleApp {
                 )
             })
             .child(edges)
-            .children(connections.into_iter().filter_map(|(edge, curve)| {
-                let id = edge.id.clone();
-                let center = (curve.from + curve.to) / 2.;
-                let label = edge
-                    .properties
-                    .get("label")
-                    .and_then(|value| value.as_str())
-                    .filter(|label| !label.is_empty())?;
-                let scale = viewport.zoom as f32;
-                let width = (label.chars().count() as f32 * 6. + 16.).clamp(22., 250.) * scale;
-                Some(
-                    canvas_button(
-                        SharedString::from(format!("canvas-edge-{id}")),
-                        super::CanvasText::new(label.to_owned(), viewport.zoom),
-                        active.selected_edge.as_deref() == Some(&id),
-                    )
-                    .absolute()
-                    .left(center.x - px(width / 2.))
-                    .top(center.y - px(10. * scale))
-                    .w(px(width))
-                    .h(px(20. * scale))
-                    .p_0()
-                    .justify_center()
-                    .text_size(super::viewport::zoomed_font_size(10., viewport.zoom))
-                    .line_height(px(14. * scale))
-                    .truncate()
-                    .bg(rgb(0x101010))
-                    .border(px(scale))
-                    .border_color(rgb(LINE))
-                    .when(!placing, |button| {
-                        button.on_click(cx.listener(
-                            move |this, event: &gpui::ClickEvent, window, cx| {
-                                cx.stop_propagation();
-                                this.select_canvas_edge(&id, cx);
-                                if event.click_count() == 2
-                                    && let Some(active) = &mut this.canvas.active
-                                    && let Some(input) = &active.value
-                                {
-                                    active.details_open = true;
-                                    cx.notify();
-                                    gpui::Focusable::focus_handle(input, cx).focus(window, cx);
-                                }
-                            },
-                        ))
-                    })
-                    .when(placing, |button| button.cursor_crosshair()),
-                )
+            .children(connections.into_iter().filter_map(|(edge, curve, inks)| {
+                if active.motion.reveal(&edge.id) < 0.5 { return None; }
+                self.render_arrow_mark(active, edge, curve, inks.map(|(ink, _)| ink), cx)
             }))
             .children(
                 nodes
@@ -357,10 +354,24 @@ impl CastleApp {
                         )
                     }),
             )
+            .child(active.render_drawings())
+            .when(active.drawing.tool.is_some(), |stage| stage.child(self.drawing_input(cx)))
             .children(active.drag_guides(&nodes))
-            .when_some(self.render_relate_menu(active, cx), |stage, menu| {
-                stage.child(menu)
+            .children(self.render_resize_handles(active, cx))
+            .children(self.render_port(active, cx))
+            .when(map_visible, |stage| {
+                // One readable credit under the board controls, independent of card zoom.
+                stage.child(
+                    super::map_card::map_credit("canvas-map-credit")
+                        .absolute()
+                        .right(px(14.))
+                        .bottom_0()
+                        .px_1()
+                        .bg(rgb(CANVAS))
+                        .occlude(),
+                )
             })
+            .children(active.relation_menu.as_ref().map(|menu| menu.render(active)))
             .when_some(active.connection.drop_menu(), |stage, (source, x, y)| {
                 let mut position = viewport.position(x, y);
                 let room = active.scroll.bounds().size;
@@ -375,7 +386,7 @@ impl CastleApp {
                 let source_task = (active.local_path.is_none())
                     .then(|| {
                         let node = data.nodes.iter().find(|node| node.id == source.id)?;
-                        super::task_cards::task_for_node(library, node)
+                        task_for_node(library, node)
                     })
                     .flatten()
                     .map(|task| task.id.clone());
@@ -477,7 +488,7 @@ impl CastleApp {
                         }),
                 )
             })
-            .when_some(active.gesture.and_then(|g| g.bounds()), |stage, bounds| {
+            .when_some(active.gesture.as_ref().and_then(|g| g.bounds()), |stage, bounds| {
                 let origin = viewport.position(bounds.x, bounds.y);
                 stage.child(
                     div()
@@ -491,8 +502,10 @@ impl CastleApp {
                         .bg(rgba((ACCENT << 8) | 0x26)),
                 )
             });
+        let app = cx.weak_entity();
         div()
             .id("canvas-scroll")
+            .debug_selector(|| "canvas-scroll".into())
             .flex_1()
             .min_h_0()
             .min_w_0()
@@ -520,16 +533,7 @@ impl CastleApp {
                         .filter(|(_, d)| *d <= 8.)
                         .min_by(|a, b| a.1.total_cmp(&b.1));
                     if let Some((id, _)) = hit {
-                        this.select_canvas_edge(id, cx);
-                        if event.click_count == 2
-                            && let Some(active) = &mut this.canvas.active
-                            && let Some(input) = &active.value
-                        {
-                            window.prevent_default();
-                            active.details_open = true;
-                            cx.notify();
-                            gpui::Focusable::focus_handle(input, cx).focus(window, cx);
-                        }
+                        this.press_canvas_edge(id, event.position, event.click_count, window, cx);
                     } else if event.click_count == 2 {
                         // The surface's default mouse-down focus would steal
                         // the first keystrokes from the new inline editor.
@@ -539,12 +543,27 @@ impl CastleApp {
                             PlacementTool::Card(CanvasNodeKind::Text).bounds(center, center);
                         this.request_card(CanvasNodeKind::Text, bounds, None, window, cx);
                     } else {
-                        this.set_canvas_selection(Default::default(), cx);
                         this.begin_canvas_surface(event, window, cx);
+                        if let Some(active) = &mut this.canvas.active {
+                            active.set_pan_click(Click::Deselect);
+                        }
                     }
                 }),
             )
             .track_scroll(&active.scroll)
+            .drag_over(
+                move |style, _: &crate::ui::document_tabs::Document, _, cx| {
+                    if app
+                        .upgrade()
+                        .is_some_and(|app| app.read(cx).document_tabs.dragging_link())
+                    {
+                        style.border_2().border_color(rgb(ACCENT))
+                    } else {
+                        style
+                    }
+                },
+            )
+            .on_drop(cx.listener(Self::drop_canvas_tab))
             .when(active.local_path.is_none(), |surface| {
                 surface
                     .drag_over(|style, _: &ExternalPaths, _, _| {
@@ -634,36 +653,4 @@ pub(super) fn canvas_grid(spacing: f32, pan_x: f32, pan_y: f32) -> impl IntoElem
     )
     .absolute()
     .size_full()
-}
-
-/// Traces `curve` as dashes `dash` long with gaps as long, for relation
-/// arrows that are not blockers.
-fn dashed_curve(
-    path: &mut PathBuilder,
-    curve: super::edge_path::EdgeCurve,
-    origin: gpui::Point<gpui::Pixels>,
-    dash: f32,
-) {
-    const STEPS: usize = 96;
-    let dash = dash.max(1.);
-    let mut previous = curve.at(0.);
-    let mut travelled = 0.;
-    let mut drawing = true;
-    path.move_to(origin + previous);
-    for step in 1..=STEPS {
-        let next = curve.at(step as f32 / STEPS as f32);
-        let delta = next - previous;
-        travelled += f32::from(delta.x).hypot(f32::from(delta.y));
-        if drawing {
-            path.line_to(origin + next);
-        }
-        if travelled >= dash {
-            travelled = 0.;
-            drawing = !drawing;
-            if drawing {
-                path.move_to(origin + next);
-            }
-        }
-        previous = next;
-    }
 }

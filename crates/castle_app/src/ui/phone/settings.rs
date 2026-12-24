@@ -15,7 +15,11 @@ use super::{TopBar, navigation::MoreMenu, tab_bar_clearance};
 use crate::{
     route::Route,
     theme::*,
-    ui::{CastleApp, icons::icon, markdown_help},
+    ui::{
+        CastleApp,
+        icons::{icon, row_icon},
+        markdown_help,
+    },
 };
 
 const ROW_HEIGHT: f32 = 50.;
@@ -125,7 +129,7 @@ impl RenderOnce for Row {
                     .items_center()
                     .justify_center()
                     .bg(rgba((self.tint << 8) | 0x29))
-                    .child(icon(self.icon, 16, self.tint)),
+                    .child(row_icon(self.icon, self.tint)),
             )
             .child(
                 div()
@@ -186,25 +190,26 @@ impl CastleApp {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| project.display().to_string());
-        let cloud = if self.cloud_label.is_empty() {
-            "Off".to_owned()
-        } else {
-            self.cloud_label.clone()
-        };
+        let cloud = self.project_cloud.label().unwrap_or("Off").to_owned();
         let available = self.client.is_some();
         let preferences = self.library_state.preferences();
         vec![
             Section::new("Library")
                 .row(
-                    Row::new("settings-library", "folder-open", ACCENT_HOVER, "Library")
-                        .value(library_name),
+                    Row::new(
+                        "settings-library",
+                        self.project_icon().glyph(),
+                        TEXT,
+                        "Library",
+                    )
+                    .value(library_name),
                 )
                 .row(
                     Row::new(
                         "settings-switch-library",
                         "exchange",
                         ACCENT_HOVER,
-                        "Switch Library",
+                        "Switch Project",
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.show_library_chooser(cx))),
                 )

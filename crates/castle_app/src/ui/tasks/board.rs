@@ -1,15 +1,19 @@
-use castle_runtime::{Task, TaskMoveTarget, TaskStatus};
+use crate::ui::motion::FADE;
+use castle_runtime::{Task, TaskStatus};
 use chrono::NaiveDate;
-use gpui::{Context, Div, FontWeight, Role, SharedString, Stateful, div, prelude::*, px, rgb};
+use gpui::{
+    Context, Div, FontWeight, Role, ScrollHandle, SharedString, Stateful, div, prelude::*, px, rgb,
+};
 
 use super::{
     CastleApp, TASK_STATUSES,
     browser::{due_color, progress},
-    form::readable_status,
+    card_drag::CARD_GAP,
     ordering::TaskFace,
     presentation::{due_label, task_date},
+    readable_status,
     relations::{parent_title, waiting_label},
-    status_color,
+    status_color, status_icon,
 };
 use crate::{theme::*, ui::icons::icon};
 
@@ -40,17 +44,29 @@ impl CastleApp {
             .px_4()
             .py_3()
             .overflow_x_scroll();
-        self.task_order_keys(board, cx).children(
+        // Keep every status available as a drop target while moving a card.
+        let show_empty = self.library_state.preferences().show_empty_task_columns
+            || self.tasks.card_drag.is_some();
+        let board = self.task_order_keys(board, cx);
+        if !show_empty && tasks.is_empty() {
+            return board.child(self.empty_tasks(cx).w_full());
+        }
+        board.children(
             TASK_STATUSES
                 .into_iter()
-                .filter(|status| self.tasks.filter.is_none_or(|filter| filter == *status))
-                .map(|status| {
-                    let column = tasks
+                .zip(&self.tasks.board_scroll)
+                .filter(|(status, _)| self.tasks.filter.is_none_or(|filter| filter == *status))
+                .filter_map(|(status, scroll)| {
+                    let mut column = tasks
                         .iter()
                         .copied()
                         .filter(|task| task.status == status)
                         .collect::<Vec<_>>();
-                    self.task_column(status, &column, today, cx)
+                    if let Some(drag) = &self.tasks.card_drag {
+                        drag.project(status, &mut column);
+                    }
+                    (show_empty || !column.is_empty())
+                        .then(|| self.task_column(status, scroll, &column, today, cx))
                 }),
         )
     }
@@ -58,24 +74,30 @@ impl CastleApp {
     fn task_column(
         &self,
         status: TaskStatus,
+        scroll: &ScrollHandle,
         tasks: &[&Task],
         today: NaiveDate,
         cx: &mut Context<Self>,
     ) -> Div {
         let list = div()
+            .debug_selector(|| format!("task-column-{}", status.as_str()))
             .id(SharedString::from(format!(
                 "task-column-{}",
                 status.as_str()
             )))
             .min_h_0()
             .flex_1()
+            .track_scroll(scroll)
             .overflow_y_scroll()
             .pb_3()
-            .children(
-                tasks
-                    .iter()
-                    .map(|task| self.task_card(task, today, cx).into_any_element()),
-            );
+            .children(tasks.iter().enumerate().map(|(index, task)| {
+                if let Some(drag) = &self.tasks.card_drag
+                    && drag.task.id == task.id
+                {
+                    return self.card_destination(drag, today, cx).into_any_element();
+                }
+                self.task_card(task, index, today, cx).into_any_element()
+            }));
         div()
             .min_w(px(216.))
             .flex_1()
@@ -92,15 +114,7 @@ impl CastleApp {
                     .px_1()
                     .text_size(px(13.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(icon(
-                        if status == TaskStatus::Done {
-                            "tick-circle"
-                        } else {
-                            "circle"
-                        },
-                        12,
-                        status_color(status),
-                    ))
+                    .child(icon(status_icon(status), 12, status_color(status)))
                     .child(readable_status(status))
                     .child(
                         div()
@@ -109,20 +123,40 @@ impl CastleApp {
                             .child(tasks.len().to_string()),
                     ),
             )
-            .child(self.task_drop_target(list, TaskMoveTarget::End(status), cx))
+            .child(self.card_drop_target(list, status, scroll, tasks.len(), cx))
     }
 
-    fn task_card(&self, task: &Task, today: NaiveDate, cx: &mut Context<Self>) -> impl IntoElement {
+    fn task_card(
+        &self,
+        task: &Task,
+        index: usize,
+        today: NaiveDate,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let id = task.id.clone();
         let card_id = SharedString::from(format!("task-card-{id}"));
+        let landing = self
+            .tasks
+            .keyboard_landing
+            .as_ref()
+            .filter(|(moved, _)| moved == &id)
+            .map(|(_, start)| {
+                let t = cx
+                    .background_executor()
+                    .now()
+                    .duration_since(*start)
+                    .as_secs_f32()
+                    / FADE.as_secs_f32();
+                gpui::ease_out_quint()(t.min(1.))
+            });
         let card = self
             .task_card_face(task, today)
+            .when(self.tasks_busy(&id), |card| card.border_color(rgb(ACCENT)))
             .id(card_id.clone())
             .debug_selector(move || card_id.to_string())
             .when(self.task_selected(&id), |card| {
                 card.track_focus(&self.task_list_focus)
             })
-            .mb_2()
             .cursor_pointer()
             .hover(|card| card.bg(rgb(HOVER)))
             .focus(|card| card.border_color(rgb(ACCENT_HOVER)))
@@ -134,8 +168,23 @@ impl CastleApp {
                     this.task_list_focus.focus(window, cx);
                 }
             }));
-        let card = self.task_reorderable(card, task, TaskFace::Card, cx);
-        self.task_context_menu(card, task, cx)
+        let face = div().child(self.task_context_menu(card, task, cx));
+        let face = match &self.tasks.card_drag {
+            Some(drag) => drag
+                .shift_neighbor(face, task.status, index)
+                .into_any_element(),
+            None => face.into_any_element(),
+        };
+        let slot = div()
+            .id(SharedString::from(format!("task-slot-{}", task.id)))
+            .mb(CARD_GAP)
+            .when_some(landing, |slot, t| {
+                slot.relative()
+                    .top(px(-8. * (1. - t)))
+                    .opacity(0.65 + 0.35 * t)
+            })
+            .child(face);
+        self.task_reorderable(slot, task, TaskFace::Card(index), cx)
     }
 
     /// What a card looks like, on the board and while it is dragged.
@@ -149,11 +198,7 @@ impl CastleApp {
             .p_3()
             .border_1()
             .rounded_md()
-            .border_color(rgb(if selected || self.tasks_busy(&task.id) {
-                ACCENT
-            } else {
-                LINE
-            }))
+            .border_color(rgb(if selected { ACCENT } else { LINE }))
             .bg(rgb(if selected { ACTIVE } else { PANEL }))
             .child(
                 div()

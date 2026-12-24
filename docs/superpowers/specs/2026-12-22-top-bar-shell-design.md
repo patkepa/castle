@@ -45,7 +45,7 @@ It fails if it looks busier than today, if the five sidebars look unrelated, or 
 
 - 48px tall, full width, `NAV` background, one hairline below. The height is one shared constant, also used to position the chat and settings overlays.
 - App names are text only, 13px. The current app has `TEXT` on a rounded `ACTIVE` pill. Others are `MUTED` and brighten on hover. No accent color.
-- The Castle icon is the app icon's TC mark, drawn in a 26px bordered square because the black icon file disappears against the bar. It opens settings.
+- The project icon opens Settings. By default it shows the same black-and-white Ridgeline fortress as the app icon. Each project can choose its own icon.
 - Chat and Search are icon buttons with tooltips. They open the existing chat panel and search palette. The chat icon is highlighted while chat is open.
 - Clicking an app opens its start page, as the sidebar does today.
 - Every item can be reached with Tab, shows focus, and has an accessibility label.

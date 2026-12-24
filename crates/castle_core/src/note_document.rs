@@ -25,6 +25,8 @@ pub struct NoteDocument {
 /// What a note's file has around its blocks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Frame {
+    /// Embedded fields are always read as a body, even if they start with `---`.
+    field: bool,
     /// The byte order mark and frontmatter, as they stand in the file.
     head: String,
     /// Only present when editing a whole note. A repeated heading lives in
@@ -242,6 +244,16 @@ impl Block {
             Content::Paragraph(text) | Content::Heading { text, .. } => Some(text),
             _ => None,
         }
+    }
+
+    /// Display fences have to stay on their own lines when editing or pasting.
+    fn is_display_math(&self) -> bool {
+        matches!(&self.content, Content::Paragraph(text) if text.text.len() == ATOM.len_utf8()
+            && matches!(&text.atoms[..], [Atom::Math { display: true, .. }]))
+    }
+
+    fn accepts_prose(&self) -> bool {
+        self.text().is_some() && !self.is_display_math()
     }
 
     pub fn text_mut(&mut self) -> Option<&mut Text> {

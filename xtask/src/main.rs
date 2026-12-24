@@ -173,7 +173,18 @@ impl Xtask {
                 self.lint(Scope::Gpui)
             }
             Task::Clean => self.cargo(["clean"]),
-            Task::Dev { args, .. } => self.run_binary("castle-app", args),
+            Task::Dev { args, .. } => {
+                let run = [
+                    "run",
+                    "--locked",
+                    "-p",
+                    "castle-app",
+                    "--features",
+                    "dev-assets",
+                    "--",
+                ];
+                self.cargo(run.map(OsString::from).into_iter().chain(args))
+            }
             Task::Format { check } => self.format(check),
             Task::Generate {
                 command: GenerateTask::Contracts,

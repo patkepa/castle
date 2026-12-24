@@ -278,9 +278,9 @@ impl TursoKnowledgeIndex {
         &self,
         operation: impl AsyncFnOnce(&Connection) -> Result<T> + Send,
     ) -> Result<T> {
-        // iOS dispatch queues have small stacks. Turso parses nested search SQL
+        // Apple dispatch queues have small stacks. Turso parses nested search SQL
         // synchronously on the thread driving this current-thread runtime.
-        #[cfg(target_os = "ios")]
+        #[cfg(target_vendor = "apple")]
         {
             std::thread::scope(|scope| {
                 std::thread::Builder::new()
@@ -291,7 +291,7 @@ impl TursoKnowledgeIndex {
                     .map_err(|_| anyhow!("Castle knowledge-query worker stopped"))?
             })
         }
-        #[cfg(not(target_os = "ios"))]
+        #[cfg(not(target_vendor = "apple"))]
         self.run_query(operation)
     }
 
@@ -1603,6 +1603,28 @@ mod tests {
         publisher.publish(&projection).unwrap();
         let index = TursoKnowledgeIndex::open(&publisher).unwrap();
         (root, index)
+    }
+
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn indexed_search_works_from_a_small_dispatch_stack() {
+        let (_root, index) = fixture();
+        std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(move || {
+                for query in ["Warszawa", "zazolc gesla"] {
+                    let response = index
+                        .search(SearchRequest {
+                            query: query.to_owned(),
+                            ..SearchRequest::default()
+                        })
+                        .unwrap();
+                    assert_eq!(response.results[0].note_id, "notes/warsaw");
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]

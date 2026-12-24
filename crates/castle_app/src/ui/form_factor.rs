@@ -60,6 +60,7 @@ pub(in crate::ui) struct Metrics {
     pub library_page: Rems,
     /// Space below a library page. Lists scroll through it.
     pub library_page_bottom: Rems,
+    pub library_heading: Pixels,
     /// Inset of the playlist controls within a library page.
     pub library_inset_x: Rems,
     pub library_inset_top: Rems,
@@ -87,13 +88,14 @@ pub(in crate::ui) struct Metrics {
 const DESKTOP_METRICS: Metrics = Metrics {
     library_page: rems(2.),
     library_page_bottom: rems(4.),
+    library_heading: px(26.),
     library_inset_x: rems(0.),
     library_inset_top: rems(0.),
     framed_lists: true,
     reader_inset_x: rems(2.5),
-    reader_inset_y: rems(3.),
-    note_title_size: px(48.),
-    note_title_line_height: px(52.),
+    reader_inset_y: rems(2.),
+    note_title_size: px(40.),
+    note_title_line_height: px(46.),
     note_touch_target: px(44.),
     editor_bar_inset_x: rems(2.),
     editor_bar_top: rems(1.5),
@@ -107,6 +109,7 @@ const DESKTOP_METRICS: Metrics = Metrics {
 const PHONE_METRICS: Metrics = Metrics {
     library_page: rems(0.),
     library_page_bottom: rems(0.),
+    library_heading: px(22.),
     library_inset_x: rems(1.),
     library_inset_top: rems(0.5),
     framed_lists: false,
@@ -141,7 +144,7 @@ pub(in crate::ui) struct Policy {
     pub chat_searches_library: bool,
     /// The library always shows a list, whatever the saved view mode.
     pub fixed_list_view: bool,
-    /// Library pages offer New note and New folder buttons. The phone offers
+    /// Library pages offer the Add menu. The phone offers
     /// a floating orb instead.
     pub library_creation_buttons: bool,
     /// Focusing a text field raises the on-screen keyboard.

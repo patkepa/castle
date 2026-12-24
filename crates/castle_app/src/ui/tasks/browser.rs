@@ -6,7 +6,7 @@ use gpui::{
     App, Context, Div, FontWeight, Role, SharedString, Stateful, Window, div, prelude::*, px, rgb,
 };
 
-use gpui_kit::component::{Disableable, checkbox::Checkbox};
+use gpui_kit::base::Checkbox;
 
 use super::{
     CastleApp,
@@ -15,32 +15,44 @@ use super::{
     presentation::{
         DateGroup, PERSONAL, TaskGroup, default_task, due_label, task_date, task_matches,
     },
+    readable_status,
     relations::{parent_title, waiting_label},
     status_color,
 };
 use crate::{
     theme::*,
     ui::actions::{LibraryDown, LibraryUp, TaskListFirst, TaskListLast},
+    ui::controls::{completion_checkbox, completion_indicator},
 };
 
 enum ListRow<'a> {
-    Header(DateGroup),
+    Header(DateGroup, f32),
     Task(&'a Task),
 }
 
-fn list_rows(mut tasks: Vec<&Task>, today: NaiveDate) -> Vec<ListRow<'_>> {
+fn list_rows<'a>(
+    mut tasks: Vec<&'a Task>,
+    today: NaiveDate,
+    state: &super::TasksState,
+) -> Vec<ListRow<'a>> {
     // The incoming order already reflects each task's persisted sort order.
     // Within a day, tasks waiting on unfinished blockers follow those ready.
-    tasks.sort_by_key(|task| (DateGroup::for_task(task, today), task.waiting));
-    let mut group = None;
+    let section = |task: &Task| {
+        state
+            .completing
+            .get(&task.id)
+            .map_or_else(|| DateGroup::for_task(task, today), |c| c.group)
+    };
+    tasks.sort_by_key(|task| (section(task), task.waiting));
     let mut rows = Vec::new();
-    for task in tasks {
-        let next = DateGroup::for_task(task, today);
-        if group != Some(next) {
-            rows.push(ListRow::Header(next));
-            group = Some(next);
-        }
-        rows.push(ListRow::Task(task));
+    for group in tasks.chunk_by(|a, b| section(a) == section(b)) {
+        // Let the heading leave with the last row in the section.
+        let remaining = group
+            .iter()
+            .map(|task| state.completing.get(&task.id).map_or(1., |c| c.remaining))
+            .fold(0., f32::max);
+        rows.push(ListRow::Header(section(group[0]), remaining));
+        rows.extend(group.iter().copied().map(ListRow::Task));
     }
     rows
 }
@@ -57,6 +69,9 @@ impl CastleApp {
             .tasks
             .iter()
             .filter(|task| {
+                if task.status == TaskStatus::Done && self.tasks.completing.contains_key(&task.id) {
+                    return task_matches(task, None, &query);
+                }
                 self.tasks.group.matches(task, today)
                     && (!self.tasks.hide_completed
                         || self.tasks.group == TaskGroup::Completed
@@ -69,7 +84,16 @@ impl CastleApp {
         visible
     }
 
+    pub(in crate::ui) fn resume_task_selection(&mut self, cx: &mut Context<Self>) {
+        if self.tasks.selected.is_some() || self.tasks.inspector_dismissed {
+            self.reconcile_task_selection(cx);
+        } else {
+            self.reset_task_selection(cx);
+        }
+    }
+
     pub(in crate::ui) fn reset_task_selection(&mut self, cx: &mut Context<Self>) {
+        self.tasks.completing.clear();
         let id = self.library_state.snapshot().and_then(|library| {
             let today = Local::now().date_naive();
             default_task(&self.visible_tasks(library, today, cx))
@@ -78,6 +102,7 @@ impl CastleApp {
         self.tasks.selected = id
             .filter(|_| {
                 self.policy().selects_first_task
+                    && !self.tasks.inspector_dismissed
                     && self.library_state.preferences().task_view_mode == TaskViewMode::List
             })
             .map(|id| SelectedTask::initial(id, cx));
@@ -158,6 +183,7 @@ impl CastleApp {
             name: name.clone(),
         }) {
             Ok(()) => {
+                self.library_state.preference_queued();
                 self.tasks.group_draft = None;
                 self.select_task_group(TaskGroup::Custom(name), cx);
                 cx.notify();
@@ -169,13 +195,63 @@ impl CastleApp {
         }
     }
 
+    pub(super) fn empty_tasks(&self, cx: &App) -> Div {
+        let query = self.task_search_input.read(cx).text().trim();
+        let (title, hint) = if !query.is_empty() {
+            (
+                "No matching tasks".to_owned(),
+                "Try a different search or clear the filter.",
+            )
+        } else if self.tasks.filter.is_some() {
+            (
+                "No tasks with this status".to_owned(),
+                "Choose another status to see more tasks.",
+            )
+        } else if self.tasks.form.is_some() {
+            (
+                "No tasks here yet".to_owned(),
+                "Save your task to see it here.",
+            )
+        } else if self.tasks.group == TaskGroup::All
+            && self
+                .library_state
+                .snapshot()
+                .is_some_and(|library| library.tasks.is_empty())
+        {
+            (
+                "No tasks yet".to_owned(),
+                "Choose New task to add your first one.",
+            )
+        } else {
+            let hint = match self.tasks.group {
+                TaskGroup::Completed => "Tasks you finish will appear here.",
+                TaskGroup::Today | TaskGroup::Upcoming => "Set a due date to see tasks here.",
+                TaskGroup::All => "You have no open tasks.",
+                _ => "Choose New task to add one here.",
+            };
+            (self.tasks.group.empty_title(), hint)
+        };
+        div()
+            .debug_selector(|| "task-empty-state".into())
+            .py_12()
+            .px_4()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_2()
+            .text_sm()
+            .text_color(rgb(TEXT))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(div().text_color(rgb(MUTED)).child(hint))
+    }
+
     pub(super) fn render_task_list(
         &self,
         tasks: Vec<&Task>,
         today: NaiveDate,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let rows = list_rows(tasks, today);
+        let rows = list_rows(tasks, today, &self.tasks);
         let has_selected = self.tasks.selected.as_ref().is_some_and(|selection| {
             rows.iter()
                 .any(|row| matches!(row, ListRow::Task(task) if task.id == selection.id))
@@ -209,20 +285,14 @@ impl CastleApp {
                 this.move_task_list_selection(ListMove::Last, window, cx)
             }));
         self.task_order_keys(list, cx)
-            .when(rows.is_empty(), |list| {
-                list.child(
-                    div()
-                        .p_3()
-                        .text_sm()
-                        .text_color(rgb(MUTED))
-                        .child("No tasks match."),
-                )
-            })
+            .when(rows.is_empty(), |list| list.child(self.empty_tasks(cx)))
             .children(rows.into_iter().map(|row| {
                 match row {
-                    ListRow::Header(group) => div()
+                    ListRow::Header(group, remaining) => div()
                         .flex_none()
-                        .h(px(38.))
+                        .h(px(38. * remaining))
+                        .overflow_hidden()
+                        .opacity(remaining)
                         .px_4()
                         .flex()
                         .items_center()
@@ -242,6 +312,11 @@ impl CastleApp {
                         let selected = self.task_selected(&id);
                         let row_id = SharedString::from(format!("task-list-{id}"));
                         let row = task_row_frame(selected)
+                            .when_some(self.tasks.completing.get(&id), |row, completion| {
+                                row.h(px(ROW_HEIGHT * completion.remaining))
+                                    .overflow_hidden()
+                                    .opacity(completion.remaining)
+                            })
                             .id(row_id.clone())
                             .debug_selector(move || row_id.to_string())
                             .when(selected, |row| row.track_focus(&self.task_list_focus))
@@ -256,7 +331,7 @@ impl CastleApp {
                                     .aria_label(format!(
                                         "{}, {}, {}",
                                         task.title,
-                                        super::form::readable_status(task.status),
+                                        readable_status(task.status),
                                         due_label(task, today)
                                     ))
                                     .focus(|style| style.border_color(rgb(ACCENT)))
@@ -286,7 +361,7 @@ impl CastleApp {
         let selected = self.task_selected(&task.id);
         task_row_frame(selected)
             .when(!selected, |row| row.bg(rgb(HOVER)).border_color(rgb(HOVER)))
-            .child(task_checkbox_face(task))
+            .child(completion_indicator(task.status == TaskStatus::Done))
             .child(self.task_row_content(task, today))
     }
 
@@ -347,12 +422,12 @@ impl CastleApp {
             return;
         };
         let today = Local::now().date_naive();
-        let tasks = list_rows(self.visible_tasks(library, today, cx), today)
+        let tasks = list_rows(self.visible_tasks(library, today, cx), today, &self.tasks)
             .into_iter()
             .enumerate()
             .filter_map(|(index, row)| match row {
                 ListRow::Task(task) => Some((index, task.id.as_str())),
-                ListRow::Header(_) => None,
+                ListRow::Header(..) => None,
             })
             .collect::<Vec<_>>();
         if tasks.is_empty() {
@@ -385,7 +460,7 @@ enum ListMove {
     Step(isize),
 }
 
-pub(super) fn due_color(task: &Task, today: NaiveDate) -> u32 {
+pub(in crate::ui) fn due_color(task: &Task, today: NaiveDate) -> u32 {
     match DateGroup::for_task(task, today) {
         DateGroup::Overdue => DANGER,
         DateGroup::Today => ACCENT_HOVER,
@@ -400,10 +475,12 @@ pub(super) fn progress(task: &Task) -> Option<String> {
     })
 }
 
+const ROW_HEIGHT: f32 = 56.;
+
 fn task_row_frame(selected: bool) -> Div {
     div()
         .flex_none()
-        .h(px(56.))
+        .h(px(ROW_HEIGHT))
         .w_full()
         .flex()
         .items_center()
@@ -415,25 +492,15 @@ fn task_row_frame(selected: bool) -> Div {
         .when(selected, |row| row.bg(rgb(ACTIVE)))
 }
 
-fn task_checkbox_face(task: &Task) -> Checkbox {
-    Checkbox::new(SharedString::from(format!("complete-{}", task.id)))
-        .checked(task.status == TaskStatus::Done)
-        .accessibility_label(format!("Complete {}", task.title))
-}
-
 fn task_row_labels(all: &[Task], task: &Task) -> Div {
     let waiting = waiting_label(all, task);
-    let status = match task.status {
-        TaskStatus::Blocked | TaskStatus::InProgress => {
-            Some(super::form::readable_status(task.status))
-        }
-        _ => None,
-    };
+    let status = (!matches!(task.status, TaskStatus::Todo | TaskStatus::Done))
+        .then(|| readable_status(task.status));
     let next = task
         .subtasks
         .iter()
         .find(|item| !item.completed)
-        .filter(|_| task.status != TaskStatus::Done)
+        .filter(|_| !task.status.is_closed())
         .map(|item| item.title.as_str());
     let preview = waiting
         .as_deref()
@@ -472,9 +539,12 @@ fn task_row_labels(all: &[Task], task: &Task) -> Div {
 impl CastleApp {
     pub(super) fn task_checkbox(&self, task: &Task, cx: &mut Context<Self>) -> Checkbox {
         let id = task.id.clone();
-        task_checkbox_face(task)
-            .disabled(self.client.is_none() || self.tasks_busy(&id) || self.task_form_edits(&id))
-            .on_change(cx.listener(move |this, checked: &bool, _, cx| {
+        completion_checkbox(
+            format!("complete-{id}"),
+            format!("Complete {}", task.title),
+            task.status == TaskStatus::Done,
+            self.client.is_none() || self.tasks_busy(&id) || self.task_form_edits(&id),
+            cx.listener(move |this, checked: &bool, _, cx| {
                 cx.stop_propagation();
                 let status = if *checked {
                     TaskStatus::Done
@@ -482,6 +552,7 @@ impl CastleApp {
                     TaskStatus::Todo
                 };
                 this.change_task_status(id.clone(), status, cx);
-            }))
+            }),
+        )
     }
 }

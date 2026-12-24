@@ -8,6 +8,7 @@ mod text_raster;
 pub(crate) use text_raster::CanvasTextRaster;
 mod text;
 pub(super) use text::CanvasText;
+mod arrows;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod browser;
 mod card_scale;
@@ -15,6 +16,7 @@ mod card_view;
 mod cards;
 mod connections;
 mod context_menu;
+mod drawing;
 mod edge_path;
 mod edges;
 mod find;
@@ -27,11 +29,16 @@ mod interaction_tests;
 mod magnify;
 #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
 pub(super) use magnify::listen as listen_magnify;
+mod map_card;
 mod markdown;
 mod media;
 mod model;
+mod motion;
+mod pdf;
+mod ports;
 #[cfg(test)]
 mod render_tests;
+mod resize;
 mod selection;
 mod sidebar;
 mod spatial;
@@ -57,12 +64,15 @@ use gpui::{
 
 use super::{
     CastleApp,
+    note_editor::{FieldInput, NoteEditor, NoteEvent},
     route_history::Navigation,
     text_input::{TextInput, TextInputKind},
 };
 use crate::{route::Route, theme::*};
 use gestures::Drag;
 use gestures::PlacementTool;
+pub(super) use view::board_title;
+pub(super) use viewport::Board;
 use viewport::CanvasViewport;
 use web_preview::WebPreviews;
 
@@ -78,6 +88,8 @@ pub(super) struct CanvasState {
     creating: bool,
     name: Entity<TextInput>,
     error: Option<String>,
+    /// Why the last edit to a task on the board failed.
+    task_error: Option<String>,
     confirm_reload: bool,
 }
 
@@ -90,19 +102,35 @@ struct OpenCanvas {
     after_save: Option<AfterSave>,
     selected: HashSet<String>,
     selected_edge: Option<String>,
-    value: Option<Entity<TextInput>>,
+    value: Option<FieldInput>,
     viewport: CanvasViewport,
+    motion: motion::CanvasMotion,
     spatial: std::cell::RefCell<spatial::SpatialIndex>,
     min_zoom: f64,
     #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     browsers: HashMap<String, std::rc::Rc<browser::Browser>>,
     web_previews: WebPreviews,
+    pdfs: std::cell::RefCell<HashMap<String, pdf::Reading>>,
     markdown: std::cell::RefCell<markdown::MarkdownCache>,
     scroll: ScrollHandle,
     drag: Option<Drag>,
     gesture: Option<gestures::SurfaceGesture>,
+    map_zoom: map_card::ZoomState,
     tool: Option<PlacementTool>,
+    drawing: drawing::Drawing,
     connection: connections::Connection,
+    /// The point by a card's side that the pointer came close to.
+    port: Option<connections::Source>,
+    /// The task card under the pointer.
+    hovered: Option<String>,
+    /// The editor open on a task card.
+    task_menu: Option<task_cards::menu::TaskMenu>,
+    /// The task card lit by a status chosen on it, while the light fades.
+    pulse: Option<task_cards::face::Pulse>,
+    /// What an arrow between two tasks can mean, while it is being chosen.
+    relation_menu: Option<task_relations::menu::RelationMenu>,
+    /// The plain arrow that becomes the relation just asked for.
+    relating: Option<String>,
     card_dialog: Option<cards::CardDialog>,
     picker: Option<elements::Picker>,
     live: Option<elements::Live>,
@@ -111,7 +139,7 @@ struct OpenCanvas {
     document_menu: bool,
     details_open: bool,
     inline_text: bool,
-    typing_batch: Option<u64>,
+    typing_batch: Option<usize>,
     find: Option<find::CanvasFind>,
     initial_fit: bool,
     space_pan: bool,
@@ -154,6 +182,7 @@ impl CanvasState {
             creating: false,
             name,
             error: None,
+            task_error: None,
             confirm_reload: false,
         }
     }
@@ -170,7 +199,18 @@ impl CanvasState {
         self.creating = false;
         self.name.update(cx, |input, cx| input.clear(cx));
         self.error = None;
+        self.task_error = None;
         self.confirm_reload = false;
+    }
+
+    /// Shows why an edit to a task failed, or clears it after one succeeds.
+    pub(super) fn report_task_error(&mut self, error: Option<String>) {
+        if error.is_some()
+            && let Some(active) = &mut self.active
+        {
+            active.relating = None;
+        }
+        self.task_error = error;
     }
 }
 
@@ -180,8 +220,19 @@ impl OpenCanvas {
         local_path: Option<PathBuf>,
         focus: gpui::FocusHandle,
     ) -> Self {
-        let viewport = CanvasViewport::fit(&document.data.nodes);
+        let drawing = drawing::Drawing::new(&document.data);
+        let viewport = CanvasViewport::fit_to(
+            document
+                .data
+                .nodes
+                .iter()
+                .map(geometry::Rect::from)
+                .chain(drawing.bounds()),
+            740.,
+            510.,
+        );
         Self {
+            drawing,
             document,
             local_path,
             focus,
@@ -195,17 +246,26 @@ impl OpenCanvas {
             selected_edge: None,
             value: None,
             viewport,
+            motion: Default::default(),
             spatial: Default::default(),
             min_zoom: viewport.zoom.min(0.25),
             #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
             browsers: Default::default(),
             web_previews: WebPreviews::default(),
+            pdfs: Default::default(),
             markdown: Default::default(),
             scroll: ScrollHandle::new(),
             drag: None,
             gesture: None,
+            map_zoom: Default::default(),
             tool: None,
             connection: Default::default(),
+            port: None,
+            hovered: None,
+            task_menu: None,
+            pulse: None,
+            relation_menu: None,
+            relating: None,
             card_dialog: None,
             picker: None,
             form: None,
@@ -259,6 +319,7 @@ impl OpenCanvas {
         };
         let Some(version) = version else { return false };
         let previous = std::mem::replace(&mut self.document.data, version);
+        self.drawing.restore(&self.document.data);
         if redo {
             self.undo.push_back(previous);
         } else {
@@ -282,6 +343,30 @@ impl OpenCanvas {
         let matches = self.document.data == *version;
         self.document.data.nodes[index] = original;
         matches && self.step_history(redo)
+    }
+
+    fn remember_card_edit(&mut self, index: usize, cx: &App) {
+        let Some(FieldInput::Markdown(editor)) = self.value.as_ref().filter(|_| self.inline_text)
+        else {
+            self.remember();
+            return;
+        };
+        let (depth, literal) = editor.read(cx).field_history();
+        if self.typing_batch == Some(depth) {
+            return;
+        }
+        // Finish the typing run with the last delimiter before remembering
+        // the separate auto-formatting step.
+        if let Some(literal) = literal
+            && self.document.data.nodes[index].text("text") != Some(&literal)
+        {
+            if self.typing_batch != depth.checked_sub(1) {
+                self.remember();
+            }
+            self.document.data.nodes[index].set_text("text", literal);
+        }
+        self.remember();
+        self.typing_batch = Some(depth);
     }
 
     fn selected_node(&self) -> Option<&CanvasNode> {
@@ -315,7 +400,7 @@ impl OpenCanvas {
                 .value
                 .as_ref()
                 .zip(self.selected_text())
-                .is_some_and(|(buffer, original)| buffer.read(cx).text() != original)
+                .is_some_and(|(buffer, original)| buffer.text(cx) != original)
     }
 
     fn dirty(&self, cx: &App) -> bool {
@@ -477,7 +562,50 @@ impl CastleApp {
         );
     }
 
+    fn remember_canvas_view(&mut self) {
+        if let Some((board, view)) = self.canvas.active.as_ref().and_then(OpenCanvas::saved_view) {
+            self.canvas.views.insert(board, view);
+        }
+    }
+
+    pub(super) fn show_canvas_home(&mut self) {
+        self.leave_canvas_surface();
+        self.remember_canvas_view();
+        self.canvas.restore_pending = false;
+        self.canvas.active = None;
+        self.canvas.error = None;
+        self.canvas.task_error = None;
+    }
+
+    pub(super) fn current_board(&self) -> Option<Board> {
+        self.canvas.active.as_ref().map(OpenCanvas::board)
+    }
+
+    // Navigation has already passed ready_to_leave_canvas, including an
+    // asynchronous save if necessary. Keep both tabs if loading fails.
+    pub(super) fn resume_board(
+        &mut self,
+        board: Board,
+        close: Option<super::document_tabs::Document>,
+        cx: &mut Context<Self>,
+    ) {
+        let operation = match board {
+            Board::Managed(path) => CanvasLoad::Open(path),
+            Board::Local(path) => CanvasLoad::Local(path),
+        };
+        self.load_board(operation, close, cx);
+    }
+
     fn load_canvas(&mut self, operation: CanvasLoad, cx: &mut Context<Self>) {
+        self.load_board(operation, None, cx);
+    }
+
+    fn load_board(
+        &mut self,
+        operation: CanvasLoad,
+        close: Option<super::document_tabs::Document>,
+        cx: &mut Context<Self>,
+    ) {
         if self.canvas.importing {
             return;
         }
@@ -512,11 +640,7 @@ impl CastleApp {
                 this.canvas.opening = false;
                 match result {
                     Ok((document, local_path)) => {
-                        if let Some((board, view)) =
-                            this.canvas.active.as_ref().and_then(OpenCanvas::saved_view)
-                        {
-                            this.canvas.views.insert(board, view);
-                        }
+                        this.remember_canvas_view();
                         if local_path.is_none()
                             && this.library_state.preferences().last_opened_canvas
                                 != document.file.relative_path
@@ -530,6 +654,10 @@ impl CastleApp {
                         }
                         this.canvas.active =
                             Some(OpenCanvas::new(document, local_path, cx.focus_handle()));
+                        if let Some(tab) = close {
+                            this.document_tabs.remove(&tab);
+                        }
+                        this.track_current_document();
                         this.sync_canvas_task_relations(cx);
                         this.canvas.creating = false;
                         this.canvas.name.update(cx, |input, cx| input.clear(cx));
@@ -545,8 +673,17 @@ impl CastleApp {
         cx.notify();
     }
 
-    pub(super) fn cancel_canvas_action(
+    pub(super) fn escape_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.cancel_canvas(true, window, cx)
+    }
+
+    fn cancel_canvas_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_canvas(false, window, cx);
+    }
+
+    fn cancel_canvas(
         &mut self,
+        deselect: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -578,6 +715,9 @@ impl CastleApp {
             };
             active.after_save = None;
             active.cancel_gesture();
+            if deselect {
+                active.clear_selection();
+            }
             active.focus.focus(window, cx);
         }
         cx.notify();
@@ -735,28 +875,36 @@ impl CastleApp {
             field_for(node.kind)
         };
         let value = node.text(key).unwrap_or_default().to_owned();
-        let kind = if node.kind == CanvasNodeKind::Text && !node.has_element() {
-            TextInputKind::Editor
+        let input = if node.kind == CanvasNodeKind::Text && !node.has_element() {
+            let editor = NoteEditor::field(&value, label, "", cx);
+            cx.subscribe(&editor, |this, editor, event, cx| {
+                let Some(active) = &this.canvas.active else { return };
+                if !matches!(&active.value, Some(FieldInput::Markdown(current)) if *current == editor) {
+                    return;
+                }
+                if active.inline_text {
+                    let history = match event {
+                        NoteEvent::Undo => Some(false),
+                        NoteEvent::Redo => Some(true),
+                        NoteEvent::Edited => None,
+                        NoteEvent::Left | NoteEvent::Returned => return,
+                    };
+                    this.apply_canvas_edit(history, cx);
+                }
+                cx.notify();
+            }).detach();
+            FieldInput::Markdown(editor)
         } else {
-            TextInputKind::FormField("canvas-card-value")
+            let input = cx.new(|cx| {
+                let mut input =
+                    TextInput::new(cx, TextInputKind::FormField("canvas-card-value"), label);
+                input.set_text(value, cx);
+                input
+            });
+            cx.observe(&input, |_, _, cx| cx.notify()).detach();
+            FieldInput::Plain(input)
         };
-        let input = cx.new(|cx| {
-            let mut input = TextInput::new(cx, kind, label);
-            if kind == TextInputKind::Editor {
-                input.group_typing();
-            }
-            input.set_text(value, cx);
-            input
-        });
-        cx.observe(&input, |this, input, cx| {
-            if this.canvas.active.as_ref().is_some_and(|active| {
-                active.inline_text && active.value.as_ref() == Some(&input) && active.has_draft(cx)
-            }) {
-                this.apply_canvas_value(cx);
-            }
-            cx.notify();
-        })
-        .detach();
+        active.blur = None;
         active.details_open = false;
         active.inline_text = false;
         active.selected = HashSet::from([id.to_owned()]);
@@ -768,6 +916,10 @@ impl CastleApp {
     }
 
     fn apply_canvas_value(&mut self, cx: &mut Context<Self>) -> bool {
+        self.apply_canvas_edit(None, cx)
+    }
+
+    fn apply_canvas_edit(&mut self, history: Option<bool>, cx: &mut Context<Self>) -> bool {
         let Some(active) = self.canvas.active.as_mut() else {
             return false;
         };
@@ -778,10 +930,7 @@ impl CastleApp {
             return true;
         }
         if active.selected_edge.is_some() {
-            let text = active
-                .value
-                .as_ref()
-                .map(|input| input.read(cx).text().to_owned());
+            let text = active.value.as_ref().map(|input| input.text(cx).to_owned());
             return self.apply_edge_label(text, cx);
         }
         let Some(id) = active.selected.iter().next() else {
@@ -799,7 +948,7 @@ impl CastleApp {
         let Some(value) = &active.value else {
             return false;
         };
-        let text = value.read(cx).text().to_owned();
+        let text = value.text(cx).to_owned();
         let kind = active.document.data.nodes[index].kind;
         let (key, _) = field_for(kind);
         if matches!(kind, CanvasNodeKind::File | CanvasNodeKind::Link) && text.trim().is_empty() {
@@ -817,12 +966,11 @@ impl CastleApp {
             }
             return true;
         }
-        let batch = Some(value.read(cx).typing_batch());
-        let history = value.read(cx).typing_history_step();
         if !history.is_some_and(|redo| active.sync_typing_history(index, &text, redo)) {
-            if history.is_some() || active.typing_batch != batch {
+            if history.is_some() {
                 active.remember();
-                active.typing_batch = batch;
+            } else {
+                active.remember_card_edit(index, cx);
             }
             active.document.data.nodes[index].set_text(key, text);
         }
@@ -840,14 +988,22 @@ impl CastleApp {
             cx.notify();
             return;
         }
+        if matches!(active.gesture, Some(gestures::SurfaceGesture::Drawing(_))) {
+            active.gesture = None;
+            cx.notify();
+            return;
+        }
         if !active.step_history(redo) {
             return;
         }
+        let drawing_tool = active.drawing.tool;
         active.cancel_gesture();
-        active.selected.clear();
-        active.selected_edge = None;
-        active.value = None;
+        active.drawing.tool = drawing_tool;
+        active.clear_selection();
         self.change_canvas(cx);
+        // Relations live on the tasks, so the board's history can't bring an
+        // arrow back without one.
+        self.sync_canvas_task_relations(cx);
     }
 
     fn begin_new_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -939,7 +1095,7 @@ impl CastleApp {
             && let Some((value, input)) = active.selected_text().zip(active.value.as_ref())
         {
             let value = value.to_owned();
-            input.update(cx, |input, cx| input.set_text(value, cx));
+            input.set_text(value, cx);
             self.canvas.error = None;
             cx.notify();
         }
@@ -950,8 +1106,14 @@ impl OpenCanvas {
     fn cancel_gesture(&mut self) {
         self.drag = None;
         self.gesture = None;
+        self.map_zoom = Default::default();
         self.connection = Default::default();
+        self.port = None;
+        self.hovered = None;
+        self.task_menu = None;
+        self.relation_menu = None;
         self.tool = None;
+        self.drawing.close();
         self.card_dialog = None;
         self.picker = None;
         self.form = None;
@@ -966,7 +1128,10 @@ impl OpenCanvas {
 
     /// Whether a menu or editor over the board has the keyboard.
     fn menu_open(&self) -> bool {
-        self.picker.is_some() || self.form.is_some()
+        self.picker.is_some()
+            || self.form.is_some()
+            || self.task_menu.is_some()
+            || self.relation_menu.is_some()
     }
 }
 

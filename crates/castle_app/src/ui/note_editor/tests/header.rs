@@ -16,6 +16,17 @@ pub(super) fn press(label: &'static str, cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
+fn a_short_note_hides_an_empty_outline_and_keeps_its_path_in_properties(cx: &mut TestAppContext) {
+    let (_library, cx) = open_in_app("A short note without a heading.\n", cx);
+    assert!(cx.debug_bounds("note-editor").is_some());
+    assert!(cx.debug_bounds("note-outline").is_none());
+    assert!(cx.debug_bounds("note-file-path").is_none());
+    press("note-properties", cx);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("note-file-path").is_some());
+}
+
+#[gpui::test]
 fn renaming_keeps_links_by_title_working(cx: &mut TestAppContext) {
     use castle_runtime::{ResolvedNoteLink, SaveSourceInput};
     let (library, cx) = open_in_app(&SOURCE.replace("Walk", "Old Name"), cx);

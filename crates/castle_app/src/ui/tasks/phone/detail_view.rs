@@ -1,5 +1,5 @@
-//! The iPhone task screen: the title and notes edited in place, the status
-//! as four segments, a card of rows that each open an editor beneath them,
+//! The iPhone task screen: the title and notes edited in place, status
+//! buttons, a card of rows that each open an editor beneath them,
 //! the checklist, and the note and delete actions at the end.
 
 use castle_runtime::{AppSnapshot, Task, TaskCommand, TaskFields, TaskStatus};
@@ -16,11 +16,12 @@ use gpui_kit::component::{
 use super::{
     super::{
         TASK_STATUSES,
-        form::{SelectedTask, is_reserved, quick::date_label, readable_status},
+        fields::estimate_label,
+        form::{SelectedTask, is_reserved, quick::date_label},
         presentation::{DateGroup, due_label},
+        readable_status,
     },
     detail::{DetailRow, TaskDetail, deadline, group},
-    pickers::estimate_label,
     row::status_mark,
 };
 use crate::{
@@ -29,7 +30,7 @@ use crate::{
     ui::{
         CastleApp,
         haptics::{self, Impact},
-        icons::icon,
+        icons::{icon, motion},
     },
 };
 
@@ -42,6 +43,7 @@ fn card() -> Div {
     div()
         .flex()
         .flex_col()
+        .flex_none()
         .rounded(px(14.))
         .bg(rgb(CARD))
         .overflow_hidden()
@@ -73,7 +75,7 @@ impl CastleApp {
             .px_4()
             .pt_1()
             .pb_10()
-            .when(self.cloud_tasks.contains(&task.id), |page| {
+            .when(self.project_cloud.task_has_conflict(&task.id), |page| {
                 page.child(self.cloud_review_rows(Some(&task.id), cx))
             })
             .child(self.phone_detail_heading(task, detail, &fields, cx))
@@ -123,6 +125,7 @@ impl CastleApp {
         div()
             .flex()
             .flex_col()
+            .flex_none()
             .gap_1()
             .child(
                 div().flex().items_start().gap_1().child(check).child(
@@ -141,20 +144,24 @@ impl CastleApp {
                         ),
                 ),
             )
-            .child(
-                div().pl(px(45.)).text_color(rgb(TEXT_SECONDARY)).child(
-                    Textarea::new(&detail.notes)
-                        .appearance(false)
-                        .disabled(self.client.is_none()),
-                ),
-            )
+            .child(div().pl(px(37.)).text_color(rgb(TEXT_SECONDARY)).child(
+                if self.client.is_some() {
+                    detail.notes.clone().into_any_element()
+                } else {
+                    self.render_description(&fields.description, &task.note_id, cx)
+                        .pl(px(8.))
+                        .into_any_element()
+                },
+            ))
     }
 
-    /// The status as four segments, the one it has raised.
+    /// Keep each status one tap away, wrapping whole buttons on narrow screens.
     fn phone_detail_status(&self, status: TaskStatus, cx: &mut Context<Self>) -> Div {
         let clear: Hsla = rgba(0x00000000).into();
         div()
             .flex()
+            .flex_none()
+            .flex_wrap()
             .p(px(3.))
             .gap(px(3.))
             .rounded(px(12.))
@@ -174,8 +181,9 @@ impl CastleApp {
                 )
                 .selected(selected)
                 .disabled(self.client.is_none())
-                .flex_1()
-                .h(px(36.))
+                .flex_auto()
+                .px_2()
+                .h(px(44.))
                 .rounded(px(9.))
                 .label(readable_status(next))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -197,7 +205,7 @@ impl CastleApp {
         let due = if fields.target_date.is_empty() {
             none()
         } else {
-            let late = fields.status != TaskStatus::Done
+            let late = !fields.status.is_closed()
                 && chrono::NaiveDate::parse_from_str(&fields.target_date, "%Y-%m-%d")
                     .is_ok_and(|date| date < today);
             (
@@ -213,7 +221,7 @@ impl CastleApp {
         let deadline = match deadline(fields) {
             "" => none(),
             date => {
-                let late = fields.status != TaskStatus::Done
+                let late = !fields.status.is_closed()
                     && date.parse::<chrono::NaiveDate>().is_ok_and(|d| d < today);
                 (
                     date_label(date, today),
@@ -318,6 +326,7 @@ impl CastleApp {
         let editable = self.client.is_some();
         div()
             .id(SharedString::from(format!("phone-detail-row-{row:?}")))
+            .debug_selector(move || format!("phone-detail-row-{row:?}"))
             .h(px(ROW))
             .px_4()
             .flex()
@@ -345,15 +354,7 @@ impl CastleApp {
                     .text_color(rgb(color))
                     .child(value),
             )
-            .child(icon(
-                if open {
-                    "chevron-down"
-                } else {
-                    "chevron-right"
-                },
-                16,
-                MUTED,
-            ))
+            .child(motion::disclosure(open, 16, MUTED))
     }
 
     fn phone_detail_checklist(

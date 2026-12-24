@@ -82,6 +82,18 @@ impl CastleApp {
                         }
                     }));
                 }
+                if managed {
+                    menu = menu.separator().item(popup_item(
+                        &app,
+                        cx,
+                        "Paste image",
+                        move |this, window, cx| {
+                            if current(this) {
+                                this.paste_canvas_image(Some(point), window, cx);
+                            }
+                        },
+                    ));
+                }
                 return menu;
             }
             let item = |label, action: fn(&mut Self, &mut Context<Self>)| {
@@ -106,7 +118,7 @@ impl CastleApp {
                 menu = menu.item(item("Group selection", Self::group_canvas_selection));
             }
             menu.item(item("Zoom to selection", |this, cx| {
-                this.fit_canvas(true, cx)
+                this.focus_canvas(true, cx)
             }))
             .separator()
             .item(item("Bring to front", |this, cx| {
