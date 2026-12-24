@@ -1,4 +1,4 @@
-use castle_runtime::{SaveSourceInput, SourceDocument};
+use castle_runtime::{SaveSourceInput, SourceConflict, SourceDocument};
 use gpui::{AnyElement, Context, Entity, Focusable, FontWeight, Window, div, prelude::*, px, rgb};
 
 use super::{
@@ -11,7 +11,7 @@ use super::{
 use crate::{route::Route, theme::*};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum EditorPhase {
+enum EditorPhase {
     Loading,
     Ready,
     Saving,
@@ -26,10 +26,10 @@ pub(super) struct NoteEditor {
     saved_markdown: String,
     buffer: Option<Entity<TextInput>>,
     pub(super) find_input: Option<Entity<TextInput>>,
-    pub(super) phase: EditorPhase,
-    pub(super) message: Option<String>,
-    pub(super) confirm_discard: bool,
-    pub(super) pending_navigation: Option<Navigation>,
+    phase: EditorPhase,
+    message: Option<String>,
+    confirm_discard: bool,
+    pending_navigation: Option<Navigation>,
 }
 
 impl NoteEditor {
@@ -52,6 +52,22 @@ impl NoteEditor {
         self.buffer
             .as_ref()
             .is_some_and(|buffer| buffer.read(cx).text() != self.saved_markdown)
+    }
+
+    fn save_failed(&mut self, reason: anyhow::Error) {
+        if reason.is::<SourceConflict>() {
+            self.phase = EditorPhase::Conflict;
+            self.message = Some(
+                "This note changed on disk. Copy your edits before discarding the draft and reopening the source.".into(),
+            );
+        } else {
+            self.phase = EditorPhase::Failed;
+            self.message = Some(format!("Save failed: {reason:#}"));
+        }
+    }
+
+    pub(super) fn can_save(&self) -> bool {
+        matches!(self.phase, EditorPhase::Ready | EditorPhase::Failed)
     }
 }
 
@@ -192,7 +208,7 @@ impl CastleApp {
         let Some(editor) = self.editor.as_mut() else {
             return;
         };
-        if matches!(editor.phase, EditorPhase::Loading | EditorPhase::Saving) {
+        if !editor.can_save() {
             return;
         }
         let Some(buffer) = editor.buffer.as_ref() else {
@@ -219,46 +235,67 @@ impl CastleApp {
         editor.pending_navigation = None;
         let background = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
-            let result = background.spawn(async move { client.save_source(input) }).await;
+            let result = background
+                .spawn(async move { client.save_source(input) })
+                .await;
             let _ = this.update(&mut *cx, |this, cx| {
-                if this.library_state.active_epoch() != Some(expected_epoch) { return; }
-                let Some(editor) = this.editor.as_mut().filter(|editor| editor.note_id == note_id) else { return };
+                if this.library_state.active_epoch() != Some(expected_epoch) {
+                    return;
+                }
+                let Some(editor) = this
+                    .editor
+                    .as_mut()
+                    .filter(|editor| editor.note_id == note_id)
+                else {
+                    return;
+                };
                 match result {
                     Ok(saved) => {
                         editor.revision = saved.revision;
                         editor.saved_markdown = markdown;
                         editor.phase = EditorPhase::Ready;
-                        editor.message = Some("Saved. The library view will refresh automatically.".into());
+                        editor.message =
+                            Some("Saved. The library view will refresh automatically.".into());
                     }
-                    Err(reason) => {
-                        let message = format!("{reason:#}");
-                        editor.phase = if is_conflict(&message) { EditorPhase::Conflict } else { EditorPhase::Failed };
-                        editor.message = Some(if editor.phase == EditorPhase::Conflict {
-                            "This note changed on disk. Your draft is preserved; discard it and reopen the source before saving again.".into()
-                        } else {
-                            format!("Save failed: {message}")
-                        });
-                    }
+                    Err(reason) => editor.save_failed(reason),
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
         cx.notify();
     }
 
-    pub(super) fn request_close_editor(&mut self, cx: &mut Context<Self>) {
-        let dirty = self.has_dirty_editor(cx);
-        if dirty {
-            if let Some(editor) = self.editor.as_mut() {
-                editor.confirm_discard = true;
-                editor.pending_navigation = None;
-                editor.message =
-                    Some("You have unsaved changes. Save them or choose Discard draft.".into());
+    /// Closing the source, navigating and switching projects use the same
+    /// guard. Only an in-project destination can resume after discarding.
+    pub(super) fn can_leave_source_editor(
+        &mut self,
+        navigation: Option<&Navigation>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(editor) = self.editor.as_mut() else {
+            return true;
+        };
+        if editor.phase == EditorPhase::Saving {
+            editor.message = Some("Wait for the note save to finish.".into());
+        } else if editor.dirty(cx) {
+            editor.confirm_discard = true;
+            editor.pending_navigation = navigation.cloned();
+            if editor.phase != EditorPhase::Conflict {
+                editor.message = Some("Save or discard this draft before leaving the note.".into());
             }
         } else {
-            self.editor = None;
+            return true;
         }
         cx.notify();
+        false
+    }
+
+    pub(super) fn request_close_editor(&mut self, cx: &mut Context<Self>) {
+        if self.can_leave_source_editor(None, cx) {
+            self.editor = None;
+            cx.notify();
+        }
     }
 
     pub(super) fn discard_editor(&mut self, cx: &mut Context<Self>) {
@@ -326,13 +363,7 @@ impl CastleApp {
                             .child(self.editor_button(
                                 "editor-save",
                                 "SAVE",
-                                dirty
-                                    && !matches!(
-                                        editor.phase,
-                                        EditorPhase::Loading
-                                            | EditorPhase::Saving
-                                            | EditorPhase::Conflict
-                                    ),
+                                dirty && editor.can_save(),
                                 |this, cx| this.save_editor(cx),
                                 cx,
                             ))
@@ -382,7 +413,9 @@ impl CastleApp {
                                         if let Some(editor) = this.editor.as_mut() {
                                             editor.confirm_discard = false;
                                             editor.pending_navigation = None;
-                                            editor.message = None;
+                                            if editor.phase != EditorPhase::Conflict {
+                                                editor.message = None;
+                                            }
                                         }
                                         cx.notify();
                                     },
@@ -591,13 +624,6 @@ fn validate_source(note_id: &str, source_file: &str, markdown: &str) -> Result<(
     Ok(())
 }
 
-fn is_conflict(message: &str) -> bool {
-    let message = message.to_lowercase();
-    message.contains("revision")
-        || message.contains("conflict")
-        || message.contains("changed on disk")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -657,6 +683,19 @@ mod tests {
         assert!(validate_source("note", "library/note.md", "# Fine").is_ok());
         assert!(validate_source("note", "library/note.txt", "# No").is_err());
         assert!(validate_source("note", "library/note.md", "bad\0value").is_err());
-        assert!(is_conflict("expected revision abc but found def"));
+    }
+
+    #[test]
+    fn only_a_stale_revision_blocks_retrying_a_source_save() {
+        let mut editor = NoteEditor::loading("draft".into());
+        editor.save_failed(anyhow::Error::new(SourceConflict).context("Saving note"));
+        assert_eq!(editor.phase, EditorPhase::Conflict);
+        assert!(!editor.can_save());
+
+        editor.save_failed(anyhow::anyhow!(
+            "Could not read the revision from conflict.md"
+        ));
+        assert_eq!(editor.phase, EditorPhase::Failed);
+        assert!(editor.can_save());
     }
 }
