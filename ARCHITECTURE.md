@@ -22,6 +22,10 @@ castle_app (GPUI) ──► castle_runtime ──► castle_core
   adapters provide Canvas previews and embedded video playback.
 - `crates/castle_runtime` serializes edits in a live session. The app reads
   immutable snapshots in memory and rejects updates from retired sessions.
+  Body edits can share the previous snapshot's lookup tables when every
+  indexed key and position still matches. Content and links stay specific
+  to each snapshot. In-process replies preserve typed errors so both editors
+  can recognize a stale revision without parsing its message.
 - `crates/castle_core` parses Markdown, normalizes links, validates records,
   applies mutations and generates local snapshots. It owns the record schemas.
 - `crates/castle_contracts` owns Rust transport and domain types. Run
@@ -42,11 +46,25 @@ register a widget, route input and store portable state in a JSON Canvas file.
 `crates/castle_project` owns the versioned Turso database, incremental writes,
 attachments, and import and export. Each writable project has a single owner.
 The owner exposes a private working directory to file-based editors and the
-compiler. It commits edits and checkpoints the database before acknowledging
-a save. Media can be streamed through a session-scoped loopback endpoint.
+compiler. A successful transaction commits a live edit. If the following
+checkpoint fails, the app and daemon report that the edit was saved and
+retry only the checkpoint. Replaying a committed command could duplicate
+a task or toggle a checkbox twice. Keep the project and its journal together
+while a [checkpoint is pending](docs/screenshots/pending-checkpoint.png).
 
-A closed project or a successful **Save a copy** contains the original data.
+A [source conflict](docs/screenshots/source-conflict.png) means the file
+changed since the editor loaded it. The draft stays open so the user can
+copy their changes before reloading the current revision.
+
+**Save a copy** requires a successful checkpoint before publishing the copy.
+Media can be streamed through a session-scoped loopback endpoint.
 Search indexes and machine-local preferences can be recreated.
+
+To measure opening a project and saving a single note, run
+`cargo test --locked -p castle-runtime --test library_save -- --ignored --nocapture`.
+The benchmark creates temporary projects with 1,000, 10,000 and 50,000 notes.
+It reports the median of three body edits from submission through snapshot
+delivery. Compare runs with the same build profile and disk.
 
 ## Optional synchronization
 

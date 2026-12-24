@@ -52,7 +52,11 @@ impl Render for CastleApp {
         self.animate_library(window, cx);
         self.animate_tasks(window, cx);
         let search = self.render_search_palette(window, cx);
-        let feedback = self.library_context_feedback.clone();
+        let feedback = self.library_context_feedback.clone().or_else(|| {
+            self.library_state.checkpoint_pending().then(|| {
+                "Changes saved. Keep the project and its journal together while Castle retries the checkpoint.".into()
+            })
+        });
         let fade = motion::change(feedback.clone(), motion::FADE, window, cx);
         let toast = match (feedback, fade) {
             (Some(message), fade) => Some((message, fade.map_or(1., |(_, t)| t))),
@@ -282,6 +286,7 @@ impl Render for CastleApp {
                     .bottom(px(6. + 10. * shown))
                     .opacity(shown)
                     .debug_selector(|| "feedback-toast".into())
+                    .max_w(gpui::relative(0.9))
                     .right_4()
                     .p_3()
                     .text_sm()

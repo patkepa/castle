@@ -310,6 +310,7 @@ mod tests {
                 ),
                 library.clone(),
                 None,
+                None,
             )
         };
         let initial = snapshot();

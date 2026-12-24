@@ -154,14 +154,8 @@ pub(super) fn write_note(
     };
     match client.save_source(input) {
         Ok(saved) => Ok(saved.revision),
-        Err(reason) => {
-            let reason = format!("{reason:#}");
-            Err(if reason.contains(&SourceConflict.to_string()) {
-                SaveError::Conflict
-            } else {
-                SaveError::Failed(reason)
-            })
-        }
+        Err(reason) if reason.is::<SourceConflict>() => Err(SaveError::Conflict),
+        Err(reason) => Err(SaveError::Failed(format!("{reason:#}"))),
     }
 }
 

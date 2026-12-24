@@ -75,7 +75,7 @@ impl CastleApp {
             .px_4()
             .pt_1()
             .pb_10()
-            .when(self.cloud_tasks.contains(&task.id), |page| {
+            .when(self.project_cloud.task_has_conflict(&task.id), |page| {
                 page.child(self.cloud_review_rows(Some(&task.id), cx))
             })
             .child(self.phone_detail_heading(task, detail, &fields, cx))
