@@ -252,6 +252,48 @@ fn rewriting_a_source_before_renaming_it_preserves_sync_identity() -> Result<()>
 }
 
 #[test]
+fn a_busy_checkpoint_retries_only_the_checkpoint_after_an_edit() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("busy.castle");
+    Project::create(&path)?;
+    let mut library = Library::open(&path)?;
+    let before = library.project.header()?.1;
+    // Keep an older read snapshot open across the commit, like a slow media reader.
+    let reader = library.project.database.connect()?;
+    library.project.rt.block_on(async {
+        reader.execute("BEGIN", ()).await?;
+        reader
+            .query("SELECT revision FROM project", ())
+            .await?
+            .next()
+            .await?
+            .unwrap();
+        Ok::<_, anyhow::Error>(())
+    })?;
+    let file = "notes/plan.md";
+    fs::write(library.root().join(file), "Plan")?;
+    library.commit_created_file(file)?;
+    assert_eq!(library.project.header()?.1, before + 1);
+    assert!(library.checkpoint_warning().is_some());
+    library
+        .project
+        .rt
+        .block_on(reader.execute("ROLLBACK", ()))?;
+    drop(reader);
+    // A retry must not commit an unrelated edit made since the first write.
+    fs::write(library.root().join(file), "Uncommitted draft")?;
+    library.pending_checkpoint.as_mut().unwrap().retry_at = Instant::now();
+    library.retry_checkpoint();
+    assert!(library.checkpoint_warning().is_none());
+    assert_eq!(library.project.header()?.1, before + 1);
+    let copy = temp.path().join("copy.castle");
+    fs::copy(&path, &copy)?;
+    let reopened = Library::open(&copy)?;
+    assert_eq!(fs::read_to_string(reopened.root().join(file))?, "Plan");
+    Ok(())
+}
+
+#[test]
 fn failed_journal_write_rolls_back_content_and_can_be_retried() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("offline.castle");

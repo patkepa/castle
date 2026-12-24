@@ -765,8 +765,11 @@ fn run_daemon(paths: DaemonPaths) -> Result<()> {
             }
 
             let now = Instant::now();
-            let changed =
-                cloud.tick(&mut watcher_service.lock().map_err(lock_error)?.project_library);
+            let changed = {
+                let mut service = watcher_service.lock().map_err(lock_error)?;
+                service.project_library.retry_checkpoint();
+                cloud.tick(&mut service.project_library)
+            };
             if changed.unwrap_or(false) {
                 // Sync replaced the working directory. Watch the new directory for edits.
                 let _ = file_watcher.unwatch(&library_root);
@@ -863,34 +866,36 @@ fn run_daemon(paths: DaemonPaths) -> Result<()> {
             .get("expectedRevision")
             .and_then(Value::as_str)
             .map(str::to_owned);
-        let (mut result, generation) = service.lock().map_err(lock_error).map(|mut service| {
-            let handle = |service: &mut CastleService| {
-                handle_request(
-                    service,
-                    &publisher,
-                    &index_status,
-                    &embedding_runtime,
-                    method,
-                    params,
-                )
-            };
-            let result = if is_source_mutation(method) {
-                service.commit_write(handle).and_then(|value| {
-                    service.project_library.checkpoint()?;
-                    Ok(value)
-                })
-            } else {
-                handle(&mut service)
-            };
-            let generation = result
-                .as_ref()
-                .ok()
-                .filter(|result| {
-                    source_mutation_changed(method, requested_revision.as_deref(), result)
-                })
-                .map(|_| source_generation.fetch_add(1, Ordering::AcqRel) + 1);
-            (result, generation)
-        })?;
+        let (mut result, generation, warning) =
+            service.lock().map_err(lock_error).map(|mut service| {
+                let handle = |service: &mut CastleService| {
+                    handle_request(
+                        service,
+                        &publisher,
+                        &index_status,
+                        &embedding_runtime,
+                        method,
+                        params,
+                    )
+                };
+                let result = if is_source_mutation(method) {
+                    service.commit_write(handle)
+                } else {
+                    handle(&mut service)
+                };
+                let generation = result
+                    .as_ref()
+                    .ok()
+                    .filter(|result| {
+                        source_mutation_changed(method, requested_revision.as_deref(), result)
+                    })
+                    .map(|_| source_generation.fetch_add(1, Ordering::AcqRel) + 1);
+                let warning = service
+                    .project_library
+                    .checkpoint_warning()
+                    .map(str::to_owned);
+                (result, generation, warning)
+            })?;
         let change_event = generation.and_then(|generation| {
             is_source_mutation(method).then(|| {
                 result
@@ -918,7 +923,7 @@ fn run_daemon(paths: DaemonPaths) -> Result<()> {
         }
         match result {
             Ok(result) => {
-                emit(&writer, &json!({ "id": id, "result": result }))?;
+                emit(&writer, &success_response(id, result, warning))?;
                 if let Some(change_event) = change_event {
                     emit(
                         &writer,
@@ -1257,6 +1262,14 @@ fn result_source_mut(result: &mut Value) -> Option<&mut serde_json::Map<String, 
     }
 }
 
+fn success_response(id: Value, result: Value, warning: Option<String>) -> Value {
+    let mut response = json!({ "id": id, "result": result });
+    if let Some(warning) = warning {
+        response["checkpointWarning"] = Value::String(warning);
+    }
+    response
+}
+
 fn rpc_error(reason: &anyhow::Error) -> Value {
     json!({
         "code": if reason.downcast_ref::<SourceConflict>().is_some() {
@@ -1351,6 +1364,26 @@ mod tests {
         event::{AccessKind, ModifyKind},
     };
     use std::path::Path;
+
+    #[test]
+    fn a_pending_checkpoint_preserves_the_committed_result_and_generation() {
+        use serde_json::json;
+        let saved = json!({"revision": "new", "sourceGeneration": 4});
+        let reply = super::success_response(json!(1), saved.clone(), Some("busy".into()));
+        assert_eq!(
+            reply,
+            json!({"id": 1, "result": saved, "checkpointWarning": "busy"})
+        );
+        assert!(source_mutation_changed(
+            "saveSource",
+            Some("old"),
+            &reply["result"]
+        ));
+        assert_eq!(
+            super::success_response(json!(2), saved.clone(), None),
+            json!({"id": 2, "result": saved})
+        );
+    }
 
     #[test]
     fn folder_commands_commit_and_publish_before_shutdown() {

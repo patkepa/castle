@@ -25,6 +25,11 @@ The optional [sync server](../docs/cloud-sync.md) runs separately.
 The daemon receives one JSON object per stdin line and emits one JSON object per
 stdout line. Include the protocol version from the `ready` event in each request.
 Responses contain the matching `id` and either `result` or `error`.
+While a database checkpoint is pending, a successful response also includes
+`checkpointWarning`. The edit is committed. Keep the project and its journal
+together while the daemon retries the checkpoint. Do not resubmit the edit.
+Use `getState` to check whether the warning has cleared. Explicit `commitProject`
+and `saveProjectCopy` requests still require a successful checkpoint.
 
 ```json
 {"protocolVersion":1,"id":1,"method":"getState","params":{}}

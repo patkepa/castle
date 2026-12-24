@@ -6,6 +6,7 @@ pub(crate) struct LibraryState {
     active_epoch: Option<SessionEpoch>,
     snapshot: Option<Arc<AppSnapshot>>,
     error: Option<String>,
+    checkpoint_pending: bool,
     status: String,
     preferences: ViewPreferences,
     /// `sidebar_hidden_apps` as last read from the project. `preferences` can
@@ -22,6 +23,7 @@ impl LibraryState {
             active_epoch,
             snapshot: None,
             error,
+            checkpoint_pending: false,
             status: "Opening project…".into(),
             preferences: ViewPreferences::default(),
             saved_sidebar_hidden_apps: Vec::new(),
@@ -35,6 +37,7 @@ impl LibraryState {
             return false;
         }
         match event {
+            RuntimeEvent::CheckpointChanged { pending, .. } => self.checkpoint_pending = pending,
             RuntimeEvent::LibraryReady {
                 snapshot,
                 preferences,
@@ -65,6 +68,7 @@ impl LibraryState {
     }
 
     pub(crate) fn begin_switch(&mut self, library: &str) {
+        self.checkpoint_pending = false;
         self.active_epoch = None;
         self.snapshot = None;
         self.error = None;
@@ -98,6 +102,10 @@ impl LibraryState {
 
     pub(crate) fn error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    pub(crate) fn checkpoint_pending(&self) -> bool {
+        self.checkpoint_pending
     }
 
     pub(crate) fn status(&self) -> &str {
@@ -164,6 +172,29 @@ mod tests {
                 message: message.into(),
             },
         }
+    }
+
+    #[test]
+    fn checkpoint_warnings_survive_ready_events_and_stay_with_their_project() {
+        let epoch = SessionEpoch::next();
+        let mut state = LibraryState::new(Some(epoch), None);
+        let pending = RuntimeEvent::CheckpointChanged {
+            epoch,
+            pending: true,
+        };
+        assert!(state.apply(pending.clone()));
+        assert!(state.apply(status_event(epoch, "ready")));
+        assert!(state.error().is_none());
+        assert!(state.checkpoint_pending());
+        assert!(state.apply(RuntimeEvent::CheckpointChanged {
+            epoch,
+            pending: false,
+        }));
+        assert!(!state.checkpoint_pending());
+        state.apply(pending.clone());
+        state.begin_switch("other");
+        assert!(!state.apply(pending));
+        assert!(!state.checkpoint_pending());
     }
 
     #[test]

@@ -190,11 +190,7 @@ impl CastleApp {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| project.display().to_string());
-        let cloud = if self.cloud_label.is_empty() {
-            "Off".to_owned()
-        } else {
-            self.cloud_label.clone()
-        };
+        let cloud = self.project_cloud.label().unwrap_or("Off").to_owned();
         let available = self.client.is_some();
         let preferences = self.library_state.preferences();
         vec![
