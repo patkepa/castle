@@ -17,7 +17,7 @@ use self::{
     blocks::{Host, Numbering, RowLayout},
     input::Composing,
     movement::{PendingLines, Step},
-    surface::{Drag, PressedLink, Surface},
+    surface::{CaretBlink, Drag, PressedLink, Surface},
 };
 use super::{
     actions::{Cancel, FindNext, FindPrevious, FocusSearch, ToggleSearchPalette},
@@ -178,6 +178,7 @@ pub(super) struct NoteEditor {
     geometry: HashMap<u64, LeafGeometry>,
     tables: HashMap<BlockId, gpui::ScrollHandle>,
     list: ListState,
+    blink: CaretBlink,
     /// The caret stands at the end of a wrapped line, not at the start of the
     /// next one.
     upstream: bool,
@@ -228,6 +229,7 @@ impl NoteEditor {
             tables: HashMap::new(),
             // The header stands above the blocks, and room to click below.
             list: ListState::new(count + HEADER_ROWS + 1, ListAlignment::Top, px(400.)),
+            blink: CaretBlink::default(),
             upstream: false,
             goal_x: None,
             pending_lines: None,
@@ -360,6 +362,7 @@ impl NoteEditor {
 
     /// The caret or the selection is somewhere else.
     fn moved(&mut self, cx: &mut Context<Self>) {
+        self.blink.pause();
         self.destination = None;
         self.stop_composing();
         self.dismissed = None;

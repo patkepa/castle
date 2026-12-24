@@ -1,14 +1,18 @@
 //! Lays out the visible texts, paints the caret and the selection, and takes
 //! what the pointer and the keyboard give.
 
-use std::{collections::HashMap, ops::Range};
+use std::{
+    collections::HashMap,
+    ops::Range,
+    time::{Duration, Instant},
+};
 
 use castle_runtime::{Position, Selection, Unit};
 use gpui::{
     AnyElement, App, Bounds, Context, DispatchPhase, Element, ElementId, ElementInputHandler,
     Entity, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window, fill, point,
-    px, rgb, rgba, size,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Task, Window, fill,
+    point, px, rgb, rgba, size,
 };
 use gpui_kit::base::text::editor_host::{Caret, collect_leaf_geometry};
 
@@ -27,6 +31,66 @@ const DRAG_START: f64 = 4.;
 const ROWS_AROUND: usize = 40;
 const ROWS_VISIBLE: usize = 300;
 
+#[derive(Default)]
+pub(super) struct CaretBlink {
+    hidden: bool,
+    paused: bool,
+    since: Option<Instant>,
+    timer: Option<Task<()>>,
+}
+
+impl CaretBlink {
+    pub(super) fn pause(&mut self) {
+        if self.since.is_none() {
+            return;
+        }
+        *self = Self {
+            paused: true,
+            ..Self::default()
+        };
+    }
+
+    fn visible(&mut self, cx: &mut Context<NoteEditor>) -> bool {
+        let policy = cx
+            .try_global::<gpui_kit::base::Theme>()
+            .map(|theme| theme.cursor_blink)
+            .unwrap_or_default();
+        let Some(interval) = policy.interval() else {
+            *self = Self::default();
+            return true;
+        };
+        if self.timer.is_some() {
+            return !self.hidden;
+        }
+
+        // Match the title input's shorter first blink after typing or moving.
+        let now = cx.background_executor().now();
+        let elapsed = now - *self.since.get_or_insert(now);
+        let mut delay = if std::mem::take(&mut self.paused) {
+            Duration::from_millis(300)
+        } else {
+            interval
+        };
+        if let Some(timeout) = policy.idle_timeout() {
+            if elapsed >= timeout {
+                return true;
+            }
+            delay = delay.min(timeout - elapsed);
+        }
+        // Only a drawn editor schedules the next blink.
+        let wait = cx.background_executor().timer(delay);
+        self.timer = Some(cx.spawn(async move |view, cx| {
+            wait.await;
+            let _ = view.update(cx, |view, cx| {
+                view.blink.timer = None;
+                view.blink.hidden = !view.blink.hidden;
+                cx.notify();
+            });
+        }));
+        !self.hidden
+    }
+}
+
 /// A selection that the pointer is making.
 pub(super) struct Drag {
     /// Where it began: a place, or a word or text that stays selected.
@@ -41,6 +105,25 @@ pub(super) struct PressedLink {
 }
 
 impl NoteEditor {
+    fn caret_width(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<Pixels> {
+        let focused = self.focus.is_focused(window) && self.state.selection().is_caret();
+        if self.field.is_some() {
+            return focused.then_some(px(1.5));
+        }
+        if !focused
+            || !window.is_window_active()
+            || self.geometry_of(self.state.selection().head).is_none()
+        {
+            self.blink = CaretBlink::default();
+            return None;
+        }
+        if self.drag.is_some() || self.touch.dragging() || self.composing.is_some() {
+            self.blink.pause();
+            return Some(px(2.));
+        }
+        self.blink.visible(cx).then_some(px(2.))
+    }
+
     pub(super) fn mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -127,6 +210,7 @@ impl NoteEditor {
         self.upstream = end.upstream;
         self.goal_x = None;
         self.stop_composing();
+        self.blink.pause();
         cx.notify();
     }
 
@@ -347,7 +431,7 @@ pub(super) struct Surface {
 impl Element for Surface {
     type RequestLayoutState = ();
     /// Where selected texts are empty, which would not show otherwise.
-    type PrepaintState = (Vec<Bounds<Pixels>>, Hitbox);
+    type PrepaintState = (Vec<Bounds<Pixels>>, Hitbox, Option<Pixels>);
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -392,7 +476,7 @@ impl Element for Surface {
                 Bounds::new(start, size(px(6.), geometry.line_height()))
             })
             .collect();
-        self.view.update(cx, |view, cx| {
+        let caret_width = self.view.update(cx, |view, cx| {
             view.geometry = geometry;
             let width = if view.field.is_some() {
                 bounds.size.width
@@ -407,8 +491,9 @@ impl Element for Surface {
             view.resize_body(bounds, window);
             view.laid_out(bounds, cx);
             view.update_anchor(bounds, cx);
+            view.caret_width(window, cx)
         });
-        (empty, hitbox)
+        (empty, hitbox, caret_width)
     }
 
     fn paint(
@@ -417,7 +502,7 @@ impl Element for Surface {
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut (),
-        (empty, hitbox): &mut Self::PrepaintState,
+        (empty, hitbox, caret_width): &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -446,26 +531,23 @@ impl Element for Surface {
             None
         };
         let caret = if let Some(hit) = drop_hit {
-            Some((hit.position, view.caret_at(hit)))
-        } else if focus.is_focused(window) && view.state.selection().is_caret() {
+            Some((hit.position, view.caret_at(hit), px(1.5)))
+        } else if let Some(width) = *caret_width {
             let caret = match &view.composing {
                 Some(composing) => Caret::new(composing.caret),
                 None => view.caret_at(view.head()),
             };
-            Some((view.state.selection().head, caret))
+            Some((view.state.selection().head, caret, width))
         } else {
             None
         };
-        if let Some((at, caret)) = caret
+        if let Some((at, caret, width)) = caret
             && let Some(geometry) = view.geometry_of(at)
         {
             let height = geometry.caret_height();
             let mut origin = geometry.position_for_caret(caret);
             origin.y += (geometry.line_height() - height) / 2.;
-            window.paint_quad(fill(
-                Bounds::new(origin, size(px(1.5), height)),
-                rgb(ACCENT),
-            ));
+            window.paint_quad(fill(Bounds::new(origin, size(width, height)), rgb(ACCENT)));
         }
         window.handle_input(
             &focus,

@@ -136,6 +136,53 @@ const LONG: &str = "Alex and **Sofia Rossi** walked `from` the [harbor](/x) step
     garden, café and all. ";
 
 #[gpui::test]
+fn the_body_caret_blinks_and_reappears_on_input(cx: &mut TestAppContext) {
+    use std::time::Duration;
+
+    let (editor, cx) = open("Walk", cx);
+    cx.run_until_parked();
+    let visible = |cx: &mut VisualTestContext| {
+        draw(cx);
+        cx.update(|window, _| {
+            window.painted_quads().iter().any(|quad| {
+                quad.background == gpui::rgb(crate::theme::ACCENT).into()
+                    && quad.bounds.size.width == px(2.).scale(window.scale_factor())
+            })
+        })
+    };
+    let advance = |ms, cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(Duration::from_millis(ms));
+        cx.run_until_parked();
+    };
+
+    assert!(visible(cx));
+    advance(500, cx);
+    assert!(!visible(cx));
+    advance(500, cx);
+    assert!(visible(cx));
+    advance(500, cx);
+    assert!(!visible(cx));
+    cx.simulate_input("A");
+    assert!(visible(cx));
+    advance(300, cx);
+    assert!(!visible(cx));
+    cx.simulate_keystrokes("left");
+    assert!(visible(cx));
+    advance(300, cx);
+    assert!(!visible(cx));
+    click(point_at(&editor, "Walk", cx), 1, Modifiers::default(), cx);
+    assert!(visible(cx));
+    cx.simulate_keystrokes("shift-right");
+    assert!(!visible(cx));
+    cx.simulate_keystrokes("right");
+    assert!(visible(cx));
+    cx.update(|window, cx| window.blur(cx));
+    assert!(!visible(cx));
+    advance(500, cx);
+    assert!(!visible(cx));
+}
+
+#[gpui::test]
 fn typing_formats_markdown_as_it_is_completed(cx: &mut TestAppContext) {
     let (editor, cx) = open("", cx);
     cx.simulate_input("# Walk");
