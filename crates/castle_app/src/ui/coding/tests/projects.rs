@@ -327,7 +327,7 @@ fn settings_choose_the_default_folder_and_list_its_projects(cx: &mut gpui::TestA
     let (app, cx, session) = open_example(cx, temp.path(), |_| {});
     assert!(cx.debug_bounds("code-project-repo").is_none());
     cx.simulate_resize(size(px(1150.), px(1400.)));
-    click(cx, "code-settings");
+    open_settings(cx);
     click(cx, "code-choose-default-folder");
     cx.simulate_path_prompt_response(|options| {
         assert!(options.directories && !options.files && !options.multiple);
@@ -340,8 +340,7 @@ fn settings_choose_the_default_folder_and_list_its_projects(cx: &mut gpui::TestA
     click(cx, "code-panel-close");
 
     // Neither repository has been opened here yet, so the list offers both.
-    click(cx, "code-manage");
-    click(cx, "code-projects");
+    choose_menu_item(cx, "code-menu", "Projects…");
     click(cx, "code-default-folder-project-0");
     app.update(cx, |app, _| {
         let thread = app.coding.current();
@@ -349,7 +348,7 @@ fn settings_choose_the_default_folder_and_list_its_projects(cx: &mut gpui::TestA
     });
     assert!(cx.debug_bounds("code-project-other").is_some());
 
-    click(cx, "code-settings");
+    open_settings(cx);
     click(cx, "code-clear-default-folder");
     assert!(cx.debug_bounds("code-project-repo").is_none());
     assert!(cx.debug_bounds("code-project-other").is_some());

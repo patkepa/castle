@@ -559,5 +559,6 @@ impl CastleApp {
                 Agent::Codex => "Codex can edit project files and run commands without asking first. Network access is restricted.",
                 Agent::Claude => "Claude can edit project files and run sandboxed commands without asking first. Network access and anything outside the project need approval. Your Claude Code settings, hooks, plugins and MCP servers also apply.",
             })))
+            .child(self.code_shortcuts())
     }
 }

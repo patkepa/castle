@@ -68,7 +68,9 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> bool {
         if self.route == Route::Code
-            && (self.dismiss_suggestions(cx) || self.escape_comment(window, cx))
+            && (self.finish_code_rename(false, window, cx)
+                || self.dismiss_suggestions(cx)
+                || self.escape_comment(window, cx))
         {
             return true;
         }
@@ -140,22 +142,9 @@ impl CastleApp {
                     window.focus(&t.draft.focus_handle(cx), cx);
                 }
             }
-            Panel::Manage | Panel::Find if t.panel == Panel::Find || t.id.is_some() => {
-                let search = t.panel == Panel::Find;
-                let value = if search { String::new() } else { t.title() };
-                t.field.update(cx, |field, cx| {
-                    field.set_placeholder(
-                        if search {
-                            "Search loaded messages and thread titles…"
-                        } else {
-                            "Thread title"
-                        },
-                        window,
-                        cx,
-                    );
-                    field.set_value(value.clone(), window, cx);
-                    field.set_selected_range(0..value.len(), cx);
-                });
+            Panel::Find => {
+                t.field
+                    .update(cx, |field, cx| field.set_value("", window, cx));
                 window.focus(&t.field.focus_handle(cx), cx);
             }
             Panel::None if t.folder.is_some() => window.focus(&t.draft.focus_handle(cx), cx),
@@ -287,7 +276,7 @@ impl CastleApp {
         t.notice = None;
         if !beside || t.panel != Panel::Changes {
             t.panel = Panel::None;
-            t.repo.preview = None;
+            t.repo.source = None;
         }
         t.repo.baseline = None;
         t.activity = Activity::Preparing;

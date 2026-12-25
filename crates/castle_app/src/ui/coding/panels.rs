@@ -17,7 +17,6 @@ use gpui_kit::component::{Disableable, input::Textarea};
 impl CastleApp {
     pub(super) fn code_panel(&self, t: &Thread, cx: &mut Context<Self>) -> Div {
         let title = match t.panel {
-            Panel::Manage => "Thread and projects",
             Panel::Changes => "Changes",
             Panel::Settings => "Agent settings",
             Panel::Projects => "Projects",
@@ -34,10 +33,12 @@ impl CastleApp {
                         div()
                             .text_size(px(18.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .flex_1()
-                            .min_w_0()
+                            .flex_none()
                             .child(title),
                     )
+                    .child(row().flex_1().when(t.panel == Panel::Changes, |r| {
+                        r.children(self.code_changes_summary(t, cx))
+                    }))
                     .when(t.panel == Panel::Settings && t.busy(), |r| {
                         r.child(self.code_stop(t, cx))
                     })
@@ -48,41 +49,22 @@ impl CastleApp {
                             })),
                     ),
             );
-        if t.panel == Panel::Find || (t.panel == Panel::Manage && t.id.is_some()) {
-            if t.panel == Panel::Manage {
-                view = view.child(caption("Thread title"));
-            }
+        if t.panel == Panel::Find {
             view = view.child(
-                div()
-                    .key_context("CastleTextInput")
-                    .on_action(cx.listener(
-                        |app, _: &gpui_kit::component::input::Enter, window, cx| {
-                            cx.stop_propagation();
-                            if app.coding.current().panel == Panel::Manage {
-                                app.rename_code_thread(window, cx);
-                            }
-                        },
-                    ))
-                    .child(
-                        Textarea::new(&t.field)
-                            .aria_label(if t.panel == Panel::Find {
-                                "Search messages and threads"
-                            } else {
-                                "New thread title"
-                            })
-                            .accessibility_id("code-field")
-                            .w_full()
-                            .text_sm(),
-                    ),
+                Textarea::new(&t.field)
+                    .aria_label("Search messages and threads")
+                    .accessibility_id("code-field")
+                    .w_full()
+                    .text_sm(),
             );
         }
         let contents = match t.panel {
-            Panel::Changes => self.code_changes(t, cx),
+            // A diff scrolls by itself.
+            Panel::Changes => return view.child(self.code_changes(t, cx)),
             Panel::Settings => self.code_settings(t, cx),
-            Panel::Manage => self.code_manage(t, cx),
             Panel::Projects => self.code_projects(cx),
             Panel::Find => self.code_find(t, cx),
-            _ => unreachable!(),
+            Panel::None => unreachable!(),
         };
         view.child(
             div()
@@ -90,99 +72,11 @@ impl CastleApp {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .when(t.panel == Panel::Changes, |div| {
-                    div.track_scroll(&t.review.scroll)
-                })
                 .child(contents),
         )
     }
 
-    fn rename_code_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let t = self.coding.current();
-        let name = t.field.read(cx).value().trim().to_owned();
-        if t.id.is_some()
-            && !t.busy()
-            && !t.repo.action
-            && !name.is_empty()
-            && name != t.title()
-            && self.coding.send(Action::Rename { key: t.key(), name })
-        {
-            self.set_code_panel(Panel::None, window, cx);
-        }
-    }
-
-    fn code_manage(&self, t: &Thread, cx: &mut Context<Self>) -> Div {
-        let key = t.key();
-        let name = t.field.read(cx).value().trim().to_owned();
-        let pin = self.coding.pinned(t);
-        let allow = t.id.is_some() && !t.busy() && !t.repo.action;
-        let manage = row()
-            .flex_wrap()
-            .child(
-                button("code-rename", "Rename")
-                    .disabled(!allow || name.is_empty() || name == t.title())
-                    .on_click(cx.listener(|app, _, window, cx| app.rename_code_thread(window, cx))),
-            )
-            .child(
-                button("code-pin", if pin { "Unpin" } else { "Pin" })
-                    .child(icon("pin", 14, MUTED))
-                    .disabled(t.id.is_none())
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        if let Some(id) = app.coding.current().id.clone() {
-                            let pins = &mut app.coding.active_mut().preferences.pins;
-                            if !pins.remove(&id) {
-                                pins.insert(id);
-                            }
-                            app.coding.dirty = true;
-                            cx.notify();
-                        }
-                    })),
-            )
-            .child(
-                button("code-fork", "Fork")
-                    .disabled(!allow)
-                    .on_click(cx.listener(|app, _, window, cx| app.fork_code(None, window, cx))),
-            )
-            .child(
-                button("code-compact", "Compact")
-                    .disabled(!allow)
-                    .on_click(cx.listener(|app, _, _, cx| app.compact_code(cx))),
-            )
-            .child(
-                button("code-archive", "Archive")
-                    .disabled(!t.can_archive(cx))
-                    .on_click(cx.listener(move |app, _, _, cx| app.archive_thread(key, cx))),
-            );
-        let mut view = column().gap_3();
-        if t.id.is_some() {
-            view = view.child(manage);
-        } else {
-            view = view.child(caption(
-                "Send the first message to name, pin or fork this thread.",
-            ));
-        }
-        let mut navigation = row().flex_wrap();
-        for (id, label, glyph, panel) in [
-            ("code-find", "Search threads", "search", Panel::Find),
-            (
-                "code-projects",
-                "Recent projects",
-                "folder-open",
-                Panel::Projects,
-            ),
-            (
-                "code-manage-settings",
-                "Agent settings",
-                "cog",
-                Panel::Settings,
-            ),
-        ] {
-            navigation =
-                navigation.child(button(id, label).child(icon(glyph, 14, MUTED)).on_click(
-                    cx.listener(move |app, _, window, cx| app.set_code_panel(panel, window, cx)),
-                ));
-        }
-        view = view.child(navigation);
+    pub(super) fn code_shortcuts(&self) -> Div {
         let mut keys = section("Shortcuts");
         for (action, shortcut) in [
             ("New thread", "⌘⇧N"),
@@ -203,10 +97,7 @@ impl CastleApp {
                     .child(caption(shortcut).text_color(rgb(TEXT_SECONDARY))),
             );
         }
-        if self.coding.threads.len() > 1 {
-            view = view.child(self.other_code_threads(cx));
-        }
-        view.child(keys)
+        keys
     }
 
     fn other_code_threads(&self, cx: &Context<Self>) -> Div {
@@ -431,19 +322,21 @@ impl CastleApp {
             matches = 0;
             list = list.child(section("In this conversation"));
             for (i, turn) in t.turns.iter().enumerate() {
-                let text = std::iter::once(&turn.prompt).chain(turn.items.iter().map(|item| {
-                    match &item.content {
+                let items = turn.items.iter().enumerate().map(|(i, item)| {
+                    let text = match &item.content {
                         Content::User(text) | Content::Progress(text) | Content::Message(text) => {
                             text
                         }
                         Content::Activity { detail, .. } | Content::Inspection { detail, .. } => {
                             detail
                         }
-                    }
-                }));
-                if let Some(line) = text
-                    .flat_map(|s| s.lines())
-                    .find(|s| s.to_lowercase().contains(&query))
+                    };
+                    (Some(i), text)
+                });
+                if let Some((item, line)) = std::iter::once((None, &turn.prompt))
+                    .chain(items)
+                    .flat_map(|(item, text)| text.lines().map(move |line| (item, line)))
+                    .find(|(_, line)| line.to_lowercase().contains(&query))
                 {
                     matches += 1;
                     list = list.child(
@@ -457,6 +350,9 @@ impl CastleApp {
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 let t = app.coding.current_mut();
                                 t.panel = Panel::None;
+                                if let Some(item) = item {
+                                    t.unfold(i, item);
+                                }
                                 t.scroll.scroll_to_item(i + usize::from(t.older.is_some()));
                                 cx.notify();
                             })),

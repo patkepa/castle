@@ -4,7 +4,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::coding::{Content, Workspace, git, transcript::trim_output};
+use crate::coding::{Content, StepKind, Workspace, git, transcript::trim_output};
 
 /// The reply Castle gives Claude when a person declines a tool call.
 /// History recognizes a declined call by it.
@@ -128,8 +128,9 @@ pub(super) fn tool(name: &str, input: &Value, outcome: &Outcome, root: &Path) ->
     };
     let done = status == "Done";
     let field = |key: &str| input[key].as_str().unwrap_or_default();
-    let activity = |label: String, detail: String| {
+    let activity = |kind: StepKind, label: String, detail: String| {
         Some(Content::Activity {
+            kind,
             label,
             detail,
             diff: false,
@@ -138,7 +139,7 @@ pub(super) fn tool(name: &str, input: &Value, outcome: &Outcome, root: &Path) ->
     if edits_files(name) {
         let label = format!("{status} · {}", relative(root, edited_path(input)));
         if matches!(status, "Failed" | "Declined" | "Stopped") {
-            return activity(label, output);
+            return activity(StepKind::Edit, label, output);
         }
         let detail = if done {
             applied(name, input, result, root)
@@ -146,6 +147,7 @@ pub(super) fn tool(name: &str, input: &Value, outcome: &Outcome, root: &Path) ->
             proposal(name, input, root)
         };
         return Some(Content::Activity {
+            kind: StepKind::Edit,
             label,
             detail,
             diff: true,
@@ -166,30 +168,48 @@ pub(super) fn tool(name: &str, input: &Value, outcome: &Outcome, root: &Path) ->
                 detail: output,
             })
         } else {
-            activity(label, output)
+            activity(StepKind::Explore, label, output)
         };
     }
     match name {
         "Bash" => {
             let command = field("command");
             activity(
+                StepKind::Command,
                 format!("{status} · {}", command.lines().next().unwrap_or_default()),
                 format!("$ {command}\n{output}"),
             )
         }
-        "WebSearch" => activity(format!("Search · {}", field("query")), String::new()),
-        "WebFetch" => activity(format!("Fetch · {}", field("url")), String::new()),
+        "WebSearch" => activity(
+            StepKind::Web,
+            format!("Search · {}", field("query")),
+            String::new(),
+        ),
+        "WebFetch" => activity(
+            StepKind::Web,
+            format!("Fetch · {}", field("url")),
+            String::new(),
+        ),
         "Agent" | "Task" => {
             let label = format!("Agent · {}", field("description"));
-            activity(label, if done { output } else { field("prompt").into() })
+            activity(
+                StepKind::Agent,
+                label,
+                if done { output } else { field("prompt").into() },
+            )
         }
-        "Skill" => activity(format!("Skill · {}", field("skill")), String::new()),
+        "Skill" => activity(
+            StepKind::Tool,
+            format!("Skill · {}", field("skill")),
+            String::new(),
+        ),
         "ExitPlanMode" => input["plan"].as_str().map(|p| Content::Message(p.into())),
         "AskUserQuestion" | "EnterPlanMode" | "TodoWrite" | "TaskCreate" | "TaskUpdate"
         | "TaskList" | "TaskGet" => None,
         _ => {
             let tool = name.rsplit("__").next().unwrap_or(name);
             activity(
+                StepKind::Tool,
                 format!("{status} · {tool}"),
                 if done { String::new() } else { output },
             )
@@ -343,6 +363,7 @@ mod tests {
                 label,
                 detail,
                 diff,
+                ..
             }) => (label, detail, diff),
             Some(Content::Inspection { label, detail }) => (label, detail, false),
             other => panic!("unexpected {other:?}"),

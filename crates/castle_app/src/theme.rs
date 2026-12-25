@@ -21,6 +21,8 @@ pub(crate) const CODE_FONT: &str = ".SystemUIFont";
 /// A family name, not a PostScript name. macOS always includes Menlo.
 pub(crate) const CODE_FONT: &str = "Menlo";
 
+pub(crate) const UI_FONT: &str = ".SystemUIFont";
+
 pub(crate) fn init_kit(cx: &mut gpui::App) {
     use gpui::rgb;
     use gpui_kit::component::{Theme, ThemeMode};

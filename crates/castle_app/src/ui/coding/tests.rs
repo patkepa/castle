@@ -6,10 +6,12 @@ use gpui::{Modifiers, VisualTestContext, size};
 use std::{fs, path::Path, time::Duration};
 
 mod agents;
+mod header;
 mod projects;
 mod review;
 mod start;
 mod suggestions;
+mod transcript;
 
 fn project(root: &Path) -> (SessionLauncher, LibrarySession, RuntimeEvent) {
     let source = root.join("Example");
@@ -506,8 +508,11 @@ fn steers_queues_and_recovers_without_replaying_work(cx: &mut gpui::TestAppConte
     });
     for width in [640., 1150.] {
         cx.simulate_resize(size(px(width), px(720.)));
-        for panel in ["code-changes", "code-manage", "code-settings"] {
-            click(cx, panel);
+        click(cx, "code-changes");
+        assert!(cx.debug_bounds("code-panel-close").is_some());
+        click(cx, "code-panel-close");
+        for panel in ["Search threads…", "Projects…", "Agent settings…"] {
+            choose_menu_item(cx, "code-menu", panel);
             assert!(cx.debug_bounds("code-panel-close").is_some(), "{panel}");
             click(cx, "code-panel-close");
         }
@@ -633,7 +638,7 @@ fn steers_queues_and_recovers_without_replaying_work(cx: &mut gpui::TestAppConte
         assert!(!app.coding.current().busy());
     });
     click(cx, "code-clear-queued");
-    click(cx, "code-close");
+    choose_menu_item(cx, "code-menu", "Close thread");
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             app.resume_thread(Agent::Codex, "thread", window, cx);
@@ -660,6 +665,10 @@ fn choose_menu_item(cx: &mut VisualTestContext, button: &'static str, label: &st
     });
     cx.simulate_click(point, Modifiers::default());
     cx.run_until_parked();
+}
+
+fn open_settings(cx: &mut VisualTestContext) {
+    choose_menu_item(cx, "code-menu", "Agent settings…");
 }
 
 fn check_menu_selection(cx: &mut VisualTestContext, button: &'static str, label: &str) {
@@ -718,7 +727,7 @@ fn separates_thread_options_from_defaults_and_keeps_drafts_when_switching(
         app.coding
             .event(Event::ModelsFailed("Try again".into()), cx);
     });
-    click(cx, "code-settings");
+    open_settings(cx);
     click(cx, "code-refresh-models");
     app.update(cx, |app, cx| {
         assert!(matches!(app.coding.commands.pop(), Some(Action::Models)));
@@ -810,7 +819,7 @@ fn separates_thread_options_from_defaults_and_keeps_drafts_when_switching(
         assert_eq!(t.options.effort.as_deref(), Some("xhigh"));
     });
     // A narrow window hides the sidebar but still has a way back to a draft.
-    click(cx, "code-manage");
+    choose_menu_item(cx, "code-menu", "Projects…");
     click(cx, "code-active-0");
     cx.simulate_keystrokes("cmd-shift-]");
     cx.run_until_parked();
@@ -855,10 +864,8 @@ fn separates_thread_options_from_defaults_and_keeps_drafts_when_switching(
         });
         cx.notify();
     });
-    click(cx, "code-changes");
-    choose_menu_item(cx, "code-base", "main");
-    check_menu_selection(cx, "code-base", "main");
-    click(cx, "code-manage");
+    assert!(menu_lists(cx, "code-menu", "New worktree from"));
+    click(cx, "code-title");
     cx.simulate_input("Renamed");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
@@ -929,7 +936,7 @@ fn separates_thread_options_from_defaults_and_keeps_drafts_when_switching(
             cx,
         );
     });
-    click(cx, "code-settings");
+    open_settings(cx);
     choose_menu_item(cx, "code-default-model", "model-a");
     check_menu_selection(cx, "code-default-effort", "Low");
     app.update(cx, |app, _| {
@@ -982,7 +989,7 @@ fn attachments_and_saved_context_stay_with_the_project(cx: &mut gpui::TestAppCon
     });
     cx.run_until_parked();
     assert!(cx.debug_bounds("code-remove-attachment-0").is_some());
-    click(cx, "code-settings");
+    open_settings(cx);
     click(cx, "code-memorize");
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();

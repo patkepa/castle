@@ -16,7 +16,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use tokio::sync::{mpsc, oneshot};
 
-pub use transcript::{Content, Item, Turn};
+pub use transcript::{Content, Item, Step, StepKind, StepStatus, Turn};
 
 pub const SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "linux"));
 pub type Key = u64;
