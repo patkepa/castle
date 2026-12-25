@@ -108,6 +108,11 @@ fn applied(name: &str, input: &Value, result: &Value, root: &Path) -> String {
 }
 
 /// A row for one tool call. Tools with their own place in Castle have none.
+/// Whether a person declined the call, so that it never ran.
+pub(super) fn declined(block: &Value) -> bool {
+    block["is_error"] == true && output(block).contains(DECLINED)
+}
+
 pub(super) fn tool(name: &str, input: &Value, outcome: &Outcome, root: &Path) -> Option<Content> {
     let (status, output, result) = match outcome {
         Outcome::Running => ("Running", String::new(), &Value::Null),
@@ -118,7 +123,7 @@ pub(super) fn tool(name: &str, input: &Value, outcome: &Outcome, root: &Path) ->
             } else if INTERRUPTED.iter().any(|text| output.starts_with(text)) {
                 output.clear();
                 "Stopped"
-            } else if output.contains(DECLINED) {
+            } else if declined(block) {
                 "Declined"
             } else {
                 "Failed"

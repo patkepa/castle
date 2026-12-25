@@ -770,8 +770,9 @@ impl<'a> Session<'a> {
                 }
             }
             if name == "Bash"
+                && !items::declined(block)
                 && let Some(command) = input["command"].as_str()
-                && let Some(update) = self.place.ran(command)
+                && let Some(update) = self.place.ran(command, block["is_error"] != true)
             {
                 self.update(update);
             }

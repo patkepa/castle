@@ -170,13 +170,12 @@ impl CastleApp {
                 else {
                     return;
                 };
-                let t = &mut app.coding.threads[index];
-                t.repo.loading = false;
-                if t.worktree.as_ref().is_some_and(|w| w.verify().is_err()) {
-                    app.coding.renew_worktree(index);
+                app.coding.threads[index].repo.loading = false;
+                if app.coding.left_worktree(index) {
                     cx.notify();
                     return;
                 }
+                let t = &mut app.coding.threads[index];
                 match result {
                     Ok((status, patches)) => {
                         t.repo.status = status;

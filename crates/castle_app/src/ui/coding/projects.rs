@@ -104,9 +104,20 @@ impl Coding {
         })
     }
 
-    /// Someone removed the worktree a thread's agent worked in. The thread goes
-    /// back to its folder, unless there is a new one in the same place.
-    pub(super) fn renew_worktree(&mut self, index: usize) {
+    /// Whether someone removed the worktree a thread's agent worked in. The
+    /// thread then goes back to its folder.
+    pub(super) fn left_worktree(&mut self, index: usize) -> bool {
+        let worktree = self.threads[index].worktree.as_ref();
+        let gone = worktree.is_some_and(|worktree| worktree.verify().is_err());
+        if gone {
+            self.renew_worktree(index);
+        }
+        gone
+    }
+
+    /// Takes a thread out of a worktree that is gone, unless there is a new one
+    /// in the same place.
+    fn renew_worktree(&mut self, index: usize) {
         let thread = &mut self.threads[index];
         let backend = match thread.agent {
             Agent::Codex => &mut self.codex,

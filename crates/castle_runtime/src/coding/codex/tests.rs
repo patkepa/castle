@@ -684,10 +684,13 @@ fn follows_codex_by_its_edits_and_commands() {
     // Codex can work in a worktree through `cd`, which it doesn't report.
     let made = crate::coding::git::worktree(&folder, None).unwrap();
     let name = made.path().file_name().unwrap().to_str().unwrap();
-    let mut add = command(&folder, "failed", json!([]));
+    let mut add = command(&folder, "declined", json!([]));
     add["command"] = json!(format!(
         "git worktree add ../{name} && cd ../{name} && make"
     ));
+    // Someone else made one by that name.
+    assert_eq!(run(add.clone()), nothing);
+    add["status"] = json!("failed");
     assert_eq!(run(add), [Some(made.path().to_owned())]);
 }
 

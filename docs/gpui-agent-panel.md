@@ -228,7 +228,7 @@ to another checkout of the same project:
 
 - An edit moves the thread to the checkout that holds the file, and so does
   Claude’s own worktree tool. A command that ran `git worktree add` moves it to
-  the worktree Git lists since. A Codex command moves it into the worktree it
+  the worktree of that name that Git lists since. A Codex command moves it into the worktree it
   ran in, but never back. Reading a file moves nothing. Neither CLI reports a
   `cd` inside a command, so work done only that way in an older worktree
   doesn’t move the thread.
@@ -239,8 +239,11 @@ to another checkout of the same project:
 - Changes compares the worktree with the last commit it shares with the one
   checked out in the project’s folder. Without a shared commit it shows
   uncommitted edits.
-- Reopening or forking a thread keeps the worktree. If that is gone, the thread
-  is back in its project’s folder.
+- Reopening a thread or forking all of it keeps the worktree. A fork from an
+  earlier message starts in the project’s folder, as the agent can have moved
+  later. If the worktree is gone, the thread is back in its project’s folder.
+  Castle checks this when you return to it, before each message and with every
+  Git refresh.
 
 **Remove worktree…** runs `git worktree remove`, never for the original
 checkout. It is unavailable while an agent works there or a message is

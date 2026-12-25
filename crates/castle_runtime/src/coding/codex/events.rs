@@ -172,8 +172,10 @@ impl Server<'_> {
         let run = self.runs.get_mut(&key).unwrap();
         let completed = item["status"] == "completed";
         let update = match item["type"].as_str() {
-            Some("commandExecution") => {
-                let made = item["command"].as_str().and_then(|c| run.place.ran(c));
+            Some("commandExecution") if item["status"] != "declined" => {
+                let made = item["command"]
+                    .as_str()
+                    .and_then(|c| run.place.ran(c, completed));
                 let cwd = item["cwd"].as_str().filter(|_| completed);
                 made.or_else(|| cwd.and_then(|cwd| run.place.entered(cwd.as_ref())))
             }

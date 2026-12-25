@@ -295,3 +295,113 @@ fn links_open_the_worktrees_file_before_the_projects(cx: &mut gpui::TestAppConte
     }
     session.shutdown();
 }
+
+#[gpui::test]
+fn sending_notices_that_the_worktree_was_removed(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session, folder) = open_repo(cx, temp.path());
+    let (repo, worktree) = (folder.join("repo"), folder.join("repo-next"));
+    move_to(&app, cx, Some(&worktree));
+    let moved = app.update(cx, |app, _| app.coding.current().key());
+    // Another chat works in the project meanwhile.
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.open_code_project(repo.clone(), None, window, cx);
+        });
+    });
+    cx.simulate_input("Something else");
+    click(cx, "code-send");
+    let other = app.update(cx, |app, _| {
+        assert!(app.coding.current().busy());
+        app.coding.commands.clear();
+        app.coding.current().key()
+    });
+    git(
+        &repo,
+        &["worktree", "remove", "--force", worktree.to_str().unwrap()],
+    );
+
+    let select = |key: Key, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                let mut threads = app.coding.threads.iter();
+                let index = threads.position(|t| t.key() == key).unwrap();
+                app.select_thread(index, window, cx);
+            });
+        });
+        cx.run_until_parked();
+    };
+    select(moved, cx);
+    cx.simulate_input("Go on");
+    click(cx, "code-send");
+    assert_eq!(checkout(&app, cx), repo);
+    assert!(notice(&app, cx).contains("Another thread"));
+
+    // Its CLI starts again, as it can still be in the folder that is gone.
+    app.update(cx, |app, cx| {
+        let done = Event::Thread(other, Update::Finished(None));
+        app.coding.event(done, cx);
+    });
+    cx.run_until_parked();
+    click(cx, "code-send");
+    app.update(cx, |app, _| {
+        let about = app
+            .coding
+            .commands
+            .iter()
+            .filter(|a| a.key() == Some(moved));
+        let sent: Vec<_> = about.collect();
+        assert!(
+            matches!(&sent[..], [Action::Close(_), Action::Send { folder: to, .. }]
+            if to.path() == repo),
+            "{sent:?}"
+        );
+    });
+    session.shutdown();
+}
+
+#[gpui::test]
+fn returning_to_castle_shows_what_git_says_now(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session, folder) = open_repo(cx, temp.path());
+    let (repo, worktree) = (folder.join("repo"), folder.join("repo-next"));
+    let leave_and_return = |cx: &mut VisualTestContext, work: &dyn Fn()| {
+        cx.deactivate_window();
+        cx.run_until_parked();
+        work();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+    };
+    let branch = |cx: &mut VisualTestContext| {
+        app.update(cx, |app, _| app.coding.branch(app.coding.current()))
+    };
+    move_to(&app, cx, Some(&worktree));
+    leave_and_return(cx, &|| {
+        git(
+            &repo,
+            &["worktree", "remove", "--force", worktree.to_str().unwrap()],
+        );
+    });
+    assert_eq!(checkout(&app, cx), repo);
+    assert_eq!(branch(cx).as_deref(), Some("main"));
+    leave_and_return(cx, &|| {
+        git(&repo, &["switch", "-c", "later"]);
+    });
+    assert_eq!(branch(cx).as_deref(), Some("later"));
+    session.shutdown();
+}
+
+#[gpui::test]
+fn a_fork_from_an_earlier_message_starts_in_the_project(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session, folder) = open_repo(cx, temp.path());
+    move_to(&app, cx, Some(&folder.join("repo-next")));
+    // The agent moved after this message, so the fork doesn't know about it.
+    cx.update(|window, cx| app.update(cx, |app, cx| app.fork_code(Some(0), window, cx)));
+    cx.run_until_parked();
+    assert_eq!(checkout(&app, cx), folder.join("repo"));
+    session.shutdown();
+}

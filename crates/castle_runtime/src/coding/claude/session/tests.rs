@@ -526,14 +526,23 @@ fn follows_a_worktree_made_with_a_command() {
     // The worktree is there even when the rest of the command fails.
     let call = json!({"type":"assistant","uuid":"u","message":{"id":"m","content":[
         {"type":"tool_use","id":"t","name":"Bash","input":input}]}});
-    let result = json!({"type":"user","uuid":"r","message":{"content":[
-        {"type":"tool_result","tool_use_id":"t","content":"Exit code 2","is_error":true}]}});
+    let result = |content: &str| {
+        json!({"type":"user","uuid":"r","message":{"content":[
+            {"type":"tool_result","tool_use_id":"t","content":content,"is_error":true}]}})
+    };
+    let moved = || {
+        let updates = updates(&events);
+        let mut places = updates.iter().filter_map(|update| match update {
+            Update::Worktree(Some(place)) => Some(place.path().to_owned()),
+            _ => None,
+        });
+        places.next()
+    };
+    // Someone else made one by that name.
     session.message(&call).unwrap();
-    session.message(&result).unwrap();
-    assert!(
-        updates(&events)
-            .iter()
-            .any(|u| matches!(u, Update::Worktree(Some(place))
-        if place.path() == made.path()))
-    );
+    session.message(&result(items::DECLINED)).unwrap();
+    assert_eq!(moved(), None);
+    session.message(&call).unwrap();
+    session.message(&result("Exit code 2")).unwrap();
+    assert_eq!(moved().as_deref(), Some(made.path()));
 }

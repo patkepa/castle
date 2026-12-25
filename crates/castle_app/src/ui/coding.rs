@@ -1079,6 +1079,12 @@ impl CastleApp {
         if shown || (self.route == Route::Code && !self.coding.projects.loaded) {
             self.load_code_projects();
         }
+        if shown {
+            // Anything can have happened to the files meanwhile.
+            for thread in &mut self.coding.threads {
+                thread.repo.refresh = true;
+            }
+        }
         let first = self.coding.threads.is_empty();
         if self.coding.threads.get(self.coding.selected).is_none()
             && (!first || (self.route == Route::Code && self.library_state.snapshot().is_some()))
