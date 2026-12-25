@@ -215,7 +215,10 @@ impl CastleApp {
                     client.create_source(castle_runtime::CreateSourceInput {
                         source_file: format!("{id}.md"),
                         note_id: id,
-                        markdown: format!("# Code · {}\n\n{text}\n", date.format("%Y-%m-%d %H:%M")),
+                        markdown: format!(
+                            "# Agents · {}\n\n{text}\n",
+                            date.format("%Y-%m-%d %H:%M")
+                        ),
                     })
                 })
                 .await;

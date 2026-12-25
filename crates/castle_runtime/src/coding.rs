@@ -47,6 +47,7 @@ pub struct Workspace {
     path: PathBuf,
     directory: Arc<File>,
     pub git_root: Option<PathBuf>,
+    project: PathBuf,
 }
 
 impl Workspace {
@@ -60,8 +61,10 @@ impl Workspace {
             "Choose a project folder instead of your home or a disk."
         );
         let directory = Arc::new(File::open(&path)?);
+        let git_root = git::root(&path).map(Path::to_owned);
         Ok(Self {
-            git_root: git::root(&path).map(Path::to_owned),
+            project: git::original(git_root.as_deref().unwrap_or(&path)),
+            git_root,
             path,
             directory,
         })
@@ -69,6 +72,16 @@ impl Workspace {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The root of the checkout this folder is in.
+    pub fn checkout(&self) -> &Path {
+        self.git_root.as_deref().unwrap_or(&self.path)
+    }
+
+    /// The original checkout, which every worktree of a repository shares.
+    pub fn project(&self) -> &Path {
+        &self.project
     }
 
     pub fn verify(&self) -> Result<()> {
@@ -201,6 +214,11 @@ pub enum Action {
         name: String,
     },
     Archive(Key),
+    /// Brings back a thread archived from this folder.
+    Unarchive {
+        folder: Workspace,
+        id: String,
+    },
     Fork {
         key: Key,
         folder: Workspace,
@@ -232,7 +250,12 @@ impl Action {
     /// The thread this belongs to, or nothing for the account as a whole.
     pub fn key(&self) -> Option<Key> {
         match self {
-            Self::SignIn | Self::List(_) | Self::Models | Self::Limits | Self::More { .. } => None,
+            Self::SignIn
+            | Self::List(_)
+            | Self::Models
+            | Self::Limits
+            | Self::More { .. }
+            | Self::Unarchive { .. } => None,
             Self::Archive(key) | Self::Stop(key) | Self::Close(key) => Some(*key),
             Self::Resume { key, .. }
             | Self::Send { key, .. }
@@ -267,6 +290,7 @@ pub enum Event {
     Recent(PathBuf, Vec<Recent>),
     More(PathBuf, Vec<Recent>),
     Cursor(PathBuf, Option<String>),
+    Unarchived(String),
     Models(Vec<Model>),
     ModelsFailed(String),
     Limits(AccountUsage),

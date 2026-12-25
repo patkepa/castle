@@ -1,11 +1,11 @@
-# Castle chat and Code
+# Castle chat and Agents
 
 Castle chat uses Rig on macOS, iPad and iPhone. Chat users
 need no command-line tools, plug-ins or local model installation. Local
 retrieval works offline. For model answers, select a connection under
 [AI settings](../crates/castle_app/src/ui/ai_chat/settings.rs).
 
-[Code](#code) connects separately to the local Codex and Claude CLIs on
+[Agents](#agents) connects separately to the local Codex and Claude CLIs on
 desktop.
 
 ## Castle chat account and consent
@@ -59,9 +59,9 @@ shows how to search the web while keeping library access off.
 | --- | --- |
 | <img src="phone-settings.png" width="275" alt="Choose a ChatGPT plan or an API key in Castle chat"> | <img src="phone-review.png" width="275" alt="Approve web search with no attachments and library search disabled"> |
 
-## Code
+## Agents
 
-The [Code tab](../crates/castle_app/src/ui/coding.rs) is a native client of
+The [Agents tab](../crates/castle_app/src/ui/coding.rs) is a native client of
 [Codex App Server](https://developers.openai.com/codex/app-server/) and of
 the [Claude CLI](#claude). Either works without the other. Opening the tab
 connects to both over stdio. A new thread’s model menu lists both agents’
@@ -69,7 +69,7 @@ models, and the choice also picks the agent. An agent that isn’t ready
 shows its next setup step there instead. After the first message the agent
 stays with the thread. There is no Castle coding daemon or model proxy.
 iPhone and iPad cannot run a local CLI, so they retain Castle chat and
-omit Code.
+omit Agents.
 
 The sections below describe Codex. [Claude](#claude) lists what differs.
 
@@ -99,7 +99,7 @@ account only. Browser sign-in uses `account/login/start` and a matching
 completion notification, then checks the account again. Codex stores and
 refreshes credentials. Signing in affects the shared CLI account.
 [ChatGPT plan usage](https://developers.openai.com/codex/auth/) is subject
-to the account’s limits. Castle chat settings do not control Code.
+to the account’s limits. Castle chat settings do not control Agents.
 
 Choose a trusted project directory before sending. Castle requests workspace
 writes, restricted command network access and on-request approvals for
@@ -112,14 +112,14 @@ project instructions, tools, hooks and command rules can affect execution.
 Files in the checkout, including any `.castle` files, may be accessible
 to Codex.
 
-Code shows one-time command and network decisions and file approvals with
+Castle shows one-time command and network decisions and file approvals with
 a known patch. It also supports non-secret questions with suggested or
 typed answers. Persistent write grants, extra permission profiles and MCP
 forms are declined. Unsupported callbacks return an error.
 
 ### Running and reviewing work
 
-- The gear opens **Code settings** after sign-in. **New Codex threads** sets
+- The gear opens **Agent settings** after sign-in. **New Codex threads** sets
   this account’s defaults on this device. Choose **Codex default** to leave the
   model to the CLI. Select a model to see the reasoning efforts it offers.
   **This thread** and the composer menus change only the selected thread.
@@ -147,7 +147,7 @@ forms are declined. Unsupported callbacks return an error.
   checkout and a local branch named `castle-…` from HEAD or the chosen
   branch. Uncommitted edits stay in the original checkout. Closing the
   thread leaves the worktree and branch in place. Castle prevents two
-  Code threads in the same window from editing the same checkout at once.
+  threads in the same window from editing the same checkout at once.
 - File undo requires a repository opened at its root, a clean file before
   the latest turn, unchanged HEAD and branch, and an unstaged patch
   matching the turn. Castle checks the preview again before reversing it.
@@ -156,7 +156,7 @@ forms are declined. Unsupported callbacks return an error.
 ### Threads, projects and context
 
 A new thread starts on first send. The sidebar groups open threads by
-project and shows waiting, working and unread states. Click **Code** in
+project and shows waiting, working and unread states. Click **Agents** in
 the top bar to jump to a thread needing input or an unread result.
 The folder menu switches projects and keeps unfinished drafts in their
 original threads. **Thread and projects** (…) offers rename, pin, fork,
@@ -165,7 +165,7 @@ and thread titles. Load earlier turns or older threads to extend the
 results. Closing a thread releases it without deleting Codex history.
 On a reconnect, Castle reads the stored turns before sending a follow-up.
 
-Castle keeps Code settings, thread model choices, pinned items, project
+Castle keeps agent settings, thread model choices, pinned items, project
 context, text drafts and queued messages in a local JSON cache for each
 CLI account, outside Castle libraries and sync. The cache may contain
 source or note excerpts.
@@ -173,14 +173,44 @@ Restore drafts from **Recent projects** and review them before sending.
 Clipboard images expire on close. Optional notifications in the packaged
 Mac app report a status without including project or conversation text.
 
-Castle supplies no library search tool to Code. **Implement in Code…**
+Castle supplies no library search tool to agents. **Implement with an agent…**
 on a task fills a draft. Dropping a note or Canvas tab inserts a bounded
 excerpt, using selected Canvas nodes when available. **Save draft as
-context** in Code settings stores text for that project. Use **Insert
+context** in Agent settings stores text for that project. Use **Insert
 context** or the composer’s **+** menu to add it to a draft.
 Review any private material before sending. **Save note** asks
 before storing a response in the current library. **New task** opens an
 editable task form.
+
+### Projects and worktrees
+
+**Development folder** in Agent settings is the folder that holds your
+projects. Castle looks for Git repositories directly inside it, without
+searching deeper. [Git’s own list](../crates/castle_runtime/src/coding/git/worktrees.rs)
+says which worktrees belong to a repository, so they can be anywhere on disk
+and made by any tool. Castle checks again when the window becomes active and
+when a turn ends.
+
+The sidebar shows a project in that folder when it has an open thread or a
+worktree, or was opened recently. Projects elsewhere appear while they have an
+open thread. Open threads come first, then the checkouts without one.
+A hidden project still shows when one of its agents works or needs input.
+
+Archiving a worktree closes its threads and hides it. Its files, branch and
+conversations stay. Opening it again also restores it. Archiving a thread
+uses Codex’s own archive, and for Claude only changes Castle’s list. Castle
+can restore the threads it archived since this list was added.
+
+**Remove worktree…** runs `git worktree remove`, never for the original
+checkout. It is unavailable while an agent works there or a message is
+unsent. Castle first shows how many uncommitted changes would go, and says
+when commits are on no branch. If the worktree changes before you answer, or
+contains another worktree, nothing is removed. Files Git ignores are deleted
+without being counted. The CLIs keep their conversations, but Castle can’t
+reopen them without the folder.
+
+The development folder, hidden projects and archived worktrees are saved on
+this device in `code/projects.json`, apart from any agent account.
 
 The [runtime interface](../crates/castle_runtime/src/coding.rs) separates
 GPUI actions and events from transport details. Keep provider-specific
@@ -276,13 +306,13 @@ then reconnect to the saved registration. Repeat with each API key and
 confirm that forgetting the active key returns to local retrieval even
 when another key remains saved.
 
-To check Code without spending credits, run `cargo xtask check-gpui`. A
+To check Agents without spending credits, run `cargo xtask check-gpui`. A
 scripted child process for each agent exercises JSON lines over real pipes. Protocol tests
 cover sign-in, billing isolation, concurrent turns, history and cancellation.
 A GPUI test uses a temporary library and simulated coding events.
 
 For a live check, launch `cargo xtask dev -- --library /path/to/Copy.castle`,
-open Code and select a disposable checkout. Ask Codex to add a small test
+open Agents and select a disposable checkout. Ask Codex to add a small test
 and run it. Compare the displayed changes with the working tree, interrupt
 a follow-up, then reopen the folder and resume the thread. Repeat with
 Claude. This uses the signed-in ChatGPT and Claude accounts.

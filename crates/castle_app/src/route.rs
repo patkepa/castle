@@ -153,7 +153,7 @@ impl Route {
             Self::Library { .. } => "Library",
             Self::Note(_) => "Note",
             Self::Tasks => "Tasks",
-            Self::Code => "Code",
+            Self::Code => "Agents",
             Self::AgentsChat => "Castle chat",
             Self::Calendar { .. } => "Calendar",
             Self::Canvas => "Canvas",

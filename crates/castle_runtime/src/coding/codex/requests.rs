@@ -178,6 +178,10 @@ impl Server<'_> {
                     self.reopen(key);
                 }
             }
+            Action::Unarchive { folder, id } => {
+                let params = json!({"threadId":id});
+                self.call(Pending::Unarchive(folder, id), "thread/unarchive", params);
+            }
             Action::Older { key, before } => {
                 if let Some(id) = self.loaded.get(&key) {
                     let params = page(id, Some(&before));
@@ -267,7 +271,9 @@ impl Server<'_> {
             Pending::Initialize | Pending::Account => bail!("Codex reported an error. {error}"),
             Pending::Limits => self.replace_limits(&Value::Null),
             Pending::Models => (self.emit)(Event::ModelsFailed(error.into())),
-            Pending::List(..) | Pending::Close => (self.emit)(Event::Notice(error.into())),
+            Pending::List(..) | Pending::Close | Pending::Unarchive(..) => {
+                (self.emit)(Event::Notice(error.into()))
+            }
         }
         Ok(())
     }
@@ -301,6 +307,10 @@ impl Server<'_> {
             Pending::Archive(key) => {
                 self.loaded.remove(&key);
                 self.update(key, Update::Archived);
+            }
+            Pending::Unarchive(folder, id) => {
+                (self.emit)(Event::Unarchived(id));
+                self.list(folder, None);
             }
             Pending::Skills(key, folder) => self.update(
                 key,

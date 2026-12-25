@@ -26,7 +26,7 @@ castle_app (GPUI) ──► castle_runtime ──► castle_core
   titles and positions still match. Each snapshot keeps its own recent
   note order. In-process replies preserve typed errors so both editors
   can recognize a stale revision without parsing its message.
-  The desktop [Code tab](docs/gpui-agent-panel.md#code) uses a separate
+  The desktop [Agents tab](docs/gpui-agent-panel.md#agents) uses a separate
   window-scoped runtime that talks to the local Codex app server and the
   Claude CLI over stdio. Each has its own adapter behind one interface.
   Source edits and coding transcripts stay outside the library session.

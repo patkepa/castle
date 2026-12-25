@@ -116,7 +116,7 @@ impl CastleApp {
             let code = |menu: PopupMenu| {
                 if castle_runtime::coding::SUPPORTED {
                     menu.separator()
-                        .item(item("Implement in Code…", TaskMenuAction::Code))
+                        .item(item("Implement with an agent…", TaskMenuAction::Code))
                 } else {
                     menu
                 }

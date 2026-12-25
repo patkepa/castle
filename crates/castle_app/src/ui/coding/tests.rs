@@ -6,6 +6,7 @@ use gpui::{Modifiers, VisualTestContext, size};
 use std::{fs, path::Path, time::Duration};
 
 mod agents;
+mod projects;
 mod review;
 mod suggestions;
 

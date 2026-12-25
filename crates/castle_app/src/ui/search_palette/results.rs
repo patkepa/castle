@@ -58,9 +58,9 @@ const PAGES: [(&str, &str, &str, &str, &str); 7] = [
         "grid-view",
     ),
     (
-        "Code",
+        "Agents",
         "Work on a local project with Codex or Claude",
-        "agent agents ai coding codex claude developer threads chat",
+        "code agent ai coding codex claude developer threads chat worktree",
         "/code",
         "diagram-tree",
     ),

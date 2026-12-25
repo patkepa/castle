@@ -41,12 +41,12 @@ Outside text fields, **⌘⇧←** and **⌘⇧→** also cycle through tabs.
 On Mac, **⌘W** closes the current tab when the item has one. Otherwise
 it closes the window.
 
-## Code
+## Agents
 
-Code works with Codex, Claude or both. Install the
+The Agents tab works with Codex, Claude or both. Install the
 [Codex CLI](https://developers.openai.com/codex/cli/) or
 [Claude Code](https://code.claude.com/docs/en/setup) on your Mac and open
-**Code** in the top bar. Your plan’s limits apply. Code has no API-key
+**Agents** in the top bar. Your plan’s limits apply. There is no API-key
 fallback.
 
 - For Codex, Castle uses the CLI’s ChatGPT sign-in. If prompted, choose
@@ -66,13 +66,26 @@ reset times.
 When Codex reports available resets, the same panel shows how many you
 have and when they expire. All times use your local time zone.
 
+Under **Agent settings**, choose a **Development folder**, the one that holds
+your projects. The sidebar then shows each project once, with every agent and
+Git worktree that belongs to it. Click a project’s name to hide or show its
+list. Click a worktree without an agent to start one there. Projects you
+haven’t used yet are under the folder name in the header.
+
+Hover over a row for its **…** menu, or right-click it:
+
+- **Archive thread**, **Archive worktree** or **Archive** hides a row and
+  deletes nothing. Restore it from **Archived** at the end of the sidebar.
+- **Remove worktree…** deletes the worktree’s folder after asking. Its branch
+  stays. Castle says first if uncommitted changes would be lost.
+
 Choose a trusted folder. In `cargo xtask dev`, **Open Castle checkout** selects
 the checkout that launched Castle. Ask for a plan, a review or a change
 in the same thread. The agent can edit files, run commands and send source
 and command output to OpenAI or Anthropic. Inspect requests for additional access
 before choosing **Allow once**.
 
-Open **Code settings** with the gear, even before choosing a folder.
+Open **Agent settings** with the gear, even before choosing a folder.
 Set the model and reasoning effort for the current agent’s new threads, or
 change **This thread** here or from the composer. The effort menu appears
 for models that offer reasoning choices. **Refresh** reloads available
@@ -92,7 +105,7 @@ case, ⌘Return sends an idle draft and **Queue** schedules a follow-up.
 Use the composer’s **+** menu for files, folders and images. Type `@` for
 project files or `$` for skills. Drop a note or Canvas tab onto the
 composer to include an excerpt. Check the draft before sending it.
-Save reusable text under **Project context** in Code settings.
+Save reusable text under **Project context** in Agent settings.
 Try `/diff`, `/model` or `/compact`.
 
 Open **Changes** to inspect Git diffs beside the conversation. In a
@@ -103,7 +116,7 @@ You can also start a separate worktree from a local branch or HEAD.
 **Stop** leaves
 applied edits in place and pauses the queue. Use **Thread and projects** (…)
 to pin, rename, fork or archive a thread and recover local text drafts.
-See [coding sessions](../../docs/gpui-agent-panel.md#code) for permissions,
+See [coding sessions](../../docs/gpui-agent-panel.md#agents) for permissions,
 storage and undo limits.
 
 ## Castle chat

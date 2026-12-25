@@ -381,6 +381,52 @@ impl CastleApp {
         controls
     }
 
+    fn code_development_folder(&self, cx: &mut Context<Self>) -> Div {
+        let projects = &self.coding.projects;
+        let folder = projects.saved.folder.as_ref();
+        let label = if folder.is_some() {
+            "Change…"
+        } else {
+            "Choose folder…"
+        };
+        let path = folder.map_or("Not set".into(), |path| path.display().to_string());
+        section("Development folder")
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .text_sm()
+                            .text_color(rgb(TEXT_SECONDARY))
+                            .child(path),
+                    )
+                    .child(
+                        button("code-choose-development", label)
+                            .disabled(self.chooser_open)
+                            .on_click(
+                                cx.listener(|app, _, _, cx| app.choose_development_folder(cx)),
+                            ),
+                    )
+                    .when(folder.is_some(), |row| {
+                        row.child(button("code-clear-development", "Clear").on_click(
+                            cx.listener(|app, _, _, cx| app.set_development_folder(None, cx)),
+                        ))
+                    }),
+            )
+            .children(
+                projects
+                    .error
+                    .as_ref()
+                    .map(|error| caption(error.clone()).text_color(rgb(WAITING))),
+            )
+            .child(caption(
+                "The folder that holds your projects. Castle finds their Git worktrees and shows them under one project in the sidebar.",
+            ))
+    }
+
     pub(super) fn code_settings(&self, t: &Thread, cx: &mut Context<Self>) -> Div {
         let coding = &self.coding;
         let backend = coding.active();
@@ -479,7 +525,10 @@ impl CastleApp {
                     "Notify me when a background thread finishes or needs input.",
                 ));
         }
-        settings = settings.child(models).child(behavior);
+        settings = settings
+            .child(models)
+            .child(behavior)
+            .child(self.code_development_folder(cx));
         if t.folder.is_some() {
             settings = settings.child(section("Project context").child(self.code_memory(t, cx)));
         }

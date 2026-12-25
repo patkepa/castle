@@ -4,10 +4,12 @@
 mod actions;
 mod library;
 mod panels;
+mod projects;
 mod recovery;
 mod repository;
 mod review;
 mod settings;
+mod sidebar;
 mod suggestions;
 mod transcript;
 mod usage;
@@ -59,6 +61,9 @@ pub(super) struct Coding {
     dirty: bool,
     visible: bool,
     pending_prompt: Option<String>,
+    /// A restored thread to open once its project is.
+    reopen: Option<(Agent, recovery::SavedThread)>,
+    projects: projects::Projects,
     threads: Vec<Thread>,
     selected: usize,
     #[cfg(test)]
@@ -313,10 +318,12 @@ impl Thread {
             || !self.queue.is_empty()
             || self.steering.is_some()
     }
+    fn can_archive(&self, cx: &gpui::App) -> bool {
+        self.id.is_some() && !self.busy() && !self.repo.action && !self.has_draft(cx)
+    }
     fn same_checkout(&self, other: &Thread) -> bool {
         if let (Some(a), Some(b)) = (&self.folder, &other.folder) {
-            let path = a.git_root.as_deref().unwrap_or(a.path());
-            let other = b.git_root.as_deref().unwrap_or(b.path());
+            let (path, other) = (a.checkout(), b.checkout());
             return path.starts_with(other) || other.starts_with(path);
         }
         false
@@ -710,7 +717,23 @@ impl Coding {
                 }
             }
             Event::Recent(path, threads) => {
-                self.backend_mut(agent).recent.insert(path, threads);
+                let backend = self.backend_mut(agent);
+                // The CLI can bring a thread back without Castle.
+                let archived = &mut backend.preferences.archived;
+                archived.retain(|saved| !threads.iter().any(|t| t.id == saved.id));
+                backend.recent.insert(path, threads);
+            }
+            Event::Unarchived(id) => {
+                let backend = self.backend_mut(agent);
+                let archived = &mut backend.preferences.archived;
+                if let Some(index) = archived.iter().position(|saved| saved.id == id) {
+                    let saved = archived.remove(index);
+                    if agent == Agent::Claude {
+                        backend.remember_thread(&id, &saved.path, saved.title.clone());
+                    }
+                    self.reopen = Some((agent, saved));
+                    self.dirty = true;
+                }
             }
             Event::Notice(message) => self.backend_mut(agent).notice = Some(message),
             Event::Thread(key, update) => self.receive_update(agent, key, update),
@@ -749,11 +772,18 @@ impl Coding {
                     backend.remember_thread(id, folder.path(), thread.title());
                 }
             }
-            Update::Archived | Update::Missing(_) => {
+            Update::Archived => {
+                if let (Some(id), Some(folder)) = (&thread.id, &thread.folder) {
+                    backend.archive_thread(id, folder.path(), thread.title());
+                }
+            }
+            Update::Missing(_) => {
                 if let Some(id) = &thread.id {
                     backend.forget_thread(id);
                 }
             }
+            // The agent may have switched branches or added a worktree.
+            Update::Finished(_) => self.projects.refresh = true,
             _ => {}
         }
         if matches!(
@@ -849,7 +879,13 @@ impl Backend {
 
 impl CastleApp {
     pub(super) fn ensure_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.coding.visible = self.route == Route::Code && window.is_window_active();
+        let visible = self.route == Route::Code && window.is_window_active();
+        let shown = visible && !self.coding.visible;
+        self.coding.visible = visible;
+        // A window can also open on this page without becoming active.
+        if shown || (self.route == Route::Code && !self.coding.projects.loaded) {
+            self.load_code_projects();
+        }
         let first = self.coding.threads.is_empty();
         if self.coding.threads.get(self.coding.selected).is_none()
             && (!first || (self.route == Route::Code && self.library_state.snapshot().is_some()))
@@ -872,6 +908,7 @@ impl CastleApp {
             return;
         }
         self.sync_code(window, cx);
+        self.scan_code_projects(cx);
     }
 
     fn connect_code(&mut self, agent: Agent, cx: &mut Context<Self>) {

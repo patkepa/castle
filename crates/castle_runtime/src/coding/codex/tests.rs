@@ -555,3 +555,31 @@ fn reconnect_reconciles_paginated_history_before_followup_and_restores_patches()
     assert!(events.iter().any(|e|matches!(e,Event::Thread(1,Update::Restored(turns)) if turns[0].diff.contains("+added")&&turns[0].prompt=="Earlier")));
     assert_eq!(server.outbox[0]["method"], "turn/start");
 }
+
+#[test]
+fn unarchiving_lists_the_folder_again_only_after_codex_confirms() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = Workspace::open(temp.path()).unwrap();
+    let events = RefCell::new(Vec::new());
+    let emit = |e| events.borrow_mut().push(e);
+    let mut server = connected(&emit, json!({"type":"chatgpt"}));
+    let restore = || Action::Unarchive {
+        folder: folder.clone(),
+        id: "one".into(),
+    };
+    server.action(restore());
+    let request = server.outbox.remove(0);
+    assert_eq!(request["method"], "thread/unarchive");
+    events.borrow_mut().clear();
+    server
+        .message(json!({"id":request["id"],"error":{"message":"No such thread"}}))
+        .unwrap();
+    assert!(matches!(&events.borrow()[..], [Event::Notice(_)]));
+    assert!(server.outbox.is_empty());
+
+    server.action(restore());
+    let params = reply(&mut server, "thread/unarchive", json!({"thread":{}}));
+    assert_eq!(params["threadId"], "one");
+    assert!(matches!(events.borrow_mut().pop(), Some(Event::Unarchived(id)) if id == "one"));
+    reply(&mut server, "thread/list", json!({"data":[]}));
+}

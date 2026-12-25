@@ -116,6 +116,7 @@ impl CastleApp {
                                 .new_thread_for(agent, Some(folder.clone()), window, cx);
                         thread.notice = Some(CREATED.into());
                         app.coding.remember(&folder);
+                        app.coding.projects.refresh = true;
                         app.coding.threads.push(thread);
                         app.coding.send_to(agent, Action::List(folder));
                         if focused {

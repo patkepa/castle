@@ -19,7 +19,7 @@ impl CastleApp {
         let title = match t.panel {
             Panel::Manage => "Thread and projects",
             Panel::Changes => "Changes",
-            Panel::Settings => "Code settings",
+            Panel::Settings => "Agent settings",
             Panel::Projects => "Projects",
             Panel::Find => "Search threads and messages",
             Panel::None => return column(),
@@ -150,13 +150,8 @@ impl CastleApp {
             )
             .child(
                 button("code-archive", "Archive")
-                    .disabled(!allow || t.has_draft(cx))
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        if app.coding.send(Action::Archive(key)) {
-                            app.coding.current_mut().activity = Activity::Archiving;
-                            cx.notify();
-                        }
-                    })),
+                    .disabled(!t.can_archive(cx))
+                    .on_click(cx.listener(move |app, _, _, cx| app.archive_thread(key, cx))),
             );
         let mut view = column().gap_3();
         if t.id.is_some() {
@@ -177,7 +172,7 @@ impl CastleApp {
             ),
             (
                 "code-manage-settings",
-                "Code settings",
+                "Agent settings",
                 "cog",
                 Panel::Settings,
             ),
@@ -356,7 +351,49 @@ impl CastleApp {
                     ),
             );
         }
-        view
+        self.code_development_projects(view, cx)
+    }
+
+    /// The development folder's projects that aren't among the recent ones.
+    fn code_development_projects(&self, view: Div, cx: &mut Context<Self>) -> Div {
+        let projects = &self.coding.projects;
+        let Some(folder) = &projects.saved.folder else {
+            return view.child(
+                row().child(
+                    button("code-development-folder", "Set development folder…")
+                        .disabled(self.chooser_open)
+                        .on_click(cx.listener(|app, _, _, cx| app.choose_development_folder(cx))),
+                ),
+            );
+        };
+        let recent = self.coding.projects();
+        let mut others: Vec<_> = projects
+            .list
+            .iter()
+            .map(|project| &project.path)
+            .filter(|path| !recent.contains(path))
+            .collect();
+        if others.is_empty() {
+            return view;
+        }
+        others.sort_by_key(|path| super::projects::name(path).to_lowercase());
+        view.child(caption(format!("In {}", super::projects::name(folder))))
+            .children(others.into_iter().enumerate().map(|(i, path)| {
+                let target = path.clone();
+                toolbar_button(("code-development-project", i))
+                    .debug_selector(move || format!("code-development-project-{i}"))
+                    .tooltip(path.display().to_string())
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .child(super::projects::name(path)),
+                    )
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        app.open_code_project(target.clone(), None, window, cx);
+                    }))
+            }))
     }
 
     fn code_find(&self, t: &Thread, cx: &mut Context<Self>) -> Div {

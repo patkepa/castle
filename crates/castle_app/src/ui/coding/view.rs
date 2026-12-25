@@ -15,7 +15,6 @@ use crate::{
         controls::{button, icon_button, primary_action, toolbar_button},
         icons::icon,
         motion,
-        sidebar::sidebar_label,
     },
 };
 
@@ -99,122 +98,6 @@ impl Thread {
 }
 
 impl CastleApp {
-    pub(in crate::ui) fn code_sidebar(&self, cx: &mut Context<Self>) -> Div {
-        let coding = &self.coding;
-        let mut list = column().gap_0();
-        let mut threads: Vec<_> = coding.threads.iter().enumerate().rev().collect();
-        let pinned = |t: &Thread| coding.pinned(t);
-        // Name the agent only when there is something to tell apart.
-        let mixed = Agent::ALL.map(|a| coding.threads.iter().any(|t| t.agent == a)) == [true; 2];
-        threads.sort_by_key(|(_, t)| (!pinned(t), t.folder_name()));
-        let mut group = None;
-        for (index, thread) in threads {
-            let category = if pinned(thread) {
-                "Pinned".to_owned()
-            } else {
-                thread.folder_name().unwrap_or_else(|| "Threads".into())
-            };
-            if group.as_ref() != Some(&category) && !category.is_empty() {
-                list = list.child(sidebar_label(category.clone()).truncate());
-                group = Some(category);
-            }
-            let (status, color) = thread.status(cx);
-            let label = thread.list_title(cx);
-            let folder = thread
-                .repo
-                .status
-                .as_ref()
-                .map(|s| s.branch.clone())
-                .or_else(|| pinned(thread).then(|| thread.folder_name()).flatten())
-                .unwrap_or_default();
-            let folder = match (mixed, folder.is_empty()) {
-                (false, _) => folder,
-                (true, true) => thread.agent.name().into(),
-                (true, false) => format!("{} · {folder}", thread.agent.name()),
-            };
-            let selected = index == coding.selected;
-            list = list.child(
-                div()
-                    .id(("code-thread", index))
-                    .debug_selector(move || format!("code-thread-{index}"))
-                    .role(gpui::Role::Button)
-                    .aria_label(format!("{label} {folder} {status}"))
-                    .tab_index(0)
-                    .cursor_pointer()
-                    .rounded_md()
-                    .p_2()
-                    .hover(|r| r.bg(rgb(HOVER)))
-                    .focus(|r| r.bg(rgb(LINE)))
-                    .when(selected, |r| {
-                        r.bg(rgb(ACTIVE))
-                            .track_focus(&self.focus_regions.sidebar_selected)
-                            .anchor_scroll(Some(self.focus_regions.sidebar_selected_anchor.clone()))
-                    })
-                    .child(div().truncate().text_size(px(13.)).child(label))
-                    .when(!folder.is_empty() || !status.is_empty(), |r| {
-                        r.child(
-                            row()
-                                .mt_1()
-                                .child(caption(folder).truncate().flex_1().min_w_0())
-                                .child(caption(status).text_color(rgb(color))),
-                        )
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.select_thread(index, window, cx)
-                    })),
-            );
-        }
-        if let Some(folder) = &coding.current().folder {
-            let mut rows = coding.recent_threads(folder);
-            if !rows.is_empty() {
-                list = list.child(
-                    sidebar_label(format!(
-                        "Recent in {}",
-                        coding.current().folder_name().unwrap_or_default()
-                    ))
-                    .truncate(),
-                );
-            }
-            let pins = |agent| &coding.backend(agent).preferences.pins;
-            rows.sort_by_key(|(agent, r)| !pins(*agent).contains(&r.id));
-            let mixed = Agent::ALL.map(|a| rows.iter().any(|(agent, _)| *agent == a)) == [true; 2];
-            for (index, (agent, thread)) in rows.into_iter().enumerate() {
-                let id = thread.id.clone();
-                let title = if mixed {
-                    format!("{} · {}", agent.name(), thread.title)
-                } else {
-                    thread.title.clone()
-                };
-                list = list.child(
-                    self.sidebar_row(("code-recent", index), None, title, false)
-                        .debug_selector(move || format!("code-recent-{index}"))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.resume_thread(agent, &id, window, cx)
-                        })),
-                );
-            }
-        }
-        if let Some(folder) = coding.current().folder.clone()
-            && let Some((agent, cursor)) = Agent::ALL.into_iter().find_map(|agent| {
-                let cursor = coding.backend(agent).cursors.get(folder.path())?;
-                Some((agent, cursor.clone()))
-            })
-        {
-            list = list.child(button("code-recent-more", "Load older threads").on_click(
-                cx.listener(move |app, _, _, cx| {
-                    app.coding.backend_mut(agent).cursors.remove(folder.path());
-                    let action = Action::More {
-                        folder: folder.clone(),
-                        cursor: cursor.clone(),
-                    };
-                    app.coding.send_to(agent, action);
-                    cx.notify();
-                }),
-            ));
-        }
-        list
-    }
-
     /// How wide Changes is when it fits beside the conversation. In a smaller
     /// window it takes the conversation's place.
     pub(super) fn code_review_width(&self, window: &Window) -> Option<f32> {
@@ -314,7 +197,7 @@ impl CastleApp {
                     icon_button(
                         "code-settings",
                         "cog",
-                        "Code settings",
+                        "Agent settings",
                         thread.panel == Panel::Settings,
                     )
                     .disabled(blocked)

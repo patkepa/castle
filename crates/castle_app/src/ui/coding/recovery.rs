@@ -20,6 +20,8 @@ pub(super) struct Preferences {
     pub memory: HashMap<PathBuf, String>,
     /// Claude threads started here, latest first. Codex keeps its own list.
     pub threads: Vec<SavedThread>,
+    /// Threads archived in Castle, latest first, so they can be restored.
+    pub archived: Vec<SavedThread>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -169,7 +171,7 @@ impl Coding {
     }
 }
 
-fn save(path: &Path, prefs: &impl Serialize) -> anyhow::Result<()> {
+pub(super) fn save(path: &Path, prefs: &impl Serialize) -> anyhow::Result<()> {
     let parent = path.parent().unwrap();
     std::fs::create_dir_all(parent)?;
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
@@ -186,7 +188,7 @@ impl CastleApp {
                 && let Err(error) = save(path, &self.coding.snapshot(agent, cx))
             {
                 self.coding.backend_mut(agent).notice =
-                    Some(format!("Couldn’t save Code drafts. {error}"));
+                    Some(format!("Couldn’t save agent drafts. {error}"));
             }
         }
         if self.coding.agent_chosen {
@@ -224,7 +226,7 @@ impl CastleApp {
                 Ok(prefs) => backend.preferences = prefs,
                 Err(_) => {
                     backend.notice = Some(
-                        "Couldn’t read Code drafts. The damaged file was kept separately.".into(),
+                        "Couldn’t read agent drafts. The damaged file was kept separately.".into(),
                     );
                     if std::fs::rename(&file, file.with_extension("unreadable")).is_err() {
                         return false;
@@ -318,6 +320,15 @@ impl CastleApp {
                 .iter()
                 .position(|t| t.key() == selected)
                 .unwrap_or(0);
+        }
+        if let Some((agent, saved)) = self.coding.reopen.take()
+            && self.coding.current().folder.as_ref().map(Workspace::path) == Some(&*saved.path)
+        {
+            self.resume_thread(agent, &saved.id, window, cx);
+            let thread = self.coding.current_mut();
+            if thread.id.as_ref() == Some(&saved.id) {
+                thread.title = Some(saved.title);
+            }
         }
         let mut work = vec![];
         let mut refresh = vec![];
@@ -428,6 +439,13 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.coding.projects.removing.contains(folder.checkout()) {
+            self.coding.current_mut().notice = Some("This worktree is being removed.".into());
+            cx.notify();
+            return;
+        }
+        self.restore_checkout(folder.checkout(), cx);
+        self.coding.projects.refresh = true;
         let saved = draft.and_then(|(agent, i)| {
             let drafts = &self.coding.backend(agent).preferences.drafts;
             drafts.get(i).cloned()

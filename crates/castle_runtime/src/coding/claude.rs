@@ -342,7 +342,7 @@ impl<'a> Host<'a> {
             Err(refused) => (self.emit)(Event::SignedOut(match refused {
                 Refused::SignedOut => None,
                 Refused::NotSubscription => Some(
-                    "Claude is set up to use an API key or a cloud provider. Code only uses a Claude subscription. Remove that setup, then check again.".into(),
+                    "Claude is set up to use an API key or a cloud provider. Castle only uses a Claude subscription here. Remove that setup, then check again.".into(),
                 ),
             })),
         }
@@ -363,6 +363,8 @@ impl<'a> Host<'a> {
         match action {
             // Signing in belongs to the CLI. The app keeps the list of threads.
             Action::SignIn | Action::List(_) | Action::More { .. } => {}
+            // Archiving only changes Castle's own list.
+            Action::Unarchive { id, .. } => (self.emit)(Event::Unarchived(id)),
             Action::Models if self.probed_within(5) && self.owner.is_some() => self.report(),
             Action::Models => self.probe(),
             Action::Limits => {

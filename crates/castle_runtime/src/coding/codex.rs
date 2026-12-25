@@ -28,6 +28,7 @@ enum Pending {
     Files(Key, String),
     Rename(Key, String),
     Archive(Key),
+    Unarchive(Workspace, String),
     Compact(Key),
     Older(Key, Option<String>),
     History(Key, String, String),

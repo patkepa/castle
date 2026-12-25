@@ -1,5 +1,7 @@
 //! Local Git operations. Paths come from Git, never from assistant commands.
 //! A turn may undo only a complete, verified patch on an initially clean file.
+mod worktrees;
+
 use super::Workspace;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -8,7 +10,10 @@ use std::{
     process::{Command, Stdio},
 };
 
-#[derive(Debug, Clone)]
+pub(super) use worktrees::original;
+pub use worktrees::{Checkout, Contents, Project, contents, project, projects, remove};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
     pub path: String,
     pub status: String,
@@ -358,19 +363,11 @@ pub fn undo(
 mod tests {
     use super::*;
     use std::fs;
-    #[test]
-    fn worktree_uses_the_selected_branch_and_preserves_the_original() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("repo");
-        fs::create_dir(&root).unwrap();
-        let w = Workspace::open(&root).unwrap();
-        git(&w, &["init", "-b", "main"]).unwrap();
-        fs::create_dir(root.join("src")).unwrap();
-        let file = root.join("src/file");
-        fs::write(&file, "base").unwrap();
-        git(&w, &["add", "."]).unwrap();
+
+    pub(super) fn commit(folder: &Workspace) {
+        git(folder, &["add", "."]).unwrap();
         git(
-            &w,
+            folder,
             &[
                 "-c",
                 "user.name=Test",
@@ -384,6 +381,19 @@ mod tests {
             ],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn worktree_uses_the_selected_branch_and_preserves_the_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        let w = Workspace::open(&root).unwrap();
+        git(&w, &["init", "-b", "main"]).unwrap();
+        fs::create_dir(root.join("src")).unwrap();
+        let file = root.join("src/file");
+        fs::write(&file, "base").unwrap();
+        commit(&w);
         fs::write(&file, "my work").unwrap();
         let sub = Workspace::open(&root.join("src")).unwrap();
         assert_eq!(status(&sub).unwrap().unwrap().changes[0].path, "file");
@@ -403,22 +413,7 @@ mod tests {
         git(&w, &["init", "-b", "main"]).unwrap();
         let file = w.path().join("hello world.rs");
         fs::write(&file, "one\n").unwrap();
-        git(&w, &["add", "."]).unwrap();
-        git(
-            &w,
-            &[
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=t@example.org",
-                "-c",
-                "commit.gpgsign=false",
-                "commit",
-                "-m",
-                "base",
-            ],
-        )
-        .unwrap();
+        commit(&w);
         let untouched = w.path().join("unsaved.txt");
         fs::write(&untouched, "mine").unwrap();
         let before = status(&w).unwrap().unwrap();

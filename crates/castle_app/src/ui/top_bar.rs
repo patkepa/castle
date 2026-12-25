@@ -219,7 +219,7 @@ impl CastleApp {
                     .flatten(),
                 |button, (status, color)| {
                     button
-                        .tooltip(format!("Code · {status}"))
+                        .tooltip(format!("Agents · {status}"))
                         .child(div().size(px(6.)).rounded_full().bg(rgb(color)))
                 },
             )

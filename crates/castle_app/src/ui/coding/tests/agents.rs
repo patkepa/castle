@@ -38,7 +38,7 @@ fn claude_works_without_codex_and_signs_in_through_its_own_cli(cx: &mut gpui::Te
     let (app, cx, session) = code_window(cx, temp.path());
     app.update(cx, |app, cx| app.coding.event(Event::MissingCli, cx));
     click(cx, "code-use-claude");
-    let refused = "Code only uses a Claude subscription.";
+    let refused = "Castle only uses a Claude subscription here.";
     claude(&app, cx, Event::SignedOut(Some(refused.into())));
     assert!(cx.debug_bounds("code-sign-in").is_none());
     app.update(cx, |app, _| {

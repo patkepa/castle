@@ -91,7 +91,7 @@ impl SidebarApp {
             Self::Tasks => "Tasks",
             Self::Calendar => "Calendar",
             Self::Canvas => "Canvas",
-            Self::Code => "Code",
+            Self::Code => "Agents",
         }
     }
 
