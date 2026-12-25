@@ -20,7 +20,7 @@ mod drawing;
 mod edge_path;
 mod edges;
 mod find;
-mod geometry;
+pub(super) mod geometry;
 mod gestures;
 mod guides;
 #[cfg(test)]
@@ -46,7 +46,7 @@ mod spatial;
 mod standalone;
 mod surface;
 mod view;
-mod viewport;
+pub(super) mod viewport;
 mod web_preview;
 
 use std::{

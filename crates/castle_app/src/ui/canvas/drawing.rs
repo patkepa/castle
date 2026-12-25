@@ -1,8 +1,6 @@
 //! A gesture with both ends on one card belongs to its content. All other
 //! strokes sit above the board. Only a completed gesture edits the document.
-mod mark;
 mod storage;
-mod toolbar;
 mod widget;
 use storage::{Removed, Stored};
 pub(super) use widget::NoteLayout;
@@ -12,52 +10,52 @@ pub(super) use widget::Page;
 pub(super) use widget::PageInk;
 use widget::{Clip, Widget};
 
-use super::{CastleApp, JsonCanvas, OpenCanvas, geometry::Rect, gestures::SurfaceGesture};
+pub(super) use super::super::ink::Tool;
+use super::{
+    super::ink::{self, Action, ERASER_RADIUS, Kind, Mark, ToolbarLayout, Tools},
+    CastleApp, JsonCanvas, OpenCanvas,
+    geometry::Rect,
+    gestures::SurfaceGesture,
+};
 use castle_runtime::CanvasNode;
 use gpui::{
     Context, MouseButton, MouseDownEvent, Pixels, Point, TouchDragEvent, TouchPhase, Window,
     canvas, div, prelude::*,
 };
-use mark::{Kind, Mark};
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    ops::{Deref, DerefMut},
+    rc::Rc,
+};
 
-const ERASER_RADIUS: f64 = 8.;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Tool {
-    Draw(Kind),
-    Erase,
-}
-
-struct Style {
-    color: u32,
-    weight: usize,
-}
-
+/// The board's ink, and the tools it is drawn with.
 pub(super) struct Drawing {
-    pub(super) tool: Option<Tool>,
-    pen: Style,
-    highlighter: Style,
-    styles_open: bool,
+    tools: Tools,
     // Preserve the original index, even for files with unsupported items.
     marks: Vec<Rc<Stored>>,
     widgets: HashMap<String, Vec<Rc<Stored>>>,
     notes: RefCell<HashMap<String, NoteLayout>>,
 }
 
+impl Deref for Drawing {
+    type Target = Tools;
+
+    fn deref(&self) -> &Tools {
+        &self.tools
+    }
+}
+
+impl DerefMut for Drawing {
+    fn deref_mut(&mut self) -> &mut Tools {
+        &mut self.tools
+    }
+}
+
 impl Drawing {
     pub(super) fn new(data: &JsonCanvas) -> Self {
         let mut drawing = Self {
-            tool: None,
-            pen: Style {
-                color: 0xff746b,
-                weight: 1,
-            },
-            highlighter: Style {
-                color: 0xffda58,
-                weight: 1,
-            },
-            styles_open: false,
+            tools: Tools::default(),
             marks: Vec::new(),
             widgets: HashMap::new(),
             notes: RefCell::default(),
@@ -79,27 +77,6 @@ impl Drawing {
         self.marks
             .iter()
             .any(|s| s.bounds.intersects(rect) && s.mark.overlaps(rect))
-    }
-
-    pub(super) fn close(&mut self) {
-        self.tool = None;
-        self.styles_open = false;
-    }
-
-    fn style(&self) -> &Style {
-        if self.tool == Some(Tool::Draw(Kind::Highlighter)) {
-            &self.highlighter
-        } else {
-            &self.pen
-        }
-    }
-
-    fn style_mut(&mut self) -> &mut Style {
-        if self.tool == Some(Tool::Draw(Kind::Highlighter)) {
-            &mut self.highlighter
-        } else {
-            &mut self.pen
-        }
     }
 }
 
@@ -197,23 +174,10 @@ impl OpenCanvas {
         self.drawing.styles_open = false;
         let start = self.canvas_world_point(Some(position));
         let mut draft = match tool {
-            Tool::Draw(kind) => {
-                let style = self.drawing.style();
-                let widths = if kind == Kind::Highlighter {
-                    [10., 18., 32.]
-                } else {
-                    [2., 4., 8.]
-                };
-                Draft::Draw {
-                    start: self.widget_at(start).map(|node| node.id.clone()),
-                    mark: Mark::new(
-                        kind,
-                        style.color,
-                        widths[style.weight] / self.viewport.zoom,
-                        start,
-                    ),
-                }
-            }
+            Tool::Draw(kind) => Draft::Draw {
+                start: self.widget_at(start).map(|node| node.id.clone()),
+                mark: self.drawing.mark(kind, self.viewport.zoom, start),
+            },
             Tool::Erase => Draft::Erase {
                 previous: start,
                 removed: Removed::default(),
@@ -302,6 +266,44 @@ impl OpenCanvas {
 }
 
 impl CastleApp {
+    pub(super) fn render_drawing_tools(
+        &self,
+        active: &OpenCanvas,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let layout = ToolbarLayout::new(active.scroll.bounds().size, self.metrics().canvas_action);
+        let app = cx.weak_entity();
+        ink::toolbar(
+            &active.drawing,
+            "canvas",
+            layout,
+            move |action, window, cx| {
+                let _ = app.update(cx, |this, cx| this.use_drawing_tools(action, window, cx));
+            },
+        )
+    }
+
+    fn use_drawing_tools(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        if let Action::Tool(tool) = action {
+            return self.choose_drawing_tool(tool, window, cx);
+        }
+        let has_pen = |this: &Self| {
+            let active = this.canvas.active.as_ref();
+            active.is_some_and(|a| matches!(a.drawing.tool, Some(Tool::Draw(_))))
+        };
+        if matches!(action, Action::Palette) && !has_pen(self) {
+            self.choose_drawing_tool(Tool::Draw(Kind::Pen), window, cx);
+            if !has_pen(self) {
+                return;
+            }
+        }
+        if let Some(active) = &mut self.canvas.active {
+            active.drawing.apply(action);
+            active.focus.focus(window, cx);
+            cx.notify();
+        }
+    }
+
     pub(super) fn choose_drawing_tool(
         &mut self,
         tool: Tool,

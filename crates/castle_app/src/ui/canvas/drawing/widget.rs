@@ -4,10 +4,8 @@ use super::super::{
     CanvasViewport, pdf,
     web_preview::{HEADER_HEIGHT, PreviewKey},
 };
-use super::{
-    Drawing, OpenCanvas, Rect, Stored,
-    mark::{Mark, Position},
-};
+use super::{Drawing, Mark, OpenCanvas, Rect, Stored};
+use crate::ui::ink::Position;
 use castle_runtime::{CanvasNode, CanvasNodeKind};
 use gpui::{Bounds, Pixels, ScrollHandle, canvas, point, prelude::*, px};
 use serde::{Deserialize, Serialize};

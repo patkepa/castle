@@ -1,8 +1,8 @@
 //! Stroke geometry in board or content coordinates. Paint and hit testing
 //! use the same projection back into board space.
-use super::super::{
-    CanvasViewport,
+use crate::ui::canvas::{
     geometry::{Rect, SAFE_INTEGER, display},
+    viewport::CanvasViewport,
 };
 use gpui::{
     Bounds, LineCap, LineJoin, PathBuilder, PathStyle, Pixels, Point, StrokeOptions, Window, fill,
@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{cell::RefCell, fmt::Write};
 
-pub(super) type Position = (f64, f64);
+pub(in crate::ui) type Position = (f64, f64);
 
 fn sample((x, y): Position) -> Position {
     let limit = SAFE_INTEGER as f64;
@@ -22,14 +22,14 @@ fn sample((x, y): Position) -> Position {
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(in crate::ui::canvas) enum Kind {
+pub(in crate::ui) enum Kind {
     Pen,
     Highlighter,
     Arrow,
 }
 
 #[derive(Clone)]
-pub(in crate::ui::canvas) struct Mark {
+pub(in crate::ui) struct Mark {
     kind: Kind,
     color: u32,
     width: f64,
@@ -39,7 +39,7 @@ pub(in crate::ui::canvas) struct Mark {
 }
 
 impl Mark {
-    pub(super) fn new(kind: Kind, color: u32, width: f64, start: Position) -> Self {
+    pub(in crate::ui) fn new(kind: Kind, color: u32, width: f64, start: Position) -> Self {
         Self {
             kind,
             color,
@@ -49,7 +49,7 @@ impl Mark {
         }
     }
 
-    pub(super) fn extend(&mut self, to: Position, zoom: f64, last: bool) {
+    pub(in crate::ui) fn extend(&mut self, to: Position, zoom: f64, last: bool) {
         let to = sample(to);
         let from = *self.points.last().unwrap();
         if from == to {
@@ -64,12 +64,12 @@ impl Mark {
         self.outline.get_mut().take();
     }
 
-    pub(super) fn endpoints(&self) -> (Position, Position) {
+    pub(in crate::ui) fn endpoints(&self) -> (Position, Position) {
         (self.points[0], *self.points.last().unwrap())
     }
 
     /// Transform the geometry while keeping line weight in board units.
-    pub(super) fn mapped(&self, transform: impl Fn(Position) -> Position) -> Self {
+    pub(in crate::ui) fn mapped(&self, transform: impl Fn(Position) -> Position) -> Self {
         Self {
             points: self.points.iter().copied().map(transform).collect(),
             outline: RefCell::default(),
@@ -79,13 +79,13 @@ impl Mark {
         }
     }
 
-    pub(super) fn complete(&self) -> bool {
+    pub(in crate::ui) fn complete(&self) -> bool {
         self.kind != Kind::Arrow || (self.points.len() == 2 && self.points[0] != self.points[1])
     }
 
     // SVG-style point pairs keep long strokes compact even in pretty-printed
     // JSON and avoid allocating two JSON values per sample in every undo step.
-    pub(super) fn write(&self, id: &str) -> Value {
+    pub(in crate::ui) fn write(&self, id: &str) -> Value {
         let mut points = String::new();
         for &(x, y) in &self.points {
             if !points.is_empty() {
@@ -99,7 +99,7 @@ impl Mark {
         })
     }
 
-    pub(super) fn read(value: &Value) -> Option<Self> {
+    pub(in crate::ui) fn read(value: &Value) -> Option<Self> {
         if value["version"] != 1 {
             return None;
         }
@@ -152,7 +152,7 @@ impl Mark {
     }
 
     #[cfg(target_os = "macos")]
-    pub(super) fn web_path(&self) -> Value {
+    pub(in crate::ui) fn web_path(&self) -> Value {
         json!({
             "color": self.color, "alpha": if self.kind==Kind::Highlighter {0.4} else {1.},
             "width": self.width, "points": self.points, "head": self.arrowhead()
@@ -161,11 +161,11 @@ impl Mark {
 
     // Maximum distance from a sample to any part of the rendered stroke,
     // including the arrowhead and rounded cap.
-    pub(super) fn reach(&self) -> f64 {
+    pub(in crate::ui) fn reach(&self) -> f64 {
         self.width * if self.kind == Kind::Arrow { 6. } else { 0.5 }
     }
 
-    pub(super) fn bounds(&self) -> Rect {
+    pub(in crate::ui) fn bounds(&self) -> Rect {
         let radius = self.width / 2.;
         self.points
             .iter()
@@ -176,7 +176,7 @@ impl Mark {
             .unwrap()
     }
 
-    pub(super) fn hit(&self, from: Position, to: Position, radius: f64) -> bool {
+    pub(in crate::ui) fn hit(&self, from: Position, to: Position, radius: f64) -> bool {
         let reach = radius + self.width / 2.;
         let crosses = |pair: &[Position]| near_segment(from, to, pair[0], pair[1], reach);
         if self.points.len() == 1 {
@@ -192,7 +192,7 @@ impl Mark {
     // A continuous path that overlaps the card either starts inside it or
     // touches one of its four sides.
     #[cfg(any(test, target_os = "macos", target_os = "linux", target_os = "windows"))]
-    pub(super) fn overlaps(&self, rect: Rect) -> bool {
+    pub(in crate::ui) fn overlaps(&self, rect: Rect) -> bool {
         let (left, top) = (rect.x as f64, rect.y as f64);
         let (right, bottom) = (left + rect.width as f64, top + rect.height as f64);
         let (x, y) = self.points[0];
@@ -203,7 +203,12 @@ impl Mark {
             || self.hit((left, bottom), (left, top), 0.)
     }
 
-    pub(super) fn paint(&self, view: CanvasViewport, origin: Point<Pixels>, window: &mut Window) {
+    pub(in crate::ui) fn paint(
+        &self,
+        view: CanvasViewport,
+        origin: Point<Pixels>,
+        window: &mut Window,
+    ) {
         let screen = |(x, y): Position| {
             origin
                 + point(

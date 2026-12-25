@@ -17,6 +17,7 @@ mod folder_removal;
 mod form_factor;
 mod haptics;
 pub(crate) mod icons;
+mod ink;
 mod knowledge_insights;
 mod library;
 mod library_context;
