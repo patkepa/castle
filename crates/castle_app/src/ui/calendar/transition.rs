@@ -59,6 +59,8 @@ impl CastleApp {
                 stage = stage.child(div().absolute().inset_0().occlude());
             }
         }
-        stage.child(page.child(self.calendar_body(library, view, anchor, cx)))
+        stage
+            .child(page.child(self.calendar_body(library, view, anchor, cx)))
+            .children(self.calendar_ink_surface(cx))
     }
 }

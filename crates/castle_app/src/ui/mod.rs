@@ -152,6 +152,8 @@ pub struct CastleApp {
     task_list_focus: FocusHandle,
     tasks: tasks::TasksState,
     calendar: calendar::CalendarState,
+    calendar_ink: calendar::ink::CalendarInk,
+    ink_saves: ink::Saves,
     canvas: canvas::CanvasState,
     sheets: sheets::SheetsState,
     playlists: playlists::PlaylistsState,
@@ -309,6 +311,8 @@ impl CastleApp {
             task_list_focus: cx.focus_handle(),
             tasks: tasks::TasksState::new(policy),
             calendar,
+            calendar_ink: calendar::ink::CalendarInk::new(cx),
+            ink_saves: ink::Saves::default(),
             canvas: canvas::CanvasState::new(cx),
             sheets: sheets::SheetsState::default(),
             playlists: playlists::PlaylistsState::default(),
@@ -363,6 +367,7 @@ impl CastleApp {
                 self.remember_library(library_root, cx);
             }
             if content_changed {
+                self.read_calendar_ink_again();
                 self.check_open_note(cx);
                 self.select_created_folder(cx);
                 self.refresh_palette_search(cx);
@@ -553,6 +558,8 @@ impl CastleApp {
         self.phone_search = self.phone.as_ref().map(|_| phone::PhoneSearch::new(cx));
         self.route = self.history().current().route.clone();
         self.calendar = calendar::CalendarState::for_layout(self.policy());
+        self.calendar_ink = calendar::ink::CalendarInk::new(cx);
+        self.ink_saves.invalidate();
         self.canvas.reset(cx);
         self.sheets = sheets::SheetsState::default();
         self.stop_playback(cx);

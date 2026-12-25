@@ -13,7 +13,7 @@ pub(in crate::ui) enum Tool {
     Erase,
 }
 
-const TOOLS: &[(Tool, &str, &str, IconName, &str)] = &[
+const TOOLS: &[ToolSpec] = &[
     (
         Tool::Draw(Kind::Pen),
         "pen",
@@ -237,6 +237,86 @@ impl ToolbarLayout {
 
 type Act = Rc<dyn Fn(Action, &mut Window, &mut App)>;
 
+type ToolSpec = (Tool, &'static str, &'static str, IconName, &'static str);
+
+fn tool_button(
+    tools: &Tools,
+    name: &str,
+    &(item, id, label, ref icon, _): &ToolSpec,
+    size: Pixels,
+) -> Button {
+    let selected = tools.tool == Some(item);
+    let label = if item == Tool::Draw(Kind::Arrow) && tools.tool.is_none() {
+        "Draw arrow"
+    } else {
+        label
+    };
+    let color = if selected {
+        ACCENT_HOVER
+    } else {
+        TEXT_SECONDARY
+    };
+    button(format!("{name}-{id}"), label, size, selected)
+        .child(svg().path(icon.path()).size(px(19.)).text_color(rgb(color)))
+}
+
+fn palette(tools: &Tools, name: &str, size: Pixels) -> Button {
+    button(
+        format!("{name}-ink"),
+        "Ink color and thickness",
+        size,
+        tools.styles_open,
+    )
+    .aria_expanded(tools.styles_open)
+    .child(swatch(tools.style().color))
+}
+
+/// Turns drawing on and off.
+pub(in crate::ui) fn draw_button(id: &'static str, on: bool, size: Pixels) -> Button {
+    let label = if on { "Stop drawing" } else { "Draw" };
+    button(id, label, size, on).child(
+        svg()
+            .path(IconName::PencilLine.path())
+            .size(px(17.))
+            .text_color(rgb(if on { ACCENT_HOVER } else { TEXT_SECONDARY })),
+    )
+}
+
+/// The tools in one line, for a page that has a toolbar of its own. The
+/// Canvas rail would lie over a page that cannot be panned from under it.
+pub(in crate::ui) fn row(
+    tools: &Tools,
+    name: &str,
+    action: Pixels,
+    act: impl Fn(Action, &mut Window, &mut App) + 'static,
+) -> Div {
+    let act: Act = Rc::new(act);
+    let on_click = |action: Action| {
+        let act = act.clone();
+        move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| act(action, window, cx)
+    };
+    div()
+        .flex()
+        .items_center()
+        .children(TOOLS.iter().map(|spec| {
+            tool_button(tools, name, spec, action).on_click(on_click(Action::Tool(spec.0)))
+        }))
+        .child(
+            div()
+                .relative()
+                .child(palette(tools, name, action).on_click(on_click(Action::Palette)))
+                .when(tools.styles_open, |palette| {
+                    palette.child(
+                        div().absolute().top_full().right_0().child(gpui::deferred(
+                            gpui::anchored()
+                                .snap_to_window_with_margin(px(8.))
+                                .child(styles(tools.style(), action, on_click)),
+                        )),
+                    )
+                }),
+        )
+}
+
 /// The rail at the right edge of the page. `name` starts its buttons' IDs.
 pub(in crate::ui) fn toolbar(
     tools: &Tools,
@@ -256,42 +336,21 @@ pub(in crate::ui) fn toolbar(
         let act = act.clone();
         move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| act(action, window, cx)
     };
-    let palette = button(
-        format!("{name}-ink"),
-        "Ink color and thickness",
-        size,
-        tools.styles_open,
-    )
-    .aria_expanded(tools.styles_open)
-    .child(swatch(tools.style().color))
-    .on_click(on_click(Action::Palette));
-    let rail =
-        panel()
-            .w(width)
-            .flex_none()
-            .children(TOOLS.chunks(columns).map(|row| {
-                div()
-                    .flex()
-                    .children(row.iter().map(|&(item, id, label, icon, _)| {
-                        let selected = tools.tool == Some(item);
-                        let label = if item == Tool::Draw(Kind::Arrow) && tools.tool.is_none() {
-                            "Draw arrow"
-                        } else {
-                            label
-                        };
-                        button(format!("{name}-{id}"), label, size, selected)
-                            .child(svg().path(icon.path()).size(px(19.)).text_color(rgb(
-                                if selected {
-                                    ACCENT_HOVER
-                                } else {
-                                    TEXT_SECONDARY
-                                },
-                            )))
-                            .on_click(on_click(Action::Tool(item)))
-                    }))
+    let rail = panel()
+        .w(width)
+        .flex_none()
+        .children(TOOLS.chunks(columns).map(|row| {
+            div().flex().children(row.iter().map(|spec| {
+                tool_button(tools, name, spec, size).on_click(on_click(Action::Tool(spec.0)))
             }))
-            .child(div().mx(px(5.)).my(px(3.)).h(px(1.)).bg(rgb(LINE)))
-            .child(div().flex().justify_center().child(palette));
+        }))
+        .child(div().mx(px(5.)).my(px(3.)).h(px(1.)).bg(rgb(LINE)))
+        .child(
+            div()
+                .flex()
+                .justify_center()
+                .child(palette(tools, name, size).on_click(on_click(Action::Palette))),
+        );
     div()
         .absolute()
         .right(px(14.))

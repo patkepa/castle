@@ -50,6 +50,12 @@ impl Mark {
     }
 
     pub(in crate::ui) fn extend(&mut self, to: Position, zoom: f64, last: bool) {
+        self.extend_scaled(to, (zoom, zoom), last);
+    }
+
+    /// Adds a point, unless it is too close on the screen to tell apart.
+    /// A unit is `scale` pixels wide and high.
+    pub(in crate::ui) fn extend_scaled(&mut self, to: Position, scale: (f64, f64), last: bool) {
         let to = sample(to);
         let from = *self.points.last().unwrap();
         if from == to {
@@ -57,7 +63,7 @@ impl Mark {
         }
         if self.kind == Kind::Arrow {
             self.points.truncate(1);
-        } else if !last && (to.0 - from.0).hypot(to.1 - from.1) * zoom < 1.5 {
+        } else if !last && ((to.0 - from.0) * scale.0).hypot((to.1 - from.1) * scale.1) < 1.5 {
             return;
         }
         self.points.push(to);
