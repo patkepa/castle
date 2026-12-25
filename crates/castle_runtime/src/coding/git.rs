@@ -5,13 +5,14 @@ mod worktrees;
 use super::Workspace;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
+    collections::{HashMap, HashSet},
     io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
-pub(super) use worktrees::original;
 pub use worktrees::{Checkout, Contents, Project, contents, project, projects, remove};
+pub(super) use worktrees::{checkout_of, original};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
@@ -19,12 +20,16 @@ pub struct Change {
     pub status: String,
     pub added: usize,
     pub removed: usize,
+    /// Commits since the status's `base` changed this file too.
+    pub committed: bool,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct Status {
     pub branch: String,
     pub head: String,
+    /// The commit that `changes` compare the files with.
+    pub base: String,
     pub branches: Vec<String>,
     pub changes: Vec<Change>,
 }
@@ -65,6 +70,35 @@ pub fn root(path: &Path) -> Option<&Path> {
     path.ancestors().find(|p| p.join(".git").exists())
 }
 
+/// Added and removed lines of each file that differs from a commit.
+fn counts(folder: &Workspace, base: &str) -> Result<HashMap<String, (usize, usize)>> {
+    let stats = git(
+        folder,
+        &[
+            "diff",
+            "--relative",
+            "--numstat",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "-z",
+            base,
+            "--",
+            ".",
+        ],
+    )?;
+    Ok(stats
+        .split_terminator('\0')
+        .filter_map(|line| {
+            let mut cols = line.splitn(3, '\t');
+            let added = cols.next()?.parse().unwrap_or_default();
+            let removed = cols.next()?.parse().unwrap_or_default();
+            Some((cols.next()?.to_owned(), (added, removed)))
+        })
+        .collect())
+}
+
+/// The uncommitted changes in a checkout.
 pub fn status(folder: &Workspace) -> Result<Option<Status>> {
     if root(folder.path()).is_none() {
         return Ok(None);
@@ -95,34 +129,11 @@ pub fn status(folder: &Workspace) -> Result<Option<Status>> {
     )?;
     let prefix = git(folder, &["rev-parse", "--show-prefix"])?;
     let prefix = prefix.trim_end_matches('\n');
-    let stats = if head.is_empty() {
-        String::new()
+    let counts = if head.is_empty() {
+        HashMap::new()
     } else {
-        git(
-            folder,
-            &[
-                "diff",
-                "--relative",
-                "--numstat",
-                "--no-renames",
-                "--no-ext-diff",
-                "--no-textconv",
-                "-z",
-                "HEAD",
-                "--",
-                ".",
-            ],
-        )?
+        counts(folder, "HEAD")?
     };
-    let counts = stats
-        .split_terminator('\0')
-        .filter_map(|line| {
-            let mut cols = line.splitn(3, '\t');
-            let added = cols.next()?.parse().unwrap_or_default();
-            let removed = cols.next()?.parse().unwrap_or_default();
-            Some((cols.next()?, (added, removed)))
-        })
-        .collect::<std::collections::HashMap<_, _>>();
     let changes = porcelain
         .split_terminator('\0')
         .filter_map(|record| {
@@ -133,6 +144,7 @@ pub fn status(folder: &Workspace) -> Result<Option<Status>> {
                 status: record[..2].to_owned(),
                 added,
                 removed,
+                committed: false,
             })
         })
         .collect();
@@ -143,15 +155,59 @@ pub fn status(folder: &Workspace) -> Result<Option<Status>> {
     };
     Ok(Some(Status {
         branch,
+        base: head.clone(),
         head,
         branches,
         changes,
     }))
 }
 
+/// Everything done in a worktree since it branched off from the project,
+/// committed or not. Elsewhere it is the same as `status`.
+pub fn work(folder: &Workspace) -> Result<Option<Status>> {
+    let Some(mut status) = status(folder)? else {
+        return Ok(None);
+    };
+    let Some(base) = worktrees::fork_point(folder, &status.head) else {
+        return Ok(Some(status));
+    };
+    let names = |kind, commits: &[&str]| {
+        let diff = ["diff", "--relative", "--no-renames", "-z", kind];
+        git(folder, &[&diff, commits, &["--", "."]].concat())
+    };
+    let committed = names("--name-only", &[&base, &status.head])?;
+    let committed: HashSet<_> = committed.split_terminator('\0').collect();
+    let counts = counts(folder, &base)?;
+    let mut uncommitted: HashMap<_, _> = status
+        .changes
+        .drain(..)
+        .map(|change| (change.path.clone(), change))
+        .collect();
+    let tracked = names("--name-status", &[&base])?;
+    let mut fields = tracked.split_terminator('\0');
+    let mut changes = vec![];
+    while let (Some(letter), Some(path)) = (fields.next(), fields.next()) {
+        let (added, removed) = counts.get(path).copied().unwrap_or_default();
+        let status = uncommitted.remove(path).map(|change| change.status);
+        changes.push(Change {
+            path: path.to_owned(),
+            status: status.unwrap_or_else(|| letter.to_owned()),
+            added,
+            removed,
+            committed: committed.contains(path),
+        });
+    }
+    // What is left and tracked has the text it had at the start again.
+    let untracked = uncommitted.into_values().filter(|c| c.status == "??");
+    changes.extend(untracked);
+    changes.sort_by(|a, b| a.path.cmp(&b.path));
+    status.base = base;
+    status.changes = changes;
+    Ok(Some(status))
+}
+
 pub fn worktree(folder: &Workspace, base: Option<&str>) -> Result<Workspace> {
     let root = root(folder.path()).context("Choose a Git repository.")?;
-    let relative = folder.path().strip_prefix(root)?;
     let status = status(folder)?.context("No Git checkout.")?;
     let target = if let Some(name) = base {
         ensure!(
@@ -179,15 +235,21 @@ pub fn worktree(folder: &Workspace, base: Option<&str>) -> Result<Workspace> {
             &target,
         ],
     )?;
-    let checkout = Workspace::open(&path)?;
-    // The chosen branch can replace the original subfolder with a symlink.
-    if !relative.as_os_str().is_empty()
-        && let Ok(subfolder) = Workspace::open(&path.join(relative))
+    Ok(same_part(folder, Workspace::open(&path)?))
+}
+
+/// The same subfolder of another checkout, or all of it without one.
+fn same_part(folder: &Workspace, checkout: Workspace) -> Workspace {
+    let relative = folder.path().strip_prefix(folder.checkout());
+    // Another branch can have a symlink in place of the subfolder.
+    if let Ok(relative) = relative
+        && !relative.as_os_str().is_empty()
+        && let Ok(subfolder) = Workspace::open(&checkout.path().join(relative))
         && subfolder.path().starts_with(checkout.path())
     {
-        return Ok(subfolder);
+        return subfolder;
     }
-    Ok(checkout)
+    checkout
 }
 
 pub fn project_file(folder: &Workspace, path: &Path) -> Result<PathBuf> {
@@ -211,14 +273,13 @@ pub fn source(folder: &Workspace, path: &Path) -> Result<String> {
     Ok(text)
 }
 
-const DIFF: [&str; 7] = [
+const DIFF: [&str; 6] = [
     "diff",
     "--relative",
     "--no-renames",
     "--no-ext-diff",
     "--no-textconv",
     "--no-color",
-    "HEAD",
 ];
 
 fn limited(patch: &str) -> Result<String> {
@@ -236,7 +297,8 @@ fn patch(folder: &Workspace, status: &Status, change: &Change) -> Result<String>
         let text = source(folder, Path::new(&change.path))?;
         return Ok(added(&change.path, &text));
     }
-    limited(&git(folder, &[&DIFF[..], &["--", &change.path]].concat())?)
+    let file = [&status.base, "--", &change.path];
+    limited(&git(folder, &[&DIFF[..], &file].concat())?)
 }
 
 /// Both sides of a path in a patch, quoted when Git would.
@@ -301,7 +363,7 @@ pub fn patches(folder: &Workspace, status: &Status, changes: &[Change]) -> Vec<R
         String::new()
     } else {
         // Text that isn't UTF-8 fails here, and then only for its own file.
-        git(folder, &[&DIFF[..], &["--", "."]].concat()).unwrap_or_default()
+        git(folder, &[&DIFF[..], &[&status.base, "--", "."]].concat()).unwrap_or_default()
     };
     // Lines of a file always follow a sign or a space.
     let mut starts: Vec<_> = all
@@ -312,7 +374,7 @@ pub fn patches(folder: &Workspace, status: &Status, changes: &[Change]) -> Vec<R
         starts.insert(0, 0);
     }
     let ends = starts.iter().skip(1).copied().chain([all.len()]);
-    let mut found = std::collections::HashMap::new();
+    let mut found = HashMap::new();
     for (&start, end) in starts.iter().zip(ends) {
         let text = &all[start..end];
         // A file that changed type has two patches.

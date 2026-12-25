@@ -84,6 +84,10 @@ impl Workspace {
         &self.project
     }
 
+    pub fn in_worktree(&self) -> bool {
+        self.project() != self.checkout()
+    }
+
     pub fn verify(&self) -> Result<()> {
         #[cfg(unix)]
         {
