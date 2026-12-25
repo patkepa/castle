@@ -253,6 +253,18 @@ impl CastleApp {
                         })),
                 ),
             ),
+            Section::new("Dictation")
+                .row(
+                    Row::new(
+                        "settings-dictation-language",
+                        "globe-network",
+                        ACCENT_HOVER,
+                        "Language",
+                    )
+                    .value(self.dictation.preferences.language_label().to_owned())
+                    .on_click(cx.listener(|this, _, _, cx| this.cycle_language(cx))),
+                )
+                .footer("On-device speech models download on first use."),
             Section::new("Help").row(
                 Row::new(
                     "settings-markdown-help",

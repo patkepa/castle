@@ -41,6 +41,34 @@ Outside text fields, **⌘⇧←** and **⌘⇧→** also cycle through tabs.
 On Mac, **⌘W** closes the current tab when the item has one. Otherwise
 it closes the window.
 
+## Dictation
+
+On macOS 26, iOS 26 and later, focus a text field and press **Control-Shift-D**
+to start dictation. Wait for **Listening**, then speak. Press the shortcut again
+or **Return** to insert the text. You can also hold the shortcut while speaking
+and release to finish. **Escape** or the × button discards the recording.
+On Mac, **Edit → Toggle Dictation** also works. Agents and Castle chat have
+microphone buttons, and the note toolbar above the software keyboard has one too.
+
+Castle shows a live preview and replaces the selection once when you finish.
+Undo restores the original text. Review chat drafts and send them yourself.
+Changing fields, switching documents or leaving the window cancels dictation.
+If the selection or text changed, Castle skips insertion. Passwords, API
+keys, sign-in tickets and invitation codes are excluded.
+
+**Settings → Dictation** cycles between the system language, English (US)
+and Polish. On Mac and iPad you can switch to **Control-Shift-R**. Agents can
+optionally supply project names as recognition hints and remove common English
+fillers from dictated prompts. Both options start off. These settings stay on
+this device.
+
+Castle requests microphone access on first use. Apple's Speech framework
+recognizes speech on the device and may download a language model first.
+Castle keeps audio in memory only. Finished text follows the same save, sync
+and send behavior as typing. Language support varies by device. If a model
+is unavailable, or on earlier macOS versions, use the system Dictation
+shortcut or the keyboard microphone where available.
+
 ## Agents
 
 The Agents tab works with Codex, Claude or both. Install the
@@ -313,7 +341,7 @@ back. Markdown files stay unchanged. Castle saves ink as JSON in the project's
 
 ## Develop on macOS
 
-Install Xcode and rustup. In the repository root, rustup selects the version
+Install Xcode 26 or newer and rustup. In the repository root, rustup selects the version
 in `rust-toolchain.toml`. The app uses the workspace toolchain for desktop,
 packaging and iOS builds.
 

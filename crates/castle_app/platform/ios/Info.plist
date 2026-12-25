@@ -35,6 +35,7 @@
     <true/>
     <key>LSSupportsOpeningDocumentsInPlace</key>
     <true/>
+    <key>NSMicrophoneUsageDescription</key><string>Castle uses the microphone to dictate text on this device when you start dictation.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Castle connects to your workspace server on the local network to sync tasks and documents.</string>
     <key>MinimumOSVersion</key>

@@ -806,3 +806,36 @@ fn dropped_calendar_link_reopens_its_week_after_closing_the_tab(cx: &mut TestApp
     });
     library.session.shutdown();
 }
+
+#[gpui::test]
+fn dictation_in_notes_is_literal_cancelable_and_one_undo_step(cx: &mut TestAppContext) {
+    use crate::ui::dictation::TestEvent;
+    let (library, cx) = open_in_app("# Walk\n\nOne two three.\n", cx);
+    let editor = library.editor(cx);
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
+    place(&editor, "One |two| three.", cx);
+    cx.simulate_keystrokes("ctrl-shift-d");
+    let speech = library.app.read_with(cx, |app, _| app.speech_events());
+    speech.try_send(TestEvent::Preview("dwa".into())).unwrap();
+    cx.simulate_keystrokes("escape");
+    let _ = speech.try_send(TestEvent::Final("wrong".into()));
+    cx.run_until_parked();
+    assert_eq!(shown(&editor, cx), "One ^two| three.");
+    cx.simulate_keystrokes("ctrl-shift-d");
+    let speech = library.app.read_with(cx, |app, _| app.speech_events());
+    speech.try_send(TestEvent::Preview("one".into())).unwrap();
+    speech
+        .try_send(TestEvent::Preview("one more".into()))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(shown(&editor, cx), "One ^two| three.");
+    cx.simulate_keystrokes("enter");
+    speech
+        .try_send(TestEvent::Final("żółć **dos**".into()))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(shown(&editor, cx), "One żółć **dos**| three.");
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(shown(&editor, cx), "One ^two| three.");
+    library.session.shutdown();
+}

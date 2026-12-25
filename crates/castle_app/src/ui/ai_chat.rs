@@ -799,6 +799,7 @@ impl CastleApp {
                     ),
                 )
             })
+            .children(self.dictation_button("ai-dictate", self.ai_chat.draft.focus_handle(cx), cx))
             .when(busy, |row| {
                 row.child(
                     button("ai-cancel", "Cancel").on_click(cx.listener(|this, _, _, cx| {
