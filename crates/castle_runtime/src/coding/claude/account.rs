@@ -53,8 +53,10 @@ pub(super) fn models(initialized: &Value, settings: &Value) -> Vec<Model> {
         let Some(id) = m["resolvedModel"].as_str().or_else(|| m["value"].as_str()) else {
             continue;
         };
+        let is_obsolete = Model::described_as_obsolete(m["description"].as_str());
         if let Some(known) = models.iter_mut().find(|known| known.id == id) {
             known.is_default |= is_default;
+            known.is_obsolete |= is_obsolete;
             continue;
         }
         if id == "default" {
@@ -70,6 +72,7 @@ pub(super) fn models(initialized: &Value, settings: &Value) -> Vec<Model> {
                 .collect(),
             default_effort: String::new(),
             is_default,
+            is_obsolete,
         });
     }
     if let Some(id) = settings["applied"]["model"].as_str() {
@@ -249,13 +252,15 @@ mod tests {
     fn lists_each_model_once_by_the_name_the_cli_reports_back() {
         let reply = json!({"models":[
             {"value":"default","resolvedModel":"claude-opus-5-6","supportedEffortLevels":["low","high"]},
-            {"value":"opus","resolvedModel":"claude-opus-5-6"},
+            {"value":"opus","resolvedModel":"claude-opus-5-6","description":"Legacy model"},
             {"value":"custom"}
         ]});
         let list = models(&reply, &Value::Null);
         let ids: Vec<_> = list.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, ["claude-opus-5-6", "custom"]);
         assert_eq!(list[0].efforts, ["low", "high"]);
+        assert!(list[0].is_obsolete);
+        assert!(!list[1].is_obsolete);
         // An older CLI doesn't say which model its default is.
         let unnamed = json!({"models":[{"value":"default"},{"value":"opus"}]});
         let ids: Vec<_> = models(&unnamed, &Value::Null)

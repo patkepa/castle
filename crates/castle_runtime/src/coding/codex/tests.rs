@@ -378,6 +378,8 @@ fn refreshes_visible_models_and_reports_model_failures_separately_from_usage() {
         "model/list",
         json!({"data":[
             {"model":"internal", "hidden":true},
+            {"model":"older","description":"Previous generation model for coding."},
+            {"model":"oldest","upgrade":"example"},
             {"model":"example","defaultReasoningEffort":"high",
              "supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]}
         ]}),
@@ -385,10 +387,13 @@ fn refreshes_visible_models_and_reports_model_failures_separately_from_usage() {
     let Some(Event::Models(models)) = events.borrow_mut().pop() else {
         panic!("expected refreshed models");
     };
-    assert_eq!(models.len(), 1);
-    assert_eq!(models[0].id, "example");
-    assert_eq!(models[0].efforts, ["low", "high"]);
-    assert_eq!(models[0].default_effort, "high");
+    assert_eq!(models.len(), 3);
+    assert!(models[0].is_obsolete);
+    assert!(models[1].is_obsolete);
+    assert!(!models[2].is_obsolete);
+    assert_eq!(models[2].id, "example");
+    assert_eq!(models[2].efforts, ["low", "high"]);
+    assert_eq!(models[2].default_effort, "high");
 }
 
 #[test]

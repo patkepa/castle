@@ -298,13 +298,20 @@ impl CastleApp {
                 .scrollable(true)
                 .check_side(Side::Right)
                 .label("Model");
-            for (index, &agent) in agents.iter().enumerate() {
-                if index > 0 {
+            let mut obsolete = Vec::new();
+            let mut has_main_items = false;
+            for &agent in &agents {
+                let backend = coding.backend(agent);
+                let next_step = backend.next_step(agent);
+                let has_main = backend.models.is_empty()
+                    || backend.models.iter().any(|m| !m.is_obsolete)
+                    || next_step.is_some();
+                if has_main && has_main_items {
                     menu = menu.separator();
                 }
-                let backend = coding.backend(agent);
+                has_main_items |= has_main;
                 let name = agent.name();
-                if let Some((step, enabled)) = backend.next_step(agent) {
+                if let Some((step, enabled)) = next_step {
                     let step = thread_item(&app, key, step, move |app, window, cx| {
                         app.choose_agent(agent, window, cx);
                     });
@@ -332,7 +339,12 @@ impl CastleApp {
                     } else {
                         Selection::of(m)
                     };
-                    menu = menu.item(item(m.id.clone(), choice));
+                    let entry = item(m.id.clone(), choice);
+                    if m.is_obsolete {
+                        obsolete.push(entry);
+                    } else {
+                        menu = menu.item(entry);
+                    }
                 }
                 if backend.models.is_empty() {
                     menu = menu.label(if backend.models_loading {
@@ -340,6 +352,15 @@ impl CastleApp {
                     } else {
                         format!("No {name} models available")
                     });
+                }
+            }
+            if !obsolete.is_empty() {
+                if has_main_items {
+                    menu = menu.separator();
+                }
+                menu = menu.label("Obsolete");
+                for entry in obsolete {
+                    menu = menu.item(entry);
                 }
             }
             menu

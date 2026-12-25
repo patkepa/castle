@@ -310,6 +310,8 @@ impl Server<'_> {
                                 .unwrap_or_default()
                                 .into(),
                             is_default: v["isDefault"] == true,
+                            is_obsolete: !v["upgrade"].is_null()
+                                || Model::described_as_obsolete(v["description"].as_str()),
                         })
                     })
                     .collect();

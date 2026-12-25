@@ -277,6 +277,7 @@ fn models(names: [&str; 2]) -> Event {
                 efforts: vec!["low".into(), "high".into()],
                 default_effort: "low".into(),
                 is_default: id == names[0],
+                is_obsolete: id == names[1],
             })
             .into(),
     )
@@ -299,6 +300,19 @@ fn one_menu_offers_every_model_until_the_first_message(cx: &mut gpui::TestAppCon
     click(cx, "code-use-codex");
     claude(&app, cx, ready("a", "Claude Pro"));
     claude(&app, cx, models(["claude-a", "claude-b"]));
+
+    // Both agents' current models come before either agent's obsolete ones.
+    click(cx, "code-model");
+    cx.update(|window, cx| {
+        use gpui_kit::test::TestWindowExt;
+        window.render_frame(cx);
+        let menu = window.within("popup-menu");
+        let rows = ["codex-a", "claude-a", "codex-b", "claude-b"]
+            .map(|id| menu.find_by_label(id).bounds().origin.y);
+        assert!(rows.windows(2).all(|pair| pair[0] < pair[1]));
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
 
     // Choosing a model also chooses its agent.
     choose_menu_item(cx, "code-model", "claude-b");

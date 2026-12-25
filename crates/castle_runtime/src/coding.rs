@@ -129,6 +129,25 @@ pub struct Model {
     pub default_effort: String,
     /// The CLI uses this one unless it is told otherwise.
     pub is_default: bool,
+    pub is_obsolete: bool,
+}
+
+impl Model {
+    // The CLIs can describe older generations without naming a replacement.
+    fn described_as_obsolete(description: Option<&str>) -> bool {
+        description.is_some_and(|text| {
+            let text = text.trim_start().to_ascii_lowercase();
+            [
+                "legacy",
+                "previous generation",
+                "previous-generation",
+                "deprecated",
+                "obsolete",
+            ]
+            .iter()
+            .any(|prefix| text.starts_with(prefix))
+        })
+    }
 }
 
 /// Marks the model from the CLI's own configuration as the default. The CLI's

@@ -8,6 +8,7 @@ fn model(id: &str, is_default: bool) -> Model {
         efforts: vec!["low".into(), "high".into()],
         default_effort: "high".into(),
         is_default,
+        is_obsolete: false,
     }
 }
 

@@ -744,12 +744,14 @@ fn separates_thread_options_from_defaults_and_keeps_drafts_when_switching(
                     efforts: vec!["medium".into(), "xhigh".into()],
                     default_effort: "medium".into(),
                     is_default: true,
+                    is_obsolete: false,
                 },
                 Model {
                     id: "model-b".into(),
                     efforts: vec![],
                     default_effort: String::new(),
                     is_default: false,
+                    is_obsolete: true,
                 },
             ]),
             cx,
@@ -938,6 +940,7 @@ fn separates_thread_options_from_defaults_and_keeps_drafts_when_switching(
                 efforts: vec!["low".into()],
                 default_effort: "low".into(),
                 is_default: true,
+                is_obsolete: false,
             }]),
             cx,
         );
