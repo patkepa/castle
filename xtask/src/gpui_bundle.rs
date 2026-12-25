@@ -211,6 +211,7 @@ fn desktop_info_plist(name: &str, bundle_id: &str, version: &str) -> String {
     </dict>
   </array>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>NSMicrophoneUsageDescription</key><string>Castle uses the microphone to dictate text on this device when you start dictation.</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>

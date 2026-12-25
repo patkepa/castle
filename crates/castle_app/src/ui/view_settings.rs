@@ -237,6 +237,20 @@ impl CastleApp {
             )
             .child(interface)
             .child(notes)
+            .when(super::dictation::available(), |view| {
+                let p = self.dictation.preferences;
+                view.child(settings_section("Dictation")
+                    .child(setting_row("dictation-language", "Language").child(p.language_label())
+                        .on_click(cx.listener(|this, _, _, cx| this.cycle_language(cx))))
+                    .child(setting_row("dictation-shortcut", "Keyboard shortcut").child(p.shortcut())
+                        .on_click(cx.listener(|this, _, _, cx| this.cycle_shortcut(cx))))
+                    .child(setting("dictation-terms", "Use project names in Agents", p.agent_terms, true,
+                        cx.listener(|this, checked, _, cx| this.change_dictation(|p| p.agent_terms = *checked, cx))))
+                    .child(setting("dictation-clean", "Remove “um” and “uh” in Agents", p.clean_fillers, true,
+                        cx.listener(|this, checked, _, cx| this.change_dictation(|p| p.clean_fillers = *checked, cx))))
+                    .child(div().px_2().text_xs().text_color(rgb(MUTED))
+                        .child("Tap to start or stop. Hold to talk. Speech models download on first use.")))
+            })
             .children(self.search_model_setting(cx))
             .child(settings_section("Help").child(
                 setting_row("view-markdown-help", "Markdown help").on_click(cx.listener(

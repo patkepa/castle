@@ -610,6 +610,34 @@ impl Thread {
 }
 
 impl Coding {
+    pub(super) fn dictation_thread(&self) -> Option<Key> {
+        self.threads.get(self.selected).map(Thread::key)
+    }
+
+    pub(super) fn is_agent_draft(&self, focus: &gpui::FocusHandle, cx: &gpui::App) -> bool {
+        self.threads
+            .get(self.selected)
+            .is_some_and(|thread| thread.draft.focus_handle(cx) == *focus)
+    }
+
+    /// Use only names already known to this thread. Don't scan or read files.
+    pub(super) fn dictation_hints(&self) -> String {
+        let t = self.current();
+        ["Codex", "Claude", "GPUI", "Castle"]
+            .into_iter()
+            .chain(
+                t.folder
+                    .iter()
+                    .filter_map(|f| f.path().file_name()?.to_str()),
+            )
+            .chain(t.skills.iter().map(|(name, _)| name.as_str()))
+            .chain(t.files.iter().filter_map(|p| p.file_name()?.to_str()))
+            .filter(|s| !s.contains(['\n', '\0']) && s.len() <= 80)
+            .take(64)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     fn current(&self) -> &Thread {
         &self.threads[self.selected]
     }

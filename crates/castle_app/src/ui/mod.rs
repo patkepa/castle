@@ -8,6 +8,7 @@ pub(crate) use canvas::CanvasTextRaster;
 mod cloud;
 mod coding;
 mod controls;
+mod dictation;
 mod document_tabs;
 mod editor;
 mod elastic;
@@ -80,6 +81,7 @@ use route_history::{Navigation, RouteHistory};
 use text_input::{TextInput, TextInputKind};
 
 pub(crate) fn bind_keys(cx: &mut gpui::App) {
+    dictation::install(cx);
     actions::bind_keys(cx);
     text_input::bind_keys(cx);
     ai_chat::bind_composer_keys(cx);
@@ -135,6 +137,7 @@ pub struct CastleApp {
     view_settings: view_settings::ViewSettings,
     ai_chat: ai_chat::AiChat,
     coding: coding::Coding,
+    dictation: dictation::Dictation,
     knowledge_insights: knowledge_insights::InsightsState,
     search_index_update: Option<Task<()>>,
     editor: Option<editor::NoteEditor>,
@@ -252,6 +255,7 @@ impl CastleApp {
             .route
             .clone();
         Self {
+            dictation: dictation::Dictation::new(launcher.cache_root()),
             launcher,
             session,
             client,

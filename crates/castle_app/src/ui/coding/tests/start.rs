@@ -371,3 +371,51 @@ fn a_missing_default_folder_never_opens_another_project(cx: &mut gpui::TestAppCo
     assert!(cx.debug_bounds("code-folder-error").is_some());
     session.shutdown();
 }
+
+#[gpui::test]
+fn dictation_previews_then_replaces_the_selection_without_sending(cx: &mut gpui::TestAppContext) {
+    use crate::ui::dictation::TestEvent;
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session, _) = open_projects(cx, temp.path());
+    cx.simulate_input("Fix this");
+    cx.simulate_keystrokes("shift-left shift-left shift-left shift-left");
+    click(cx, "code-dictate");
+    let speech = app.read_with(cx, |app, _| app.speech_events());
+    speech
+        .try_send(TestEvent::Preview("the par".into()))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("dictation-preview").is_some());
+    assert_eq!(draft(&app, cx), "Fix this");
+    cx.simulate_keystrokes("enter");
+    speech
+        .try_send(TestEvent::Final("the parser".into()))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(draft(&app, cx), "Fix the parser");
+    assert!(sent(&app, cx).is_empty());
+    assert!(cx.debug_bounds("dictation-preview").is_none());
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(draft(&app, cx), "Fix this");
+
+    click(cx, "code-dictate");
+    let denied = app.read_with(cx, |app, _| app.speech_events());
+    denied
+        .try_send(TestEvent::Error("Microphone unavailable".into()))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("dictation-preview").is_none());
+    assert_eq!(draft(&app, cx), "Fix this");
+
+    // A new thread must never receive the first thread's late final event.
+    click(cx, "code-dictate");
+    let old = app.read_with(cx, |app, _| app.speech_events());
+    click(cx, "dictation-insert");
+    click(cx, "code-new");
+    let _ = old.try_send(TestEvent::Final("stale".into()));
+    cx.run_until_parked();
+    assert_eq!(draft(&app, cx), "");
+    assert!(sent(&app, cx).is_empty());
+    session.shutdown();
+}

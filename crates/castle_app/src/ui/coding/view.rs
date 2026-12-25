@@ -390,6 +390,7 @@ impl CastleApp {
                         ),
                 )
             })
+            .children(self.dictation_button("code-dictate", thread.draft.focus_handle(cx), cx))
             .child(action);
         let footer = row()
             .gap_1()

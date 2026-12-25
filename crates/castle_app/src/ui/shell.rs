@@ -39,6 +39,7 @@ impl Render for CastleApp {
         self.observe_task_activation(window, cx);
         self.refresh_phone_task_text(window, cx);
         self.open_pending_request(window, cx);
+        self.check_dictation(window);
         let heading = self.pending_heading.take();
         self.open_linked_calendar_event(window, cx);
         self.animate_people_graph(window, cx);
@@ -83,6 +84,9 @@ impl Render for CastleApp {
         let shell = div()
             .key_context(self.playlist_key_context())
             .track_focus(&self.shell_focus)
+            .on_action(cx.listener(Self::toggle_dictation))
+            .capture_key_down(cx.listener(Self::dictation_down))
+            .capture_key_up(cx.listener(Self::dictation_up))
             .on_action(cx.listener(|this, _: &NewNote, window, cx| {
                 if this.can_create_library_entry(EntryKind::Note)
                     && this.search_palette.is_none()
@@ -304,5 +308,9 @@ impl Render for CastleApp {
         .when(!self.on_phone(), |shell| {
             shell.children(self.render_ai_chat(window, cx).map(deferred))
         })
+        .children(
+            self.dictation_overlay(window, cx)
+                .map(|view| deferred(view).with_priority(100)),
+        )
     }
 }

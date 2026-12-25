@@ -158,6 +158,7 @@ pub(super) enum NoteEvent {
 pub(super) struct NoteEditor {
     focus: FocusHandle,
     state: EditorState,
+    edit_generation: u64,
     host: Host,
     field: Option<field::Field>,
     header: Option<header::Header>,
@@ -210,6 +211,7 @@ impl NoteEditor {
         let count = blocks.len();
         Self {
             focus: cx.focus_handle().tab_stop(true),
+            edit_generation: 0,
             field: None,
             header: None,
             focus_new_body: false,
@@ -322,6 +324,7 @@ impl NoteEditor {
         if changes.is_empty() {
             return false;
         }
+        self.edit_generation += 1;
         if let Some(field) = &mut self.field {
             field.markdown.take();
         }
@@ -552,6 +555,28 @@ impl NoteEditor {
 }
 
 impl EventEmitter<NoteEvent> for NoteEditor {}
+
+impl super::dictation::Field for NoteEditor {
+    type Anchor = (u64, castle_runtime::Selection);
+
+    fn anchor(&self) -> Option<Self::Anchor> {
+        Some((self.edit_generation, self.state.selection()))
+    }
+
+    fn insert_dictation(&mut self, text: &str, _: &mut Window, cx: &mut Context<Self>) {
+        self.edit(cx, |state| {
+            let selection = state.selection();
+            if selection.is_caret() {
+                let (before, after) = state
+                    .text_of(selection.head)
+                    .split_at(selection.head.offset);
+                state.paste_literal(&super::dictation::at_caret(text, before, after));
+            } else {
+                state.paste_literal(text);
+            }
+        });
+    }
+}
 
 impl Focusable for NoteEditor {
     fn focus_handle(&self, _: &App) -> FocusHandle {

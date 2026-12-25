@@ -41,6 +41,23 @@ pub(crate) fn install(cx: &mut App) {
     ]);
     cx.on_action(|_: &CloseWindow, cx| cx.defer(|cx| close_active_window(cx, false)));
     cx.on_action(|_: &Quit, cx| cx.defer(|cx| close_active_window(cx, true)));
+    let mut edit = Menu::new("Edit").items([
+        MenuItem::os_action("Undo", Undo, OsAction::Undo),
+        MenuItem::os_action("Redo", Redo, OsAction::Redo),
+        MenuItem::separator(),
+        MenuItem::os_action("Cut", Cut, OsAction::Cut),
+        MenuItem::os_action("Copy", Copy, OsAction::Copy),
+        MenuItem::os_action("Paste", Paste, OsAction::Paste),
+        MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+        MenuItem::separator(),
+        MenuItem::action("Find", FocusSearch),
+    ]);
+    if super::dictation::available() {
+        edit.items.push(MenuItem::action(
+            "Toggle Dictation",
+            super::dictation::ToggleDictation,
+        ));
+    }
     cx.set_menus([
         Menu::new("Castle").items([
             MenuItem::action("Settings…", OpenSettings),
@@ -57,17 +74,7 @@ pub(crate) fn install(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Close Tab or Window", CloseWindow),
         ]),
-        Menu::new("Edit").items([
-            MenuItem::os_action("Undo", Undo, OsAction::Undo),
-            MenuItem::os_action("Redo", Redo, OsAction::Redo),
-            MenuItem::separator(),
-            MenuItem::os_action("Cut", Cut, OsAction::Cut),
-            MenuItem::os_action("Copy", Copy, OsAction::Copy),
-            MenuItem::os_action("Paste", Paste, OsAction::Paste),
-            MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
-            MenuItem::separator(),
-            MenuItem::action("Find", FocusSearch),
-        ]),
+        edit,
         Menu::new("View").items([
             MenuItem::action("Search Castle", ToggleSearchPalette),
             MenuItem::action("Toggle Sidebar", ToggleSidebar),
