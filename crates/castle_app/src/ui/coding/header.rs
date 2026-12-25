@@ -1,6 +1,6 @@
 //! The bar above a conversation: its project, name, changes and one menu for
 //! everything else.
-use super::view::{caption, row, thread_item};
+use super::view::{caption, row, thread_item, worktree_mark};
 use super::*;
 use crate::{
     theme::*,
@@ -14,6 +14,7 @@ use gpui_kit::component::{
     Disableable, Selectable,
     input::{Enter, Input, InputState},
     menu::{DropdownMenu, PopupMenu, PopupMenuItem},
+    tooltip::Tooltip,
 };
 
 impl Thread {
@@ -71,9 +72,22 @@ impl CastleApp {
         header = header.child(self.code_thread_name(thread, cx));
         if open && thread.folder.is_some() {
             if width >= 760.
-                && let Some(repo) = &thread.repo.status
+                && let Some(branch) = coding.branch(thread)
+                && let Some(place) = thread.place()
             {
-                header = header.child(caption(repo.branch.clone()).truncate().max_w(px(130.)));
+                let path = SharedString::from(place.checkout().display().to_string());
+                header = header.child(
+                    row()
+                        .id("code-branch")
+                        .gap_1()
+                        .flex_none()
+                        .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
+                        .child(caption(branch).truncate().max_w(px(130.)))
+                        .when(place.in_worktree(), |row| {
+                            let mark = worktree_mark("code-worktree".into());
+                            row.child(caption("·")).child(mark)
+                        }),
+                );
             }
             let count = thread.repo.status.as_ref().map_or(0, |s| s.changes.len());
             header = header.child(

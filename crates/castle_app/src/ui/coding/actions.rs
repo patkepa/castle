@@ -249,20 +249,18 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(t) = self.coding.threads.iter().find(|t| t.key() == key) else {
+        let mut threads = self.coding.threads.iter();
+        let Some(index) = threads.position(|t| t.key() == key) else {
             return;
         };
-        let Some(folder) = t.folder.clone() else {
+        self.coding.left_worktree(index);
+        let t = &self.coding.threads[index];
+        let Some(folder) = t.place().cloned() else {
             return;
         };
         let collision = self.coding.occupied(t);
         let beside = self.code_review_width(window).is_some();
-        let t = self
-            .coding
-            .threads
-            .iter_mut()
-            .find(|t| t.key() == key)
-            .unwrap();
+        let t = &mut self.coding.threads[index];
         t.dispatch = false;
         self.coding.dirty = true;
         if collision {
@@ -488,8 +486,12 @@ impl CastleApp {
             cx.notify();
             return;
         }
+        // The conversation so far is about the files its agent works on. An
+        // earlier message can be from before the agent moved there.
+        let worktree = t.worktree.clone().filter(|_| index.is_none());
         self.new_thread_here(window, cx);
         let t = self.coding.current_mut();
+        t.work_in(worktree);
         t.options.model = model;
         t.options.effort = effort;
         if let Some(prompt) = prompt {

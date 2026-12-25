@@ -12,6 +12,7 @@ mod review;
 mod start;
 mod suggestions;
 mod transcript;
+mod worktrees;
 
 fn project(root: &Path) -> (SessionLauncher, LibrarySession, RuntimeEvent) {
     let source = root.join("Example");

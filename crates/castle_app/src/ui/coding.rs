@@ -147,7 +147,10 @@ struct Thread {
     recovered: Option<Message>,
     /// That message waits for the agent to connect and name its models.
     held: bool,
+    /// Where the conversation started. Its CLI finds it by this folder.
     folder: Option<Workspace>,
+    /// Another checkout of the project, once the agent works there.
+    worktree: Option<Workspace>,
     id: Option<String>,
     model: String,
     turns: Vec<Turn>,
@@ -257,6 +260,7 @@ impl Thread {
             recovered: None,
             held: false,
             folder,
+            worktree: None,
             id: None,
             model: String::new(),
             turns: vec![],
@@ -281,6 +285,7 @@ impl Thread {
     /// project before.
     fn move_to(&mut self, folder: Workspace) {
         let old = self.folder.replace(folder);
+        self.worktree = None;
         let old = old.as_ref().map(Workspace::path);
         let new = self.folder.as_ref().map(Workspace::path);
         let attachments = &mut self.options.attachments;
@@ -298,6 +303,23 @@ impl Thread {
         self.suggestions.open = false;
         self.files.clear();
         self.skills.clear();
+    }
+
+    /// Where the agent works.
+    fn place(&self) -> Option<&Workspace> {
+        self.worktree.as_ref().or(self.folder.as_ref())
+    }
+
+    /// Follows the agent to another checkout, or back to its folder. Gives
+    /// false if it is there already.
+    fn work_in(&mut self, worktree: Option<Workspace>) -> bool {
+        let path = worktree.as_ref().or(self.folder.as_ref());
+        if path.map(Workspace::path) == self.place().map(Workspace::path) {
+            return false;
+        }
+        self.worktree = worktree;
+        self.repo.moved();
+        true
     }
 
     fn set_agent(&mut self, agent: Agent, window: &mut Window, cx: &mut Context<CastleApp>) {
@@ -466,6 +488,9 @@ impl Thread {
                 self.options.effort = None;
             }
             Update::Usage(label) => self.usage = label,
+            Update::Worktree(worktree) => {
+                self.work_in(worktree);
+            }
             Update::Skills(path, skills) => {
                 if self.folder.as_ref().is_some_and(|f| f.path() == path) {
                     self.skills = skills;
@@ -686,7 +711,7 @@ impl Coding {
     /// Whether another thread is changing the files this one would. A folder
     /// of projects isn't one set of files, and new threads all start there.
     fn occupied(&self, thread: &Thread) -> bool {
-        let Some(folder) = &thread.folder else {
+        let Some(folder) = thread.place() else {
             return false;
         };
         if folder.git_root.is_none() && self.projects.is_default(folder.path()) {
@@ -950,7 +975,7 @@ impl Coding {
                 }
             }
             // The agent may have switched branches or added a worktree.
-            Update::Finished(_) => self.projects.refresh = true,
+            Update::Finished(_) | Update::Worktree(_) => self.projects.refresh = true,
             _ => {}
         }
         if matches!(
@@ -977,12 +1002,18 @@ impl Coding {
                 | Update::SteerFailed(_)
                 | Update::Archived
                 | Update::Missing(_)
+                | Update::Worktree(_)
         );
+        // A fork starts in a worktree before it has an ID to save that under.
+        let placed = matches!(update, Update::Opened { .. } | Update::Worktree(_));
         let model_changed = matches!(
             update,
             Update::Opened { .. } | Update::Model(_) | Update::Archived
         );
         thread.update(update);
+        if placed {
+            backend.remember_worktree(thread);
+        }
         if model_changed {
             self.remember_model(index);
         }
@@ -1028,6 +1059,22 @@ impl Backend {
         self.show_saved_threads();
     }
 
+    /// Saves where a thread's agent works, so that it still shows later.
+    fn remember_worktree(&mut self, thread: &Thread) {
+        let Some(id) = &thread.id else { return };
+        let worktrees = &mut self.preferences.worktrees;
+        match &thread.worktree {
+            Some(place) => worktrees.insert(id.clone(), place.path().to_owned()),
+            None => worktrees.remove(id),
+        };
+    }
+
+    /// Where a thread's agent worked, if that is still part of its project.
+    fn saved_worktree(&self, id: &str, folder: &Workspace) -> Option<Workspace> {
+        let place = Workspace::open(self.preferences.worktrees.get(id)?).ok()?;
+        (place.project() == folder.project()).then_some(place)
+    }
+
     fn show_saved_threads(&mut self) {
         self.recent.clear();
         for saved in &self.preferences.threads {
@@ -1043,6 +1090,7 @@ impl Backend {
         self.preferences.pins.remove(id);
         self.preferences.names.remove(id);
         self.preferences.selections.remove(id);
+        self.preferences.worktrees.remove(id);
         self.preferences.threads.retain(|saved| saved.id != id);
         for recent in self.recent.values_mut() {
             recent.retain(|r| r.id != id);
@@ -1058,6 +1106,12 @@ impl CastleApp {
         // A window can also open on this page without becoming active.
         if shown || (self.route == Route::Code && !self.coding.projects.loaded) {
             self.load_code_projects();
+        }
+        if shown {
+            // Anything can have happened to the files meanwhile.
+            for thread in &mut self.coding.threads {
+                thread.repo.refresh = true;
+            }
         }
         let first = self.coding.threads.is_empty();
         if self.coding.threads.get(self.coding.selected).is_none()
@@ -1281,6 +1335,7 @@ impl CastleApp {
         }
         self.switch_agent(agent, window, cx);
         let key = self.coding.current().key();
+        let worktree = self.coding.backend(agent).saved_worktree(id, &folder);
         if self.coding.send(Action::Resume {
             key,
             folder,
@@ -1302,6 +1357,7 @@ impl CastleApp {
             let thread = self.coding.current_mut();
             thread.options = selection.options();
             thread.id = Some(id.to_owned());
+            thread.work_in(worktree);
             thread.activity = Activity::Resuming;
             thread.title = title;
             thread.notice = None;

@@ -1,5 +1,5 @@
 //! Optional Codex operations. A failed side request must never end another turn.
-use super::{Action, Event, Key, Pending, Run, Server, Turn, Update, Workspace};
+use super::{Action, Event, Key, Pending, Place, Run, Server, Turn, Update, Workspace};
 use crate::coding::{Attachment, Model, mark_default};
 use anyhow::{Result, bail, ensure};
 use serde_json::{Value, json};
@@ -206,6 +206,7 @@ impl Server<'_> {
                     self.runs.insert(
                         key,
                         Run {
+                            place: Place::new(folder.clone()),
                             folder,
                             thread: Some(id.clone()),
                             turn: None,

@@ -4,6 +4,7 @@
 mod claude;
 mod codex;
 pub mod git;
+mod place;
 mod process;
 mod transcript;
 
@@ -82,6 +83,10 @@ impl Workspace {
     /// The original checkout, which every worktree of a repository shares.
     pub fn project(&self) -> &Path {
         &self.project
+    }
+
+    pub fn in_worktree(&self) -> bool {
+        self.project() != self.checkout()
     }
 
     pub fn verify(&self) -> Result<()> {
@@ -375,6 +380,9 @@ pub enum Update {
         delta: String,
     },
     Diff(String),
+    /// The agent moved to another checkout of the project, which Git has
+    /// confirmed, or back to the thread's own folder.
+    Worktree(Option<Workspace>),
     Approval(Approval),
     Resolved(u64),
     Finished(Option<String>),

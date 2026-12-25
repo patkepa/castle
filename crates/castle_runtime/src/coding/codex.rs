@@ -14,7 +14,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
-use super::{Action, Event, Key, Options, Recent, Turn, Update, Workspace};
+use super::{Action, Event, Key, Options, Recent, Turn, Update, Workspace, place::Place};
 
 enum Pending {
     Initialize,
@@ -43,6 +43,7 @@ enum Pending {
 
 struct Run {
     folder: Workspace,
+    place: Place,
     thread: Option<String>,
     turn: Option<String>,
     // None means a history-only resume until turn/start is dispatched.
@@ -238,11 +239,16 @@ impl<'a> Server<'a> {
         if id.is_some() || fork.is_some() {
             params["excludeTurns"] = json!(true);
         }
+        let mut place = Place::new(folder.clone());
+        if prompt.is_some() {
+            place.begin_turn();
+        }
         let loaded = prompt.is_some() && id.is_some() && self.loaded.get(&key) == id.as_ref();
         let resuming = id.is_some() || fork.is_some();
         self.runs.insert(
             key,
             Run {
+                place,
                 folder,
                 thread: id,
                 turn: None,

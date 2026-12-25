@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 use super::{Event, Key, Pending, Server, Update};
 use crate::coding::{
-    Approval, Item, Question,
+    Approval, Content, Item, Question,
     transcript::{outcome, patch},
 };
 
@@ -131,7 +131,12 @@ impl Server<'_> {
                         patches.remove(&row.id);
                     }
                 }
-                Update::Item(row)
+                let read_only = matches!(row.content, Content::Inspection { .. });
+                self.update(key, Update::Item(row));
+                if method == "item/completed" && !read_only {
+                    self.follow(key, item);
+                }
+                return;
             }
             "item/fileChange/patchUpdated" => {
                 self.runs
@@ -149,7 +154,10 @@ impl Server<'_> {
                 id: id(),
                 delta: delta(),
             },
-            "turn/diff/updated" => Update::Diff(p["diff"].as_str().unwrap_or_default().to_owned()),
+            "turn/diff/updated" => {
+                let diff = p["diff"].as_str().unwrap_or_default();
+                Update::Diff(self.runs[&key].place.localize(diff))
+            }
             "turn/completed" => {
                 self.finish(key, outcome(&p["turn"]));
                 return;
@@ -157,6 +165,32 @@ impl Server<'_> {
             _ => return,
         };
         self.update(key, update);
+    }
+
+    /// Moves the chat to where a finished step says the work is.
+    fn follow(&mut self, key: Key, item: &Value) {
+        let run = self.runs.get_mut(&key).unwrap();
+        let completed = item["status"] == "completed";
+        let update = match item["type"].as_str() {
+            Some("commandExecution") if item["status"] != "declined" => {
+                let made = item["command"]
+                    .as_str()
+                    .and_then(|c| run.place.ran(c, completed));
+                let cwd = item["cwd"].as_str().filter(|_| completed);
+                made.or_else(|| cwd.and_then(|cwd| run.place.entered(cwd.as_ref())))
+            }
+            Some("fileChange") if completed => {
+                let last = item["changes"]
+                    .as_array()
+                    .and_then(|changes| changes.last());
+                let path = last.and_then(|change| change["path"].as_str());
+                path.and_then(|path| run.place.edited(&run.folder.path().join(path)))
+            }
+            _ => None,
+        };
+        if let Some(update) = update {
+            self.update(key, update);
+        }
     }
 
     pub(super) fn request(&mut self, method: &str, id: &Value, p: &Value) {

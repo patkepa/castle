@@ -1,6 +1,6 @@
 //! Finds the checkouts that share one repository, and removes linked ones.
 //! Git decides what a worktree is. Folder names never do.
-use super::{Status, git, status};
+use super::{Status, git, root, same_part, status};
 use crate::coding::Workspace;
 use anyhow::{Context, Result, ensure};
 use std::path::{Path, PathBuf};
@@ -106,6 +106,47 @@ fn checkouts(project: &Path) -> Result<Vec<Checkout>> {
     Ok(checkouts)
 }
 
+/// Every checkout of the folder's project.
+pub(in crate::coding) fn checkout_paths(folder: &Workspace) -> Vec<PathBuf> {
+    if folder.git_root.is_none() {
+        return vec![];
+    }
+    let checkouts = checkouts(folder.project()).unwrap_or_default();
+    checkouts
+        .into_iter()
+        .map(|checkout| checkout.path)
+        .collect()
+}
+
+/// The checkout of the folder's project that holds a path, which doesn't have
+/// to exist. Nothing for a path outside the project.
+pub(in crate::coding) fn checkout_of(folder: &Workspace, path: &Path) -> Option<Workspace> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let existing = path.ancestors().find_map(|path| path.canonicalize().ok())?;
+    let root = root(&existing)?;
+    if root == folder.checkout() {
+        return Some(folder.clone());
+    }
+    let mut checkouts = checkouts(folder.project()).ok()?.into_iter();
+    let found = checkouts.find(|checkout| checkout.path == root)?;
+    Some(same_part(folder, Workspace::open(&found.path).ok()?))
+}
+
+/// The last commit a worktree shares with its project, unless that is its own
+/// latest one.
+pub(super) fn fork_point(folder: &Workspace, head: &str) -> Option<String> {
+    if !folder.in_worktree() || head.is_empty() {
+        return None;
+    }
+    let project = Workspace::open(folder.project()).ok()?;
+    let tip = git(&project, &["rev-parse", "--verify", "HEAD"]).ok()?;
+    let base = git(folder, &["merge-base", head, tip.trim()]).ok()?;
+    let base = base.trim();
+    (!base.is_empty() && base != head).then(|| base.to_owned())
+}
+
 pub fn contents(worktree: &Workspace) -> Result<Contents> {
     let status = status(worktree)?.context("No Git checkout.")?;
     let unreferenced = !status.head.is_empty()
@@ -154,7 +195,7 @@ pub fn remove(worktree: &Workspace, seen: &Contents) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{tests::commit, worktree};
+    use super::super::{patches, tests::commit, work, worktree};
     use super::*;
     use std::fs;
 
@@ -261,5 +302,125 @@ mod tests {
         fs::write(linked.path().join("file"), "next").unwrap();
         commit(&linked);
         assert!(contents(&linked).unwrap().unreferenced);
+    }
+
+    #[test]
+    fn a_worktree_shows_committed_and_uncommitted_work() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = repository(&temp.path().join("repo"));
+        let linked = worktree(&repo, None).unwrap();
+        assert!(linked.in_worktree() && !repo.in_worktree());
+        fs::write(linked.path().join("file"), "first edit\n").unwrap();
+        fs::write(linked.path().join("added"), "text\n").unwrap();
+        commit(&linked);
+        fs::write(linked.path().join("file"), "first edit\nsecond edit\n").unwrap();
+        fs::write(linked.path().join("new"), "text\n").unwrap();
+        // The project moves on in the meantime.
+        fs::write(repo.path().join("elsewhere"), "text\n").unwrap();
+        commit(&repo);
+
+        let now = work(&linked).unwrap().unwrap();
+        let found: Vec<_> = now.changes.iter().map(|c| (&*c.path, &*c.status)).collect();
+        assert_eq!(found, [("added", "A"), ("file", " M"), ("new", "??")]);
+        assert_eq!((now.changes[1].added, now.changes[1].removed), (2, 1));
+        assert_ne!(now.base, now.head);
+        let texts = patches(&linked, &now, &now.changes);
+        assert!(texts[0].as_ref().unwrap().contains("new file mode"));
+        assert!(texts[1].as_ref().unwrap().contains("+second edit"));
+        assert!(texts[1].as_ref().unwrap().contains("-base"));
+        assert!(texts[2].as_ref().unwrap().contains("+text"));
+        // Undo and the start of a turn still see uncommitted edits only.
+        let uncommitted = status(&linked).unwrap().unwrap();
+        assert_eq!(uncommitted.changes.len(), 2);
+        assert_eq!(uncommitted.base, uncommitted.head);
+    }
+
+    #[test]
+    fn work_is_uncommitted_edits_without_a_worktree_or_a_common_commit() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = repository(&temp.path().join("repo"));
+        let linked = worktree(&repo, None).unwrap();
+        git(&linked, &["checkout", "--orphan", "fresh"]).unwrap();
+        commit(&linked);
+        for folder in [&repo, &linked] {
+            fs::write(folder.path().join("file"), "edit").unwrap();
+            let work = work(folder).unwrap().unwrap();
+            assert_eq!(work.base, work.head);
+            assert_eq!(work.changes, status(folder).unwrap().unwrap().changes);
+            assert_eq!(work.changes.len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_conflicted_file_is_listed_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = repository(&temp.path().join("repo"));
+        let linked = worktree(&repo, None).unwrap();
+        for text in ["ours", "theirs"] {
+            git(&linked, &["checkout", "-B", text, "main"]).unwrap();
+            fs::write(linked.path().join("file"), text).unwrap();
+            commit(&linked);
+        }
+        assert!(git(&linked, &["merge", "ours"]).is_err());
+        let now = work(&linked).unwrap().unwrap();
+        let found: Vec<_> = now.changes.iter().map(|c| (&*c.path, &*c.status)).collect();
+        assert_eq!(found, [("file", "UU")]);
+    }
+
+    #[test]
+    fn an_edit_that_was_taken_back_is_no_change() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = repository(&temp.path().join("repo"));
+        let linked = worktree(&repo, None).unwrap();
+        fs::write(linked.path().join("file"), "edit").unwrap();
+        commit(&linked);
+        fs::write(linked.path().join("file"), "base").unwrap();
+        assert_eq!(status(&linked).unwrap().unwrap().changes.len(), 1);
+        assert!(work(&linked).unwrap().unwrap().changes.is_empty());
+    }
+
+    #[test]
+    fn finds_the_checkout_that_holds_a_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().canonicalize().unwrap();
+        let repo = repository(&folder.join("repo"));
+        fs::create_dir(repo.path().join("src")).unwrap();
+        fs::write(repo.path().join("src/lib"), "text").unwrap();
+        commit(&repo);
+        let other = repository(&folder.join("other"));
+        let linked = worktree(&repo, None).unwrap();
+        let inside = repo.path().join(".claude/worktrees/x");
+        let path = inside.to_str().unwrap();
+        git(&repo, &["worktree", "add", "-b", "x", path]).unwrap();
+
+        let found = |from: &Workspace, path: &Path| {
+            checkout_of(from, path).map(|checkout| checkout.path().to_owned())
+        };
+        let same = Some(repo.path().to_owned());
+        assert_eq!(found(&repo, &repo.path().join("file")), same);
+        assert_eq!(found(&repo, &repo.path().join("gone/for/good")), same);
+        let sibling = Some(linked.path().to_owned());
+        assert_eq!(found(&repo, linked.path()), sibling);
+        assert_eq!(found(&repo, &linked.path().join("deleted")), sibling);
+        assert_eq!(found(&repo, &inside.join("src/lib")), Some(inside.clone()));
+        // A chat that started in a worktree can also move to the original.
+        assert_eq!(found(&linked, repo.path()), same);
+        assert_eq!(found(&repo, &other.path().join("file")), None);
+        assert_eq!(found(&repo, &folder), None);
+        // Part of a project stays the same part of it.
+        let part = Workspace::open(&repo.path().join("src")).unwrap();
+        assert_eq!(
+            found(&part, &linked.path().join("file")),
+            Some(linked.path().join("src"))
+        );
+        assert_eq!(
+            found(&part, &repo.path().join("file")),
+            Some(part.path().to_owned())
+        );
+        // A folder can claim to be a worktree. Git's own list decides.
+        let fake = folder.join("fake");
+        fs::create_dir(&fake).unwrap();
+        fs::copy(linked.path().join(".git"), fake.join(".git")).unwrap();
+        assert_eq!(found(&repo, &fake.join("file")), None);
     }
 }

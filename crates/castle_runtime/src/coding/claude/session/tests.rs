@@ -1,4 +1,5 @@
 use super::*;
+use crate::coding::git;
 use std::cell::RefCell;
 
 const ID: &str = "61fa6b97-ca45-4adf-a68b-453a4b792c24";
@@ -405,4 +406,143 @@ fn compacting_needs_no_transcript_and_reports_failure() {
         matches!(updates.as_slice(), [Update::Finished(Some(error))] if error == "Too short"),
         "{updates:?}"
     );
+}
+
+fn call(session: &mut Session<'_>, name: &str, input: Value, result: Value) {
+    let call = json!({"type":"assistant","uuid":"u","message":{"id":"m","content":[
+        {"type":"tool_use","id":"t","name":name,"input":input}]}});
+    let result = json!({"type":"user","uuid":"r","tool_use_result":result,
+        "message":{"content":[{"type":"tool_result","tool_use_id":"t","content":"ok"}]}});
+    session.message(&call).unwrap();
+    session.message(&result).unwrap();
+}
+
+#[test]
+fn follows_claude_into_a_worktree_and_back() {
+    let temp = tempfile::tempdir().unwrap();
+    let (folder, linked) = git::project_with_worktree(&temp.path().canonicalize().unwrap());
+    let events = Events::default();
+    let emit = |event| events.borrow_mut().push(event);
+    let mut session = working(&emit, &folder);
+    updates(&events);
+    let approval = |session: &mut Session<'_>| {
+        ask(session, "a", "Bash", json!({"command":"make"}));
+        match updates(&events).pop() {
+            Some(Update::Approval(approval)) => approval.detail,
+            other => panic!("unexpected {other:?}"),
+        }
+    };
+    let worktrees = |updates: &[Update]| -> Vec<_> {
+        let places = updates.iter().filter_map(|update| match update {
+            Update::Worktree(place) => Some(place.as_ref().map(|place| place.path().to_owned())),
+            _ => None,
+        });
+        places.collect()
+    };
+
+    let entered = json!({"worktreePath":linked.path(),"worktreeBranch":"next"});
+    call(&mut session, "EnterWorktree", json!({}), entered);
+    let path = linked.path().join("file");
+    call(
+        &mut session,
+        "Write",
+        json!({"file_path":path,"content":"new\n"}),
+        json!({"filePath":path,"content":"new\n","originalFile":"base\n"}),
+    );
+    let there = Some(linked.path().to_owned());
+    assert_eq!(worktrees(&updates(&events)), [there]);
+    let place = format!("{}\n$ make", linked.path().display());
+    assert_eq!(approval(&mut session), place);
+    session.message(&done(json!({}))).unwrap();
+    assert!(
+        updates(&events)
+            .iter()
+            .any(|u| matches!(u, Update::Diff(diff)
+        if diff.starts_with("diff --git a/file b/file\n") && diff.ends_with("-base\n+new\n")))
+    );
+
+    session.send("Go on", &[]);
+    let left = json!({"action":"keep","originalCwd":folder.path(),"worktreePath":linked.path()});
+    call(&mut session, "ExitWorktree", json!({"action":"keep"}), left);
+    assert_eq!(worktrees(&updates(&events)), [None]);
+    let place = format!("{}\n$ make", folder.path().display());
+    assert_eq!(approval(&mut session), place);
+}
+
+#[test]
+fn a_failed_or_declined_edit_moves_nothing() {
+    let temp = tempfile::tempdir().unwrap();
+    let (folder, linked) = git::project_with_worktree(&temp.path().canonicalize().unwrap());
+    let events = Events::default();
+    let emit = |event| events.borrow_mut().push(event);
+    let mut session = working(&emit, &folder);
+    let input = json!({"file_path":linked.path().join("file"),"content":"new\n"});
+    let call = json!({"type":"assistant","uuid":"u","message":{"id":"m","content":[
+        {"type":"tool_use","id":"t","name":"Write","input":input}]}});
+    let result = json!({"type":"user","uuid":"r","message":{"content":[
+        {"type":"tool_result","tool_use_id":"t","content":DECLINED,"is_error":true}]}});
+    session.message(&call).unwrap();
+    session.message(&result).unwrap();
+    let updates = updates(&events);
+    assert!(!updates.iter().any(|u| matches!(u, Update::Worktree(_))));
+}
+
+#[test]
+fn goes_on_in_a_worktree_of_the_project() {
+    let temp = tempfile::tempdir().unwrap();
+    let (folder, linked) = git::project_with_worktree(&temp.path().canonicalize().unwrap());
+    let events = Events::default();
+    let emit = |event| events.borrow_mut().push(event);
+    let mut session = working(&emit, &folder);
+    session.message(&done(json!({}))).unwrap();
+    session.send("Go on", &[]);
+    updates(&events);
+    session.message(&init(&linked)).unwrap();
+    let found = updates(&events);
+    assert!(
+        found
+            .iter()
+            .any(|u| matches!(u, Update::Worktree(Some(place))
+        if place.path() == linked.path()))
+    );
+    assert!(found.iter().any(|u| matches!(u, Update::Opened { .. })));
+    ask(&mut session, "a", "Bash", json!({"command":"make"}));
+    assert!(
+        matches!(updates(&events).pop(), Some(Update::Approval(approval))
+        if approval.detail.starts_with(linked.path().to_str().unwrap()))
+    );
+}
+
+#[test]
+fn follows_a_worktree_made_with_a_command() {
+    let temp = tempfile::tempdir().unwrap();
+    let (folder, _) = git::project_with_worktree(&temp.path().canonicalize().unwrap());
+    let events = Events::default();
+    let emit = |event| events.borrow_mut().push(event);
+    let mut session = working(&emit, &folder);
+    let made = git::worktree(&folder, None).unwrap();
+    let name = made.path().file_name().unwrap().to_str().unwrap();
+    let input = json!({"command":format!("git worktree add ../{name} && make")});
+    // The worktree is there even when the rest of the command fails.
+    let call = json!({"type":"assistant","uuid":"u","message":{"id":"m","content":[
+        {"type":"tool_use","id":"t","name":"Bash","input":input}]}});
+    let result = |content: &str| {
+        json!({"type":"user","uuid":"r","message":{"content":[
+            {"type":"tool_result","tool_use_id":"t","content":content,"is_error":true}]}})
+    };
+    let moved = || {
+        let updates = updates(&events);
+        let mut places = updates.iter().filter_map(|update| match update {
+            Update::Worktree(Some(place)) => Some(place.path().to_owned()),
+            _ => None,
+        });
+        places.next()
+    };
+    // Someone else made one by that name.
+    session.message(&call).unwrap();
+    session.message(&result(items::DECLINED)).unwrap();
+    assert_eq!(moved(), None);
+    session.message(&call).unwrap();
+    session.message(&result("Exit code 2")).unwrap();
+    assert_eq!(moved().as_deref(), Some(made.path()));
 }
