@@ -18,10 +18,70 @@ pub enum Content {
     },
     User(String),
     Activity {
+        kind: StepKind,
         label: String,
         detail: String,
         diff: bool,
     },
+}
+
+/// What an agent did in one step of a turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepKind {
+    Edit,
+    Command,
+    Explore,
+    Web,
+    Agent,
+    Tool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepStatus {
+    Running,
+    Done,
+    Failed,
+    Declined,
+    Stopped,
+}
+
+/// A step's label, taken apart. Labels read `status · time · name`, and steps
+/// without a status of their own start with what they are instead.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Step<'a> {
+    pub kind: StepKind,
+    pub status: StepStatus,
+    pub name: &'a str,
+    pub time: Option<&'a str>,
+}
+
+impl Content {
+    pub fn step(&self) -> Option<Step<'_>> {
+        let (kind, label) = match self {
+            Self::Inspection { label, .. } => (StepKind::Explore, label),
+            Self::Activity { kind, label, .. } => (*kind, label),
+            Self::Message(_) | Self::Progress(_) | Self::User(_) => return None,
+        };
+        let (first, name) = label.split_once(" · ").unwrap_or(("", label));
+        let status = match first {
+            "Running" => StepStatus::Running,
+            "Failed" => StepStatus::Failed,
+            "Declined" => StepStatus::Declined,
+            "Stopped" => StepStatus::Stopped,
+            _ => StepStatus::Done,
+        };
+        let timed = name.split_once(" · ").filter(|(time, _)| {
+            let seconds = time.strip_suffix('s').map(str::parse::<f64>);
+            matches!(kind, StepKind::Command | StepKind::Explore) && matches!(seconds, Some(Ok(_)))
+        });
+        let (time, name) = timed.map_or((None, name), |(time, name)| (Some(time), name));
+        Some(Step {
+            kind,
+            status,
+            name,
+            time,
+        })
+    }
 }
 
 const OUTPUT_LIMIT: usize = 32 * 1024;
@@ -47,11 +107,13 @@ impl Item {
             }
             "exitedReviewMode" => Content::Message(item["review"].as_str()?.into()),
             "webSearch" => Content::Activity {
+                kind: StepKind::Web,
                 label: format!("Search · {}", item["query"].as_str().unwrap_or_default()),
                 detail: String::new(),
                 diff: false,
             },
             "subAgentActivity" | "collabAgentToolCall" => Content::Activity {
+                kind: StepKind::Agent,
                 label: format!(
                     "Agent · {}",
                     item["tool"]
@@ -95,6 +157,7 @@ impl Item {
                     Content::Inspection { label, detail }
                 } else {
                     Content::Activity {
+                        kind: StepKind::Command,
                         label,
                         detail,
                         diff: false,
@@ -108,12 +171,14 @@ impl Item {
                     .filter_map(|c| c["path"].as_str())
                     .collect::<Vec<_>>();
                 Content::Activity {
+                    kind: StepKind::Edit,
                     label: format!("{status} · {}", paths.join(", ")),
                     detail: patch(&item["changes"]),
                     diff: true,
                 }
             }
             "mcpToolCall" | "dynamicToolCall" => Content::Activity {
+                kind: StepKind::Tool,
                 label: format!("{status} · {}", item["tool"].as_str()?),
                 detail: String::new(),
                 diff: false,
@@ -167,6 +232,7 @@ impl Turn {
                         label,
                         detail,
                         diff: true,
+                        ..
                     } if label.starts_with("Done") => Some(detail.as_str()),
                     _ => None,
                 })
@@ -251,5 +317,71 @@ pub(super) fn outcome(turn: &Value) -> Option<String> {
                 .unwrap_or("Codex did not finish this turn.")
                 .into(),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn step(item: Value) -> (StepKind, StepStatus, String, Option<String>) {
+        let item = Item::read(&item).unwrap();
+        let step = item.content.step().unwrap();
+        (
+            step.kind,
+            step.status,
+            step.name.into(),
+            step.time.map(String::from),
+        )
+    }
+
+    #[test]
+    fn steps_keep_their_kind_status_name_and_time() {
+        let command = |status: &str, actions: Value| {
+            json!({
+                "id": "1", "type": "commandExecution", "status": status,
+                "command": "cargo test · all\nmore", "durationMs": 2140,
+                "commandActions": actions,
+            })
+        };
+        let name = "cargo test · all".to_owned();
+        assert_eq!(
+            step(command("failed", json!([]))),
+            (
+                StepKind::Command,
+                StepStatus::Failed,
+                name.clone(),
+                Some("2.1s".into())
+            )
+        );
+        assert_eq!(
+            step(command("completed", json!([{"type": "read"}]))),
+            (
+                StepKind::Explore,
+                StepStatus::Done,
+                name,
+                Some("2.1s".into())
+            )
+        );
+        let edit = json!({
+            "id": "2", "type": "fileChange", "status": "inProgress",
+            "changes": [{"path": "a.rs", "diff": ""}, {"path": "b.rs", "diff": ""}],
+        });
+        assert_eq!(
+            step(edit),
+            (
+                StepKind::Edit,
+                StepStatus::Running,
+                "a.rs, b.rs".into(),
+                None
+            )
+        );
+        let search = json!({"id": "3", "type": "webSearch", "query": "gpui · lists"});
+        assert_eq!(
+            step(search),
+            (StepKind::Web, StepStatus::Done, "gpui · lists".into(), None)
+        );
+        assert_eq!(Content::Message("Done · x".into()).step(), None);
     }
 }

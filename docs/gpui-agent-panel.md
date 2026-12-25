@@ -122,7 +122,7 @@ forms are declined. Unsupported callbacks return an error.
 
 ### Running and reviewing work
 
-- The gear opens **Agent settings** after sign-in. **New Codex threads** sets
+- **Agent settings** is in the **…** menu after sign-in. **New Codex threads** sets
   this account’s defaults on this device. Until you choose one, Castle uses
   the model from `config.toml`, or else the one Codex marks as its default.
   Select a model to see the reasoning efforts it offers.
@@ -134,20 +134,31 @@ forms are declined. Unsupported callbacks return an error.
   a line with Return and send with **⌘Return** while idle. During a
   turn, **Queue** schedules a follow-up and **⌘Return** steers the
   current turn with either setting.
+- While an agent works, the end of the conversation names the current step and
+  counts the time. Finished steps fold into one line, such as “Edited 3 files,
+  ran 2 commands”. Select it to see each step and its output. The agent’s
+  answer stays in view, and a failed step is counted on the folded line.
+- Point at an answer for its actions: copy, edit the prompt again, save a
+  note or create a task. The latest answer always shows them.
 - **Stop** interrupts the turn and leaves applied edits in place. After
   interruption or failure, review the paused queue before choosing
   **Send next**. Pending requests stay with the originating thread.
 - **Changes** shows Git status for the project, including changes present
   before the latest turn. It opens beside the conversation when the window
-  has room. An open diff updates as Codex finishes each edit.
+  has room, with every file in one scroll. The arrow beside a file’s name folds it.
+  Files with more than 500 changed lines start folded. The diff updates as
+  Codex finishes each edit. A clock marks a file that was edited before the
+  latest turn.
   **Draft commit** and **Draft PR** prepare prompts for review.
   Neither action commits, pushes or publishes.
-- Choose **Comment** on a hunk or file, type and press **Return**. Comments
-  from any number of files collect in the composer. The next message sends
+- To comment, point at a line and press **+**, or use the comment button on a
+  file. Type and press **Return**. If the line changes later, the comment moves
+  to the top of its file. Comments from any number of files collect in the
+  composer. The next message sends
   them as text below your note, each with its path and line numbers.
   A comment still being typed goes too. Unsent comments are saved with the
   text draft and return as text after a restart.
-- To edit in parallel, choose **New worktree**. Git creates a sibling
+- To edit in parallel, choose **New worktree from** in the **…** menu. Git creates a sibling
   checkout and a local branch named `castle-…` from HEAD or the chosen
   branch. Uncommitted edits stay in the original checkout. Closing the
   thread leaves the worktree and branch in place. Castle prevents two
@@ -155,7 +166,8 @@ forms are declined. Unsupported callbacks return an error.
   Threads in the default folder are an exception. They run beside each other
   and beside threads in the projects inside it, so two of them can edit the
   same file. Choose a project or a worktree to keep parallel work apart.
-- File undo requires a repository opened at its root, a clean file before
+- A file’s own **…** menu opens the file or undoes the latest turn’s edits to
+  it. Undo requires a repository opened at its root, a clean file before
   the latest turn, unchanged HEAD and branch, and an unstaged patch
   matching the turn. Castle checks the preview again before reversing it.
   For other changes, review the diff and use Git directly.
@@ -167,8 +179,9 @@ project and shows waiting, working and unread states. Click **Agents** in
 the top bar to jump to a thread needing input or an unread result.
 In a new thread, the composer’s project menu changes the project and keeps the
 draft. Files attached from the previous project are removed. After the first
-message, the folder menu in the header opens other projects. **Thread and projects** (…) offers rename, pin, fork,
-compact, archive, search and recent projects. Search uses loaded messages
+message, the folder menu in the header opens other projects. Select the
+thread’s title to rename it. The **…** menu offers rename, pin, fork, compact,
+archive, worktrees, search and recent projects. Search uses loaded messages
 and thread titles. Load earlier turns or older threads to extend the
 results. Closing a thread releases it without deleting Codex history.
 On a reconnect, Castle reads the stored turns before sending a follow-up.

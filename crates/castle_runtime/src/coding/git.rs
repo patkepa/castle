@@ -211,6 +211,79 @@ pub fn source(folder: &Workspace, path: &Path) -> Result<String> {
     Ok(text)
 }
 
+const DIFF: [&str; 7] = [
+    "diff",
+    "--relative",
+    "--no-renames",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-color",
+    "HEAD",
+];
+
+fn limited(patch: &str) -> Result<String> {
+    ensure!(
+        patch.len() <= 1024 * 1024,
+        "This diff is too large to preview."
+    );
+    Ok(patch.to_owned())
+}
+
+/// Git's patch for one changed file. It has none for a file it doesn't track,
+/// so that one is written the way Git would.
+fn patch(folder: &Workspace, status: &Status, change: &Change) -> Result<String> {
+    if change.status == "??" || status.head.is_empty() {
+        let text = source(folder, Path::new(&change.path))?;
+        return Ok(added(&change.path, &text));
+    }
+    limited(&git(folder, &[&DIFF[..], &["--", &change.path]].concat())?)
+}
+
+/// Both sides of a path in a patch, quoted when Git would.
+fn sides(path: &str) -> [String; 2] {
+    ["a/", "b/"].map(|side| {
+        let plain = !path.contains(|c: char| c.is_control() || matches!(c, '"' | '\\'));
+        if plain {
+            return format!("{side}{path}");
+        }
+        let mut quoted = format!("\"{side}");
+        for c in path.chars() {
+            match c {
+                '"' | '\\' => quoted.extend(['\\', c]),
+                c if c.is_control() => quoted.push_str(&format!("\\{:03o}", u32::from(c))),
+                c => quoted.push(c),
+            }
+        }
+        quoted + "\""
+    })
+}
+
+/// Stands in for a patch that can't be shown, so that its file is still listed.
+pub fn unreadable(path: &str) -> String {
+    let [old, new] = sides(path);
+    format!("diff --git {old} {new}\nBinary files {old} and {new} differ\n")
+}
+
+fn added(path: &str, text: &str) -> String {
+    let [old, new] = sides(path);
+    let mut patch = format!("diff --git {old} {new}\nnew file mode 100644\n");
+    if text.is_empty() {
+        return patch;
+    }
+    let count = text.lines().count();
+    patch.push_str(&format!(
+        "--- /dev/null\n+++ {new}\n@@ -0,0 +1,{count} @@\n"
+    ));
+    for line in text.split_inclusive('\n') {
+        patch.push('+');
+        patch.push_str(line);
+    }
+    if !text.ends_with('\n') {
+        patch.push_str("\n\\ No newline at end of file\n");
+    }
+    patch
+}
+
 pub fn diff(folder: &Workspace, path: &str) -> Result<String> {
     let status = status(folder)?.context("No Git checkout.")?;
     let change = status
@@ -218,29 +291,46 @@ pub fn diff(folder: &Workspace, path: &str) -> Result<String> {
         .iter()
         .find(|f| f.path == path)
         .context("The file has changed. Refresh first.")?;
-    if change.status == "??" || status.head.is_empty() {
-        return source(folder, Path::new(path))
-            .map(|text| text.lines().map(|line| format!("+{line}\n")).collect());
+    patch(folder, &status, change)
+}
+
+/// The patch of each of `changes`, the same as `diff` gives for it. Git is
+/// asked once for all of them, and again only for a file it reports its own way.
+pub fn patches(folder: &Workspace, status: &Status, changes: &[Change]) -> Vec<Result<String>> {
+    let all = if status.head.is_empty() {
+        String::new()
+    } else {
+        // Text that isn't UTF-8 fails here, and then only for its own file.
+        git(folder, &[&DIFF[..], &["--", "."]].concat()).unwrap_or_default()
+    };
+    // Lines of a file always follow a sign or a space.
+    let mut starts: Vec<_> = all
+        .match_indices("\ndiff --git ")
+        .map(|(i, _)| i + 1)
+        .collect();
+    if !all.is_empty() {
+        starts.insert(0, 0);
     }
-    let text = git(
-        folder,
-        &[
-            "diff",
-            "--relative",
-            "--no-renames",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-color",
-            "HEAD",
-            "--",
-            path,
-        ],
-    )?;
-    ensure!(
-        text.len() <= 1024 * 1024,
-        "This diff is too large to preview."
-    );
-    Ok(text)
+    let ends = starts.iter().skip(1).copied().chain([all.len()]);
+    let mut found = std::collections::HashMap::new();
+    for (&start, end) in starts.iter().zip(ends) {
+        let text = &all[start..end];
+        // A file that changed type has two patches.
+        found
+            .entry(text.lines().next())
+            .and_modify(|one| *one = None)
+            .or_insert(Some(text));
+    }
+    changes
+        .iter()
+        .map(|change| {
+            let header = format!("diff --git a/{0} b/{0}", change.path);
+            match found.get(&Some(header.as_str())) {
+                Some(Some(text)) => limited(text),
+                _ => patch(folder, status, change),
+            }
+        })
+        .collect()
 }
 
 /// A patch between two versions of a project file, headed the way `diff` heads
@@ -430,5 +520,57 @@ mod tests {
         undo(&w, &before, path, &patch, &patch).unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), "one\n");
         assert_eq!(fs::read_to_string(&untouched).unwrap(), "mine");
+    }
+
+    #[test]
+    fn patches_match_each_files_own_diff() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = Workspace::open(dir.path()).unwrap();
+        git(&w, &["init", "-b", "main"]).unwrap();
+        for name in ["a.rs", "hello world.rs", "zażółć.rs", "gone.rs"] {
+            fs::write(w.path().join(name), "one\ndiff --git a/x b/x\n").unwrap();
+        }
+        fs::write(w.path().join("latin.txt"), "plain\n").unwrap();
+        commit(&w);
+        for name in ["a.rs", "hello world.rs", "zażółć.rs"] {
+            fs::write(w.path().join(name), "two\ndiff --git a/x b/x\n").unwrap();
+        }
+        fs::remove_file(w.path().join("gone.rs")).unwrap();
+        fs::write(w.path().join("new.rs"), "first\nlast").unwrap();
+        fs::write(w.path().join("empty.rs"), "").unwrap();
+        let read = || {
+            let status = status(&w).unwrap().unwrap();
+            let patches = patches(&w, &status, &status.changes);
+            let paths = status.changes.into_iter().map(|change| change.path);
+            paths.zip(patches).collect::<Vec<_>>()
+        };
+        let found = read();
+        assert_eq!(found.len(), 6);
+        for (path, patch) in &found {
+            assert_eq!(patch.as_ref().unwrap(), &diff(&w, path).unwrap(), "{path}");
+        }
+        let new = found.iter().find(|(path, _)| path == "new.rs").unwrap();
+        assert_eq!(
+            new.1.as_ref().unwrap(),
+            "diff --git a/new.rs b/new.rs\nnew file mode 100644\n--- /dev/null\n+++ b/new.rs\n\
+             @@ -0,0 +1,2 @@\n+first\n+last\n\\ No newline at end of file\n"
+        );
+
+        // One unreadable file leaves the others alone.
+        fs::write(w.path().join("latin.txt"), b"caf\xe9\n").unwrap();
+        let failed: Vec<_> = read()
+            .into_iter()
+            .filter(|(_, patch)| patch.is_err())
+            .map(|(path, _)| path)
+            .collect();
+        assert_eq!(failed, ["latin.txt"]);
+    }
+
+    #[test]
+    fn a_new_files_patch_quotes_an_unusual_path() {
+        assert_eq!(
+            added("a\"b\t.rs", "x\n").lines().next(),
+            Some(r#"diff --git "a/a\"b\011.rs" "b/a\"b\011.rs""#)
+        );
     }
 }

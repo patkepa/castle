@@ -2,8 +2,11 @@
 //! an explicit action. Each thread belongs to one local CLI, which owns its
 //! conversation history.
 mod actions;
+mod changes;
+mod header;
 mod library;
 mod panels;
+mod patch;
 mod project_menu;
 mod projects;
 mod recovery;
@@ -11,6 +14,7 @@ mod repository;
 mod review;
 mod settings;
 mod sidebar;
+mod steps;
 mod suggestions;
 mod transcript;
 mod usage;
@@ -26,7 +30,7 @@ use castle_runtime::coding::{
     Options, Question, Recent, Turn, Update, Workspace,
 };
 use gpui::{Context, Entity, Focusable, PathPromptOptions, ScrollHandle, Window, prelude::*, px};
-use gpui_kit::component::input::{InputEvent, TextareaState};
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 
 use super::CastleApp;
 use crate::route::Route;
@@ -94,7 +98,6 @@ enum Panel {
     None,
     Changes,
     Settings,
-    Manage,
     Find,
     Projects,
 }
@@ -113,6 +116,8 @@ struct Thread {
     answer: Entity<TextareaState>,
     panel: Panel,
     title: Option<String>,
+    /// The title being typed.
+    renaming: Option<Entity<InputState>>,
     options: Options,
     repo: repository::Repository,
     review: review::Review,
@@ -133,7 +138,6 @@ struct Thread {
     history: Option<usize>,
     images: Vec<tempfile::TempPath>,
     archived: bool,
-    collapsed_plan: bool,
     last_result: Option<&'static str>,
     /// Taken from the composer while the thread is `Preparing`.
     recovered: Option<Message>,
@@ -143,7 +147,8 @@ struct Thread {
     id: Option<String>,
     model: String,
     turns: Vec<Turn>,
-    expanded: HashSet<(usize, usize)>,
+    /// What is open in the transcript, by turn.
+    folds: HashSet<(usize, steps::Fold)>,
     scroll: ScrollHandle,
     activity: Activity,
     approvals: VecDeque<Approval>,
@@ -185,6 +190,7 @@ impl Thread {
             TextareaState::new(window, cx)
                 .auto_grow(1, 2)
                 .submit_on_enter(true)
+                .placeholder("Search loaded messages and thread titles…")
         });
         let answer = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -216,6 +222,7 @@ impl Thread {
             answer,
             panel: Panel::None,
             title: None,
+            renaming: None,
             options,
             repo: Default::default(),
             review: review::Review::new(window, cx),
@@ -236,7 +243,6 @@ impl Thread {
             history: None,
             images: vec![],
             archived: false,
-            collapsed_plan: false,
             last_result: None,
             recovered: None,
             held: false,
@@ -244,7 +250,7 @@ impl Thread {
             id: None,
             model: String::new(),
             turns: vec![],
-            expanded: HashSet::new(),
+            folds: HashSet::new(),
             scroll: ScrollHandle::new(),
             activity: Activity::Idle,
             approvals: VecDeque::new(),
@@ -273,6 +279,7 @@ impl Thread {
         });
         self.repo = Default::default();
         self.review.clear();
+        self.renaming = None;
         self.panel = Panel::None;
         self.notice = None;
         self.query = None;
@@ -380,13 +387,15 @@ impl Thread {
                     history.push(pending);
                 }
                 self.turns = history;
-                self.expanded.clear();
+                self.folds.clear();
             }
             Update::Earlier(mut turns) => {
                 turns.retain(|t| t.id.is_none() || !self.turns.iter().any(|old| old.id == t.id));
+                let added = turns.len();
                 turns.append(&mut self.turns);
                 self.turns = turns;
-                self.expanded.clear();
+                let folds = std::mem::take(&mut self.folds).into_iter();
+                self.folds = folds.map(|(turn, fold)| (turn + added, fold)).collect();
                 return;
             }
             Update::OlderCursor(cursor) => self.older = cursor,

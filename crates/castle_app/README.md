@@ -91,7 +91,7 @@ in it. Ask for a plan, a review or a change in the same thread. The agent can
 edit files, run commands and send source and command output to OpenAI or
 Anthropic. Inspect requests for additional access before choosing **Allow once**.
 
-Open **Agent settings** with the gear.
+Open **Agent settings** from the **…** menu.
 Set the model and reasoning effort for the current agent’s new threads, or
 change **This thread** here or from the composer. The effort menu appears
 for models that offer reasoning choices. **Refresh** reloads available
@@ -115,13 +115,13 @@ Save reusable text under **Project context** in Agent settings.
 Try `/diff`, `/model` or `/compact`.
 
 Open **Changes** to inspect Git diffs beside the conversation. In a
-narrow window, the panel takes the conversation’s place. Comment on hunks
+narrow window, the panel takes the conversation’s place. Comment on lines
 or whole files. Comments wait in the composer until you send them
 together, with or without a note. Select one there to edit or delete it.
-You can also start a separate worktree from a local branch or HEAD.
-**Stop** leaves
-applied edits in place and pauses the queue. Use **Thread and projects** (…)
-to pin, rename, fork or archive a thread and recover local text drafts.
+**Stop** leaves applied edits in place and pauses the queue.
+Select a thread’s title to rename it. Use the **…** menu to pin, fork or
+archive a thread, start a worktree from a local branch or HEAD, and recover
+local text drafts.
 See [coding sessions](../../docs/gpui-agent-panel.md#agents) for permissions,
 storage and undo limits.
 

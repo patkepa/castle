@@ -291,7 +291,7 @@ fn menus_name_an_exact_model_and_never_a_default(cx: &mut gpui::TestAppContext) 
     for missing in ["Codex default", "Refresh models"] {
         assert!(!menu_lists(cx, "code-model", missing), "{missing}");
     }
-    click(cx, "code-settings");
+    open_settings(cx);
     check_menu_selection(cx, "code-default-model", "codex-b");
     assert!(!menu_lists(cx, "code-default-model", "Codex default"));
     choose_menu_item(cx, "code-default-model", "codex-a");

@@ -241,7 +241,7 @@ fn typing_and_project_settings_do_not_depend_on_the_agent(cx: &mut gpui::TestApp
     let (app, cx, session) = open_example(cx, temp.path(), |_| {});
     claude(&app, cx, ready("a", "Claude Pro"));
     claude(&app, cx, models(["claude-a", "claude-b"]));
-    click(cx, "code-settings");
+    open_settings(cx);
     cx.update(|window, cx| {
         use gpui_kit::test::TestWindowExt;
         window.click("code-send-on-enter", cx);
@@ -319,7 +319,7 @@ fn one_menu_offers_every_model_until_the_first_message(cx: &mut gpui::TestAppCon
     });
 
     // Settings has the same menu and stays open. Defaults belong to one agent.
-    click(cx, "code-settings");
+    open_settings(cx);
     choose_menu_item(cx, "code-thread-model", "claude-a");
     assert!(!menu_lists(cx, "code-default-model", "codex-a"));
     choose_menu_item(cx, "code-default-model", "claude-b");
