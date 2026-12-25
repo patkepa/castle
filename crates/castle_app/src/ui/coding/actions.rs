@@ -4,7 +4,13 @@ use castle_runtime::coding::git;
 use gpui::{ExternalPaths, KeyDownEvent};
 
 impl Thread {
-    pub(super) fn set_draft(&self, text: String, window: &mut Window, cx: &mut Context<CastleApp>) {
+    pub(super) fn set_draft(
+        &mut self,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<CastleApp>,
+    ) {
+        self.suggestions.open = false;
         self.draft.update(cx, |draft, cx| {
             let end = text.len();
             draft.set_value(text, window, cx);
@@ -24,11 +30,12 @@ impl Thread {
         window: &mut Window,
         cx: &mut Context<CastleApp>,
     ) -> Option<Message> {
-        let prompt = self.draft.read(cx).value().trim().to_owned();
+        let prompt = self.message_text(cx);
         if prompt.is_empty() {
             return None;
         }
         self.history = None;
+        self.review.clear();
         self.set_draft(String::new(), window, cx);
         let options = self.options.clone();
         self.options.attachments.clear();
@@ -61,6 +68,11 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> bool {
         if self.route == Route::Code
+            && (self.dismiss_suggestions(cx) || self.escape_comment(window, cx))
+        {
+            return true;
+        }
+        if self.route == Route::Code
             && self
                 .coding
                 .threads
@@ -80,8 +92,9 @@ impl CastleApp {
         let Some(folder) = t.folder.clone() else {
             return;
         };
-        let text = input.read(cx).value();
-        let term = text.rsplit(char::is_whitespace).next().unwrap_or_default();
+        let (_, term) = suggestions::term(input.read(cx));
+        t.suggestions.open = true;
+        t.suggestions.selected = 0;
         let query = term.strip_prefix('@').map(str::to_string);
         let key = t.key();
         let skills = term.starts_with('$') && t.skills.is_empty();
@@ -107,13 +120,17 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let beside = self.code_review_width(window).is_some();
         let t = self.coding.current_mut();
         t.panel = if t.panel == panel { Panel::None } else { panel };
         window.focus(&t.page_focus, cx);
         match t.panel {
             Panel::Changes => {
                 t.repo.refresh = true;
-                t.repo.preview = None;
+                // The message box stays in view beside the changes.
+                if beside && !t.waiting() {
+                    window.focus(&t.draft.focus_handle(cx), cx);
+                }
             }
             Panel::Manage | Panel::Find if t.panel == Panel::Find || t.id.is_some() => {
                 let search = t.panel == Panel::Find;
@@ -160,7 +177,9 @@ impl CastleApp {
         match draft.trim() {
             "/diff" | "/compact" | "/model" => {
                 let command = draft.trim().to_owned();
-                thread.set_draft(String::new(), window, cx);
+                self.coding
+                    .current_mut()
+                    .set_draft(String::new(), window, cx);
                 if command == "/compact" {
                     self.compact_code(cx);
                 } else {
@@ -240,6 +259,7 @@ impl CastleApp {
         let collision = self.coding.threads.iter().any(|other| {
             other.key() != key && (other.writing() || other.repo.action) && other.same_checkout(t)
         });
+        let beside = self.code_review_width(window).is_some();
         let t = self
             .coding
             .threads
@@ -257,9 +277,11 @@ impl CastleApp {
             return;
         }
         t.notice = None;
-        t.panel = Panel::None;
+        if !beside || t.panel != Panel::Changes {
+            t.panel = Panel::None;
+            t.repo.preview = None;
+        }
         t.repo.baseline = None;
-        t.repo.preview = None;
         t.activity = Activity::Preparing;
         t.recovered = Some(msg);
         if folder.git_root.is_none() {

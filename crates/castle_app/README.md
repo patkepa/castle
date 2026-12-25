@@ -66,7 +66,8 @@ case, ⌘Return sends an idle draft and **Queue** schedules a follow-up.
 | Return / Shift-Return | Send or queue by default / insert a line break |
 | ⌘Return / ⌘. | Steer the running turn / stop it |
 | ↑ / ↓ in an empty composer | Recall earlier prompts or return to an empty draft |
-| ⌘F / Escape | Search loaded messages and threads / close the panel |
+| ↑ / ↓, then Return or Tab | Choose and attach an `@` file or `$` skill |
+| ⌘F / Escape | Search loaded messages and threads / close suggestions, a comment or the panel |
 | ⌘⇧N / ⌘⇧[ / ⌘⇧] | Start a thread / select the previous or next open thread |
 
 Use the composer’s **+** menu for files, folders and images. Type `@` for
@@ -75,8 +76,12 @@ composer to include an excerpt. Check the draft before sending it.
 Save reusable text under **Project context** in Code settings.
 Try `/diff`, `/model` or `/compact`.
 
-Open **Changes** to inspect Git diffs, comment on a hunk or start a
-separate worktree from a local branch or HEAD. **Stop** leaves
+Open **Changes** to inspect Git diffs beside the conversation. In a
+narrow window, the panel takes the conversation’s place. Comment on hunks
+or whole files. Comments wait in the composer until you send them
+together, with or without a note. Select one there to edit or delete it.
+You can also start a separate worktree from a local branch or HEAD.
+**Stop** leaves
 applied edits in place and pauses the queue. Use **Thread and projects** (…)
 to pin, rename, fork or archive a thread and recover local text drafts.
 See [coding sessions](../../docs/gpui-agent-panel.md#code) for permissions,

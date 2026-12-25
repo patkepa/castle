@@ -5,7 +5,9 @@ mod library;
 mod panels;
 mod recovery;
 mod repository;
+mod review;
 mod settings;
+mod suggestions;
 mod transcript;
 mod view;
 
@@ -94,6 +96,7 @@ struct Thread {
     title: Option<String>,
     options: Options,
     repo: repository::Repository,
+    review: review::Review,
     queue: VecDeque<Message>,
     steering: Option<Message>,
     dispatch: bool,
@@ -107,6 +110,7 @@ struct Thread {
     skills: Vec<(String, PathBuf)>,
     files: Vec<PathBuf>,
     query: Option<String>,
+    suggestions: suggestions::Suggestions,
     history: Option<usize>,
     images: Vec<tempfile::TempPath>,
     archived: bool,
@@ -185,6 +189,7 @@ impl Thread {
             title: None,
             options: prefs.defaults.options(),
             repo: Default::default(),
+            review: review::Review::new(window, cx),
             queue: VecDeque::new(),
             steering: None,
             dispatch: false,
@@ -198,6 +203,7 @@ impl Thread {
             skills: vec![],
             files: vec![],
             query: None,
+            suggestions: Default::default(),
             history: None,
             images: vec![],
             archived: false,
@@ -219,6 +225,7 @@ impl Thread {
     fn set_folder(&mut self, folder: Workspace, defaults: &settings::Selection) {
         self.folder = Some(folder);
         self.repo = Default::default();
+        self.review.clear();
         self.options = defaults.options();
         self.panel = Panel::None;
         self.notice = None;
@@ -260,6 +267,7 @@ impl Thread {
     fn has_draft(&self, cx: &gpui::App) -> bool {
         !self.draft.read(cx).value().is_empty()
             || !self.options.attachments.is_empty()
+            || !self.review.is_empty(cx)
             || !self.queue.is_empty()
             || self.steering.is_some()
     }
@@ -427,7 +435,14 @@ impl Thread {
                     Update::Plan(plan) => turn.plan = plan,
                     Update::Text { id, delta } => turn.text(id, delta),
                     Update::Output { id, delta } => turn.output(&id, &delta),
-                    Update::Item(item) => turn.put(item),
+                    Update::Item(item) => {
+                        // Keep an open diff in step with edits as they land.
+                        self.repo.refresh |= matches!(
+                            &item.content,
+                            Content::Activity { label, diff: true, .. } if label.starts_with("Done")
+                        );
+                        turn.put(item);
+                    }
                     Update::Diff(diff) => turn.diff = diff,
                     _ => unreachable!(),
                 }

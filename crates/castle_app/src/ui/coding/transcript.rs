@@ -43,6 +43,7 @@ impl CastleApp {
     pub(super) fn code_transcript(&self, thread: &Thread, cx: &mut Context<Self>) -> Stateful<Div> {
         div()
             .id(("code-transcript", thread.draft.entity_id()))
+            .debug_selector(|| "code-transcript".into())
             .track_scroll(&thread.scroll)
             .flex_1()
             .min_h_0()

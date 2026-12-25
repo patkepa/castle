@@ -48,9 +48,8 @@ impl Coding {
     fn snapshot(&self, cx: &App) -> Preferences {
         let mut prefs = self.preferences.clone();
         for thread in &self.threads {
-            let text = thread.draft.read(cx).value().to_string();
             let current = Message {
-                prompt: text,
+                prompt: thread.message_text(cx),
                 options: thread.options.clone(),
             };
             for message in std::iter::once(&current)
@@ -182,7 +181,7 @@ impl CastleApp {
             if t.id.is_some() || t.busy() || t.has_draft(cx) || !t.turns.is_empty() {
                 self.new_thread(window, cx);
             }
-            self.coding.current().set_draft(prompt, window, cx);
+            self.coding.current_mut().set_draft(prompt, window, cx);
             self.coding.dirty = true;
         }
         if self.coding.threads.iter().any(|t| t.archived) {
@@ -234,6 +233,9 @@ impl CastleApp {
         }
         for (key, msg) in work {
             self.begin_code(key, msg, window, cx);
+        }
+        for t in &mut self.coding.threads {
+            t.review.settle(t.panel, &t.page_focus, window, cx);
         }
     }
 

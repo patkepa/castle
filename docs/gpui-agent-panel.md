@@ -127,9 +127,15 @@ forms are declined. Unsupported callbacks return an error.
   interruption or failure, review the paused queue before choosing
   **Send next**. Pending requests stay with the originating thread.
 - **Changes** shows Git status for the project, including changes present
-  before the latest turn. Inspect the file or diff and add feedback to the
-  draft. **Draft commit** and **Draft PR** prepare prompts for review.
+  before the latest turn. It opens beside the conversation when the window
+  has room. An open diff updates as Codex finishes each edit.
+  **Draft commit** and **Draft PR** prepare prompts for review.
   Neither action commits, pushes or publishes.
+- Choose **Comment** on a hunk or file, type and press **Return**. Comments
+  from any number of files collect in the composer. The next message sends
+  them as text below your note, each with its path and line numbers.
+  A comment still being typed goes too. Unsent comments are saved with the
+  text draft and return as text after a restart.
 - To edit in parallel, choose **New worktree**. Git creates a sibling
   checkout and a local branch named `castle-…` from HEAD or the chosen
   branch. Uncommitted edits stay in the original checkout. Closing the

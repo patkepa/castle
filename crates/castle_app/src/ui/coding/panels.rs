@@ -24,27 +24,30 @@ impl CastleApp {
             Panel::Find => "Search threads and messages",
             Panel::None => return column(),
         };
-        let mut view = column().flex_1().min_h_0().child(
-            row()
-                .child(
-                    div()
-                        .text_size(px(18.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .flex_1()
-                        .min_w_0()
-                        .child(title),
-                )
-                .when(t.panel == Panel::Settings && t.busy(), |r| {
-                    r.child(self.code_stop(t, cx))
-                })
-                .child(
-                    icon_button("code-panel-close", "small-cross", "Close panel", false).on_click(
-                        cx.listener(|app, _, window, cx| {
-                            app.set_code_panel(Panel::None, window, cx)
-                        }),
+        let mut view = column()
+            .debug_selector(|| "code-panel".into())
+            .flex_1()
+            .min_h_0()
+            .child(
+                row()
+                    .child(
+                        div()
+                            .text_size(px(18.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .flex_1()
+                            .min_w_0()
+                            .child(title),
+                    )
+                    .when(t.panel == Panel::Settings && t.busy(), |r| {
+                        r.child(self.code_stop(t, cx))
+                    })
+                    .child(
+                        icon_button("code-panel-close", "small-cross", "Close panel", false)
+                            .on_click(cx.listener(|app, _, window, cx| {
+                                app.set_code_panel(Panel::None, window, cx)
+                            })),
                     ),
-                ),
-        );
+            );
         if t.panel == Panel::Find || (t.panel == Panel::Manage && t.id.is_some()) {
             if t.panel == Panel::Manage {
                 view = view.child(caption("Thread title"));
@@ -87,6 +90,9 @@ impl CastleApp {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
+                .when(t.panel == Panel::Changes, |div| {
+                    div.track_scroll(&t.review.scroll)
+                })
                 .child(contents),
         )
     }
@@ -445,7 +451,7 @@ impl CastleApp {
 
     pub(super) fn code_extras(&self, t: &Thread, cx: &mut Context<Self>) -> Div {
         let mut view = column().gap_1().max_h(px(160.));
-        if !t.options.attachments.is_empty() {
+        if !t.options.attachments.is_empty() || !t.review.comments.is_empty() {
             view = view.child(
                 div()
                     .id("code-attachments")
@@ -455,6 +461,7 @@ impl CastleApp {
                     .min_h_0()
                     .max_h(px(96.))
                     .overflow_y_scroll()
+                    .children(self.code_comment_chips(t, cx))
                     .children(t.options.attachments.iter().enumerate().map(|(i, a)| {
                         let label = attachment_label(a);
                         let (glyph, path) = match a {
@@ -532,60 +539,7 @@ impl CastleApp {
                     ))),
             );
         }
-        let draft = t.draft.read(cx).value();
-        let term = draft.rsplit(char::is_whitespace).next().unwrap_or_default();
-        let mut suggestions = vec![];
-        if term.starts_with('@') {
-            suggestions.extend(t.files.iter().cloned().map(Attachment::Path));
-        }
-        if let Some(term) = term.strip_prefix('$') {
-            suggestions.extend(
-                t.skills
-                    .iter()
-                    .filter(|(name, _)| name.contains(term))
-                    .take(6)
-                    .map(|(name, path)| Attachment::Skill {
-                        name: name.clone(),
-                        path: path.clone(),
-                    }),
-            );
-        }
-        if !suggestions.is_empty() {
-            let prefix = draft[..draft.len() - term.len()].to_owned();
-            let mut choices = column()
-                .gap_0()
-                .id("code-suggestions")
-                .max_h(px(92.))
-                .overflow_y_scroll();
-            for (i, a) in suggestions.into_iter().enumerate() {
-                let text = prefix.clone();
-                let label = match &a {
-                    Attachment::Path(path) => path
-                        .strip_prefix(t.folder.as_ref().unwrap().path())
-                        .unwrap_or(path)
-                        .display()
-                        .to_string(),
-                    _ => attachment_label(&a),
-                };
-                choices = choices.child(
-                    toolbar_button(("code-suggestion", i))
-                        .tooltip(label.clone())
-                        .child(div().min_w_0().flex_1().truncate().child(label))
-                        .on_click(cx.listener(move |app, _, window, cx| {
-                            let t = app.coding.current_mut();
-                            if !t.options.attachments.contains(&a) {
-                                t.options.attachments.push(a.clone());
-                            }
-                            t.set_draft(text.clone(), window, cx);
-                            window.focus(&t.draft.focus_handle(cx), cx);
-                            app.coding.dirty = true;
-                            cx.notify();
-                        })),
-                );
-            }
-            view = view.child(choices);
-        }
-        view
+        view.children(self.code_suggestions(t, cx))
     }
 
     pub(super) fn code_questions(&self, t: &Thread, cx: &mut Context<Self>) -> Div {

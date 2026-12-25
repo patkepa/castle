@@ -12,6 +12,7 @@ use crate::{
     ui::{
         controls::{button, icon_button, primary_action, toolbar_button},
         icons::icon,
+        motion,
         sidebar::sidebar_label,
     },
 };
@@ -189,6 +190,17 @@ impl CastleApp {
         list
     }
 
+    /// How wide Changes is when it fits beside the conversation. In a smaller
+    /// window it takes the conversation's place.
+    pub(super) fn code_review_width(&self, window: &Window) -> Option<f32> {
+        match self.page_width(window) {
+            ..860. => None,
+            ..1100. => Some(440.),
+            ..1400. => Some(560.),
+            _ => Some(700.),
+        }
+    }
+
     pub(in crate::ui) fn render_code(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let coding = &self.coding;
         let thread = coding.current();
@@ -197,6 +209,13 @@ impl CastleApp {
         let ready = matches!(coding.connection, Connection::Ready(_));
         let blocked =
             thread.waiting() || matches!(thread.activity, Activity::Resuming | Activity::Archiving);
+        let review = self.code_review_width(window).filter(|_| {
+            ready
+                && thread.folder.is_some()
+                && thread.panel == Panel::Changes
+                && !matches!(thread.activity, Activity::Resuming | Activity::Archiving)
+        });
+        let width = self.page_width(window) - review.unwrap_or_default();
         let mut header = row()
             .w_full()
             .h(px(46.))
@@ -298,7 +317,7 @@ impl CastleApp {
             .max_w(px(848.))
             .gap_3()
             .px(self.metrics().reader_inset_x)
-            .when(compact, |body| body.px_4())
+            .when(width < 580., |body| body.px_4())
             .py_4();
         if let Some(message) = coding.notice.as_ref().or(thread.notice.as_ref()) {
             body = body.child(
@@ -341,7 +360,7 @@ impl CastleApp {
                 "Opening thread…"
             }));
         } else {
-            if thread.panel != Panel::None && !thread.waiting() {
+            if thread.panel != Panel::None && review.is_none() && !thread.waiting() {
                 body = body.child(self.code_panel(thread, cx));
             } else if empty {
                 body = body
@@ -365,9 +384,9 @@ impl CastleApp {
             } else if !thread.questions.is_empty() {
                 body = body.child(self.code_questions(thread, cx));
             } else {
-                body = body.child(self.code_composer(thread, window, cx));
+                body = body.child(self.code_composer(thread, width, window, cx));
             }
-            if empty && thread.panel == Panel::None {
+            if empty && (thread.panel == Panel::None || review.is_some()) {
                 body = body.child(caption("Use @ for project files or $ for skills. Drop a note or Canvas tab to include an excerpt."));
             }
         }
@@ -393,8 +412,21 @@ impl CastleApp {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .justify_center()
-                    .child(body),
+                    .child(div().flex_1().min_w_0().flex().justify_center().child(body))
+                    .child(motion::inspector(
+                        "code-review",
+                        review.unwrap_or_default(),
+                        CANVAS,
+                        review.map(|width| {
+                            self.code_panel(thread, cx)
+                                .flex_none()
+                                .w(px(width))
+                                .h_full()
+                                .p_4()
+                                .border_l_1()
+                                .border_color(rgb(LINE_SOFT))
+                        }),
+                    )),
             )
     }
 
@@ -476,9 +508,15 @@ impl CastleApp {
         }
     }
 
-    fn code_composer(&self, thread: &Thread, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn code_composer(
+        &self,
+        thread: &Thread,
+        width: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let focused = thread.draft.focus_handle(cx).is_focused(window);
-        let empty = thread.draft.read(cx).value().trim().is_empty();
+        let empty = thread.message_text(cx).is_empty();
         let action = if thread.busy() {
             self.code_stop(thread, cx)
         } else if empty || self.chooser_open || thread.repo.action {
@@ -501,7 +539,7 @@ impl CastleApp {
                 format!("{time} · {status}")
             };
         }
-        let compact = self.page_width(window) < 630.;
+        let compact = width < 630.;
         let tools = row()
             .gap_1()
             .child(self.code_attachments_menu(thread, cx))
@@ -550,11 +588,29 @@ impl CastleApp {
             .on_drop(cx.listener(Self::drop_code_document))
             .key_context("CastleTextInput")
             .debug_selector(|| "code-composer".into())
-            .capture_action(
-                cx.listener(|app, _: &input::MoveUp, window, cx| app.recall_code(true, window, cx)),
-            )
+            .capture_action(cx.listener(|app, _: &input::MoveUp, window, cx| {
+                if app.move_suggestion(-1, cx) {
+                    cx.stop_propagation();
+                } else {
+                    app.recall_code(true, window, cx);
+                }
+            }))
             .capture_action(cx.listener(|app, _: &input::MoveDown, window, cx| {
-                app.recall_code(false, window, cx)
+                if app.move_suggestion(1, cx) {
+                    cx.stop_propagation();
+                } else {
+                    app.recall_code(false, window, cx);
+                }
+            }))
+            .capture_action(cx.listener(|app, action: &Enter, window, cx| {
+                if !action.secondary && !action.shift && app.accept_suggestion(None, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|app, _: &input::IndentInline, window, cx| {
+                if app.accept_suggestion(None, window, cx) {
+                    cx.stop_propagation();
+                }
             }))
             .capture_action(cx.listener(|app, _: &input::Paste, _, cx| {
                 if app.paste_code_image(cx) {

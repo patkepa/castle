@@ -5,6 +5,9 @@ use castle_runtime::{LibrarySession, LibrarySessionOptions, RuntimeEvent};
 use gpui::{Modifiers, VisualTestContext, size};
 use std::{fs, path::Path, time::Duration};
 
+mod review;
+mod suggestions;
+
 fn project(root: &Path) -> (SessionLauncher, LibrarySession, RuntimeEvent) {
     let source = root.join("Example");
     let cache = root.join("cache");
@@ -70,6 +73,42 @@ fn code_window<'a>(
     app.update(cx, |app, cx| app.navigate(Route::Code, cx));
     cx.run_until_parked();
     assert!(cx.debug_bounds("code-page").is_some());
+    (app, cx, session)
+}
+
+/// Real text shaping, so clicks land where they would in the app.
+fn native_text(cx: &mut gpui::TestAppContext) -> gpui::TestAppContext {
+    #[cfg(target_os = "macos")]
+    return gpui::TestAppContext::build_with_text_system(
+        cx.dispatcher.clone(),
+        None,
+        std::sync::Arc::new(gpui_apple::AppleTextSystem::new()),
+    );
+    #[cfg(not(target_os = "macos"))]
+    cx.clone()
+}
+
+/// Signs in and opens the example project after `prepare` has set it up.
+fn open_example<'a>(
+    cx: &'a mut gpui::TestAppContext,
+    root: &Path,
+    prepare: impl FnOnce(&Path),
+) -> (Entity<CastleApp>, &'a mut VisualTestContext, LibrarySession) {
+    let (app, cx, session) = code_window(cx, root);
+    prepare(&root.join("Example"));
+    app.update(cx, |app, cx| {
+        app.coding.event(
+            Event::Ready {
+                owner: "test".into(),
+                plan: "plus".into(),
+            },
+            cx,
+        );
+    });
+    click(cx, "code-folder");
+    cx.simulate_path_prompt_response(|_| Some(vec![root.join("Example")]));
+    cx.run_until_parked();
+    app.update(cx, |app, _| app.coding.commands.clear());
     (app, cx, session)
 }
 

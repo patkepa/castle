@@ -102,18 +102,18 @@ impl CastleApp {
     }
 
     pub(super) fn insert_code_context(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let t = self.coding.current();
-        let Some(text) = t
-            .folder
-            .as_ref()
+        let folder = self.coding.current().folder.as_ref();
+        let Some(text) = folder
             .and_then(|f| self.coding.preferences.memory.get(f.path()))
+            .cloned()
         else {
             return;
         };
+        let t = self.coding.current_mut();
         let old = t.draft.read(cx).value();
         t.set_draft(
             if old.is_empty() {
-                text.clone()
+                text
             } else {
                 format!("{old}\n\n{text}")
             },

@@ -24,7 +24,7 @@ pub(super) struct Repository {
 
 pub(super) struct Preview {
     path: String,
-    text: String,
+    pub text: String,
     diff: bool,
     confirm: bool,
     line: Option<usize>,
@@ -42,6 +42,18 @@ impl Default for Repository {
             worktree_base: None,
             revision: 0,
         }
+    }
+}
+
+impl Repository {
+    pub(super) fn preview_path(&self) -> Option<&str> {
+        self.preview.as_ref().map(|p| p.path.as_str())
+    }
+
+    pub(super) fn changed(&self, path: &str) -> bool {
+        self.status
+            .as_ref()
+            .is_some_and(|s| s.changes.iter().any(|c| c.path == path))
     }
 }
 
@@ -65,6 +77,7 @@ impl CastleApp {
                             Ok(status) => t.repo.status = status,
                             Err(e) => t.notice = Some(format!("Git status unavailable. {e}")),
                         }
+                        app.reload_code_diff(key, cx);
                         cx.notify();
                     }
                 });
@@ -171,6 +184,54 @@ impl CastleApp {
         cx.notify();
     }
 
+    /// Brings an open diff up to date, or returns to the list once the file has
+    /// no changes left. The old text stays up meanwhile to keep its place.
+    fn reload_code_diff(&mut self, key: Key, cx: &mut Context<Self>) {
+        let Some(t) = self.coding.threads.iter_mut().find(|t| t.key() == key) else {
+            return;
+        };
+        let (Some(folder), Some(preview)) = (t.folder.clone(), &t.repo.preview) else {
+            return;
+        };
+        if !preview.diff {
+            return;
+        }
+        let path = preview.path.clone();
+        if !t.repo.changed(&path) {
+            t.repo.preview = None;
+            return;
+        }
+        t.repo.revision += 1;
+        let revision = t.repo.revision;
+        let background = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let result = background
+                .spawn(async move { git::diff(&folder, &path) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                let threads = &mut app.coding.threads;
+                if let Some(t) = threads.iter_mut().find(|t| t.key() == key)
+                    && t.repo.revision == revision
+                    && let Some(preview) = &mut t.repo.preview
+                {
+                    match result {
+                        Ok(text) if text == preview.text => return,
+                        Ok(text) => {
+                            preview.text = text;
+                            preview.confirm = false;
+                        }
+                        Err(e) => {
+                            t.repo.preview = None;
+                            t.notice = Some(format!("Couldn’t load file. {e}"));
+                        }
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn undo_code(&mut self, cx: &mut Context<Self>) {
         let t = self.coding.current();
         if t.busy()
@@ -249,7 +310,10 @@ impl CastleApp {
                 && t.turns
                     .last()
                     .is_some_and(|turn| git::matches_turn(&path, &p.text, &turn.diff));
-            let feedback = path.clone();
+            let file = review::Target {
+                path: path.clone(),
+                hunk: None,
+            };
             let mut buttons = row()
                 .flex_wrap()
                 .child(
@@ -266,7 +330,7 @@ impl CastleApp {
                 })
                 .child(button("code-comment", "Comment").on_click(cx.listener(
                     move |app, _, window, cx| {
-                        app.add_code_feedback(&feedback, None, window, cx);
+                        app.comment_on(file.clone(), window, cx);
                     },
                 )));
             if undo {
@@ -288,6 +352,9 @@ impl CastleApp {
                 let hint = "Undo requires an exact, unstaged edit to a previously clean file from the latest turn.";
                 view = view.child(caption(hint));
             }
+            if !p.diff {
+                view = view.children(self.loose_comments(t, &[], cx));
+            }
             if let Some(line) = p.line {
                 let start = line.saturating_sub(15);
                 let text = p
@@ -308,27 +375,11 @@ impl CastleApp {
                 return view.child(transcript::code(&text, false));
             }
             if p.diff {
-                for (i, hunk) in p.text.split("\n@@ ").enumerate() {
-                    if i == 0 {
-                        view = view.child(transcript::code(hunk, true));
-                        continue;
-                    }
-                    let header = hunk.lines().next().unwrap_or_default().to_owned();
-                    let file = p.path.clone();
-                    view = view
-                        .child(
-                            toolbar_button(("code-hunk", i))
-                                .label("Comment on hunk")
-                                .on_click(cx.listener(move |app, _, window, cx| {
-                                    app.add_code_feedback(&file, Some(&header), window, cx)
-                                })),
-                        )
-                        .child(transcript::code(&format!("@@ {hunk}"), true));
-                }
-                return view;
+                return view.child(self.code_diff(t, &p.path, &p.text, cx));
             }
             return view.child(transcript::code(&p.text, false));
         }
+        view = view.children(self.loose_comments(t, &[], cx));
         let Some(status) = &t.repo.status else {
             return view.child(caption(if t.repo.loading {
                 "Reading Git status…"
@@ -370,8 +421,11 @@ impl CastleApp {
                 button(id, label)
                     .disabled(t.busy() || t.has_draft(cx))
                     .on_click(cx.listener(move |app, _, window, cx| {
+                        let beside = app.code_review_width(window).is_some();
                         let t = app.coding.current_mut();
-                        t.panel = Panel::None;
+                        if !beside {
+                            t.panel = Panel::None;
+                        }
                         t.notice = None;
                         t.set_draft(text.into(), window, cx);
                         window.focus(&t.draft.focus_handle(cx), cx);
@@ -400,6 +454,7 @@ impl CastleApp {
                     .child(caption(change.status.clone()))
                     .child(
                         toolbar_button(("code-file", i))
+                            .debug_selector(move || format!("code-file-{i}"))
                             .min_w_0()
                             .flex_1()
                             .tooltip(path.clone())
@@ -479,32 +534,5 @@ impl CastleApp {
                     "A new worktree includes committed files. Local edits stay in this checkout.",
                 )),
         )
-    }
-
-    fn add_code_feedback(
-        &mut self,
-        path: &str,
-        hunk: Option<&str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let t = self.coding.current_mut();
-        let old = t.draft.read(cx).value();
-        let target = hunk.map_or_else(|| path.to_owned(), |h| format!("{path} @@ {h}"));
-        t.set_draft(
-            format!(
-                "{}{target} — ",
-                if old.is_empty() {
-                    String::new()
-                } else {
-                    format!("{old}\n")
-                }
-            ),
-            window,
-            cx,
-        );
-        t.panel = Panel::None;
-        window.focus(&t.draft.focus_handle(cx), cx);
-        cx.notify();
     }
 }
