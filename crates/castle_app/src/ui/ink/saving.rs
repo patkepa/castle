@@ -82,6 +82,7 @@ impl CastleApp {
     fn send_ink(&mut self, cx: &mut Context<Self>) {
         self.ink_saves.sending = self.ink_saves.queue.pop_front();
         let Some(save) = self.ink_saves.sending.clone() else {
+            self.after_ink_saves(cx);
             cx.notify();
             return;
         };

@@ -16,7 +16,8 @@ pub(in crate::ui) type Position = (f64, f64);
 
 fn sample((x, y): Position) -> Position {
     let limit = SAFE_INTEGER as f64;
-    let round = |value: f64| ((value * 100.).round() / 100.).clamp(-limit, limit);
+    // Adding zero turns -0 into 0.
+    let round = |value: f64| ((value * 100.).round() / 100.).clamp(-limit, limit) + 0.;
     (round(x), round(y))
 }
 

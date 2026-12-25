@@ -1,7 +1,7 @@
 //! Drawing on a note, and where its ink is after the page changes.
 use std::time::Duration;
 
-use castle_runtime::DrawingPage;
+use castle_runtime::{DrawingChange, DrawingPage};
 use gpui::{
     Bounds, Focusable, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext,
     point, px, size,
@@ -14,7 +14,10 @@ use super::{
     input::{click, find, place, point_at, shown, written},
     open_in_app, open_in_layout,
 };
-use crate::{route::Route, ui::form_factor::FormFactor};
+use crate::{
+    route::Route,
+    ui::{form_factor::FormFactor, ink::Pointer},
+};
 
 const LONG: &str = "Alex and Sofia walked from the harbor steps to the pocket garden and back \
     again before the rain came over the old bridge.";
@@ -338,4 +341,268 @@ fn the_phone_note_has_the_drawing_tools_on_the_screen(cx: &mut TestAppContext) {
     }
     library.underline("Last", cx);
     assert_eq!(library.strokes(cx).len(), 1);
+}
+
+/// Adds a paragraph after the first one, by typing.
+fn add_paragraph(library: &Library, cx: &mut VisualTestContext) {
+    library.focus(cx);
+    place(&library.editor(cx), "First.|", cx);
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("New one.");
+}
+
+fn draw_on_garden(library: &Library, cx: &mut VisualTestContext) -> Vec<Value> {
+    library.press("note-draw", cx);
+    library.underline("garden", cx);
+    library.press("note-draw", cx);
+    let drawn = library.strokes(cx);
+    assert_eq!(drawn.len(), 1);
+    assert_eq!(drawn[0]["pin"]["block"], 2);
+    drawn
+}
+
+#[gpui::test]
+fn a_paragraph_added_above_takes_the_ink_below_with_its_text(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(&walk(), cx);
+    draw_on_garden(&library, cx);
+    add_paragraph(&library, cx);
+    library.save(cx);
+    assert!(library.read("notes/walk.md", cx).contains("New one."));
+    let moved = library.strokes(cx);
+    assert_eq!((moved.len(), &moved[0]["pin"]["block"]), (1, &3.into()));
+    library.go("notes/harbor", cx);
+    library.go("notes/walk", cx);
+    library.press("note-draw", cx);
+    assert!(library.erases_beneath("garden", cx));
+}
+
+#[gpui::test]
+fn undoing_that_paragraph_moves_the_ink_back(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(&walk(), cx);
+    let drawn = draw_on_garden(&library, cx);
+    add_paragraph(&library, cx);
+    library.save(cx);
+    assert_ne!(library.strokes(cx), drawn);
+    cx.simulate_keystrokes("cmd-z cmd-z cmd-z");
+    library.save(cx);
+    assert_eq!(library.read("notes/walk.md", cx), walk());
+    assert_eq!(library.strokes(cx), drawn);
+    library.press("note-draw", cx);
+    assert!(library.erases_beneath("garden", cx));
+}
+
+#[gpui::test]
+fn deleting_a_paragraph_leaves_its_ink_in_that_place(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(&walk(), cx);
+    library.press("note-draw", cx);
+    library.underline("Alex", cx);
+    library.underline("Last", cx);
+    library.press("note-draw", cx);
+    let drawn = library.strokes(cx);
+    library.focus(cx);
+    place(&library.editor(cx), &format!("|{LONG}|"), cx);
+    cx.simulate_keystrokes("backspace backspace");
+    library.save(cx);
+    assert_eq!(
+        library.read("notes/walk.md", cx),
+        "# Walk\n\nFirst.\n\nLast one.\n"
+    );
+    let blocks = |strokes: &[Value]| -> Vec<Value> {
+        let blocks = strokes.iter().map(|stroke| stroke["pin"]["block"].clone());
+        blocks.collect()
+    };
+    let left = library.strokes(cx);
+    assert_eq!(blocks(&left), [2, 2], "{left:?}");
+
+    // With nothing after it, the last paragraph takes the ink.
+    place(&library.editor(cx), "|Last one.|", cx);
+    cx.simulate_keystrokes("backspace backspace");
+    library.save(cx);
+    let left = library.strokes(cx);
+    assert_eq!(blocks(&left), [1, 1], "{left:?}");
+
+    // Undo brings the paragraphs back, and the ink belongs to them again.
+    cx.simulate_keystrokes("cmd-z cmd-z cmd-z cmd-z");
+    library.save(cx);
+    assert_eq!(library.read("notes/walk.md", cx), walk());
+    assert_eq!(library.strokes(cx), drawn);
+    library.press("note-draw", cx);
+    assert!(library.erases_beneath("Alex", cx));
+    assert!(library.erases_beneath("Last", cx));
+}
+
+#[gpui::test]
+fn an_outside_change_keeps_ink_on_unchanged_paragraphs(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(&walk(), cx);
+    draw_on_garden(&library, cx);
+    let changed = walk().replace("First.", "Another.\n\nAnd one more.");
+    std::fs::write(library.path("notes/walk.md", cx), changed).unwrap();
+    library.app.update(cx, |app, cx| app.check_open_note(cx));
+    let moved = library.strokes(cx);
+    assert_eq!((moved.len(), &moved[0]["pin"]["block"]), (1, &3.into()));
+    library.press("note-draw", cx);
+    assert!(library.erases_beneath("garden", cx));
+}
+
+/// Changes the ink file as a sync from another device does.
+fn sync(library: &Library, change: DrawingChange, cx: &mut VisualTestContext) {
+    let page = DrawingPage::Note("notes/walk".into());
+    let client = library.session.client();
+    client.edit_drawings(page, change).unwrap();
+    library.app.update(cx, |app, cx| app.check_open_note(cx));
+    library.settle(cx);
+}
+
+#[gpui::test]
+fn ink_from_another_device_joins_the_ink_on_the_page(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(&walk(), cx);
+    let drawn = draw_on_garden(&library, cx);
+    // The other device drew the same line under the last paragraph.
+    let mut other = drawn[0].clone();
+    other["id"] = "ink-other".into();
+    other["pin"] = serde_json::json!({"on": "text", "block": 3, "offset": 2});
+    let put = vec![other.clone()];
+    sync(
+        &library,
+        DrawingChange {
+            put,
+            remove: vec![],
+        },
+        cx,
+    );
+    assert_eq!(library.strokes(cx), [drawn[0].clone(), other]);
+    library.press("note-draw", cx);
+    assert!(library.erases_beneath("Last", cx));
+
+    // It erased the other one, which must not come back with the next save.
+    let id = drawn[0]["id"].as_str().unwrap().to_owned();
+    sync(
+        &library,
+        DrawingChange {
+            put: vec![],
+            remove: vec![id],
+        },
+        cx,
+    );
+    library.press("note-ink-pen", cx);
+    library.underline("First", cx);
+    let left = library.strokes(cx);
+    assert_eq!((left.len(), &left[0]["pin"]["block"]), (1, &1.into()));
+    assert!(!library.erases_beneath("garden", cx));
+}
+
+#[gpui::test]
+fn text_and_ink_moved_on_another_device_move_once(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(&walk(), cx);
+    let mut moved = draw_on_garden(&library, cx);
+    let changed = walk().replace("First.", "First.\n\nNew one.");
+    std::fs::write(library.path("notes/walk.md", cx), changed).unwrap();
+    moved[0]["pin"]["block"] = 3.into();
+    let put = moved.clone();
+    sync(
+        &library,
+        DrawingChange {
+            put,
+            remove: vec![],
+        },
+        cx,
+    );
+    assert_eq!(library.strokes(cx), moved);
+    library.press("note-draw", cx);
+    assert!(library.erases_beneath("garden", cx));
+}
+
+#[gpui::test]
+fn ink_drawn_beside_unsaved_text_is_saved_with_it(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(&walk(), cx);
+    add_paragraph(&library, cx);
+    library.press("note-draw", cx);
+    let line = library.beneath("garden", cx);
+    drag(line, cx);
+    library.go("notes/harbor", cx);
+    library.settle(cx);
+    assert!(library.read("notes/walk.md", cx).contains("New one."));
+    let strokes = library.strokes(cx);
+    assert_eq!((strokes.len(), &strokes[0]["pin"]["block"]), (1, &3.into()));
+}
+
+#[gpui::test]
+fn a_damaged_drawing_file_does_not_keep_the_text_from_being_saved(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(&walk(), cx);
+    draw_on_garden(&library, cx);
+    let notes = library.path("castle-drawings/notes", cx);
+    let file = std::fs::read_dir(notes)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    std::fs::write(&file, "{").unwrap();
+    add_paragraph(&library, cx);
+    library.save(cx);
+    assert!(library.read("notes/walk.md", cx).contains("New one."));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{");
+    assert!(cx.debug_bounds("feedback-toast").is_some());
+    library.app.read_with(cx, |app, _| {
+        assert!(!app.open_note.as_ref().unwrap().is_unsaved());
+    });
+}
+
+#[gpui::test]
+fn quitting_saves_the_text_and_the_ink_it_moved_together(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(&walk(), cx);
+    draw_on_garden(&library, cx);
+    add_paragraph(&library, cx);
+    library
+        .app
+        .update(cx, |app, cx| app.save_before_quitting(cx));
+    assert!(library.read("notes/walk.md", cx).contains("New one."));
+    let page = DrawingPage::Note("notes/walk".into());
+    let file = library.session.client().drawings(page).unwrap();
+    assert_eq!(file.strokes[0]["pin"]["block"], 3);
+}
+
+/// Draws without letting anything else run.
+fn draw_at_once([from, to]: [Point<Pixels>; 2], library: &Library, cx: &mut VisualTestContext) {
+    let editor = library.editor(cx);
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            for (pointer, at) in [(Pointer::Down, from), (Pointer::Up, to)] {
+                editor.draw(pointer, at, window, cx);
+            }
+        });
+    });
+}
+
+fn saved_strokes(library: &Library) -> usize {
+    let page = DrawingPage::Note("notes/walk".into());
+    let file = library.session.client().drawings(page).unwrap();
+    file.strokes.len()
+}
+
+#[gpui::test]
+fn quitting_keeps_a_stroke_drawn_while_the_text_was_being_saved(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(&walk(), cx);
+    add_paragraph(&library, cx);
+    library.press("note-draw", cx);
+    let line = library.beneath("garden", cx);
+    library.app.update(cx, |app, cx| app.save_open_note(cx));
+    draw_at_once(line, &library, cx);
+    library
+        .app
+        .update(cx, |app, cx| app.save_before_quitting(cx));
+    assert_eq!(saved_strokes(&library), 1);
+}
+
+#[gpui::test]
+fn switching_projects_keeps_the_last_stroke(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(&walk(), cx);
+    library.press("note-draw", cx);
+    let line = library.beneath("garden", cx);
+    draw_at_once(line, &library, cx);
+    library.app.update(cx, |app, cx| {
+        app.begin_library_switch("/nowhere/Other.castle".into(), cx);
+        assert!(app.switching_library);
+    });
+    assert_eq!(saved_strokes(&library), 1);
 }

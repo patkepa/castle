@@ -3,7 +3,9 @@
 //! file, blocks are counted, since the file does not name them.
 use std::collections::HashMap;
 
-use castle_runtime::{ATOM, Atom, BlockId, DrawingChange, DrawingFile, DrawingPage, Position};
+use castle_runtime::{
+    ATOM, Atom, Block, BlockId, DrawingChange, DrawingFile, DrawingPage, Position,
+};
 use gpui::{
     Bounds, Context, Div, FocusHandle, Pixels, Point, SharedString, Window, div, point, prelude::*,
     px, rgb,
@@ -49,11 +51,58 @@ enum FilePin {
     },
 }
 
+/// Remembers what came in the place of blocks that are gone. Their ink keeps
+/// belonging to them, so that undo can bring both back.
+struct Places {
+    order: Vec<BlockId>,
+    taken: HashMap<BlockId, BlockId>,
+}
+
+impl Places {
+    fn follow(&mut self, blocks: &[Block]) {
+        let order = blocks.iter().map(Block::id).collect::<Vec<_>>();
+        if order == self.order {
+            return;
+        }
+        let numbers = order.iter().enumerate();
+        let numbers: HashMap<_, _> = numbers.map(|(number, id)| (*id, number)).collect();
+        let old = std::mem::replace(&mut self.order, order);
+        let mut gone = Vec::new();
+        // Counts the places since the last block that is still there.
+        let mut place = 0;
+        for id in old {
+            match numbers.get(&id) {
+                Some(&number) => {
+                    self.take(&mut gone, number);
+                    place = number + 1;
+                }
+                None => {
+                    gone.push((id, place));
+                    place += 1;
+                }
+            }
+        }
+        let end = self.order.len().saturating_sub(1);
+        self.take(&mut gone, end);
+    }
+
+    /// Gives the place of each block to the one that is there now, but to
+    /// none after `next`.
+    fn take(&mut self, gone: &mut Vec<(BlockId, usize)>, next: usize) {
+        for (id, place) in gone.drain(..) {
+            if let Some(here) = self.order.get(place.min(next)) {
+                self.taken.insert(id, *here);
+            }
+        }
+    }
+}
+
 pub(super) struct Ink {
     tools: Tools,
     layer: Layer<Pin>,
     /// The strokes in the file, by ID.
     filed: HashMap<String, Value>,
+    places: Places,
     focus: FocusHandle,
     /// Where the note was last drawn, and the left edge of its text.
     page: Bounds<Pixels>,
@@ -61,11 +110,15 @@ pub(super) struct Ink {
 }
 
 impl Ink {
-    pub(super) fn new(cx: &mut Context<NoteEditor>) -> Self {
+    pub(super) fn new(blocks: &[Block], cx: &mut Context<NoteEditor>) -> Self {
         Self {
             tools: Tools::default(),
             layer: Layer::default(),
             filed: HashMap::new(),
+            places: Places {
+                order: blocks.iter().map(Block::id).collect(),
+                taken: HashMap::new(),
+            },
             focus: cx.focus_handle(),
             page: Bounds::default(),
             left: px(0.),
@@ -78,12 +131,58 @@ impl Ink {
 }
 
 impl NoteEditor {
-    fn file_pin(pin: &Pin, numbers: &HashMap<BlockId, usize>) -> Value {
-        let number = |block: &BlockId| numbers.get(block).copied().unwrap_or_default();
-        let pin = match pin {
+    pub(super) fn follow_ink(&mut self) {
+        self.ink.places.follow(self.state.document().blocks());
+    }
+
+    /// Where a pin is now, should its block be gone or its words be fewer.
+    fn ink_place(&self, pin: &Pin) -> Pin {
+        let mut id = match pin {
+            Pin::Header => return Pin::Header,
+            Pin::Text(at) => at.block,
+            Pin::Block(id) => *id,
+        };
+        let document = self.document();
+        // Each step leads to a block that was gone later, so this ends.
+        let index = loop {
+            if let Some(index) = document.index_of(id) {
+                break index;
+            }
+            match self.ink.places.taken.get(&id) {
+                Some(next) => id = *next,
+                None => return Pin::Header,
+            }
+        };
+        let Pin::Text(at) = pin else {
+            return Pin::Block(id);
+        };
+        let mut leaves = document.blocks()[index].leaves();
+        let mut found = leaves.next();
+        for leaf in leaves {
+            if leaf.0 <= at.cell {
+                found = Some(leaf);
+            }
+        }
+        let Some((cell, text)) = found else {
+            return Pin::Block(id);
+        };
+        let mut offset = at.offset.min(text.len());
+        while !text.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        Pin::Text(Position {
+            block: id,
+            cell,
+            offset,
+        })
+    }
+
+    fn file_pin(&self, pin: &Pin, numbers: &HashMap<BlockId, usize>) -> Value {
+        let number = |block: BlockId| numbers.get(&block).copied().unwrap_or_default();
+        let pin = match self.ink_place(pin) {
             Pin::Header => FilePin::Header,
             Pin::Text(at) => FilePin::Text {
-                block: number(&at.block),
+                block: number(at.block),
                 cell: at.cell,
                 offset: at.offset,
             },
@@ -96,13 +195,29 @@ impl NoteEditor {
 
     /// Shows the ink that the note's file has, in place of any other.
     pub(super) fn show_ink(&mut self, file: &DrawingFile, cx: &mut Context<Self>) {
+        self.ink.layer.forget_steps();
+        self.ink.filed = self.read_ink(|layer, pin| layer.load(|_| true, file, pin));
+        cx.notify();
+    }
+
+    /// Takes in what another device or program did to the file.
+    pub(super) fn merge_ink(&mut self, file: &DrawingFile, cx: &mut Context<Self>) {
+        let known = std::mem::take(&mut self.ink.filed);
+        self.ink.filed = self.read_ink(|layer, pin| layer.merge(file, &known, pin));
+        cx.notify();
+    }
+
+    fn read_ink<R>(
+        &mut self,
+        read: impl FnOnce(&mut Layer<Pin>, &dyn Fn(&Value) -> Option<Pin>) -> R,
+    ) -> R {
         let numbers = self.document().numbers_in_file();
         // Empty paragraphs share a number with the block they stand before.
         let block = |number: usize| {
             let mut found = numbers.iter().rev();
             found.find(|(_, it)| *it <= number).map(|(id, _)| *id)
         };
-        let pin = |value: &Value| {
+        read(&mut self.ink.layer, &|value| {
             Some(match FilePin::deserialize(value).ok()? {
                 FilePin::Header => Pin::Header,
                 FilePin::Text {
@@ -118,16 +233,7 @@ impl NoteEditor {
                 }),
                 FilePin::Block { block: number } => block(number).map_or(Pin::Header, Pin::Block),
             })
-        };
-        let ink = &mut self.ink;
-        ink.layer.load(|_| true, file, pin);
-        ink.layer.forget_steps();
-        let strokes = file.strokes.iter().filter_map(|stroke| {
-            let id = stroke["id"].as_str()?;
-            ink.layer.holds(id).then(|| (id.to_owned(), stroke.clone()))
-        });
-        ink.filed = strokes.collect();
-        cx.notify();
+        })
     }
 
     #[cfg(test)]
@@ -136,9 +242,9 @@ impl NoteEditor {
     }
 
     /// What the file lacks of the ink on the page.
-    fn ink_change(&self) -> DrawingChange {
+    pub(super) fn ink_change(&self) -> DrawingChange {
         let numbers = self.document().numbers_in_file().into_iter().collect();
-        let strokes = self.ink.layer.values(|pin| Self::file_pin(pin, &numbers));
+        let strokes = self.ink.layer.values(|pin| self.file_pin(pin, &numbers));
         let filed = &self.ink.filed;
         DrawingChange {
             remove: filed
@@ -154,7 +260,7 @@ impl NoteEditor {
         }
     }
 
-    fn ink_filed(&mut self, change: &DrawingChange) {
+    pub(super) fn ink_filed(&mut self, change: &DrawingChange) {
         for id in &change.remove {
             self.ink.filed.remove(id);
         }
@@ -183,18 +289,10 @@ impl NoteEditor {
             let row = self.list.bounds_for_item(row)?;
             Some(point(self.ink.left, row.top()))
         };
-        let origin = match pin {
+        let origin = match self.ink_place(pin) {
             Pin::Header => corner(0)?,
-            Pin::Block(block) => corner(self.document().index_of(*block)? + HEADER_ROWS)?,
-            Pin::Text(at) => {
-                // The words can have become shorter.
-                let text = self.state.text_of(*at);
-                let mut offset = at.offset.min(text.len());
-                while !text.is_char_boundary(offset) {
-                    offset -= 1;
-                }
-                self.geometry_of(*at)?.position_for_index(offset)
-            }
+            Pin::Block(block) => corner(self.document().index_of(block)? + HEADER_ROWS)?,
+            Pin::Text(at) => self.geometry_of(at)?.position_for_index(at.offset),
         };
         Some(Frame {
             origin,
@@ -290,7 +388,7 @@ impl NoteEditor {
         self.ink_pin_near(at)
     }
 
-    fn draw(
+    pub(super) fn draw(
         &mut self,
         pointer: Pointer,
         at: Point<Pixels>,
@@ -513,5 +611,18 @@ impl CastleApp {
             editor.update(cx, |editor, cx| editor.show_ink(&file, cx));
         })
         .detach();
+    }
+}
+
+impl CastleApp {
+    /// What waited until all ink was in its files.
+    pub(in crate::ui) fn after_ink_saves(&mut self, cx: &mut Context<Self>) {
+        let (save, check) = self.take_waiting_for_ink();
+        if save {
+            self.save_open_note(cx);
+        }
+        if check {
+            self.check_open_note(cx);
+        }
     }
 }

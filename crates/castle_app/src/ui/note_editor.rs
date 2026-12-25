@@ -228,7 +228,7 @@ impl NoteEditor {
             anchor: None,
             dismissed: None,
             images: images::Images::default(),
-            ink: ink::Ink::new(cx),
+            ink: ink::Ink::new(blocks, cx),
             numbering: Numbering::of(blocks),
             rows: vec![None; count],
             context: blocks::render_context(&host, cx),
@@ -340,6 +340,7 @@ impl NoteEditor {
         for (range, count) in changes {
             self.replace_rows(range, count);
         }
+        self.follow_ink();
         let numbering = Numbering::of(self.state.document().blocks());
         if !numbering.has_same_footnotes(&self.numbering) {
             self.rows.fill(None);

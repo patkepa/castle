@@ -8,7 +8,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::{
     cell::RefCell,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     hash::{BuildHasher, Hasher, RandomState},
     rc::Rc,
 };
@@ -200,18 +200,43 @@ impl<P> Default for Layer<P> {
 
 impl<P: Clone> Layer<P> {
     /// Replaces the strokes of one file, which are those that `belongs` tells.
-    /// `pin` reads what a stroke in it belongs to.
+    /// `pin` reads what a stroke in it belongs to. Returns the strokes that
+    /// could be read, by ID.
     pub(in crate::ui) fn load(
         &mut self,
         belongs: impl Fn(&P) -> bool,
         file: &DrawingFile,
         pin: impl Fn(&Value) -> Option<P>,
-    ) {
+    ) -> HashMap<String, Value> {
         self.strokes.retain(|stroke| !belongs(&stroke.pin));
-        let strokes = file.strokes.iter();
-        let strokes = strokes.filter_map(|value| Stroke::read(value, &pin));
-        self.strokes
-            .extend(strokes.filter(|stroke| belongs(&stroke.pin)).map(Rc::new));
+        self.merge(file, &HashMap::new(), |value| pin(value).filter(&belongs))
+    }
+
+    /// Takes over what changed in a file since it held the `known` strokes,
+    /// and keeps what was drawn, moved or erased here in the meantime.
+    pub(in crate::ui) fn merge(
+        &mut self,
+        file: &DrawingFile,
+        known: &HashMap<String, Value>,
+        pin: impl Fn(&Value) -> Option<P>,
+    ) -> HashMap<String, Value> {
+        let theirs = file.strokes.iter();
+        let theirs = theirs.filter_map(|value| Stroke::read(value, &pin));
+        let mut theirs: Vec<_> = theirs.map(Rc::new).collect();
+        let read = theirs.iter();
+        let read = read.map(|stroke| (stroke.id.clone(), stroke.value.clone()));
+        let read: HashMap<_, _> = read.collect();
+        theirs.retain(|it| self.holds(&it.id) || !known.contains_key(&it.id));
+        self.strokes.retain(|ours| {
+            let before = known.get(&ours.id);
+            match read.get(&ours.id) {
+                Some(now) => before == Some(now),
+                None => before.is_none(),
+            }
+        });
+        theirs.retain(|it| !self.holds(&it.id));
+        self.strokes.extend(theirs);
+        read
     }
 
     pub(in crate::ui) fn any(&self, matches: impl Fn(&P) -> bool) -> bool {

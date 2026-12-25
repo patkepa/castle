@@ -543,6 +543,8 @@ impl CastleApp {
         if !self.save_then(Leave::Library(path.clone()), cx) {
             return;
         }
+        // The project may be closed before a background thread gets to it.
+        self.ink_saves.finish();
         self.editor = None;
         self.open_note = None;
         self.switching_library = true;

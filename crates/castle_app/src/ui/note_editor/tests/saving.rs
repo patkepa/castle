@@ -2,7 +2,7 @@
 
 use std::{os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
 
-use castle_runtime::{Content, DeleteSourceInput, NoteDocument, SourceDocument};
+use castle_runtime::{Content, DeleteSourceInput, DrawingChange, NoteDocument, SourceDocument};
 use gpui::{EntityInputHandler, Focusable, Modifiers, TestAppContext, VisualTestContext};
 
 use super::{
@@ -126,13 +126,15 @@ fn a_note_that_would_read_back_differently_is_not_saved(cx: &mut TestAppContext)
     let now = std::time::Instant::now();
     saving.edited(now);
     let ticket = saving.begin(now).unwrap();
-    let result = write_note(&client, "notes/walk".into(), &ticket, &document);
+    let ink = DrawingChange::default();
+    let result = write_note(&client, "notes/walk".into(), &ticket, &document, &ink).text;
     assert_eq!(result, Err(SaveError::Unfaithful));
     assert_eq!(library.read("notes/walk.md", cx), WALK);
     saving.finish(ticket, result);
     saving.save_anyway();
     let ticket = saving.begin(now).unwrap();
-    assert!(write_note(&client, "notes/walk".into(), &ticket, &document).is_ok());
+    let result = write_note(&client, "notes/walk".into(), &ticket, &document, &ink).text;
+    assert!(result.is_ok());
     assert!(
         library
             .read("notes/walk.md", cx)

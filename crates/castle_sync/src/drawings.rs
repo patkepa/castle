@@ -119,7 +119,11 @@ mod tests {
     #[test]
     fn a_file_started_on_both_devices_holds_both_drawings() {
         let (a, b) = (stroke("a", "0,0"), stroke("b", "1,1"));
-        let merged = reconcile(&None, &page(&[b.clone()]), &page(&[a.clone()]));
+        let merged = reconcile(
+            &None,
+            &page(std::slice::from_ref(&b)),
+            &page(std::slice::from_ref(&a)),
+        );
         assert_eq!(strokes(merged), [a, b]);
     }
 
