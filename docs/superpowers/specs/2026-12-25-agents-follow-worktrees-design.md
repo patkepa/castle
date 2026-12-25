@@ -39,7 +39,7 @@ For Changes in a worktree, showing only uncommitted edits was the alternative. I
 ## Calls made while writing this
 
 - **(call)** An edit moves the chat to the checkout it was made in, and so does Claude's worktree tool. A command only moves it into a worktree, never back, as agents also run commands in the project folder while they work elsewhere. Reading a file doesn't move it.
-- **(call)** A worktree made with a plain `git worktree add` shows once the agent works in it, not when it is made. Claude doesn't report the folder of its commands, so there it takes an edit.
+- **(call)** A worktree made with a plain `git worktree add` shows as soon as that command ends. Git's list before and after says which one is new. (Changed after the real run: agents work there through `cd` inside commands, which neither CLI reports.)
 - **(call)** Undo starts with the first turn that begins in the worktree. Castle has no clean starting point for the turn that moved there.
 - **(call)** The composer's project menu still lists a worktree you opened yourself, because its earlier chats are found there.
 - **(call)** The starting point of a worktree is its merge base with the commit checked out in the project folder. Without one, Changes shows uncommitted edits.

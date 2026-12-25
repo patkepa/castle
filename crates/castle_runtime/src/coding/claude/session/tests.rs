@@ -512,3 +512,28 @@ fn goes_on_in_a_worktree_of_the_project() {
         if approval.detail.starts_with(linked.path().to_str().unwrap()))
     );
 }
+
+#[test]
+fn follows_a_worktree_made_with_a_command() {
+    let temp = tempfile::tempdir().unwrap();
+    let (folder, _) = git::project_with_worktree(&temp.path().canonicalize().unwrap());
+    let events = Events::default();
+    let emit = |event| events.borrow_mut().push(event);
+    let mut session = working(&emit, &folder);
+    let made = git::worktree(&folder, None).unwrap();
+    let name = made.path().file_name().unwrap().to_str().unwrap();
+    let input = json!({"command":format!("git worktree add ../{name} && make")});
+    // The worktree is there even when the rest of the command fails.
+    let call = json!({"type":"assistant","uuid":"u","message":{"id":"m","content":[
+        {"type":"tool_use","id":"t","name":"Bash","input":input}]}});
+    let result = json!({"type":"user","uuid":"r","message":{"content":[
+        {"type":"tool_result","tool_use_id":"t","content":"Exit code 2","is_error":true}]}});
+    session.message(&call).unwrap();
+    session.message(&result).unwrap();
+    assert!(
+        updates(&events)
+            .iter()
+            .any(|u| matches!(u, Update::Worktree(Some(place))
+        if place.path() == made.path()))
+    );
+}

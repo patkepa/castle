@@ -106,6 +106,18 @@ fn checkouts(project: &Path) -> Result<Vec<Checkout>> {
     Ok(checkouts)
 }
 
+/// Every checkout of the folder's project.
+pub(in crate::coding) fn checkout_paths(folder: &Workspace) -> Vec<PathBuf> {
+    if folder.git_root.is_none() {
+        return vec![];
+    }
+    let checkouts = checkouts(folder.project()).unwrap_or_default();
+    checkouts
+        .into_iter()
+        .map(|checkout| checkout.path)
+        .collect()
+}
+
 /// The checkout of the folder's project that holds a path, which doesn't have
 /// to exist. Nothing for a path outside the project.
 pub(in crate::coding) fn checkout_of(folder: &Workspace, path: &Path) -> Option<Workspace> {

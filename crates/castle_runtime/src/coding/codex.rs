@@ -239,12 +239,16 @@ impl<'a> Server<'a> {
         if id.is_some() || fork.is_some() {
             params["excludeTurns"] = json!(true);
         }
+        let mut place = Place::new(folder.clone());
+        if prompt.is_some() {
+            place.begin_turn();
+        }
         let loaded = prompt.is_some() && id.is_some() && self.loaded.get(&key) == id.as_ref();
         let resuming = id.is_some() || fork.is_some();
         self.runs.insert(
             key,
             Run {
-                place: Place::new(folder.clone()),
+                place,
                 folder,
                 thread: id,
                 turn: None,

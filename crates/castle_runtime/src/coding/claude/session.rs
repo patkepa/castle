@@ -258,6 +258,7 @@ impl<'a> Session<'a> {
             self.finish(Some(error.to_string()));
             return;
         }
+        self.place.begin_turn();
         if let Some(steps) = self.plan.next_turn() {
             self.update(Update::Plan(steps));
         }
@@ -767,6 +768,12 @@ impl<'a> Session<'a> {
                 if let Some(steps) = self.plan.apply(&name, &input, result) {
                     self.update(Update::Plan(steps));
                 }
+            }
+            if name == "Bash"
+                && let Some(command) = input["command"].as_str()
+                && let Some(update) = self.place.ran(command)
+            {
+                self.update(update);
             }
             let outcome = Outcome::Finished(block, result);
             let root = self.folder.path();

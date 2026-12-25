@@ -146,7 +146,8 @@ forms are declined. Unsupported callbacks return an error.
   interruption or failure, review the paused queue before choosing
   **Send next**. Pending requests stay with the originating thread.
 - **Changes** shows Git status for the project, including changes present
-  before the latest turn. It opens beside the conversation when the window
+  before the latest turn. In a worktree it also includes commits made since the
+  worktree branched off. It opens beside the conversation when the window
   has room, with every file in one scroll. The arrow beside a file’s name folds it.
   Files with more than 500 changed lines start folded. The diff updates as
   Codex finishes each edit. A clock marks a file that was edited before the
@@ -171,7 +172,9 @@ forms are declined. Unsupported callbacks return an error.
 - A file’s own **…** menu opens the file or undoes the latest turn’s edits to
   it. Undo requires a repository opened at its root, a clean file before
   the latest turn, unchanged HEAD and branch, and an unstaged patch
-  matching the turn. Castle checks the preview again before reversing it.
+  matching the turn. In a worktree, the file also can’t have commits since it
+  branched off, and Undo starts with the first turn that begins there. Castle
+  checks the preview again before reversing it.
   For other changes, review the diff and use Git directly.
 
 ### Threads, projects and context
@@ -214,25 +217,42 @@ says which worktrees belong to a repository, so they can be anywhere on disk
 and made by any tool. Castle checks again when the window becomes active and
 when a turn ends.
 
-The sidebar shows a project in that folder when it has an open thread or a
-worktree, or was opened recently. Projects elsewhere appear while they have an
-open thread. Open threads come first, then the checkouts without one.
-A hidden project still shows when one of its agents works or needs input.
+The sidebar shows a project while it has an open thread, and lists only
+threads. A hidden project still shows when one of its agents works or needs
+input. Archiving a thread uses Codex’s own archive, and for Claude only changes
+Castle’s list. Castle can restore the threads it archived since this list was
+added.
 
-Archiving a worktree closes its threads and hides it. Its files, branch and
-conversations stay. Opening it again also restores it. Archiving a thread
-uses Codex’s own archive, and for Claude only changes Castle’s list. Castle
-can restore the threads it archived since this list was added.
+A thread starts in its project’s folder and [follows its agent](../crates/castle_runtime/src/coding/place.rs)
+to another checkout of the same project:
+
+- An edit moves the thread to the checkout that holds the file, and so does
+  Claude’s own worktree tool. A command that ran `git worktree add` moves it to
+  the worktree Git lists since. A Codex command moves it into the worktree it
+  ran in, but never back. Reading a file moves nothing. Neither CLI reports a
+  `cd` inside a command, so work done only that way in an older worktree
+  doesn’t move the thread.
+- What an agent reports only suggests a folder. The thread moves when Git lists
+  that folder for the project. A file in another repository moves nothing.
+- Git status, Changes, Undo and links to files use the worktree. The CLI still
+  gets the folder the thread started in, as it finds the conversation by it.
+- Changes compares the worktree with the last commit it shares with the one
+  checked out in the project’s folder. Without a shared commit it shows
+  uncommitted edits.
+- Reopening or forking a thread keeps the worktree. If that is gone, the thread
+  is back in its project’s folder.
 
 **Remove worktree…** runs `git worktree remove`, never for the original
 checkout. It is unavailable while an agent works there or a message is
 unsent. Castle first shows how many uncommitted changes would go, and says
 when commits are on no branch. If the worktree changes before you answer, or
 contains another worktree, nothing is removed. Files Git ignores are deleted
-without being counted. The CLIs keep their conversations, but Castle can’t
-reopen them without the folder.
+without being counted. A thread that moved there stays open and returns to its
+project’s folder. One that started there closes. The CLIs keep those
+conversations, but Castle can’t reopen them without the folder.
+Worktrees that no thread uses are left to Git.
 
-The default folder, hidden projects and archived worktrees are saved on
+The default folder and hidden projects are saved on
 this device in `code/projects.json`, apart from any agent account.
 
 The [runtime interface](../crates/castle_runtime/src/coding.rs) separates

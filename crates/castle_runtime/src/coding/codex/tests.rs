@@ -680,4 +680,53 @@ fn follows_codex_by_its_edits_and_commands() {
     assert_eq!(run(edit(json!("file"), "completed")), [None]);
     let path = json!(linked.path().join("file"));
     assert_eq!(run(edit(path, "completed")), there);
+
+    // Codex can work in a worktree through `cd`, which it doesn't report.
+    let made = crate::coding::git::worktree(&folder, None).unwrap();
+    let name = made.path().file_name().unwrap().to_str().unwrap();
+    let mut add = command(&folder, "failed", json!([]));
+    add["command"] = json!(format!(
+        "git worktree add ../{name} && cd ../{name} && make"
+    ));
+    assert_eq!(run(add), [Some(made.path().to_owned())]);
+}
+
+#[test]
+fn a_turns_diff_names_files_by_their_path_in_the_worktree() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let (folder, linked) = crate::coding::git::project_with_worktree(&root);
+    let events = RefCell::new(Vec::new());
+    let emit = |e| events.borrow_mut().push(e);
+    let mut server = connected(&emit, json!({"type":"chatgpt"}));
+    send(&mut server, &folder, 1, None);
+    reply(&mut server, "thread/start", opened(&folder, "one"));
+    reply(&mut server, "turn/start", json!({"turn":{"id":"a"}}));
+    let file = linked.path().join("file");
+    // Codex names a file outside its own folder by the whole path.
+    let diff = |path: &str| {
+        format!(
+            "diff --git a/{path} b/{path}\nindex 1..2\n--- a/{path}\n+++ b/{path}\n\
+             @@ -1 +1 @@\n-base\n+see a/{path}\n"
+        )
+    };
+    let path = file.to_str().unwrap();
+    let item = json!({"type":"fileChange","id":"f","status":"completed",
+        "changes":[{"path":path,"diff":"+added"}]});
+    for (method, key, value) in [
+        ("item/completed", "item", item),
+        ("turn/diff/updated", "diff", json!(diff(path))),
+    ] {
+        let mut params = json!({"threadId":"one","turnId":"a"});
+        params[key] = value;
+        server
+            .message(json!({"method":method,"params":params}))
+            .unwrap();
+    }
+    let Some(Event::Thread(1, Update::Diff(shown))) = events.borrow_mut().pop() else {
+        panic!("expected a diff");
+    };
+    // Only the names change, never the text of a file.
+    let text = format!("+see a/{path}\n");
+    assert_eq!(shown, diff("file").replace("+see a/file\n", &text));
 }

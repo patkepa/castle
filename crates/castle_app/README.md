@@ -74,18 +74,23 @@ reset times.
 When Codex reports available resets, the same panel shows how many you
 have and when they expire. All times use your local time zone.
 
-The sidebar shows each project once, with every agent and Git worktree that
-belongs to it. Click a project’s name to hide or show its list. Click a
-worktree without an agent to start one there. Projects you haven’t used yet are
-in the composer’s project menu. Change the default folder under **Agent
-settings**.
+The sidebar lists your open chats by project. Click a project’s name to hide or
+show its chats. Other projects are in the composer’s project menu. Change the
+default folder under **Agent settings**.
+
+A chat works in its project’s folder, on the branch checked out there. If the
+agent moves to a Git worktree of that project, the chat follows. The sidebar
+and the header show that branch, marked **worktree**, and **Changes** shows
+everything done there since it branched off, committed or not. When the
+worktree is gone, the chat shows the project’s folder again.
 
 Hover over a row for its **…** menu, or right-click it:
 
-- **Archive thread**, **Archive worktree** or **Archive** hides a row and
-  deletes nothing. Restore it from **Archived** at the end of the sidebar.
-- **Remove worktree…** deletes the worktree’s folder after asking. Its branch
-  stays. Castle says first if uncommitted changes would be lost.
+- **Archive thread** hides a thread and deletes nothing. Restore it from
+  **Archived** at the end of the sidebar.
+- **Remove worktree…** is there when the chat works in one. It deletes the
+  worktree’s folder after asking. Its branch stays. Castle says first if
+  uncommitted changes would be lost.
 
 Choose trusted folders. In the default folder, an agent can edit every project
 in it. Ask for a plan, a review or a change in the same thread. The agent can

@@ -12,7 +12,7 @@ use std::{
 };
 
 pub use worktrees::{Checkout, Contents, Project, contents, project, projects, remove};
-pub(super) use worktrees::{checkout_of, original};
+pub(super) use worktrees::{checkout_of, checkout_paths, original};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
