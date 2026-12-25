@@ -172,7 +172,7 @@ enum Read {
 enum Incoming {
     Line(Key, u64, String),
     Exited(Key, u64, String),
-    Account(Result<(Value, Value)>),
+    Account(Result<account::Reply>),
     History(Key, Workspace, String, Read, Result<Option<Conversation>>),
 }
 
@@ -302,9 +302,13 @@ impl<'a> Host<'a> {
             .is_some_and(|at| at.elapsed() < Duration::from_secs(seconds))
     }
 
-    fn account(&mut self, result: Result<(Value, Value)>) -> Result<()> {
+    fn account(&mut self, result: Result<account::Reply>) -> Result<()> {
         self.probing = false;
-        let (initialized, usage) = match result {
+        let account::Reply {
+            initialized,
+            settings,
+            usage,
+        } = match result {
             Ok(reply) => reply,
             // Losing a refresh must not end the turns that are running.
             Err(error) if self.owner.is_some() => {
@@ -329,7 +333,7 @@ impl<'a> Host<'a> {
         self.owner = owner;
         match account {
             Ok(account) => {
-                self.models = account::models(&initialized);
+                self.models = account::models(&initialized, &settings);
                 self.limits = account::limits(&usage);
                 if changed {
                     (self.emit)(Event::Ready {

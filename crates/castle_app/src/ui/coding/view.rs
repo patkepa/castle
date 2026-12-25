@@ -7,7 +7,8 @@ use gpui_kit::component::{
 };
 
 use super::{
-    Action, Activity, Agent, Approval, CastleApp, Connection, Panel, Thread, transcript::code,
+    Action, Activity, Agent, Approval, CastleApp, Connection, Panel, Thread,
+    transcript::{code, sending},
 };
 use crate::{
     theme::*,
@@ -45,7 +46,7 @@ pub(super) fn thread_item(
         let _ = app.update(cx, |app, cx| {
             let coding = &app.coding;
             if app.route == crate::route::Route::Code
-                && coding.ready()
+                && coding.open()
                 && coding
                     .threads
                     .get(coding.selected)
@@ -115,11 +116,11 @@ impl CastleApp {
         let compact = self.page_width(window) < 580.;
         let empty = thread.turns.is_empty();
         let ready = coding.ready();
+        let open = coding.open();
         let blocked =
             thread.waiting() || matches!(thread.activity, Activity::Resuming | Activity::Archiving);
         let review = self.code_review_width(window).filter(|_| {
-            ready
-                && thread.folder.is_some()
+            open && thread.folder.is_some()
                 && thread.panel == Panel::Changes
                 && !matches!(thread.activity, Activity::Resuming | Activity::Archiving)
         });
@@ -134,7 +135,8 @@ impl CastleApp {
             .when(!compact, |bar| {
                 bar.child(self.render_route_history_buttons(cx))
             });
-        if let Some(folder) = &thread.folder {
+        // The composer has its own menu until the project is settled.
+        if let Some(folder) = thread.folder.as_ref().filter(|_| !thread.unsent()) {
             header = header.child(
                 toolbar_button("code-project")
                     .debug_selector(|| "code-project".into())
@@ -157,7 +159,7 @@ impl CastleApp {
             );
         }
         header = header.child(caption(thread.title()).truncate().min_w_0().flex_1());
-        if ready && thread.folder.is_some() {
+        if open && thread.folder.is_some() {
             if self.page_width(window) >= 760.
                 && let Some(repo) = &thread.repo.status
             {
@@ -167,7 +169,7 @@ impl CastleApp {
                 .child(
                     toolbar_button("code-changes")
                         .debug_selector(|| "code-changes".into())
-                        .disabled(blocked)
+                        .disabled(blocked || !ready)
                         .selected(thread.panel == Panel::Changes)
                         .label(thread.repo.status.as_ref().map_or_else(
                             || "Changes".into(),
@@ -185,14 +187,14 @@ impl CastleApp {
                         "Thread and projects",
                         thread.panel == Panel::Manage,
                     )
-                    .disabled(blocked)
+                    .disabled(blocked || !ready)
                     .on_click(cx.listener(|app, _, window, cx| {
                         app.set_code_panel(Panel::Manage, window, cx)
                     })),
                 );
         }
         header = header
-            .when(ready, |bar| {
+            .when(open, |bar| {
                 bar.child(
                     icon_button(
                         "code-settings",
@@ -200,7 +202,7 @@ impl CastleApp {
                         "Agent settings",
                         thread.panel == Panel::Settings,
                     )
-                    .disabled(blocked)
+                    .disabled(blocked || !ready)
                     .on_click(cx.listener(|app, _, window, cx| {
                         app.set_code_panel(Panel::Settings, window, cx)
                     })),
@@ -213,7 +215,7 @@ impl CastleApp {
                         .on_click(cx.listener(|this, _, window, cx| this.close_thread(window, cx))),
                 )
             })
-            .when(thread.folder.is_some() && ready, |bar| {
+            .when(open, |bar| {
                 bar.child(
                     icon_button("code-new", "plus", "New thread", false)
                         .on_click(cx.listener(|this, _, window, cx| this.new_thread(window, cx))),
@@ -250,17 +252,8 @@ impl CastleApp {
         }
         if ready && thread.panel == Panel::Settings && !blocked {
             body = body.child(self.code_panel(thread, cx));
-        } else if !ready || thread.folder.is_none() {
+        } else if !open {
             body = body.child(self.code_setup(cx));
-            if ready {
-                body = body.child(
-                    div()
-                        .id("code-recent-projects")
-                        .max_h(px(215.))
-                        .overflow_y_scroll()
-                        .child(self.code_projects(cx)),
-                );
-            }
         } else if matches!(thread.activity, Activity::Resuming | Activity::Archiving) {
             body = body.child(caption(if thread.activity == Activity::Archiving {
                 "Archiving thread…"
@@ -270,10 +263,15 @@ impl CastleApp {
         } else {
             if thread.panel != Panel::None && review.is_none() && !thread.waiting() {
                 body = body.child(self.code_panel(thread, cx));
+            } else if let Some(message) = thread.recovered.as_ref().filter(|_| empty) {
+                body = body.child(sending(thread, message.prompt.clone()));
             } else if empty {
                 body = body
                     .justify_center()
-                    .child(self.code_title("What should we build?"));
+                    .child(self.code_title("What should we build?"))
+                    .when(thread.folder.is_none(), |body| {
+                        body.child(self.code_first_folder(cx))
+                    });
             } else {
                 body = body.child(self.code_transcript(thread, cx));
                 if thread.scroll.max_offset().y + thread.scroll.offset().y > px(100.) {
@@ -293,9 +291,6 @@ impl CastleApp {
                 body = body.child(self.code_questions(thread, cx));
             } else {
                 body = body.child(self.code_composer(thread, width, window, cx));
-            }
-            if empty && (thread.panel == Panel::None || review.is_some()) {
-                body = body.child(caption("Use @ for project files or $ for skills. Drop a note or Canvas tab to include an excerpt."));
             }
         }
         column()
@@ -381,7 +376,8 @@ impl CastleApp {
                 .on_click(cx.listener(move |this, _, _, cx| this.connect_code(agent, cx)))
         };
         match (&self.coding.active().connection, agent) {
-            (Connection::Checking, _) => setup.child(caption(format!("Connecting to {name}…"))),
+            // The chat is already there.
+            (Connection::Checking | Connection::Ready(_), _) => setup,
             (Connection::Missing, _) => {
                 let url = match agent {
                     Agent::Codex => "https://developers.openai.com/codex/cli/",
@@ -433,30 +429,6 @@ impl CastleApp {
             (Connection::SigningIn, _) => setup
                 .child(caption("Finish signing in in your browser."))
                 .child(row().child(retry("Cancel"))),
-            (Connection::Ready(_), _) => {
-                let choose = primary_action("code-folder", "Choose folder", cx)
-                    .disabled(self.chooser_open)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.choose_code_folder(false, window, cx);
-                    }));
-                let actions =
-                    row()
-                        .flex_wrap()
-                        .child(choose)
-                        .when(cfg!(feature = "dev-assets"), |row| {
-                            row.child(button("code-checkout", "Open Castle checkout").on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.choose_code_folder(true, window, cx);
-                                }),
-                            ))
-                        });
-                setup
-                    .child(self.code_title("Open a project"))
-                    .child(caption(
-                        "Choose a trusted folder. Agents can read files, make edits and run commands.",
-                    ))
-                    .child(actions)
-            }
         }
     }
 
@@ -471,7 +443,7 @@ impl CastleApp {
         let empty = thread.message_text(cx).is_empty();
         let action = if thread.busy() {
             self.code_stop(thread, cx)
-        } else if empty || self.chooser_open || thread.repo.action {
+        } else if empty || thread.folder.is_none() || self.chooser_open || thread.repo.action {
             button("code-send", "Send").disabled(true).bg(rgb(ACTIVE))
         } else {
             primary_action("code-send", "Send", cx)
@@ -495,6 +467,9 @@ impl CastleApp {
         let tools = row()
             .gap_1()
             .child(self.code_attachments_menu(thread, cx))
+            .when(thread.unsent(), |tools| {
+                tools.child(self.code_project_picker(thread, cx))
+            })
             .child(self.code_model_picker(super::settings::Scope::Composer, cx));
         let actions = row()
             .gap_1()
@@ -538,7 +513,7 @@ impl CastleApp {
             .gap_1()
             .on_drop(cx.listener(Self::drop_code_paths))
             .on_drop(cx.listener(Self::drop_code_document))
-            .key_context("CastleTextInput")
+            .key_context("CastleTextInput CastleAgentDraft")
             .debug_selector(|| "code-composer".into())
             .capture_action(cx.listener(|app, _: &input::MoveUp, window, cx| {
                 if app.move_suggestion(-1, cx) {

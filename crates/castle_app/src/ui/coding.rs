@@ -4,6 +4,7 @@
 mod actions;
 mod library;
 mod panels;
+mod project_menu;
 mod projects;
 mod recovery;
 mod repository;
@@ -134,7 +135,10 @@ struct Thread {
     archived: bool,
     collapsed_plan: bool,
     last_result: Option<&'static str>,
+    /// Taken from the composer while the thread is `Preparing`.
     recovered: Option<Message>,
+    /// That message waits for the agent to connect and name its models.
+    held: bool,
     folder: Option<Workspace>,
     id: Option<String>,
     model: String,
@@ -235,6 +239,7 @@ impl Thread {
             collapsed_plan: false,
             last_result: None,
             recovered: None,
+            held: false,
             folder,
             id: None,
             model: String::new(),
@@ -247,17 +252,33 @@ impl Thread {
         }
     }
 
+    /// Starts over in another project.
     fn set_folder(&mut self, folder: Workspace, defaults: &settings::Selection) {
-        self.folder = Some(folder);
+        self.move_to(folder);
+        self.options = defaults.options();
+        self.images.clear();
+    }
+
+    /// Changes the project and keeps the message, except what belongs to the
+    /// project before.
+    fn move_to(&mut self, folder: Workspace) {
+        let old = self.folder.replace(folder);
+        let old = old.as_ref().map(Workspace::path);
+        let new = self.folder.as_ref().map(Workspace::path);
+        let attachments = &mut self.options.attachments;
+        attachments.retain(|attachment| match attachment {
+            Attachment::Path(path) => new.is_some_and(|new| path.starts_with(new)),
+            Attachment::Skill { path, .. } => old.is_none_or(|old| !path.starts_with(old)),
+            Attachment::Image(_) => true,
+        });
         self.repo = Default::default();
         self.review.clear();
-        self.options = defaults.options();
         self.panel = Panel::None;
         self.notice = None;
         self.query = None;
+        self.suggestions.open = false;
         self.files.clear();
         self.skills.clear();
-        self.images.clear();
     }
 
     fn set_agent(&mut self, agent: Agent, window: &mut Window, cx: &mut Context<CastleApp>) {
@@ -321,14 +342,6 @@ impl Thread {
     fn can_archive(&self, cx: &gpui::App) -> bool {
         self.id.is_some() && !self.busy() && !self.repo.action && !self.has_draft(cx)
     }
-    fn same_checkout(&self, other: &Thread) -> bool {
-        if let (Some(a), Some(b)) = (&self.folder, &other.folder) {
-            let (path, other) = (a.checkout(), b.checkout());
-            return path.starts_with(other) || other.starts_with(path);
-        }
-        false
-    }
-
     fn busy(&self) -> bool {
         self.activity != Activity::Idle
     }
@@ -551,6 +564,26 @@ impl Coding {
         self.active().ready()
     }
 
+    fn open(&self) -> bool {
+        self.active().open()
+    }
+
+    /// Whether another thread is changing the files this one would. A folder
+    /// of projects isn't one set of files, and new threads all start there.
+    fn occupied(&self, thread: &Thread) -> bool {
+        let Some(folder) = &thread.folder else {
+            return false;
+        };
+        if folder.git_root.is_none() && self.projects.is_default(folder.path()) {
+            return false;
+        }
+        self.threads.iter().any(|other| {
+            other.key() != thread.key()
+                && (other.writing() || other.repo.action)
+                && other.checkout() == Some(folder.checkout())
+        })
+    }
+
     fn send(&mut self, action: Action) -> bool {
         let agent = match action.key() {
             Some(key) => match self.threads.iter().find(|t| t.key() == key) {
@@ -628,8 +661,20 @@ impl Coding {
         window: &mut Window,
         cx: &mut Context<CastleApp>,
     ) -> Thread {
-        let options = self.backend(agent).preferences.defaults.options();
+        let options = self.backend(agent).default_choice().options();
         Thread::new(agent, folder, options, !self.newline_on_enter(), window, cx)
+    }
+
+    /// An empty thread in the default folder, or in `fallback` without one.
+    fn new_chat(
+        &mut self,
+        agent: Agent,
+        fallback: Option<Workspace>,
+        window: &mut Window,
+        cx: &mut Context<CastleApp>,
+    ) -> Thread {
+        let folder = self.projects.open_default().or(fallback);
+        self.new_thread_for(agent, folder, window, cx)
     }
 
     /// Another account must never see this one's threads.
@@ -664,7 +709,8 @@ impl Coding {
                 backend.notice = Some(error);
                 backend.connection = Connection::Failed;
                 let threads = self.threads.iter_mut().filter(|t| t.agent == agent);
-                for thread in threads.filter(|t| t.busy()) {
+                // A held message was never sent. `sync_code` gives it back.
+                for thread in threads.filter(|t| t.busy() && !t.held) {
                     thread.update(Update::Finished(Some(
                         "Connection lost. Check the folder before retrying.".into(),
                     )));
@@ -827,6 +873,12 @@ impl Backend {
         matches!(self.connection, Connection::Ready(_))
     }
 
+    /// Whether to show the chat. It is there before the CLI has connected, and
+    /// setup is only for one that can't run.
+    fn open(&self) -> bool {
+        self.ready() || matches!(self.connection, Connection::Checking)
+    }
+
     fn rename_recent(&mut self, id: &str, name: &str) {
         for saved in &mut self.preferences.threads {
             if saved.id == id {
@@ -894,7 +946,10 @@ impl CastleApp {
                 self.restore_code_agent();
             }
             let agent = self.coding.agent;
-            let thread = self.coding.new_thread_for(agent, None, window, cx);
+            let thread = self.coding.new_chat(agent, None, window, cx);
+            if first {
+                window.focus(&thread.draft.focus_handle(cx), cx);
+            }
             self.coding.threads.push(thread);
             self.coding.selected = self.coding.threads.len() - 1;
             for agent in Agent::ALL {
@@ -994,7 +1049,23 @@ impl CastleApp {
         cx.notify();
     }
 
+    /// A new thread in the default folder.
     fn new_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.coding.current();
+        let (agent, folder) = (current.agent, current.folder.clone());
+        let before = folder.as_ref().map(|folder| folder.path().to_owned());
+        let thread = self.coding.new_chat(agent, folder, window, cx);
+        if let Some(folder) = &thread.folder
+            && Some(folder.path()) != before.as_deref()
+        {
+            self.coding.list_threads(folder);
+        }
+        self.coding.threads.push(thread);
+        self.select_thread(self.coding.threads.len() - 1, window, cx);
+    }
+
+    /// A new thread in the selected thread's project.
+    fn new_thread_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let current = self.coding.current();
         let (agent, folder) = (current.agent, current.folder.clone());
         let thread = self.coding.new_thread_for(agent, folder, window, cx);
@@ -1012,10 +1083,9 @@ impl CastleApp {
         self.coding.send(Action::Close(key));
         self.coding.threads.remove(self.coding.selected);
         self.coding.dirty = true;
+        self.coding.projects.refresh = true;
         if self.coding.threads.is_empty() {
-            let thread = self
-                .coding
-                .new_thread_for(agent, folder.clone(), window, cx);
+            let thread = self.coding.new_chat(agent, folder.clone(), window, cx);
             self.coding.threads.push(thread);
         }
         if let Some(folder) = folder {
@@ -1032,7 +1102,7 @@ impl CastleApp {
         let settings = self.coding.current().panel == Panel::Settings;
         if self.coding.agent() != agent {
             self.switch_agent(agent, window, cx);
-            let defaults = self.coding.backend(agent).preferences.defaults.options();
+            let defaults = self.coding.backend(agent).default_choice().options();
             let thread = self.coding.current_mut();
             thread.options.model = defaults.model;
             thread.options.effort = defaults.effort;
@@ -1086,7 +1156,7 @@ impl CastleApp {
             || !current.turns.is_empty()
             || current.has_draft(cx)
         {
-            self.new_thread(window, cx);
+            self.new_thread_here(window, cx);
         }
         self.switch_agent(agent, window, cx);
         let key = self.coding.current().key();
@@ -1118,31 +1188,23 @@ impl CastleApp {
         }
     }
 
-    fn choose_code_folder(&mut self, checkout: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let thread = self.coding.current();
-        if self.chooser_open || !self.coding.ready() {
+    fn choose_code_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chooser_open {
             return;
         }
-        let key = thread.key();
+        let key = self.coding.current().key();
         self.chooser_open = true;
-        let selection = (!checkout).then(|| {
-            cx.prompt_for_paths(PathPromptOptions {
-                files: false,
-                directories: true,
-                multiple: false,
-                prompt: Some("Open project".into()),
-            })
+        let selection = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Open project".into()),
         });
         let executor = cx.background_executor().clone();
         cx.spawn_in(window, async move |this, cx| {
             let result: anyhow::Result<Option<Workspace>> = async {
-                let path = if let Some(selection) = selection {
-                    let Some(path) = selection.await??.and_then(|mut paths| paths.pop()) else {
-                        return Ok(None);
-                    };
-                    path
-                } else {
-                    std::env::current_dir()?
+                let Some(path) = selection.await??.and_then(|mut paths| paths.pop()) else {
+                    return Ok(None);
                 };
                 executor
                     .spawn(async move { Workspace::open(&path).map(Some) })
@@ -1153,7 +1215,6 @@ impl CastleApp {
                 this.chooser_open = false;
                 cx.notify();
                 if this.route != Route::Code
-                    || !this.coding.ready()
                     || this
                         .coding
                         .threads
@@ -1163,7 +1224,7 @@ impl CastleApp {
                     return;
                 }
                 match result {
-                    Ok(Some(folder)) => this.open_code_workspace(folder, None, window, cx),
+                    Ok(Some(folder)) => this.use_code_workspace(folder, window, cx),
                     Ok(None) => {}
                     Err(error) => {
                         this.coding.current_mut().notice =

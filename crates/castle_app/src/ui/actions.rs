@@ -81,6 +81,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-b", ToggleAiChat, Some(FOCUS_REGION_CONTEXT)),
         KeyBinding::new("ctrl-shift-b", ToggleAiChat, Some(FOCUS_REGION_CONTEXT)),
         KeyBinding::new("f6", FocusSidebar, Some(FOCUS_REGION_CONTEXT)),
+        // Agents opens with its message box focused.
+        KeyBinding::new("f6", FocusSidebar, Some("CastleAgentDraft")),
         KeyBinding::new("shift-left", FocusRegionLeft, Some(FOCUS_REGION_CONTEXT)),
         KeyBinding::new("shift-right", FocusRegionRight, Some(FOCUS_REGION_CONTEXT)),
         KeyBinding::new(

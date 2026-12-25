@@ -51,7 +51,8 @@ fn claude_works_without_codex_and_signs_in_through_its_own_cli(cx: &mut gpui::Te
         assert_eq!(copied.as_deref(), Some("claude auth login"));
     });
     claude(&app, cx, ready("a", "Claude Pro"));
-    click(cx, "code-folder");
+    claude(&app, cx, models(["claude-a", "claude-b"]));
+    choose_menu_item(cx, "code-project-menu", "Other folder…");
     cx.simulate_path_prompt_response(|_| Some(vec![temp.path().join("Example")]));
     cx.run_until_parked();
     write(cx, &app, "Update the parser");
@@ -86,9 +87,9 @@ fn offers_the_only_installed_agent_until_someone_chooses(cx: &mut gpui::TestAppC
         app.flush_code(cx);
         assert!(!temp.path().join("cache/code/agent.json").exists());
     });
-    // Nothing to set up, so the first question is which project.
+    // Nothing to set up, so the chat is there.
     assert!(cx.debug_bounds("code-use-codex").is_none());
-    click(cx, "code-folder");
+    choose_menu_item(cx, "code-project-menu", "Other folder…");
     cx.simulate_path_prompt_response(|_| Some(vec![temp.path().join("Example")]));
     cx.run_until_parked();
     choose_menu_item(cx, "code-model", "Install Codex…");
@@ -109,6 +110,7 @@ fn both_agents_work_at_once_and_an_account_change_affects_only_its_own(
     let cx = &mut native_text(cx);
     let (app, cx, session) = open_example(cx, temp.path(), |_| {});
     claude(&app, cx, ready("a", "Claude Pro"));
+    claude(&app, cx, models(["claude-a", "claude-b"]));
     write(cx, &app, "Codex task");
     click(cx, "code-send");
     let codex_key = app.update(cx, |app, _| app.coding.current().key());
@@ -126,7 +128,7 @@ fn both_agents_work_at_once_and_an_account_change_affects_only_its_own(
         ];
         app.coding.commands.clear();
     });
-    choose_menu_item(cx, "code-model", "Claude default");
+    choose_menu_item(cx, "code-model", "claude-a");
     let claude_key = app.update(cx, |app, cx| {
         let t = app.coding.current();
         assert_eq!((t.agent, t.options.attachments.len()), (Agent::Claude, 1));
@@ -179,7 +181,8 @@ fn lists_claude_threads_started_here_and_drops_missing_ones(cx: &mut gpui::TestA
     let cx = &mut native_text(cx);
     let (app, cx, session) = open_example(cx, temp.path(), |_| {});
     claude(&app, cx, ready("a", "Claude Pro"));
-    choose_menu_item(cx, "code-model", "Claude default");
+    claude(&app, cx, models(["claude-a", "claude-b"]));
+    choose_menu_item(cx, "code-model", "claude-a");
     write(cx, &app, "Fix the parser");
     click(cx, "code-send");
     let key = app.update(cx, |app, _| app.coding.current().key());
@@ -237,6 +240,7 @@ fn typing_and_project_settings_do_not_depend_on_the_agent(cx: &mut gpui::TestApp
     let cx = &mut native_text(cx);
     let (app, cx, session) = open_example(cx, temp.path(), |_| {});
     claude(&app, cx, ready("a", "Claude Pro"));
+    claude(&app, cx, models(["claude-a", "claude-b"]));
     click(cx, "code-settings");
     cx.update(|window, cx| {
         use gpui_kit::test::TestWindowExt;
@@ -249,7 +253,7 @@ fn typing_and_project_settings_do_not_depend_on_the_agent(cx: &mut gpui::TestApp
         app.coding.toggle_favorite(&path);
     });
     click(cx, "code-panel-close");
-    choose_menu_item(cx, "code-model", "Claude default");
+    choose_menu_item(cx, "code-model", "claude-a");
     app.update(cx, |app, _| {
         let path = temp.path().join("Example").canonicalize().unwrap();
         let coding = &mut app.coding;
@@ -272,24 +276,10 @@ fn models(names: [&str; 2]) -> Event {
                 id: id.into(),
                 efforts: vec!["low".into(), "high".into()],
                 default_effort: "low".into(),
+                is_default: id == names[0],
             })
             .into(),
     )
-}
-
-fn menu_lists(cx: &mut VisualTestContext, button: &'static str, label: &str) -> bool {
-    use gpui_kit::test::TestWindowExt;
-    click(cx, button);
-    let listed = cx.update(|window, cx| {
-        window.render_frame(cx);
-        window
-            .within("popup-menu")
-            .try_find_by_label(label)
-            .is_some()
-    });
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-    listed
 }
 
 #[gpui::test]

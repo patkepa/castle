@@ -237,14 +237,7 @@ impl CastleApp {
 
     fn undo_code(&mut self, cx: &mut Context<Self>) {
         let t = self.coding.current();
-        if t.busy()
-            || t.repo.action
-            || self
-                .coding
-                .threads
-                .iter()
-                .any(|other| (other.writing() || other.repo.action) && other.same_checkout(t))
-        {
+        if t.busy() || t.repo.action || self.coding.occupied(t) {
             return;
         }
         let t = self.coding.current_mut();

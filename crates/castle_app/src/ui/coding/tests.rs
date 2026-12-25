@@ -8,6 +8,7 @@ use std::{fs, path::Path, time::Duration};
 mod agents;
 mod projects;
 mod review;
+mod start;
 mod suggestions;
 
 fn project(root: &Path) -> (SessionLauncher, LibrarySession, RuntimeEvent) {
@@ -90,6 +91,14 @@ fn native_text(cx: &mut gpui::TestAppContext) -> gpui::TestAppContext {
     cx.clone()
 }
 
+fn test_models() -> Event {
+    Event::Models(vec![Model {
+        id: "test".into(),
+        is_default: true,
+        ..Default::default()
+    }])
+}
+
 /// Signs in and opens the example project after `prepare` has set it up.
 fn open_example<'a>(
     cx: &'a mut gpui::TestAppContext,
@@ -106,8 +115,9 @@ fn open_example<'a>(
             },
             cx,
         );
+        app.coding.event(test_models(), cx);
     });
-    click(cx, "code-folder");
+    choose_menu_item(cx, "code-project-menu", "Other folder…");
     cx.simulate_path_prompt_response(|_| Some(vec![root.join("Example")]));
     cx.run_until_parked();
     app.update(cx, |app, _| app.coding.commands.clear());
@@ -240,8 +250,9 @@ fn sign_in_send_follow_up_and_approve_in_the_originating_thread(cx: &mut gpui::T
             },
             cx,
         );
+        app.coding.event(test_models(), cx);
     });
-    click(cx, "code-folder");
+    choose_menu_item(cx, "code-project-menu", "Other folder…");
     cx.simulate_path_prompt_response(|options| {
         assert!(options.directories && !options.files && !options.multiple);
         Some(vec![temp.path().join("Example")])
@@ -406,9 +417,10 @@ fn steers_queues_and_recovers_without_replaying_work(cx: &mut gpui::TestAppConte
                 plan: "plus".into(),
             },
             cx,
-        )
+        );
+        app.coding.event(test_models(), cx);
     });
-    click(cx, "code-folder");
+    choose_menu_item(cx, "code-project-menu", "Other folder…");
     cx.simulate_path_prompt_response(|_| Some(vec![temp.path().join("Example")]));
     cx.run_until_parked();
     cx.simulate_input("Propose improvements");
@@ -668,6 +680,21 @@ fn check_menu_selection(cx: &mut VisualTestContext, button: &'static str, label:
     });
 }
 
+fn menu_lists(cx: &mut VisualTestContext, button: &'static str, label: &str) -> bool {
+    use gpui_kit::test::TestWindowExt;
+    click(cx, button);
+    let listed = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .within("popup-menu")
+            .try_find_by_label(label)
+            .is_some()
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    listed
+}
+
 #[gpui::test]
 fn separates_thread_options_from_defaults_and_keeps_drafts_when_switching(
     cx: &mut gpui::TestAppContext,
@@ -692,7 +719,6 @@ fn separates_thread_options_from_defaults_and_keeps_drafts_when_switching(
             .event(Event::ModelsFailed("Try again".into()), cx);
     });
     click(cx, "code-settings");
-    assert!(cx.debug_bounds("code-thread-model").is_none());
     click(cx, "code-refresh-models");
     app.update(cx, |app, cx| {
         assert!(matches!(app.coding.commands.pop(), Some(Action::Models)));
@@ -702,11 +728,13 @@ fn separates_thread_options_from_defaults_and_keeps_drafts_when_switching(
                     id: "model-a".into(),
                     efforts: vec!["medium".into(), "xhigh".into()],
                     default_effort: "medium".into(),
+                    is_default: true,
                 },
                 Model {
                     id: "model-b".into(),
                     efforts: vec![],
                     default_effort: String::new(),
+                    is_default: false,
                 },
             ]),
             cx,
@@ -722,7 +750,19 @@ fn separates_thread_options_from_defaults_and_keeps_drafts_when_switching(
         window.click("code-send-on-enter", cx);
     });
     click(cx, "code-panel-close");
-    click(cx, "code-folder");
+    // New defaults leave the open thread alone and apply to the next one.
+    app.update(cx, |app, _| {
+        let options = &app.coding.current().options;
+        assert_eq!(options.model.as_deref(), Some("model-a"));
+        assert_eq!(options.effort.as_deref(), Some("medium"));
+    });
+    click(cx, "code-new");
+    app.update(cx, |app, cx| {
+        app.coding.threads.remove(0);
+        app.coding.selected = 0;
+        cx.notify();
+    });
+    choose_menu_item(cx, "code-project-menu", "Other folder…");
     cx.simulate_path_prompt_response(|_| Some(vec![temp.path().join("Example")]));
     cx.run_until_parked();
     cx.simulate_input("Original draft");
@@ -746,8 +786,7 @@ fn separates_thread_options_from_defaults_and_keeps_drafts_when_switching(
                 .is_focused(window)
         );
     });
-    click(cx, "code-project");
-    click(cx, "code-open-other");
+    choose_menu_item(cx, "code-project-menu", "Other folder…");
     cx.simulate_path_prompt_response(|_| None);
     cx.run_until_parked();
     app.update(cx, |app, cx| {
@@ -757,7 +796,8 @@ fn separates_thread_options_from_defaults_and_keeps_drafts_when_switching(
             "Original draft\n"
         );
     });
-    click(cx, "code-open-other");
+    click(cx, "code-new");
+    choose_menu_item(cx, "code-project-menu", "Other folder…");
     let other = temp.path().join("Other");
     fs::create_dir(&other).unwrap();
     cx.simulate_path_prompt_response(|_| Some(vec![other]));
@@ -769,8 +809,8 @@ fn separates_thread_options_from_defaults_and_keeps_drafts_when_switching(
         assert_eq!(t.options.model.as_deref(), Some("model-a"));
         assert_eq!(t.options.effort.as_deref(), Some("xhigh"));
     });
-    // In a narrow window the folder menu still provides a way back to a draft.
-    click(cx, "code-project");
+    // A narrow window hides the sidebar but still has a way back to a draft.
+    click(cx, "code-manage");
     click(cx, "code-active-0");
     cx.simulate_keystrokes("cmd-shift-]");
     cx.run_until_parked();
@@ -884,6 +924,7 @@ fn separates_thread_options_from_defaults_and_keeps_drafts_when_switching(
                 id: "model-a".into(),
                 efforts: vec!["low".into()],
                 default_effort: "low".into(),
+                is_default: true,
             }]),
             cx,
         );
@@ -929,7 +970,7 @@ fn attachments_and_saved_context_stay_with_the_project(cx: &mut gpui::TestAppCon
             cx,
         );
     });
-    click(cx, "code-folder");
+    choose_menu_item(cx, "code-project-menu", "Other folder…");
     let folder = temp.path().join("Example").canonicalize().unwrap();
     cx.simulate_path_prompt_response(|_| Some(vec![folder.clone()]));
     cx.run_until_parked();

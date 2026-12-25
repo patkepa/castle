@@ -64,7 +64,9 @@ shows how to search the web while keeping library access off.
 The [Agents tab](../crates/castle_app/src/ui/coding.rs) is a native client of
 [Codex App Server](https://developers.openai.com/codex/app-server/) and of
 the [Claude CLI](#claude). Either works without the other. Opening the tab
-connects to both over stdio. A new thread’s model menu lists both agents’
+shows a chat at once and connects to both over stdio. A message sent before
+that finishes goes out when its agent is ready. If the agent can’t run, the
+message returns to the composer. A new thread’s model menu lists both agents’
 models, and the choice also picks the agent. An agent that isn’t ready
 shows its next setup step there instead. After the first message the agent
 stays with the thread. There is no Castle coding daemon or model proxy.
@@ -101,7 +103,8 @@ refreshes credentials. Signing in affects the shared CLI account.
 [ChatGPT plan usage](https://developers.openai.com/codex/auth/) is subject
 to the account’s limits. Castle chat settings do not control Agents.
 
-Choose a trusted project directory before sending. Castle requests workspace
+New threads work in the default folder until you choose a project, and can
+edit everything in it. Use trusted folders. Castle requests workspace
 writes, restricted command network access and on-request approvals for
 every turn. It checks the permissions returned when opening a thread.
 Codex can edit files and run ordinary commands without a prompt. Asking
@@ -120,8 +123,9 @@ forms are declined. Unsupported callbacks return an error.
 ### Running and reviewing work
 
 - The gear opens **Agent settings** after sign-in. **New Codex threads** sets
-  this account’s defaults on this device. Choose **Codex default** to leave the
-  model to the CLI. Select a model to see the reasoning efforts it offers.
+  this account’s defaults on this device. Until you choose one, Castle uses
+  the model from `config.toml`, or else the one Codex marks as its default.
+  Select a model to see the reasoning efforts it offers.
   **This thread** and the composer menus change only the selected thread.
   Existing queued messages retain their original options. **Refresh**
   requests available models and usage again.
@@ -148,6 +152,9 @@ forms are declined. Unsupported callbacks return an error.
   branch. Uncommitted edits stay in the original checkout. Closing the
   thread leaves the worktree and branch in place. Castle prevents two
   threads in the same window from editing the same checkout at once.
+  Threads in the default folder are an exception. They run beside each other
+  and beside threads in the projects inside it, so two of them can edit the
+  same file. Choose a project or a worktree to keep parallel work apart.
 - File undo requires a repository opened at its root, a clean file before
   the latest turn, unchanged HEAD and branch, and an unstaged patch
   matching the turn. Castle checks the preview again before reversing it.
@@ -158,8 +165,9 @@ forms are declined. Unsupported callbacks return an error.
 A new thread starts on first send. The sidebar groups open threads by
 project and shows waiting, working and unread states. Click **Agents** in
 the top bar to jump to a thread needing input or an unread result.
-The folder menu switches projects and keeps unfinished drafts in their
-original threads. **Thread and projects** (…) offers rename, pin, fork,
+In a new thread, the composer’s project menu changes the project and keeps the
+draft. Files attached from the previous project are removed. After the first
+message, the folder menu in the header opens other projects. **Thread and projects** (…) offers rename, pin, fork,
 compact, archive, search and recent projects. Search uses loaded messages
 and thread titles. Load earlier turns or older threads to extend the
 results. Closing a thread releases it without deleting Codex history.
@@ -184,8 +192,8 @@ editable task form.
 
 ### Projects and worktrees
 
-**Development folder** in Agent settings is the folder that holds your
-projects. Castle looks for Git repositories directly inside it, without
+**Default folder** in Agent settings is the folder that holds your projects.
+Every new thread starts there. Castle looks for Git repositories directly inside it, without
 searching deeper. [Git’s own list](../crates/castle_runtime/src/coding/git/worktrees.rs)
 says which worktrees belong to a repository, so they can be anywhere on disk
 and made by any tool. Castle checks again when the window becomes active and
@@ -209,7 +217,7 @@ contains another worktree, nothing is removed. Files Git ignores are deleted
 without being counted. The CLIs keep their conversations, but Castle can’t
 reopen them without the folder.
 
-The development folder, hidden projects and archived worktrees are saved on
+The default folder, hidden projects and archived worktrees are saved on
 this device in `code/projects.json`, apart from any agent account.
 
 The [runtime interface](../crates/castle_runtime/src/coding.rs) separates
@@ -262,9 +270,10 @@ Archiving one removes it from that list and leaves Claude’s copy. The CLI
 itself, after 30 days by default.
 
 **Settings.** Models, defaults, pins and drafts belong to each agent’s
-account. **Send with Return**, notifications, recent projects and project
-context apply to both. Two threads can’t edit the same checkout at once,
-whichever agents they use.
+account. Without a saved default, Castle uses the model from Claude Code’s own
+settings. **Send with Return**, notifications, recent projects and project
+context apply to both. The [rule about editing one checkout](#running-and-reviewing-work)
+holds whichever agents the threads use.
 
 ## Castle chat runtime boundaries
 

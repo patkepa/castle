@@ -122,11 +122,31 @@ pub struct Options {
     pub attachments: Vec<Attachment>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Model {
     pub id: String,
     pub efforts: Vec<String>,
     pub default_effort: String,
+    /// The CLI uses this one unless it is told otherwise.
+    pub is_default: bool,
+}
+
+/// Marks the model from the CLI's own configuration as the default. The CLI's
+/// list can leave out a model that is configured by name.
+fn mark_default(models: &mut Vec<Model>, id: &str) {
+    for model in models.iter_mut() {
+        model.is_default = model.id == id;
+    }
+    if !models.iter().any(|model| model.is_default) {
+        models.insert(
+            0,
+            Model {
+                id: id.into(),
+                is_default: true,
+                ..Default::default()
+            },
+        );
+    }
 }
 
 #[derive(Clone, Debug)]

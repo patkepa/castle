@@ -255,7 +255,7 @@ impl CastleApp {
                         primary_action("code-open-other", "Choose another project…", cx)
                             .disabled(self.chooser_open)
                             .on_click(cx.listener(|app, _, window, cx| {
-                                app.choose_code_folder(false, window, cx);
+                                app.choose_code_folder(window, cx);
                             })),
                     ),
                 );
@@ -351,37 +351,30 @@ impl CastleApp {
                     ),
             );
         }
-        self.code_development_projects(view, cx)
+        self.code_default_folder_projects(view, cx)
     }
 
-    /// The development folder's projects that aren't among the recent ones.
-    fn code_development_projects(&self, view: Div, cx: &mut Context<Self>) -> Div {
+    /// The default folder's projects that aren't among the recent ones.
+    fn code_default_folder_projects(&self, view: Div, cx: &mut Context<Self>) -> Div {
         let projects = &self.coding.projects;
         let Some(folder) = &projects.saved.folder else {
             return view.child(
                 row().child(
-                    button("code-development-folder", "Set development folder…")
+                    button("code-set-default-folder", "Set default folder…")
                         .disabled(self.chooser_open)
-                        .on_click(cx.listener(|app, _, _, cx| app.choose_development_folder(cx))),
+                        .on_click(cx.listener(|app, _, _, cx| app.choose_default_folder(cx))),
                 ),
             );
         };
-        let recent = self.coding.projects();
-        let mut others: Vec<_> = projects
-            .list
-            .iter()
-            .map(|project| &project.path)
-            .filter(|path| !recent.contains(path))
-            .collect();
+        let others = self.coding.unused_projects();
         if others.is_empty() {
             return view;
         }
-        others.sort_by_key(|path| super::projects::name(path).to_lowercase());
         view.child(caption(format!("In {}", super::projects::name(folder))))
             .children(others.into_iter().enumerate().map(|(i, path)| {
                 let target = path.clone();
-                toolbar_button(("code-development-project", i))
-                    .debug_selector(move || format!("code-development-project-{i}"))
+                toolbar_button(("code-default-folder-project", i))
+                    .debug_selector(move || format!("code-default-folder-project-{i}"))
                     .tooltip(path.display().to_string())
                     .child(
                         div()

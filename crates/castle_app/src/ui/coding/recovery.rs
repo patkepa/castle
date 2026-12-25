@@ -221,6 +221,8 @@ impl CastleApp {
             .cache_root()
             .join("code")
             .join(format!("{}.json", castle_runtime::source_revision(account)));
+        // Projects opened while the CLI was still connecting.
+        let opened = std::mem::take(&mut backend.preferences.projects);
         if let Ok(data) = std::fs::read(&file) {
             match serde_json::from_slice(&data) {
                 Ok(prefs) => backend.preferences = prefs,
@@ -234,6 +236,9 @@ impl CastleApp {
                 }
             }
         }
+        let projects = &mut backend.preferences.projects;
+        projects.retain(|path| !opened.contains(path));
+        projects.splice(0..0, opened);
         backend.cache = Some(file);
         if agent == Agent::Claude {
             backend.show_saved_threads();
@@ -275,9 +280,8 @@ impl CastleApp {
             self.coding.agent_chosen = false;
         }
         let ready = Agent::ALL.map(|a| self.coding.backend(a).ready());
-        if !ready.contains(&true) {
-            return;
-        }
+        self.release_held_code(window, cx);
+        self.coding.name_models();
         if !cfg!(test)
             && self.coding.visible
             && self.coding.current().started.is_some()
@@ -311,7 +315,7 @@ impl CastleApp {
             let (agent, folder) = (current.agent, current.folder.clone());
             self.coding.threads.retain(|t| !t.archived);
             if self.coding.threads.is_empty() {
-                let thread = self.coding.new_thread_for(agent, folder, window, cx);
+                let thread = self.coding.new_chat(agent, folder, window, cx);
                 self.coding.threads.push(thread);
             }
             self.coding.selected = self
@@ -468,12 +472,12 @@ impl CastleApp {
                 || t.repo.action
                 || !t.turns.is_empty()
             {
-                self.new_thread(window, cx);
+                self.new_thread_here(window, cx);
             }
             if agent != self.coding.agent() {
                 self.choose_agent(agent, window, cx);
             }
-            let defaults = self.coding.active().preferences.defaults.clone();
+            let defaults = self.coding.active().default_choice();
             let thread = self.coding.current_mut();
             thread.set_folder(folder.clone(), &defaults);
             self.coding.remember(&folder);

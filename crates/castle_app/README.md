@@ -54,10 +54,17 @@ fallback.
 - For Claude, run `claude auth login` in Terminal and use your Claude
   subscription. Castle never signs in to Claude itself.
 
+Agents opens straight into a chat. The first time, choose a **Default
+folder**, the one that holds your projects. Every new thread starts there. Pick
+a project from the menu in the composer before your first message, or stay in
+the default folder. You can write and send while the agent is still connecting.
+
 The model menu in a new thread lists Codex and Claude models together, each
-with its agent’s icon. Choosing a model also chooses the agent. After the
-first message the thread keeps its agent, and the menu lists only that
-agent’s models. Threads with different agents can run at once.
+with its agent’s icon. It starts on the model set in the CLI’s own
+configuration, unless you save another one under **Agent settings**. Choosing a
+model also chooses the agent. After the first message the thread keeps its
+agent and project, and the menu lists only that agent’s models. Threads with
+different agents can run at once.
 
 After sign-in, **Usage** at the bottom of the thread list shows the limit
 with the lowest percentage left for the selected thread’s agent. Hover over
@@ -66,11 +73,11 @@ reset times.
 When Codex reports available resets, the same panel shows how many you
 have and when they expire. All times use your local time zone.
 
-Under **Agent settings**, choose a **Development folder**, the one that holds
-your projects. The sidebar then shows each project once, with every agent and
-Git worktree that belongs to it. Click a project’s name to hide or show its
-list. Click a worktree without an agent to start one there. Projects you
-haven’t used yet are under the folder name in the header.
+The sidebar shows each project once, with every agent and Git worktree that
+belongs to it. Click a project’s name to hide or show its list. Click a
+worktree without an agent to start one there. Projects you haven’t used yet are
+in the composer’s project menu. Change the default folder under **Agent
+settings**.
 
 Hover over a row for its **…** menu, or right-click it:
 
@@ -79,13 +86,12 @@ Hover over a row for its **…** menu, or right-click it:
 - **Remove worktree…** deletes the worktree’s folder after asking. Its branch
   stays. Castle says first if uncommitted changes would be lost.
 
-Choose a trusted folder. In `cargo xtask dev`, **Open Castle checkout** selects
-the checkout that launched Castle. Ask for a plan, a review or a change
-in the same thread. The agent can edit files, run commands and send source
-and command output to OpenAI or Anthropic. Inspect requests for additional access
-before choosing **Allow once**.
+Choose trusted folders. In the default folder, an agent can edit every project
+in it. Ask for a plan, a review or a change in the same thread. The agent can
+edit files, run commands and send source and command output to OpenAI or
+Anthropic. Inspect requests for additional access before choosing **Allow once**.
 
-Open **Agent settings** with the gear, even before choosing a folder.
+Open **Agent settings** with the gear.
 Set the model and reasoning effort for the current agent’s new threads, or
 change **This thread** here or from the composer. The effort menu appears
 for models that offer reasoning choices. **Refresh** reloads available

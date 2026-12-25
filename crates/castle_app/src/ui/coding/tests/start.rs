@@ -1,0 +1,304 @@
+//! From opening Agents to the first message, before and after a CLI connects.
+use super::projects::default_folder;
+use super::*;
+
+fn model(id: &str, is_default: bool) -> Model {
+    Model {
+        id: id.into(),
+        efforts: vec!["low".into(), "high".into()],
+        default_effort: "high".into(),
+        is_default,
+    }
+}
+
+fn ready(app: &Entity<CastleApp>, cx: &mut VisualTestContext) {
+    let event = Event::Ready {
+        owner: "test".into(),
+        plan: "plus".into(),
+    };
+    app.update(cx, |app, cx| app.coding.event(event, cx));
+    cx.run_until_parked();
+}
+
+fn models(app: &Entity<CastleApp>, cx: &mut VisualTestContext) {
+    let models = vec![model("codex-a", false), model("codex-b", true)];
+    app.update(cx, |app, cx| app.coding.event(Event::Models(models), cx));
+    cx.run_until_parked();
+}
+
+/// Opens Agents, connects and picks the folder that holds every project.
+fn open_projects<'a>(
+    cx: &'a mut gpui::TestAppContext,
+    root: &Path,
+) -> (
+    Entity<CastleApp>,
+    &'a mut VisualTestContext,
+    LibrarySession,
+    PathBuf,
+) {
+    let folder = default_folder(root);
+    let (app, cx, session) = code_window(cx, root);
+    ready(&app, cx);
+    models(&app, cx);
+    click(cx, "code-folder");
+    cx.simulate_path_prompt_response(|_| Some(vec![folder.clone()]));
+    cx.run_until_parked();
+    (app, cx, session, folder)
+}
+
+fn sent(app: &Entity<CastleApp>, cx: &mut VisualTestContext) -> Vec<(PathBuf, String, Options)> {
+    app.update(cx, |app, _| {
+        let commands = app.coding.commands.drain(..);
+        let sent = commands.filter_map(|action| match action {
+            Action::Send {
+                folder,
+                prompt,
+                options,
+                ..
+            } => Some((folder.path().to_owned(), prompt, options)),
+            _ => None,
+        });
+        sent.collect()
+    })
+}
+
+fn checkout(app: &Entity<CastleApp>, cx: &mut VisualTestContext) -> Option<PathBuf> {
+    app.update(cx, |app, _| {
+        app.coding.current().checkout().map(Path::to_owned)
+    })
+}
+
+fn draft(app: &Entity<CastleApp>, cx: &mut VisualTestContext) -> String {
+    app.update(cx, |app, cx| {
+        app.coding.current().draft.read(cx).value().to_string()
+    })
+}
+
+#[gpui::test]
+fn opens_a_chat_before_the_agent_connects(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = default_folder(temp.path());
+    let cx = &mut native_text(cx);
+    let (app, cx, session) = code_window(cx, temp.path());
+    assert!(cx.debug_bounds("code-composer").is_some());
+    // The first visit asks where the projects are, next to the message.
+    cx.simulate_input("Fix the parser");
+    click(cx, "code-folder");
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.directories && !options.files && !options.multiple);
+        Some(vec![folder.clone()])
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("code-folder").is_none());
+    let saved = fs::read_to_string(temp.path().join("cache/code/projects.json")).unwrap();
+    assert!(saved.contains(folder.to_str().unwrap()));
+
+    click(cx, "code-send");
+    assert!(sent(&app, cx).is_empty());
+    assert!(cx.debug_bounds("code-sending").is_some());
+    ready(&app, cx);
+    // Which model it uses is still unknown.
+    assert!(sent(&app, cx).is_empty());
+    models(&app, cx);
+    let messages = sent(&app, cx);
+    assert_eq!(messages.len(), 1);
+    let (path, prompt, options) = &messages[0];
+    assert_eq!((path, &**prompt), (&folder, "Fix the parser"));
+    assert_eq!(options.model.as_deref(), Some("codex-b"));
+    assert!(cx.debug_bounds("code-sending").is_none());
+    assert!(cx.debug_bounds("code-transcript").is_some());
+    session.shutdown();
+}
+
+#[gpui::test]
+fn an_early_message_returns_when_the_agent_cannot_run(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = default_folder(temp.path());
+    let cx = &mut native_text(cx);
+    let (app, cx, session) = code_window(cx, temp.path());
+    click(cx, "code-folder");
+    cx.simulate_path_prompt_response(|_| Some(vec![folder.clone()]));
+    cx.run_until_parked();
+    cx.simulate_input("Fix the parser");
+    click(cx, "code-send");
+    click(cx, "code-stop");
+    assert_eq!(draft(&app, cx), "Fix the parser");
+    for event in [
+        Event::MissingCli,
+        Event::SignedOut(None),
+        Event::Disconnected("Gone".into()),
+    ] {
+        app.update(cx, |app, cx| {
+            app.coding.codex.connection = Connection::Checking;
+            cx.notify();
+        });
+        click(cx, "code-send");
+        assert_eq!(draft(&app, cx), "");
+        app.update(cx, |app, cx| app.coding.event(event, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("code-composer").is_none());
+        assert_eq!(draft(&app, cx), "Fix the parser");
+    }
+    // It was never sent, and it doesn't go out by itself later.
+    ready(&app, cx);
+    models(&app, cx);
+    assert!(sent(&app, cx).is_empty());
+    assert_eq!(draft(&app, cx), "Fix the parser");
+    session.shutdown();
+}
+
+#[gpui::test]
+fn new_threads_start_in_the_default_folder(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session, folder) = open_projects(cx, temp.path());
+    assert_eq!(checkout(&app, cx).as_ref(), Some(&folder));
+    choose_menu_item(cx, "code-project-menu", "repo");
+    assert_eq!(checkout(&app, cx), Some(folder.join("repo")));
+    cx.simulate_input("Fix the parser");
+    click(cx, "code-send");
+    // The project is settled now, so the header names it instead.
+    assert!(cx.debug_bounds("code-project-menu").is_none());
+    assert!(cx.debug_bounds("code-project").is_some());
+    click(cx, "code-new");
+    assert_eq!(checkout(&app, cx).as_ref(), Some(&folder));
+    check_menu_selection(cx, "code-project-menu", "work");
+
+    // A disk can be missing. The chat stays and asks for another folder.
+    fs::rename(&folder, temp.path().join("moved")).unwrap();
+    app.update(cx, |app, cx| {
+        app.coding.threads.truncate(1);
+        app.coding.threads[0].folder = None;
+        app.coding.selected = 0;
+        cx.notify();
+    });
+    click(cx, "code-new");
+    assert_eq!(checkout(&app, cx), None);
+    assert!(cx.debug_bounds("code-folder").is_some());
+    assert!(cx.debug_bounds("code-folder-error").is_some());
+    // It is used again once it is back.
+    fs::rename(temp.path().join("moved"), &folder).unwrap();
+    app.update(cx, |app, cx| {
+        app.load_code_projects();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(checkout(&app, cx).as_ref(), Some(&folder));
+    session.shutdown();
+}
+
+#[gpui::test]
+fn changing_project_keeps_the_draft(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session, folder) = open_projects(cx, temp.path());
+    choose_menu_item(cx, "code-project-menu", "repo");
+    cx.simulate_input("Fix the parser");
+    choose_menu_item(cx, "code-model", "codex-a");
+    let image = Attachment::Image(temp.path().join("screen.png"));
+    app.update(cx, |app, _| {
+        let attachments = &mut app.coding.current_mut().options.attachments;
+        attachments.push(Attachment::Path(folder.join("repo/file")));
+        attachments.push(image.clone());
+    });
+    choose_menu_item(cx, "code-project-menu", "other");
+    app.update(cx, |app, _| {
+        let coding = &app.coding;
+        assert_eq!(coding.threads.len(), 1);
+        let t = coding.current();
+        assert_eq!(t.checkout(), Some(&*folder.join("other")));
+        assert_eq!(t.options.model.as_deref(), Some("codex-a"));
+        assert_eq!(t.options.attachments, std::slice::from_ref(&image));
+    });
+    assert_eq!(draft(&app, cx), "Fix the parser");
+
+    // Any other folder works too.
+    let outside = temp.path().join("Example").canonicalize().unwrap();
+    choose_menu_item(cx, "code-project-menu", "Other folder…");
+    cx.simulate_path_prompt_response(|_| Some(vec![outside.clone()]));
+    cx.run_until_parked();
+    assert_eq!(checkout(&app, cx), Some(outside));
+    assert_eq!(draft(&app, cx), "Fix the parser");
+    session.shutdown();
+}
+
+#[gpui::test]
+fn a_project_chosen_while_connecting_stays_among_the_recent_ones(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session, folder) = open_projects(cx, temp.path());
+    choose_menu_item(cx, "code-project-menu", "repo");
+    app.update(cx, |app, cx| {
+        app.flush_code(cx);
+        // The next launch reads this account's file after connecting.
+        app.coding.codex = Backend::default();
+        cx.notify();
+    });
+    choose_menu_item(cx, "code-project-menu", "other");
+    ready(&app, cx);
+    app.update(cx, |app, _| {
+        let recent = [folder.join("other"), folder.join("repo")];
+        assert_eq!(app.coding.projects(), recent);
+    });
+    session.shutdown();
+}
+
+#[gpui::test]
+fn the_default_folder_and_its_projects_work_at_once(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session, folder) = open_projects(cx, temp.path());
+    for project in [None, None, Some("repo"), Some("other")] {
+        if let Some(project) = project {
+            choose_menu_item(cx, "code-project-menu", project);
+        }
+        cx.simulate_input("Fix the parser");
+        click(cx, "code-send");
+        let path = project.map_or(folder.clone(), |name| folder.join(name));
+        let messages = sent(&app, cx);
+        assert_eq!(messages.len(), 1, "{project:?}");
+        assert_eq!(messages[0].0, path);
+        click(cx, "code-new");
+    }
+    // Two agents in one Git checkout would overwrite each other.
+    choose_menu_item(cx, "code-project-menu", "repo");
+    cx.simulate_input("Fix it differently");
+    click(cx, "code-send");
+    assert!(sent(&app, cx).is_empty());
+    assert_eq!(draft(&app, cx), "Fix it differently");
+    app.update(cx, |app, _| {
+        let notice = app.coding.current().notice.clone().unwrap();
+        assert!(notice.contains("Another thread is editing this checkout"));
+    });
+    session.shutdown();
+}
+
+#[gpui::test]
+fn menus_name_an_exact_model_and_never_a_default(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session, _) = open_projects(cx, temp.path());
+    let chosen = |app: &Entity<CastleApp>, cx: &mut VisualTestContext| {
+        app.update(cx, |app, _| {
+            let options = &app.coding.current().options;
+            (options.model.clone(), options.effort.clone())
+        })
+    };
+    // Nobody has chosen, so it is the one the CLI is set up to use.
+    let default = (Some("codex-b".into()), Some("high".into()));
+    assert_eq!(chosen(&app, cx), default);
+    check_menu_selection(cx, "code-model", "codex-b");
+    for missing in ["Codex default", "Refresh models"] {
+        assert!(!menu_lists(cx, "code-model", missing), "{missing}");
+    }
+    click(cx, "code-settings");
+    check_menu_selection(cx, "code-default-model", "codex-b");
+    assert!(!menu_lists(cx, "code-default-model", "Codex default"));
+    choose_menu_item(cx, "code-default-model", "codex-a");
+    click(cx, "code-panel-close");
+    // A saved choice applies to the next thread, not to this one.
+    assert_eq!(chosen(&app, cx), default);
+    click(cx, "code-new");
+    assert_eq!(chosen(&app, cx).0.as_deref(), Some("codex-a"));
+    session.shutdown();
+}

@@ -92,6 +92,14 @@ impl CastleApp {
         let Some(folder) = t.folder.clone() else {
             return;
         };
+        // Asking now would lose the question. The next key asks again.
+        let backend = match t.agent {
+            Agent::Codex => &self.coding.codex,
+            Agent::Claude => &self.coding.claude,
+        };
+        if !backend.ready() {
+            return;
+        }
         let (_, term) = suggestions::term(input.read(cx));
         t.suggestions.open = true;
         t.suggestions.selected = 0;
@@ -160,7 +168,7 @@ impl CastleApp {
         if self.chat_visible()
             || self.chooser_open
             || self.search_palette.is_some()
-            || !self.coding.ready()
+            || !self.coding.open()
         {
             return;
         }
@@ -175,6 +183,8 @@ impl CastleApp {
         }
         let draft = thread.draft.read(cx).value();
         match draft.trim() {
+            // The panels need the account.
+            "/diff" | "/compact" | "/model" if !self.coding.ready() => return,
             "/diff" | "/compact" | "/model" => {
                 let command = draft.trim().to_owned();
                 self.coding
@@ -256,9 +266,7 @@ impl CastleApp {
         let Some(folder) = t.folder.clone() else {
             return;
         };
-        let collision = self.coding.threads.iter().any(|other| {
-            other.key() != key && (other.writing() || other.repo.action) && other.same_checkout(t)
-        });
+        let collision = self.coding.occupied(t);
         let beside = self.code_review_width(window).is_some();
         let t = self
             .coding
@@ -284,6 +292,7 @@ impl CastleApp {
         t.repo.baseline = None;
         t.activity = Activity::Preparing;
         t.recovered = Some(msg);
+        t.held = false;
         if folder.git_root.is_none() {
             self.dispatch_code(key, None, window, cx);
         } else {
@@ -301,6 +310,29 @@ impl CastleApp {
         cx.notify();
     }
 
+    /// Sends a held message once its agent can run it, or gives it back.
+    pub(super) fn release_held_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let held = self.coding.threads.iter().filter(|t| t.held);
+        for (key, agent) in held.map(|t| (t.key(), t.agent)).collect::<Vec<_>>() {
+            let backend = self.coding.backend(agent);
+            if backend.settled() {
+                let mut threads = self.coding.threads.iter_mut();
+                let thread = threads.find(|t| t.key() == key).unwrap();
+                let baseline = thread.repo.baseline.take();
+                self.dispatch_code(key, baseline, window, cx);
+            } else if !backend.open() {
+                let mut threads = self.coding.threads.iter_mut();
+                let thread = threads.find(|t| t.key() == key).unwrap();
+                thread.held = false;
+                thread.activity = Activity::Idle;
+                if let Some(msg) = thread.recovered.take() {
+                    thread.restore_message(msg, window, cx);
+                }
+                self.coding.dirty = true;
+            }
+        }
+    }
+
     fn dispatch_code(
         &mut self,
         key: Key,
@@ -316,11 +348,27 @@ impl CastleApp {
         else {
             return;
         };
+        let agent = self.coding.threads[i].agent;
+        let backend = self.coding.backend(agent);
+        let held = backend.open() && !backend.settled();
+        let choice = backend.default_choice().options();
         let t = &mut self.coding.threads[i];
-        let Some(msg) = t.recovered.take() else {
+        t.held = held;
+        if held {
+            t.repo.baseline = baseline;
+            cx.notify();
+            return;
+        }
+        let Some(mut msg) = t.recovered.take() else {
             return;
         };
-        let agent = t.agent;
+        if t.id.is_none() && msg.options.model.is_none() {
+            // It was written before the models were known.
+            for options in [&mut msg.options, &mut t.options] {
+                options.model = choice.model.clone();
+                options.effort = choice.effort.clone();
+            }
+        }
         let action = Action::Send {
             key,
             folder: t.folder.clone().unwrap(),
@@ -357,6 +405,7 @@ impl CastleApp {
         t.queue_paused = !t.queue.is_empty();
         if t.activity == Activity::Preparing {
             t.activity = Activity::Idle;
+            t.held = false;
             if let Some(msg) = t.recovered.take() {
                 t.restore_message(msg, window, cx);
             }
@@ -437,12 +486,13 @@ impl CastleApp {
             return;
         };
         let prompt = index.map(|i| t.turns[i].prompt.clone());
-        let model = t.options.model.clone();
+        let running = Some(t.model.clone()).filter(|model| !model.is_empty());
+        let model = t.options.model.clone().or(running);
         let effort = t.options.effort.clone();
         let last_turn = index
             .and_then(|i| i.checked_sub(1))
             .and_then(|i| t.turns[i].id.clone());
-        self.new_thread(window, cx);
+        self.new_thread_here(window, cx);
         let t = self.coding.current_mut();
         t.options.model = model;
         t.options.effort = effort;
@@ -641,9 +691,7 @@ impl CastleApp {
         let key = t.key();
         let n = self.coding.threads.len();
         match k.key.as_str() {
-            "n" if command && k.modifiers.shift && self.coding.current().folder.is_some() => {
-                self.new_thread(window, cx)
-            }
+            "n" if command && k.modifiers.shift => self.new_thread(window, cx),
             "[" if command && k.modifiers.shift => {
                 self.select_thread((self.coding.selected + n - 1) % n, window, cx)
             }

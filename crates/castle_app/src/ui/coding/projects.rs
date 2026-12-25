@@ -1,5 +1,5 @@
-//! Projects on this device and the checkouts agents work in. The development
-//! folder is only a place to look. Git says which worktrees belong together.
+//! Projects on this device and the checkouts agents work in. New threads start
+//! in the default folder. Git says which worktrees belong together.
 use super::*;
 use castle_runtime::coding::git;
 use gpui::{App, PromptLevel};
@@ -10,6 +10,7 @@ use std::{collections::BTreeSet, path::Path};
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Saved {
+    /// The default folder, which holds the user's projects.
     pub folder: Option<PathBuf>,
     pub collapsed: BTreeSet<PathBuf>,
     /// Checkouts left out of the sidebar. Nothing on disk changes.
@@ -19,7 +20,7 @@ pub(super) struct Saved {
 #[derive(Default)]
 pub(super) struct Projects {
     pub saved: Saved,
-    /// The development folder's repositories and the projects of open threads.
+    /// The default folder's repositories and the projects of open threads.
     pub list: Vec<git::Project>,
     pub error: Option<String>,
     pub show_archived: bool,
@@ -53,6 +54,22 @@ impl Projects {
 
     pub(super) fn linked(&self, path: &Path) -> bool {
         self.checkout(path).is_some_and(|checkout| checkout.linked)
+    }
+
+    pub(super) fn is_default(&self, path: &Path) -> bool {
+        self.saved.folder.as_deref() == Some(path)
+    }
+
+    /// Opened again for each thread, as the folder can be moved or replaced.
+    pub(super) fn open_default(&mut self) -> Option<Workspace> {
+        let path = self.saved.folder.as_ref()?;
+        match Workspace::open(path) {
+            Ok(folder) => Some(folder),
+            Err(error) => {
+                self.error = Some(format!("Couldn’t open {}. {error}", path.display()));
+                None
+            }
+        }
     }
 }
 
@@ -189,6 +206,59 @@ impl CastleApp {
         }
         self.coding.projects.loaded = true;
         self.coding.projects.refresh = true;
+        self.use_default_folder(None);
+    }
+
+    /// Moves unsent threads without a project, or still in the `old` default
+    /// folder, to the current one.
+    fn use_default_folder(&mut self, old: Option<&Path>) {
+        let coding = &mut self.coding;
+        let waiting = |t: &Thread| {
+            let path = t.folder.as_ref().map(Workspace::path);
+            t.unsent() && t.review.comments.is_empty() && (path.is_none() || path == old)
+        };
+        if !coding.threads.iter().any(waiting) {
+            return;
+        }
+        if let Some(folder) = coding.projects.open_default() {
+            let mut moved = vec![];
+            for thread in coding.threads.iter_mut().filter(|t| waiting(t)) {
+                thread.move_to(folder.clone());
+                moved.push(thread.key());
+            }
+            // An agent may have started in the old folder for its files.
+            for key in moved {
+                coding.send(Action::Close(key));
+            }
+            coding.list_threads(&folder);
+        }
+    }
+
+    /// Changes the project of a thread that hasn't started, with its message.
+    /// Comments on a diff stay with the project they are about.
+    pub(super) fn use_code_workspace(
+        &mut self,
+        folder: Workspace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let t = self.coding.current();
+        let removing = self.coding.projects.removing.contains(folder.checkout());
+        if removing || !t.unsent() || !t.review.is_empty(cx) || !t.queue.is_empty() {
+            return self.open_code_workspace(folder, None, window, cx);
+        }
+        // The agent may have started in the old project for its skills or files.
+        self.coding.send(Action::Close(t.key()));
+        self.restore_checkout(folder.checkout(), cx);
+        self.coding.projects.refresh = true;
+        self.coding.current_mut().move_to(folder.clone());
+        if !self.coding.projects.is_default(folder.path()) {
+            self.coding.remember(&folder);
+        }
+        self.coding.list_threads(&folder);
+        self.coding.dirty = true;
+        window.focus(&self.coding.current().draft.focus_handle(cx), cx);
+        cx.notify();
     }
 
     pub(super) fn save_code_projects(&mut self) {
@@ -246,20 +316,17 @@ impl CastleApp {
         .detach();
     }
 
-    pub(super) fn set_development_folder(
-        &mut self,
-        folder: Option<PathBuf>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn set_default_folder(&mut self, folder: Option<PathBuf>, cx: &mut Context<Self>) {
         let projects = &mut self.coding.projects;
-        projects.saved.folder = folder;
+        let old = std::mem::replace(&mut projects.saved.folder, folder);
         projects.error = None;
         projects.refresh = true;
         self.save_code_projects();
+        self.use_default_folder(old.as_deref());
         cx.notify();
     }
 
-    pub(super) fn choose_development_folder(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn choose_default_folder(&mut self, cx: &mut Context<Self>) {
         if self.chooser_open {
             return;
         }
@@ -285,7 +352,7 @@ impl CastleApp {
                 app.chooser_open = false;
                 match result {
                     Ok(Some(folder)) => {
-                        app.set_development_folder(Some(folder.path().to_owned()), cx);
+                        app.set_default_folder(Some(folder.path().to_owned()), cx);
                     }
                     Ok(None) => {}
                     Err(error) => app.coding.projects.error = Some(error.to_string()),
@@ -387,7 +454,7 @@ impl CastleApp {
             coding.send_to(thread.agent, Action::Close(thread.key()));
             // Text typed since the check has nowhere else to go.
             if thread.has_draft(cx) {
-                thread.folder = None;
+                thread.folder = coding.projects.open_default();
                 thread.id = None;
                 thread.title = None;
                 thread.turns.clear();
@@ -397,7 +464,7 @@ impl CastleApp {
         }
         coding.dirty = true;
         if coding.threads.is_empty() {
-            let thread = coding.new_thread_for(agent, None, window, cx);
+            let thread = coding.new_chat(agent, None, window, cx);
             coding.threads.push(thread);
         }
         let threads = &coding.threads;

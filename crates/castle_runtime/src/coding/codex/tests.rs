@@ -348,7 +348,8 @@ fn refreshes_visible_models_and_reports_model_failures_separately_from_usage() {
     let emit = |e| events.borrow_mut().push(e);
     let mut server = connected(&emit, json!({"type": "chatgpt"}));
     server.action(Action::Models);
-    let request = server.outbox.remove(0);
+    reply(&mut server, "config/read", json!({"config":{}}));
+    let request = server.outbox.remove(1);
     assert_eq!(request["method"], "model/list");
     server
         .message(json!({"id":request["id"], "error":{"message":"Offline"}}))
@@ -370,6 +371,8 @@ fn refreshes_visible_models_and_reports_model_failures_separately_from_usage() {
     assert_eq!(primary.label, "5h");
     assert_eq!(primary.remaining_percent, 83);
     server.action(Action::Models);
+    reply(&mut server, "config/read", json!({"config":{}}));
+    server.outbox.remove(0);
     reply(
         &mut server,
         "model/list",
@@ -386,6 +389,50 @@ fn refreshes_visible_models_and_reports_model_failures_separately_from_usage() {
     assert_eq!(models[0].id, "example");
     assert_eq!(models[0].efforts, ["low", "high"]);
     assert_eq!(models[0].default_effort, "high");
+}
+
+#[test]
+fn marks_the_model_set_in_codex_config_as_the_default() {
+    let events = RefCell::new(Vec::new());
+    let emit = |e| events.borrow_mut().push(e);
+    let mut server = connected(&emit, json!({"type": "chatgpt"}));
+    let mut default = |config: Value| {
+        server.action(Action::Models);
+        let request = server.outbox.remove(0);
+        assert_eq!(request["method"], "config/read");
+        // Usage is asked for at the same time and doesn't matter here.
+        server.outbox.clear();
+        let mut answer = config;
+        answer["id"] = request["id"].clone();
+        server.message(answer).unwrap();
+        reply(
+            &mut server,
+            "model/list",
+            json!({"data":[
+                {"model":"first","defaultReasoningEffort":"low",
+                 "supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]},
+                {"model":"second","isDefault":true,"defaultReasoningEffort":"low",
+                 "supportedReasoningEfforts":[{"reasoningEffort":"low"}]}
+            ]}),
+        );
+        let Some(Event::Models(models)) = events.borrow_mut().pop() else {
+            panic!("expected models");
+        };
+        let mut found = models.iter().filter(|m| m.is_default);
+        let model = found.next().unwrap();
+        assert!(found.next().is_none());
+        (model.id.clone(), model.default_effort.clone(), models.len())
+    };
+    let expect = |id: &str, effort: &str, count| (id.to_string(), effort.to_string(), count);
+    let set =
+        |model: &str| json!({"result":{"config":{"model":model,"model_reasoning_effort":"high"}}});
+    assert_eq!(default(set("first")), expect("first", "high", 2));
+    // One the list leaves out still has to be offered.
+    assert_eq!(default(set("other")), expect("other", "", 3));
+    let unset = json!({"result":{"config":{"model":null}}});
+    assert_eq!(default(unset), expect("second", "low", 2));
+    let failed = json!({"error":{"message":"Unknown method"}});
+    assert_eq!(default(failed), expect("second", "low", 2));
 }
 
 #[test]
@@ -454,13 +501,14 @@ fn replaces_reset_details_on_full_reads_and_distinguishes_zero_from_unknown() {
         (Value::Null, None),
     ] {
         server.action(Action::Models);
-        reply(&mut server, "model/list", json!({"data":[]}));
+        reply(&mut server, "config/read", json!({"config":{}}));
         let params = reply(
             &mut server,
             "account/rateLimits/read",
             json!({"rateLimitResetCredits":summary}),
         );
         assert_ne!(params["excludeResetCreditDetails"], true);
+        server.outbox.clear();
         let Some(Event::Limits(usage)) = events.borrow_mut().pop() else {
             panic!("expected account usage");
         };

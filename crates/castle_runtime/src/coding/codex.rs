@@ -22,7 +22,9 @@ enum Pending {
     SignIn,
     List(Workspace, bool),
     Steer(Key, String),
-    Models,
+    Config,
+    /// The model and effort from the CLI's configuration, if set.
+    Models(Option<String>, Option<String>),
     Limits,
     Skills(Key, std::path::PathBuf),
     Files(Key, String),

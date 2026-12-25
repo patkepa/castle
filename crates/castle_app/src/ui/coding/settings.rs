@@ -30,6 +30,14 @@ impl Selection {
         }
     }
 
+    /// A model with the effort its CLI suggests, if it names one.
+    fn of(model: &Model) -> Self {
+        Self {
+            model: Some(model.id.clone()),
+            effort: Some(model.default_effort.clone()).filter(|e| model.efforts.contains(e)),
+        }
+    }
+
     fn from_thread(t: &Thread) -> Self {
         Self {
             model: t.options.model.clone(),
@@ -99,7 +107,45 @@ impl Coding {
     }
 }
 
+impl Coding {
+    /// Gives new threads an exact model as soon as there is one to name.
+    pub(super) fn name_models(&mut self) {
+        let choices = Agent::ALL.map(|agent| {
+            let backend = self.backend(agent);
+            backend.settled().then(|| backend.default_choice())
+        });
+        for thread in &mut self.threads {
+            if thread.options.model.is_none()
+                && thread.unsent()
+                && let Some(choice) = &choices[thread.agent as usize]
+            {
+                thread.options.model = choice.model.clone();
+                thread.options.effort = choice.effort.clone();
+            }
+        }
+    }
+}
+
 impl Backend {
+    /// What a new thread uses: the choice saved in settings, or the model the
+    /// CLI is set up with. Empty until the CLI has listed its models.
+    pub(super) fn default_choice(&self) -> Selection {
+        let saved = &self.preferences.defaults;
+        if saved.model.is_some() {
+            return saved.clone();
+        }
+        let mut models = self.models.iter();
+        let model = models.find(|m| m.is_default).or(self.models.first());
+        model.map_or_else(Selection::default, Selection::of)
+    }
+
+    /// The agent can take a message, and which model it would use is known.
+    pub(super) fn settled(&self) -> bool {
+        self.ready()
+            && self.cache.is_some()
+            && (!self.models_loading || self.default_choice().model.is_some())
+    }
+
     /// What to do before this agent has models to offer, and whether that is
     /// up to the user.
     fn next_step(&self, agent: Agent) -> Option<(String, bool)> {
@@ -197,7 +243,7 @@ impl CastleApp {
             Scope::Defaults => ("code-default-model", "code-default-effort"),
         };
         let mut current = if defaults {
-            backend.preferences.defaults.clone()
+            backend.default_choice()
         } else {
             Selection::from_thread(t)
         };
@@ -218,11 +264,13 @@ impl CastleApp {
         } else {
             Anchor::TopRight
         };
-        let label = current
-            .model
-            .clone()
-            .unwrap_or_else(|| format!("{agent} default"));
-        let title = format!("{agent} model · {label}");
+        // Only while the CLI is still connecting or couldn't list its models.
+        let label = current.model.clone().unwrap_or_else(|| agent.into());
+        let title = match &current.model {
+            Some(model) => format!("{agent} model · {model}"),
+            None => format!("{agent} model"),
+        };
+        let effort = current.effort.clone();
         let mut controls = row().flex_wrap().gap_1();
         let trigger = toolbar_button(model_id)
             .debug_selector(move || model_id.into())
@@ -234,7 +282,6 @@ impl CastleApp {
             .child(div().truncate().min_w_0().text_sm().child(label))
             .child(icon("chevron-down", 12, MUTED));
         let app = cx.weak_entity();
-        let allow_default = defaults || t.id.is_none();
         let agents = if !defaults && t.unsent() {
             Agent::ALL.to_vec()
         } else {
@@ -251,23 +298,24 @@ impl CastleApp {
                 .scrollable(true)
                 .check_side(Side::Right)
                 .label("Model");
-            for &agent in &agents {
+            for (index, &agent) in agents.iter().enumerate() {
+                if index > 0 {
+                    menu = menu.separator();
+                }
                 let backend = coding.backend(agent);
                 let name = agent.name();
                 if let Some((step, enabled)) = backend.next_step(agent) {
                     let step = thread_item(&app, key, step, move |app, window, cx| {
                         app.choose_agent(agent, window, cx);
                     });
-                    menu = menu
-                        .item(step.icon(agent_icon(agent)).disabled(!enabled))
-                        .separator();
+                    menu = menu.item(step.icon(agent_icon(agent)).disabled(!enabled));
                     continue;
                 }
                 // Another agent starts from its own defaults.
                 let current = if agent == selected {
-                    &current
+                    current.clone()
                 } else {
-                    &backend.preferences.defaults
+                    backend.default_choice()
                 };
                 let item = |label: String, choice: Selection| {
                     let checked = agent == selected && choice.model == current.model;
@@ -275,9 +323,6 @@ impl CastleApp {
                         .icon(agent_icon(agent))
                         .checked(checked)
                 };
-                if allow_default {
-                    menu = menu.item(item(format!("{name} default"), Selection::default()));
-                }
                 for m in &backend.models {
                     let listed = |effort: &String| m.efforts.contains(effort);
                     let choice = if current.model.as_ref() == Some(&m.id)
@@ -285,10 +330,7 @@ impl CastleApp {
                     {
                         current.clone()
                     } else {
-                        Selection {
-                            model: Some(m.id.clone()),
-                            effort: Some(m.default_effort.clone()).filter(listed),
-                        }
+                        Selection::of(m)
                     };
                     menu = menu.item(item(m.id.clone(), choice));
                 }
@@ -299,29 +341,12 @@ impl CastleApp {
                         format!("No {name} models available")
                     });
                 }
-                menu = menu.separator();
             }
-            let mut refresh = agents.clone();
-            refresh.retain(|&agent| coding.backend(agent).ready());
-            let loading = refresh.iter().all(|&a| coding.backend(a).models_loading);
-            menu.item(
-                thread_item(&app, key, "Refresh models", move |app, _, cx| {
-                    for &agent in &refresh {
-                        app.coding.refresh_models(agent);
-                    }
-                    cx.notify();
-                })
-                .disabled(loading),
-            )
+            menu
         });
         controls = controls.child(menu);
         if let Some(model) = model.filter(|m| !m.efforts.is_empty()) {
-            let active = if defaults {
-                &backend.preferences.defaults.effort
-            } else {
-                &t.options.effort
-            };
-            let active = active.as_ref().unwrap_or(&model.default_effort).clone();
+            let active = effort.unwrap_or_else(|| model.default_effort.clone());
             let label = choice_label(&active);
             let title = format!("Reasoning effort · {label}");
             let app = cx.weak_entity();
@@ -381,7 +406,7 @@ impl CastleApp {
         controls
     }
 
-    fn code_development_folder(&self, cx: &mut Context<Self>) -> Div {
+    fn code_default_folder(&self, cx: &mut Context<Self>) -> Div {
         let projects = &self.coding.projects;
         let folder = projects.saved.folder.as_ref();
         let label = if folder.is_some() {
@@ -390,7 +415,7 @@ impl CastleApp {
             "Choose folder…"
         };
         let path = folder.map_or("Not set".into(), |path| path.display().to_string());
-        section("Development folder")
+        section("Default folder")
             .child(
                 row()
                     .flex_wrap()
@@ -404,15 +429,15 @@ impl CastleApp {
                             .child(path),
                     )
                     .child(
-                        button("code-choose-development", label)
+                        button("code-choose-default-folder", label)
                             .disabled(self.chooser_open)
                             .on_click(
-                                cx.listener(|app, _, _, cx| app.choose_development_folder(cx)),
+                                cx.listener(|app, _, _, cx| app.choose_default_folder(cx)),
                             ),
                     )
                     .when(folder.is_some(), |row| {
-                        row.child(button("code-clear-development", "Clear").on_click(
-                            cx.listener(|app, _, _, cx| app.set_development_folder(None, cx)),
+                        row.child(button("code-clear-default-folder", "Clear").on_click(
+                            cx.listener(|app, _, _, cx| app.set_default_folder(None, cx)),
                         ))
                     }),
             )
@@ -423,7 +448,7 @@ impl CastleApp {
                     .map(|error| caption(error.clone()).text_color(rgb(WAITING))),
             )
             .child(caption(
-                "The folder that holds your projects. Castle finds their Git worktrees and shows them under one project in the sidebar.",
+                "The folder that holds your projects. New chats start there, and their project menu lists its Git repositories. Until you choose one, agents can edit everything in this folder.",
             ))
     }
 
@@ -459,9 +484,6 @@ impl CastleApp {
             (Scope::Thread, "This thread".to_owned()),
             (Scope::Defaults, format!("New {} threads", agent.name())),
         ] {
-            if scope == Scope::Thread && t.folder.is_none() {
-                continue;
-            }
             models = models.child(
                 row()
                     .flex_wrap()
@@ -528,7 +550,7 @@ impl CastleApp {
         settings = settings
             .child(models)
             .child(behavior)
-            .child(self.code_development_folder(cx));
+            .child(self.code_default_folder(cx));
         if t.folder.is_some() {
             settings = settings.child(section("Project context").child(self.code_memory(t, cx)));
         }

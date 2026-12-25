@@ -11,7 +11,7 @@ use tokio::{
     time::timeout,
 };
 
-use crate::coding::{Model, UsageLimit, UsageWindow};
+use crate::coding::{Model, UsageLimit, UsageWindow, mark_default};
 
 #[derive(Debug, PartialEq)]
 pub(super) struct Account {
@@ -44,14 +44,20 @@ pub(super) fn read(account: &Value) -> Result<Account, Refused> {
     })
 }
 
-pub(super) fn models(initialized: &Value) -> Vec<Model> {
+/// `settings` is the `get_settings` reply, which knows the user's own choice.
+pub(super) fn models(initialized: &Value, settings: &Value) -> Vec<Model> {
     let mut models: Vec<Model> = vec![];
     for m in initialized["models"].as_array().into_iter().flatten() {
+        let is_default = m["value"] == "default";
         // Aliases such as "default" name a model that is also listed.
         let Some(id) = m["resolvedModel"].as_str().or_else(|| m["value"].as_str()) else {
             continue;
         };
-        if models.iter().any(|known| known.id == id) {
+        if let Some(known) = models.iter_mut().find(|known| known.id == id) {
+            known.is_default |= is_default;
+            continue;
+        }
+        if id == "default" {
             continue;
         }
         models.push(Model {
@@ -63,7 +69,11 @@ pub(super) fn models(initialized: &Value) -> Vec<Model> {
                 .filter_map(|e| e.as_str().map(String::from))
                 .collect(),
             default_effort: String::new(),
+            is_default,
         });
+    }
+    if let Some(id) = settings["applied"]["model"].as_str() {
+        mark_default(&mut models, id);
     }
     models
 }
@@ -130,8 +140,16 @@ pub(super) fn update_limits(groups: &mut Vec<UsageLimit>, info: &Value) -> bool 
     true
 }
 
-/// Asks a short-lived process for the account, models and usage.
-pub(super) async fn probe(mut command: Command) -> Result<(Value, Value)> {
+/// What a short-lived process says about the account. Each field is a reply.
+#[derive(Default)]
+pub(super) struct Reply {
+    pub initialized: Value,
+    pub settings: Value,
+    pub usage: Value,
+}
+
+/// Asks for the account, models, settings and usage.
+pub(super) async fn probe(mut command: Command) -> Result<Reply> {
     let mut child = command
         .kill_on_drop(true)
         .stdin(Stdio::piped())
@@ -143,6 +161,7 @@ pub(super) async fn probe(mut command: Command) -> Result<(Value, Value)> {
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     for (id, request) in [
         ("account", json!({"subtype":"initialize"})),
+        ("settings", json!({"subtype":"get_settings"})),
         // Leave out the report that reads a week of local conversations.
         (
             "usage",
@@ -153,8 +172,10 @@ pub(super) async fn probe(mut command: Command) -> Result<(Value, Value)> {
         input.write_all(format!("{request}\n").as_bytes()).await?;
     }
     let (mut account, mut usage) = (None, None);
+    let mut settings = Value::Null;
     let limit = Duration::from_secs(30);
-    // Usage needs the network. Signing in must not depend on it.
+    // Usage needs the network. Signing in must not depend on it. Settings
+    // come before usage, and an older CLI may not know them.
     while account.is_none() || usage.is_none() {
         let wait = if account.is_none() {
             limit
@@ -176,6 +197,9 @@ pub(super) async fn probe(mut command: Command) -> Result<(Value, Value)> {
                 }
                 account = Some(response["response"].clone());
             }
+            Some("settings") if message["type"] == "control_response" => {
+                settings = response["response"].clone();
+            }
             Some("usage") if message["type"] == "control_response" => {
                 usage = Some(response["response"].clone());
             }
@@ -186,7 +210,11 @@ pub(super) async fn probe(mut command: Command) -> Result<(Value, Value)> {
     let _ = timeout(Duration::from_secs(2), child.wait()).await;
     let account = account
         .context("Claude did not answer. Check that `claude` works in Terminal, then try again.")?;
-    Ok((account, usage.unwrap_or_default()))
+    Ok(Reply {
+        initialized: account,
+        settings,
+        usage: usage.unwrap_or_default(),
+    })
 }
 
 #[cfg(test)]
@@ -219,14 +247,43 @@ mod tests {
 
     #[test]
     fn lists_each_model_once_by_the_name_the_cli_reports_back() {
-        let list = models(&json!({"models":[
+        let reply = json!({"models":[
             {"value":"default","resolvedModel":"claude-opus-5-6","supportedEffortLevels":["low","high"]},
             {"value":"opus","resolvedModel":"claude-opus-5-6"},
             {"value":"custom"}
-        ]}));
+        ]});
+        let list = models(&reply, &Value::Null);
         let ids: Vec<_> = list.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, ["claude-opus-5-6", "custom"]);
         assert_eq!(list[0].efforts, ["low", "high"]);
+        // An older CLI doesn't say which model its default is.
+        let unnamed = json!({"models":[{"value":"default"},{"value":"opus"}]});
+        let ids: Vec<_> = models(&unnamed, &Value::Null)
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(ids, ["opus"]);
+    }
+
+    #[test]
+    fn marks_the_model_chosen_in_claude_settings_as_the_default() {
+        let reply = json!({"models":[
+            {"value":"default","resolvedModel":"claude-opus-5-6"},
+            {"value":"sonnet","resolvedModel":"claude-sonnet-5-6"}
+        ]});
+        let default = |settings| {
+            let list = models(&reply, &settings);
+            let mut found = list.iter().filter(|m| m.is_default).map(|m| m.id.clone());
+            let id = found.next().unwrap();
+            assert!(found.next().is_none());
+            (id, list.len())
+        };
+        assert_eq!(default(Value::Null), ("claude-opus-5-6".into(), 2));
+        let sonnet = json!({"applied":{"model":"claude-sonnet-5-6"}});
+        assert_eq!(default(sonnet), ("claude-sonnet-5-6".into(), 2));
+        // One the list leaves out still has to be offered.
+        let other = json!({"applied":{"model":"claude-other"}});
+        assert_eq!(default(other), ("claude-other".into(), 3));
     }
 
     #[test]

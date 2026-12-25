@@ -19,6 +19,8 @@ account='{{"account":{{"email":"a","organization":"o","subscriptionType":"Claude
 case "$*" in *--safe-mode*)
     expect initialize
     echo '{{"type":"control_response","response":{{"subtype":"success","request_id":"account","response":'"$account"'}}}}'
+    expect get_settings
+    echo '{{"type":"control_response","response":{{"subtype":"success","request_id":"settings","response":{{"applied":{{"model":"claude-opus-5-6"}}}}}}}}'
     expect get_usage
     echo '{{"type":"control_response","response":{{"subtype":"success","request_id":"usage","response":{{"rate_limits":{{"five_hour":{{"utilization":10}}}}}}}}}}'
     cat >/dev/null; exit ;;

@@ -39,6 +39,47 @@ pub(super) fn code(text: &str, diff: bool) -> Div {
     }))
 }
 
+fn prompt(text: String) -> Div {
+    div().flex().justify_end().child(
+        div()
+            .max_w(gpui::relative(0.9))
+            .bg(rgb(ACTIVE))
+            .rounded_lg()
+            .px_4()
+            .py_3()
+            .text_sm()
+            .child(text),
+    )
+}
+
+fn progress(text: impl Into<SharedString>) -> Div {
+    div()
+        .flex()
+        .gap_2()
+        .items_center()
+        .text_xs()
+        .text_color(rgb(ACCENT_HOVER))
+        .child(icon("circle", 10, ACCENT_HOVER))
+        .child(text.into())
+}
+
+/// A first message on its way to the agent, where its turn will appear.
+pub(super) fn sending(thread: &Thread, text: String) -> Stateful<Div> {
+    div()
+        .id("code-sending")
+        .debug_selector(|| "code-sending".into())
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .py_2()
+        .child(prompt(text).pb_5())
+        .child(progress(if thread.held {
+            format!("Connecting to {}…", thread.agent.name())
+        } else {
+            "Working…".into()
+        }))
+}
+
 impl CastleApp {
     pub(super) fn code_transcript(&self, thread: &Thread, cx: &mut Context<Self>) -> Stateful<Div> {
         div()
@@ -72,20 +113,11 @@ impl CastleApp {
                     .map(|(index, turn)| self.code_turn(thread, index, turn, cx)),
             )
             .when(thread.busy() && !thread.waiting(), |list| {
-                list.child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .items_center()
-                        .text_xs()
-                        .text_color(rgb(ACCENT_HOVER))
-                        .child(icon("circle", 10, ACCENT_HOVER))
-                        .child(if thread.activity == Activity::Stopping {
-                            "Stopping…"
-                        } else {
-                            "Working…"
-                        }),
-                )
+                list.child(progress(if thread.activity == Activity::Stopping {
+                    "Stopping…"
+                } else {
+                    "Working…"
+                }))
             })
     }
 
@@ -102,18 +134,7 @@ impl CastleApp {
             .flex_col()
             .gap_2()
             .pb_5()
-            .child(
-                div().flex().justify_end().child(
-                    div()
-                        .max_w(gpui::relative(0.9))
-                        .bg(rgb(ACTIVE))
-                        .rounded_lg()
-                        .px_4()
-                        .py_3()
-                        .text_sm()
-                        .child(turn.prompt.clone()),
-                ),
-            )
+            .child(prompt(turn.prompt.clone()))
             .child(
                 div()
                     .text_sm()

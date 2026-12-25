@@ -1,6 +1,6 @@
 //! Optional Codex operations. A failed side request must never end another turn.
 use super::{Action, Event, Key, Pending, Run, Server, Turn, Update, Workspace};
-use crate::coding::{Attachment, Model};
+use crate::coding::{Attachment, Model, mark_default};
 use anyhow::{Result, bail, ensure};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -142,7 +142,9 @@ impl Server<'_> {
                 self.update(key, Update::Resolved(request));
             }
             Action::Models => {
-                self.call(Pending::Models, "model/list", json!({}));
+                // The list names Codex's own default, not the configured model.
+                let params = json!({"excludeOrigins":true});
+                self.call(Pending::Config, "config/read", params);
                 self.read_limits(true);
             }
             Action::Limits => self.read_limits(false),
@@ -233,6 +235,10 @@ impl Server<'_> {
         }
     }
 
+    fn list_models(&mut self, model: Option<String>, effort: Option<String>) {
+        self.call(Pending::Models(model, effort), "model/list", json!({}));
+    }
+
     fn reopen(&self, key: Key) {
         self.update(
             key,
@@ -270,7 +276,9 @@ impl Server<'_> {
             Pending::SignIn => (self.emit)(Event::SignedOut(Some(error.into()))),
             Pending::Initialize | Pending::Account => bail!("Codex reported an error. {error}"),
             Pending::Limits => self.replace_limits(&Value::Null),
-            Pending::Models => (self.emit)(Event::ModelsFailed(error.into())),
+            // An older CLI has no such request. Its own default still works.
+            Pending::Config => self.list_models(None, None),
+            Pending::Models(..) => (self.emit)(Event::ModelsFailed(error.into())),
             Pending::List(..) | Pending::Close | Pending::Unarchive(..) => {
                 (self.emit)(Event::Notice(error.into()))
             }
@@ -281,8 +289,12 @@ impl Server<'_> {
     pub(super) fn extra_result(&mut self, pending: Pending, result: &Value) {
         let data = || result["data"].as_array().into_iter().flatten();
         match pending {
-            Pending::Models => (self.emit)(Event::Models(
-                data()
+            Pending::Config => {
+                let text = |key: &str| result["config"][key].as_str().map(String::from);
+                self.list_models(text("model"), text("model_reasoning_effort"));
+            }
+            Pending::Models(model, effort) => {
+                let mut models: Vec<_> = data()
                     .filter(|v| v["hidden"] != true)
                     .filter_map(|v| {
                         Some(Model {
@@ -297,10 +309,21 @@ impl Server<'_> {
                                 .as_str()
                                 .unwrap_or_default()
                                 .into(),
+                            is_default: v["isDefault"] == true,
                         })
                     })
-                    .collect(),
-            )),
+                    .collect();
+                if let Some(id) = model {
+                    mark_default(&mut models, &id);
+                    let default = models.iter_mut().find(|m| m.is_default);
+                    if let Some(model) = default
+                        && let Some(effort) = effort.filter(|e| model.efforts.contains(e))
+                    {
+                        model.default_effort = effort;
+                    }
+                }
+                (self.emit)(Event::Models(models));
+            }
             Pending::Limits => self.replace_limits(result),
             Pending::Steer(key, prompt) => self.update(key, Update::Steered(prompt)),
             Pending::Rename(key, name) => self.update(key, Update::Renamed(name)),

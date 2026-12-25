@@ -28,7 +28,7 @@ fn repository(path: &Path) {
 }
 
 /// A folder with `repo`, its worktree `repo-next`, and an unused `other`.
-fn development_folder(root: &Path) -> PathBuf {
+pub(super) fn default_folder(root: &Path) -> PathBuf {
     let folder = root.canonicalize().unwrap().join("work");
     repository(&folder.join("repo"));
     repository(&folder.join("other"));
@@ -48,10 +48,10 @@ fn open_work<'a>(
     LibrarySession,
     PathBuf,
 ) {
-    let folder = development_folder(root);
+    let folder = default_folder(root);
     let (app, cx, session) = open_example(cx, root, |_| {});
     app.update(cx, |app, cx| {
-        app.set_development_folder(Some(folder.clone()), cx)
+        app.set_default_folder(Some(folder.clone()), cx)
     });
     cx.run_until_parked();
     (app, cx, session, folder)
@@ -320,15 +320,15 @@ fn an_archived_thread_can_be_restored_and_opens_again(cx: &mut gpui::TestAppCont
 }
 
 #[gpui::test]
-fn settings_choose_the_development_folder_and_list_its_projects(cx: &mut gpui::TestAppContext) {
+fn settings_choose_the_default_folder_and_list_its_projects(cx: &mut gpui::TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let folder = development_folder(temp.path());
+    let folder = default_folder(temp.path());
     let cx = &mut native_text(cx);
     let (app, cx, session) = open_example(cx, temp.path(), |_| {});
     assert!(cx.debug_bounds("code-project-repo").is_none());
     cx.simulate_resize(size(px(1150.), px(1400.)));
     click(cx, "code-settings");
-    click(cx, "code-choose-development");
+    click(cx, "code-choose-default-folder");
     cx.simulate_path_prompt_response(|options| {
         assert!(options.directories && !options.files && !options.multiple);
         Some(vec![folder.clone()])
@@ -340,8 +340,9 @@ fn settings_choose_the_development_folder_and_list_its_projects(cx: &mut gpui::T
     click(cx, "code-panel-close");
 
     // Neither repository has been opened here yet, so the list offers both.
-    click(cx, "code-project");
-    click(cx, "code-development-project-0");
+    click(cx, "code-manage");
+    click(cx, "code-projects");
+    click(cx, "code-default-folder-project-0");
     app.update(cx, |app, _| {
         let thread = app.coding.current();
         assert_eq!(thread.checkout(), Some(&*folder.join("other")));
@@ -349,7 +350,7 @@ fn settings_choose_the_development_folder_and_list_its_projects(cx: &mut gpui::T
     assert!(cx.debug_bounds("code-project-other").is_some());
 
     click(cx, "code-settings");
-    click(cx, "code-clear-development");
+    click(cx, "code-clear-default-folder");
     assert!(cx.debug_bounds("code-project-repo").is_none());
     assert!(cx.debug_bounds("code-project-other").is_some());
     session.shutdown();
