@@ -265,6 +265,25 @@ mod tests {
     }
 
     #[test]
+    fn a_note_that_is_moved_keeps_its_ink() {
+        let (_root, mut service) = fixture();
+        let hello = note("notes/hello");
+        draw(&mut service, &hello, "a");
+        let source = service.read_source("notes/hello").unwrap();
+        let input = MoveSourceInput {
+            note_id: source.note_id,
+            source_file: source.source_file,
+            destination_source_file: "notes/trip/greeting.md".into(),
+            expected_revision: source.revision,
+        };
+        let moved = service
+            .commit_write(|service| service.move_source(input))
+            .unwrap();
+        assert_eq!(moved.source_file, "notes/trip/greeting.md");
+        assert_eq!(ids(&service, &note(&moved.note_id)), ["a"]);
+    }
+
+    #[test]
     fn undoing_a_deletion_brings_the_ink_back() {
         let (_root, mut service) = fixture();
         let page = note("notes/hello");
