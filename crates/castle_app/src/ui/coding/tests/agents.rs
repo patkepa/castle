@@ -353,3 +353,121 @@ fn one_menu_offers_every_model_until_the_first_message(cx: &mut gpui::TestAppCon
     assert!(!menu_lists(cx, "code-model", "codex-a"));
     session.shutdown();
 }
+
+fn turn(id: Option<&str>, prompt: &str) -> Turn {
+    Turn {
+        id: id.map(Into::into),
+        prompt: prompt.into(),
+        ..Default::default()
+    }
+}
+
+/// Shows a stored thread. `older` is where its earlier messages continue.
+fn reopen(
+    app: &Entity<CastleApp>,
+    cx: &mut VisualTestContext,
+    turns: Vec<Turn>,
+    older: Option<&str>,
+) -> Key {
+    let key = app.update(cx, |app, cx| {
+        let key = app.coding.current().key();
+        let opened = Update::Opened {
+            id: "stored".into(),
+            model: "test".into(),
+            history: Some(turns),
+        };
+        for update in [opened, Update::OlderCursor(older.map(Into::into))] {
+            app.coding.event(Event::Thread(key, update), cx);
+        }
+        app.coding.commands.clear();
+        cx.notify();
+        key
+    });
+    cx.run_until_parked();
+    key
+}
+
+/// Edits a message in a fork. Returns the turns that forks were asked to keep.
+fn edit_in_fork(
+    app: &Entity<CastleApp>,
+    cx: &mut VisualTestContext,
+    index: usize,
+) -> Vec<Option<String>> {
+    cx.update(|window, cx| app.update(cx, |app, cx| app.fork_code(Some(index), window, cx)));
+    cx.run_until_parked();
+    app.update(cx, |app, _| {
+        let commands = app.coding.commands.drain(..);
+        let forks = commands.filter_map(|action| match action {
+            Action::Fork { last_turn, .. } => Some(last_turn),
+            _ => None,
+        });
+        forks.collect()
+    })
+}
+
+#[gpui::test]
+fn a_fork_keeps_the_conversation_before_a_turn_that_never_started(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session) = open_example(cx, temp.path(), |_| {});
+    let turns = vec![
+        turn(Some("a"), "Fix the parser"),
+        turn(None, "Lost with the connection"),
+        turn(Some("c"), "Now the lexer"),
+    ];
+    reopen(&app, cx, turns, None);
+    assert_eq!(edit_in_fork(&app, cx, 2), [Some("a".into())]);
+    app.update(cx, |app, cx| {
+        let key = app.coding.current().key();
+        let opened = Update::Opened {
+            id: "fork".into(),
+            model: "test".into(),
+            history: Some(vec![turn(Some("a"), "Fix the parser")]),
+        };
+        app.coding.event(Event::Thread(key, opened), cx);
+        let thread = app.coding.current();
+        assert_eq!(thread.draft.read(cx).value(), "Now the lexer");
+        let notice = thread.notice.as_deref().unwrap();
+        assert!(notice.contains("leaves out"), "{notice}");
+    });
+    session.shutdown();
+}
+
+#[gpui::test]
+fn a_fork_waits_for_earlier_messages_instead_of_dropping_them(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session) = open_example(cx, temp.path(), |_| {});
+    let key = reopen(&app, cx, vec![turn(Some("b"), "Now the lexer")], Some("b"));
+    let refused = |app: &Entity<CastleApp>, cx: &mut VisualTestContext| {
+        assert!(edit_in_fork(app, cx, 0).is_empty());
+        app.update(cx, |app, _| {
+            assert_eq!(app.coding.threads.len(), 1);
+            let notice = app.coding.current_mut().notice.take().unwrap();
+            assert!(notice.contains("Load"), "{notice}");
+        });
+    };
+    refused(&app, cx);
+    // They are still missing while they load.
+    app.update(cx, |app, _| app.coding.current_mut().older = None);
+    refused(&app, cx);
+
+    app.update(cx, |app, cx| {
+        let earlier = Update::Earlier(vec![turn(Some("a"), "Fix the parser")]);
+        for update in [earlier, Update::OlderCursor(None)] {
+            app.coding.event(Event::Thread(key, update), cx);
+        }
+    });
+    assert_eq!(edit_in_fork(&app, cx, 1), [Some("a".into())]);
+
+    // Nothing comes before the first message, so there is nothing to keep.
+    cx.update(|window, cx| app.update(cx, |app, cx| app.select_thread(0, window, cx)));
+    assert!(edit_in_fork(&app, cx, 0).is_empty());
+    app.update(cx, |app, cx| {
+        let thread = app.coding.current();
+        assert_eq!(app.coding.threads.len(), 3);
+        assert_eq!(thread.draft.read(cx).value(), "Fix the parser");
+        assert_eq!(thread.notice, None);
+    });
+    session.shutdown();
+}

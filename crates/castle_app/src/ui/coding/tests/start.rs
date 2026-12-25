@@ -347,3 +347,23 @@ fn the_composer_hint_shows_only_before_the_first_message(cx: &mut gpui::TestAppC
     assert_eq!(hint(cx), "");
     session.shutdown();
 }
+
+#[gpui::test]
+fn a_missing_default_folder_never_opens_another_project(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session, folder) = open_projects(cx, temp.path());
+    let outside = temp.path().join("Example").canonicalize().unwrap();
+    choose_menu_item(cx, "code-project-menu", "Other folder…");
+    cx.simulate_path_prompt_response(|_| Some(vec![outside.clone()]));
+    cx.run_until_parked();
+    cx.simulate_input("Fix the parser");
+    click(cx, "code-send");
+    assert_eq!(checkout(&app, cx), Some(outside));
+
+    fs::rename(&folder, temp.path().join("moved")).unwrap();
+    click(cx, "code-new");
+    assert_eq!(checkout(&app, cx), None);
+    assert!(cx.debug_bounds("code-folder-error").is_some());
+    session.shutdown();
+}

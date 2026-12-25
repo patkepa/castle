@@ -129,6 +129,8 @@ struct Thread {
     started: Option<std::time::Instant>,
     unread: bool,
     older: Option<String>,
+    /// Earlier messages exist that aren't here, even while they load.
+    partial: bool,
     usage: String,
     questions: VecDeque<Questions>,
     skills: Vec<(String, PathBuf)>,
@@ -234,6 +236,7 @@ impl Thread {
             started: None,
             unread: false,
             older: None,
+            partial: false,
             usage: String::new(),
             questions: VecDeque::new(),
             skills: vec![],
@@ -398,7 +401,10 @@ impl Thread {
                 self.folds = folds.map(|(turn, fold)| (turn + added, fold)).collect();
                 return;
             }
-            Update::OlderCursor(cursor) => self.older = cursor,
+            Update::OlderCursor(cursor) => {
+                self.partial = cursor.is_some();
+                self.older = cursor;
+            }
             Update::Model(model) => {
                 self.model = model;
                 self.options.model = None;
@@ -691,7 +697,9 @@ impl Coding {
         Thread::new(agent, folder, options, !self.newline_on_enter(), window, cx)
     }
 
-    /// An empty thread in the default folder, or in `fallback` without one.
+    /// An empty thread in the default folder, or in `fallback` if none is set.
+    /// One that can't be opened leaves the thread without a project, as working
+    /// in another by surprise would be worse.
     fn new_chat(
         &mut self,
         agent: Agent,
@@ -699,7 +707,11 @@ impl Coding {
         window: &mut Window,
         cx: &mut Context<CastleApp>,
     ) -> Thread {
-        let folder = self.projects.open_default().or(fallback);
+        let folder = if self.projects.saved.folder.is_some() {
+            self.projects.open_default()
+        } else {
+            fallback
+        };
         self.new_thread_for(agent, folder, window, cx)
     }
 

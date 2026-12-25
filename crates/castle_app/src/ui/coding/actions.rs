@@ -478,15 +478,25 @@ impl CastleApp {
         let running = Some(t.model.clone()).filter(|model| !model.is_empty());
         let model = t.options.model.clone().or(running);
         let effort = t.options.effort.clone();
-        let last_turn = index
-            .and_then(|i| i.checked_sub(1))
-            .and_then(|i| t.turns[i].id.clone());
+        // A turn that never started has no ID, so the fork begins before it.
+        let earlier = &t.turns[..index.unwrap_or_default()];
+        let last_turn = earlier.iter().rev().find_map(|turn| turn.id.clone());
+        let skipped = earlier.last().is_some_and(|turn| turn.id.is_none());
+        if index.is_some() && last_turn.is_none() && t.partial {
+            self.coding.current_mut().notice =
+                Some("Load earlier messages first, so the fork can include them.".into());
+            cx.notify();
+            return;
+        }
         self.new_thread_here(window, cx);
         let t = self.coding.current_mut();
         t.options.model = model;
         t.options.effort = effort;
         if let Some(prompt) = prompt {
             t.set_draft(prompt, window, cx);
+        }
+        if skipped {
+            t.notice = Some("This fork leaves out a message the agent never finished.".into());
         }
         if index.is_some() && last_turn.is_none() {
             return;
