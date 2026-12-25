@@ -33,6 +33,16 @@ impl Project {
                 self.db.execute_batch(include_str!("sync.sql")).await?;
                 self.db.execute("INSERT INTO sync_state(singleton,endpoint) VALUES(1,?)", [endpoint]).await?;
                 self.db.execute("INSERT INTO sync_entry SELECT path,lower(hex(randomblob(16))),lower(hex(randomblob(16))) FROM entry", ()).await?;
+                let mut rows = self.db.query("SELECT path FROM entry", ()).await?;
+                let mut drawings = Vec::new();
+                while let Some(row) = rows.next().await? {
+                    let path = row.get::<String>(0)?;
+                    drawings.extend(drawing_identity(&path).map(|identity| (identity, path)));
+                }
+                drop(rows);
+                for (identity, path) in drawings {
+                    self.db.execute("UPDATE sync_entry SET identity=? WHERE path=?", params![identity, path]).await?;
+                }
                 self.db.execute("INSERT INTO sync_change(operation,identity,path,kind,size,digest,source)
                     SELECT s.head,s.identity,e.path,e.kind,e.size,e.digest,e.source FROM entry e JOIN sync_entry s ON s.path=e.path ORDER BY e.path", ()).await?;
                 self.db.execute("UPDATE project SET version=2", ()).await?;
@@ -70,7 +80,7 @@ impl Project {
                 Some(row.get::<String>(1)?),
                 row.get::<i64>(2)?,
             ),
-            None => (None, None, 0),
+            None => (drawing_identity(path), None, 0),
         };
         let row = self
             .db
@@ -108,7 +118,9 @@ impl Project {
 }
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use castle_sync::{Change, Client, Content, Entry, Request, Revision, validate_change};
+use castle_sync::{
+    Change, Client, Content, Entry, Request, Revision, drawing_identity, validate_change,
+};
 
 impl Project {
     pub fn project_id(&self) -> Result<String> {
@@ -538,6 +550,33 @@ fn allow_read_only(upload: Result<()>) -> Result<()> {
     }
 }
 
+async fn forget_identity(db: &Connection, identity: &str) -> Result<()> {
+    let row = db
+        .query("SELECT lower(hex(randomblob(16)))", ())
+        .await?
+        .next()
+        .await?
+        .context("Missing identity")?;
+    let fresh = row.get::<String>(0)?;
+    db.execute("BEGIN IMMEDIATE", ()).await?;
+    let result = async {
+        for statement in [
+            "UPDATE sync_change SET identity=? WHERE identity=?",
+            "UPDATE sync_entry SET identity=? WHERE identity=?",
+        ] {
+            db.execute(statement, params![fresh.as_str(), identity])
+                .await?;
+        }
+        db.execute("COMMIT", ()).await?;
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    if result.is_err() {
+        let _ = db.execute("ROLLBACK", ()).await;
+    }
+    result
+}
+
 fn upload(
     rt: &Runtime,
     db: &Connection,
@@ -592,10 +631,23 @@ fn upload(
                 }
             }
         }
-        let accepted: Revision = client.call(&Request::Push {
+        let started = change.entry.as_ref().filter(|_| change.parent.is_none());
+        let shared = started
+            .and_then(|entry| drawing_identity(&entry.path))
+            .filter(|identity| *identity == change.identity);
+        let push = Request::Push {
             project: id.to_owned(),
             change,
-        })?;
+        };
+        let accepted: Revision = match (client.call(&push), shared) {
+            // A server from before drawings takes this for a broken history.
+            // As an ordinary new file it can at worst be a conflict to review.
+            (Err(error), Some(identity)) if castle_sync::is_rejected(&error) => {
+                rt.block_on(forget_identity(db, &identity))?;
+                continue;
+            }
+            (accepted, _) => accepted?,
+        };
         *last = Some(accepted.change.operation);
         sequence = next;
     }

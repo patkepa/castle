@@ -1,6 +1,8 @@
 //! Wire types shared by replicas and the sync service.
 mod credentials;
+mod drawings;
 mod frontmatter;
+pub use drawings::{drawing_identity, is_drawing};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -149,6 +151,29 @@ fn has_canvas_elements(entries: [&Entry; 3]) -> bool {
     })
 }
 
+fn reconcile_drawing(
+    base: &Option<Entry>,
+    local: &Option<Entry>,
+    remote: &Option<Entry>,
+) -> Option<Entry> {
+    let (local, remote) = match (local, remote) {
+        (Some(local), Some(remote)) => (local, remote),
+        // Its file was removed while something was drawn on it.
+        (Some(entry), None) | (None, Some(entry)) => return Some(entry.clone()),
+        (None, None) => return None,
+    };
+    let text = |entry: &Entry| match &entry.content {
+        Content::Text { source } => Some(source.clone()),
+        _ => None,
+    };
+    let base = base.as_ref().and_then(text);
+    let source = drawings::merge(base.as_deref(), &text(local)?, &text(remote)?)?;
+    (local.path == remote.path && source.len() <= MAX_DOCUMENT_BYTES).then(|| Entry {
+        path: remote.path.clone(),
+        content: Content::Text { source },
+    })
+}
+
 /// Outer None indicates an unresolved conflict. Inner None is an agreed deletion.
 pub fn reconcile(
     base: &Option<Entry>,
@@ -157,6 +182,11 @@ pub fn reconcile(
 ) -> Option<Option<Entry>> {
     if let Some(value) = field(base, local, remote) {
         return Some(value);
+    }
+    if let Some(entry) = local.as_ref().or(remote.as_ref())
+        && is_drawing(&entry.path)
+    {
+        return reconcile_drawing(base, local, remote).map(Some);
     }
     let (b, l, r) = (base.as_ref()?, local.as_ref()?, remote.as_ref()?);
     let path = field(&b.path, &l.path, &r.path)?;
@@ -441,6 +471,13 @@ pub fn is_forbidden(error: &anyhow::Error) -> bool {
     matches!(
         error.downcast_ref::<ureq::Error>(),
         Some(ureq::Error::StatusCode(403))
+    )
+}
+/// The server understood the request and refuses it.
+pub fn is_rejected(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<ureq::Error>(),
+        Some(ureq::Error::StatusCode(400))
     )
 }
 impl Client {
