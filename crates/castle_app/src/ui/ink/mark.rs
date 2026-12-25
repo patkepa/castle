@@ -85,6 +85,11 @@ impl Mark {
         }
     }
 
+    /// Like `mapped`, for a place that the stroke then stays in.
+    pub(in crate::ui) fn moved(&self, transform: impl Fn(Position) -> Position) -> Self {
+        self.mapped(|point| sample(transform(point)))
+    }
+
     pub(in crate::ui) fn complete(&self) -> bool {
         self.kind != Kind::Arrow || (self.points.len() == 2 && self.points[0] != self.points[1])
     }

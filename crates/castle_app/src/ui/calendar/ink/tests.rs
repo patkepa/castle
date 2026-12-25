@@ -567,5 +567,7 @@ fn a_damaged_drawing_file_is_reported_and_kept(cx: &mut TestAppContext) {
             .app
             .read_with(page.cx, |app, _| app.calendar.error.clone());
         assert!(message.unwrap().contains("could not save"));
+        let is_shown = |app: &CastleApp, _: &gpui::App| app.calendar_ink.layer.any(|_| true);
+        assert!(!page.app.read_with(page.cx, is_shown));
     });
 }

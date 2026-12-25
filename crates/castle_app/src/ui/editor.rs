@@ -604,6 +604,7 @@ impl CastleApp {
             && !self.escape_code(window, cx)
             && !self.escape_people(cx)
             && !self.escape_calendar_ink(window, cx)
+            && !self.escape_note_ink(window, cx)
             && !self.cancel_calendar_confirmation(cx)
             && !self.close_calendar_details(window, cx)
         {

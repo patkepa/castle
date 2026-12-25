@@ -111,6 +111,7 @@ impl CastleApp {
         }
         if self.may_close(cx) {
             self.stop_playback(cx);
+            self.ink_saves.finish();
             return true;
         }
         if self.save_then(Leave::Close { quit }, cx) {

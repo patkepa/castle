@@ -1,12 +1,9 @@
 //! Drawing over the days of the calendar. Ink belongs to a date and a place
 //! in its column, never to an event, so nothing but the eraser removes it.
 use super::*;
-use crate::ui::{
-    ink::{self, Action, Change, Frame, Layer, Pointer, Tool, Tools},
-    text_input::{Redo, Undo},
-};
-use castle_runtime::DrawingPage;
-use gpui::{Bounds, FocusHandle, KeyDownEvent, Point, Window, canvas};
+use crate::ui::ink::{self, Action, Change, Frame, Layer, Pointer, Tool, Tools};
+use castle_runtime::{DrawingFile, DrawingPage};
+use gpui::{Bounds, FocusHandle, Point, Window, canvas};
 use serde::{Deserialize, Serialize};
 use std::{
     cell::RefCell,
@@ -226,13 +223,15 @@ impl CastleApp {
                         // Something was drawn or received since. Read again.
                         ink.months.remove(&month);
                     } else {
-                        match result {
-                            Ok(file) => ink.layer.load(|pin| month_of(pin.date) == month, &file),
-                            Err(error) => {
-                                let message = || format!("{error:#}");
-                                this.calendar.error.get_or_insert_with(message);
-                            }
-                        }
+                        // A file that cannot be read has nothing to show.
+                        let file = result.unwrap_or_else(|error| {
+                            let message = || format!("{error:#}");
+                            this.calendar.error.get_or_insert_with(message);
+                            DrawingFile::default()
+                        });
+                        let belongs = |pin: &Pin| month_of(pin.date) == month;
+                        let read = |pin: &serde_json::Value| Pin::deserialize(pin).ok();
+                        ink.layer.load(belongs, &file, read);
                     }
                     cx.notify();
                 });
@@ -326,20 +325,22 @@ impl CastleApp {
 
     /// Takes the drawing keys while drawing is on.
     pub(super) fn draws_on_calendar(&self, page: Div, cx: &mut Context<Self>) -> Div {
-        page.when(self.calendar_ink.on(), |page| {
-            page.track_focus(&self.calendar_ink.focus)
-                .key_context("CastleInk")
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                    if !event.keystroke.modifiers.modified()
-                        && let Some(tool) = Tool::shortcut(&event.keystroke.key)
-                    {
-                        this.use_calendar_ink_tools(Action::Tool(tool), window, cx);
-                        cx.stop_propagation();
-                    }
-                }))
-                .on_action(cx.listener(|this, _: &Undo, _, cx| this.step_calendar_ink(false, cx)))
-                .on_action(cx.listener(|this, _: &Redo, _, cx| this.step_calendar_ink(true, cx)))
-        })
+        if !self.calendar_ink.on() {
+            return page;
+        }
+        let (tools, steps) = (cx.weak_entity(), cx.weak_entity());
+        ink::keys(
+            page,
+            &self.calendar_ink.focus,
+            move |tool, window, cx| {
+                let _ = tools.update(cx, |this, cx| {
+                    this.use_calendar_ink_tools(Action::Tool(tool), window, cx);
+                });
+            },
+            move |forward, cx| {
+                let _ = steps.update(cx, |this, cx| this.step_calendar_ink(forward, cx));
+            },
+        )
     }
 
     pub(super) fn calendar_ink_surface(
@@ -378,7 +379,7 @@ impl CastleApp {
             _ if !ink.layer.is_drawing() => return false,
             Pointer::Move => ink.layer.extend(at, false, frame_of),
             Pointer::Up => {
-                let change = ink.layer.finish(at, frame_of);
+                let change = ink.layer.finish(at, frame_of, |_| None);
                 self.save_calendar_ink(change, cx);
             }
             Pointer::Cancel => {

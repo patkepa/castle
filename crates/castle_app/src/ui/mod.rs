@@ -94,6 +94,9 @@ fn import_test_project(folder: &std::path::Path) -> std::path::PathBuf {
     project
 }
 
+/// A narrower page has the drawing tools of a note below its toolbar.
+const NOTE_TOOLS_MIN_WIDTH: f32 = 720.;
+
 pub struct CastleApp {
     launcher: SessionLauncher,
     session: Option<LibrarySession>,
@@ -913,7 +916,9 @@ impl CastleApp {
                 },
             )
             .when(show_project && self.route.is_note(), |main| {
+                let is_narrow = self.page_width(window) < NOTE_TOOLS_MIN_WIDTH;
                 main.child(self.render_note_toolbar(window, cx))
+                    .children(is_narrow.then(|| self.note_ink_bar(cx)).flatten())
                     .when(self.note_history_open && self.editor.is_none(), |main| {
                         main.child(self.render_note_history(cx))
                     })
@@ -1025,8 +1030,11 @@ impl CastleApp {
             .page_toolbar(window, cx)
             .id("note-toolbar")
             .debug_selector(|| "note-toolbar".into());
+        let has_room = self.page_width(window) >= NOTE_TOOLS_MIN_WIDTH;
         self.document_drag_source(toolbar, cx)
             .child(div().flex_1())
+            .children(has_room.then(|| self.note_ink_tools(cx)).flatten())
+            .children(self.note_draw_button(self.metrics().canvas_action, cx))
             .when(!editing, |toolbar| {
                 toolbar.child(self.render_note_navigation(cx))
             })

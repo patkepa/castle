@@ -903,7 +903,7 @@ impl CastleApp {
                         NoteEvent::Undo => Some(false),
                         NoteEvent::Redo => Some(true),
                         NoteEvent::Edited => None,
-                        NoteEvent::Left | NoteEvent::Returned => return,
+                        NoteEvent::Drew | NoteEvent::Left | NoteEvent::Returned => return,
                     };
                     this.apply_canvas_edit(history, cx);
                 }

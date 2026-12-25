@@ -4,7 +4,7 @@ use super::{ERASER_RADIUS, Mark, Position, Tool, Tools};
 use crate::ui::canvas::{geometry::Rect, viewport::CanvasViewport};
 use castle_runtime::{DrawingChange, DrawingFile, DrawingPage};
 use gpui::{Bounds, ContentMask, Pixels, Point, Window, point, px};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::Serialize;
 use serde_json::Value;
 use std::{
     cell::RefCell,
@@ -42,19 +42,31 @@ impl Frame {
         let (x, y) = self.offset(at);
         (x / self.scale.0, y / self.scale.1)
     }
-}
 
-pub(in crate::ui) trait Pin:
-    Clone + PartialEq + Serialize + DeserializeOwned
-{
+    /// The same place, as measured from another frame.
+    fn within(&self, (x, y): Position, other: &Self) -> Position {
+        let (left, top) = other.offset(self.origin);
+        (
+            (x * self.scale.0 + left) / other.scale.0,
+            (y * self.scale.1 + top) / other.scale.1,
+        )
+    }
+
+    /// Pixels from the origin as they are on the screen.
+    fn on_screen(&self, rect: Rect) -> Bounds<Pixels> {
+        let corner = |x: i64, y: i64| self.origin + point(px(x as f32), px(y as f32));
+        Bounds::from_corners(
+            corner(rect.x, rect.y),
+            corner(rect.x + rect.width, rect.y + rect.height),
+        )
+    }
 }
-impl<P: Clone + PartialEq + Serialize + DeserializeOwned> Pin for P {}
 
 pub(in crate::ui) struct Stroke<P> {
     id: String,
     pub(in crate::ui) pin: P,
     mark: Mark,
-    /// As it is in the file, with anything a newer Castle added.
+    /// As it was in the file, with anything a newer Castle added.
     value: Value,
     on_screen: RefCell<Option<((f64, f64), Rc<(Mark, Rect)>)>>,
 }
@@ -70,29 +82,34 @@ fn new_id() -> String {
     format!("ink-{:016x}{:016x}", random(), random())
 }
 
-impl<P: Pin> Stroke<P> {
+impl<P> Stroke<P> {
     fn new(pin: P, mark: Mark) -> Self {
         let id = new_id();
-        let mut value = mark.write(&id);
-        value["pin"] = serde_json::to_value(&pin).unwrap_or_default();
         Self {
+            value: mark.write(&id),
             id,
             pin,
             mark,
-            value,
             on_screen: RefCell::default(),
         }
     }
 
     /// `None` for what this version cannot draw. It stays in the file.
-    fn read(value: &Value) -> Option<Self> {
+    fn read(value: &Value, pin: impl Fn(&Value) -> Option<P>) -> Option<Self> {
         Some(Self {
             id: value["id"].as_str().filter(|id| !id.is_empty())?.to_owned(),
-            pin: P::deserialize(&value["pin"]).ok()?,
+            pin: pin(&value["pin"])?,
             mark: Mark::read(value)?,
             value: value.clone(),
             on_screen: RefCell::default(),
         })
+    }
+
+    /// As it goes into the file, where `pin` is what it belongs to.
+    fn value(&self, pin: Value) -> Value {
+        let mut value = self.value.clone();
+        value["pin"] = pin;
+        value
     }
 
     /// The stroke in pixels from its frame's origin, with its bounds.
@@ -134,7 +151,7 @@ pub(in crate::ui) struct Change<P> {
     remove: Vec<Rc<Stroke<P>>>,
 }
 
-impl<P: Pin> Change<P> {
+impl<P: Serialize> Change<P> {
     /// The change to each file, given the page that a pin belongs to.
     pub(in crate::ui) fn by_page(
         self,
@@ -153,7 +170,8 @@ impl<P: Pin> Change<P> {
                 });
             let change = &mut pages[index].1;
             if put {
-                change.put.push(stroke.value.clone());
+                let pin = serde_json::to_value(&stroke.pin).unwrap_or_default();
+                change.put.push(stroke.value(pin));
             } else {
                 change.remove.push(stroke.id.clone());
             }
@@ -180,17 +198,36 @@ impl<P> Default for Layer<P> {
     }
 }
 
-impl<P: Pin> Layer<P> {
+impl<P: Clone> Layer<P> {
     /// Replaces the strokes of one file, which are those that `belongs` tells.
-    pub(in crate::ui) fn load(&mut self, belongs: impl Fn(&P) -> bool, file: &DrawingFile) {
+    /// `pin` reads what a stroke in it belongs to.
+    pub(in crate::ui) fn load(
+        &mut self,
+        belongs: impl Fn(&P) -> bool,
+        file: &DrawingFile,
+        pin: impl Fn(&Value) -> Option<P>,
+    ) {
         self.strokes.retain(|stroke| !belongs(&stroke.pin));
-        let strokes = file.strokes.iter().filter_map(Stroke::read);
+        let strokes = file.strokes.iter();
+        let strokes = strokes.filter_map(|value| Stroke::read(value, &pin));
         self.strokes
             .extend(strokes.filter(|stroke| belongs(&stroke.pin)).map(Rc::new));
     }
 
     pub(in crate::ui) fn any(&self, matches: impl Fn(&P) -> bool) -> bool {
         self.strokes.iter().any(|stroke| matches(&stroke.pin))
+    }
+
+    pub(in crate::ui) fn holds(&self, id: &str) -> bool {
+        self.strokes.iter().any(|stroke| stroke.id == id)
+    }
+
+    /// Every stroke as it goes into the file, by ID.
+    pub(in crate::ui) fn values(&self, pin: impl Fn(&P) -> Value) -> Vec<(String, Value)> {
+        let strokes = self.strokes.iter();
+        strokes
+            .map(|stroke| (stroke.id.clone(), stroke.value(pin(&stroke.pin))))
+            .collect()
     }
 
     pub(in crate::ui) fn is_drawing(&self) -> bool {
@@ -252,18 +289,25 @@ impl<P: Pin> Layer<P> {
         }
     }
 
-    /// Ends the stroke or the sweep and tells what it changed.
+    /// Ends the stroke or the sweep and tells what it changed. `settle` can
+    /// pin the stroke elsewhere, now that it is clear where it is.
     pub(in crate::ui) fn finish(
         &mut self,
         at: Point<Pixels>,
         frame_of: impl Fn(&P) -> Option<Frame>,
+        settle: impl FnOnce(Bounds<Pixels>) -> Option<(P, Frame)>,
     ) -> Option<Change<P>> {
         self.extend(at, true, frame_of);
         let step = match self.draft.take()? {
-            Draft::Draw { pin, mark, .. } => {
+            Draft::Draw { pin, frame, mark } => {
                 if !mark.complete() {
                     return None;
                 }
+                let bounds = frame.on_screen(scaled(&mark, frame.scale).bounds());
+                let (pin, mark) = match settle(bounds) {
+                    Some((pin, to)) => (pin, mark.moved(|at| frame.within(at, &to))),
+                    None => (pin, mark),
+                };
                 Step::Drew(Rc::new(Stroke::new(pin, mark)))
             }
             Draft::Erase { removed, .. } => {
@@ -353,7 +397,7 @@ pub(in crate::ui) struct Picture<P> {
     draft: Option<(P, Mark)>,
 }
 
-impl<P: Pin> Picture<P> {
+impl<P> Picture<P> {
     pub(in crate::ui) fn paint(&self, frame_of: impl Fn(&P) -> Option<Frame>, window: &mut Window) {
         for stroke in &self.strokes {
             let Some(frame) = frame_of(&stroke.pin) else {
@@ -361,12 +405,7 @@ impl<P: Pin> Picture<P> {
             };
             let on_screen = stroke.on_screen(frame.scale);
             let (mark, bounds) = &*on_screen;
-            let corner = |x: f64, y: f64| frame.origin + point(px(x as f32), px(y as f32));
-            let (left, top) = (bounds.x as f64, bounds.y as f64);
-            let (width, height) = (bounds.width as f64, bounds.height as f64);
-            let bounds =
-                Bounds::from_corners(corner(left, top), corner(left + width, top + height));
-            if bounds.intersects(&frame.clip) {
+            if frame.on_screen(*bounds).intersects(&frame.clip) {
                 paint(mark, &frame, window);
             }
         }

@@ -1904,3 +1904,60 @@ fn editing_links_preserves_titles_and_inline_styles_and_undo() {
     );
     assert!(editor.undo());
 }
+
+#[test]
+fn blocks_have_the_numbers_they_get_when_the_file_is_read_again() {
+    let number = |state: &EditorState, text: &str| {
+        let blocks = state.document().blocks().iter();
+        let id = blocks
+            .clone()
+            .find(|block| block.text().is_some_and(|it| it.text == text))
+            .unwrap_or_else(|| panic!("{text:?}"))
+            .id();
+        let numbers = state.document().numbers_in_file();
+        numbers
+            .into_iter()
+            .find(|(block, _)| *block == id)
+            .unwrap()
+            .1
+    };
+    // The heading repeats the title, so the page shows it as the title.
+    let mut state = EditorState::for_note("# Walk\n\nOne\n\n- two\n\nThree\n", "walk.md");
+    assert_eq!(
+        ["One", "two", "Three"].map(|text| number(&state, text)),
+        [1, 2, 3]
+    );
+
+    // An empty paragraph is not in the file until something is typed there.
+    let end = |state: &EditorState, text: &str| {
+        let blocks = state.document().blocks().iter();
+        let id = blocks
+            .clone()
+            .find(|block| block.text().is_some_and(|it| it.text == text));
+        Position {
+            block: id.unwrap().id(),
+            cell: None,
+            offset: text.len(),
+        }
+    };
+    let caret = end(&state, "One");
+    state.select(Selection {
+        anchor: caret,
+        head: caret,
+    });
+    state.enter();
+    assert_eq!(
+        ["One", "", "two", "Three"].map(|text| number(&state, text)),
+        [1, 2, 2, 3]
+    );
+    state.insert("New", Instant::now());
+    assert_eq!(
+        ["One", "New", "two", "Three"].map(|text| number(&state, text)),
+        [1, 2, 3, 4]
+    );
+    let again = EditorState::for_note(&state.document().write(), "walk.md");
+    assert_eq!(
+        ["One", "New", "two", "Three"].map(|text| number(&again, text)),
+        [1, 2, 3, 4]
+    );
+}

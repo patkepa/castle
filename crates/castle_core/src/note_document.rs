@@ -104,6 +104,23 @@ impl NoteDocument {
         self.blocks.iter().position(|block| block.id == id)
     }
 
+    /// Which block of the file each block is, counting from zero. A file does
+    /// not hold empty paragraphs, so these have the number of the next block.
+    pub fn numbers_in_file(&self) -> Vec<(BlockId, usize)> {
+        let shown = self.shown().into_iter().map(|shown| shown.block.id);
+        let mut shown = shown.peekable();
+        let title = self.frame.title.as_ref();
+        let mut number = usize::from(title.is_some_and(|title| title.has_heading));
+        let blocks = self.blocks.iter();
+        blocks
+            .map(|block| {
+                let here = (block.id, number);
+                number += usize::from(shown.next_if_eq(&block.id).is_some());
+                here
+            })
+            .collect()
+    }
+
     /// The block after it begins the containers that this one began and both
     /// were in.
     pub fn remove(&mut self, id: BlockId) -> Option<Block> {

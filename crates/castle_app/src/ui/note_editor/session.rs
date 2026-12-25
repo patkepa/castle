@@ -7,8 +7,8 @@ use std::{
 };
 
 use castle_runtime::{
-    AppSnapshot, CatalogNote, LibraryClient, NoteDocument, NoteForm, SaveSourceInput, SessionEpoch,
-    SourceConflict, SourceDocument,
+    AppSnapshot, CatalogNote, DrawingFile, DrawingPage, LibraryClient, NoteDocument, NoteForm,
+    SaveSourceInput, SessionEpoch, SourceConflict, SourceDocument,
 };
 use gpui::{
     AnyElement, App, Context, Entity, EntityId, Subscription, Task, Window, div, prelude::*, rgb,
@@ -108,6 +108,10 @@ impl OpenNote {
 
     pub(in crate::ui) fn scroll_position(&self, cx: &App) -> Option<gpui::ListOffset> {
         Some(self.editor()?.read(cx).list.logical_scroll_top())
+    }
+
+    pub(super) fn is_note(&self, note_id: &str) -> bool {
+        self.note_id == note_id
     }
 
     fn ready(&mut self) -> Option<&mut Ready> {
@@ -416,7 +420,10 @@ impl CastleApp {
         cx.spawn(async move |this, cx| {
             let id = note_id.clone();
             let source = background
-                .spawn(async move { client.read_source(id) })
+                .spawn(async move {
+                    let source = client.read_source(id.clone())?;
+                    anyhow::Ok((source, client.drawings(DrawingPage::Note(id))))
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 let is_waiting = this.open_note.as_ref().is_some_and(|open| {
@@ -426,7 +433,13 @@ impl CastleApp {
                 });
                 if is_waiting {
                     let state = match source {
-                        Ok(source) => this.show_note(&source, created, cx),
+                        Ok((source, ink)) => {
+                            let ink = ink.unwrap_or_else(|reason| {
+                                this.show_context_feedback(format!("{reason:#}"), cx);
+                                DrawingFile::default()
+                            });
+                            this.show_note(&source, &ink, created, cx)
+                        }
                         Err(reason) => State::Unreadable(format!("{reason:#}")),
                     };
                     this.open_note = Some(OpenNote {
@@ -444,6 +457,7 @@ impl CastleApp {
     fn show_note(
         &mut self,
         source: &SourceDocument,
+        ink: &DrawingFile,
         created: bool,
         cx: &mut Context<Self>,
     ) -> State {
@@ -455,6 +469,7 @@ impl CastleApp {
         );
         let editor = cx.new(|cx| {
             let mut editor = NoteEditor::new(&source.markdown, host, cx);
+            editor.show_ink(ink, cx);
             editor.focus_new_body = created;
             // Rendering consumes pending_heading before the async read
             // finishes. The committed destination still has the anchor.
@@ -487,6 +502,7 @@ impl CastleApp {
                     this.schedule_save(cx);
                 }
             }
+            NoteEvent::Drew => this.save_note_ink(cx),
             NoteEvent::Left => this.save_open_note(cx),
             // Nothing says when another program writes the file.
             NoteEvent::Returned => this.check_open_note(cx),
@@ -604,9 +620,22 @@ impl CastleApp {
         if check_again || seen == Seen::Look {
             self.check_open_note(cx);
         }
+        // Drawn while the text was being saved.
+        self.save_note_ink(cx);
         self.go_on(cx);
         self.schedule_save(cx);
         cx.notify();
+    }
+
+    /// The open note, if its file has the text that is on the screen.
+    pub(super) fn saved_note(&self) -> Option<(String, Entity<NoteEditor>)> {
+        let open = self.open_note.as_ref()?;
+        let State::Ready(ready) = &open.state else {
+            return None;
+        };
+        let is_current = self.client.as_ref()?.epoch() == open.epoch;
+        let is_saved = !ready.saving.is_unsaved() && ready.writing.is_none();
+        (is_current && is_saved).then(|| (open.note_id.clone(), ready.editor.clone()))
     }
 
     pub(super) fn open_note_form(
@@ -759,6 +788,7 @@ impl CastleApp {
 
     /// The last chance. Quitting does not wait for other threads.
     pub(in crate::ui) fn save_before_quitting(&mut self, cx: &mut Context<Self>) {
+        self.ink_saves.finish();
         if self.allow_close {
             return;
         }
