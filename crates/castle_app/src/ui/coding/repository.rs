@@ -107,15 +107,17 @@ impl CastleApp {
                     return;
                 };
                 t.repo.action = false;
+                let agent = t.agent;
                 match result {
                     Ok(folder) => {
                         let focused = app.coding.current().key() == key;
                         let mut thread =
-                            Thread::new(Some(folder.clone()), &app.coding.preferences, window, cx);
+                            app.coding
+                                .new_thread_for(agent, Some(folder.clone()), window, cx);
                         thread.notice = Some(CREATED.into());
                         app.coding.remember(&folder);
                         app.coding.threads.push(thread);
-                        app.coding.send(Action::List(folder));
+                        app.coding.send_to(agent, Action::List(folder));
                         if focused {
                             app.select_thread(app.coding.threads.len() - 1, window, cx);
                         }

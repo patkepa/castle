@@ -1,0 +1,258 @@
+//! Codex and Claude side by side. Neither CLI is started here.
+use super::*;
+
+fn ready(owner: &str, plan: &str) -> Event {
+    Event::Ready {
+        owner: owner.into(),
+        plan: plan.into(),
+    }
+}
+
+fn opened(id: &str) -> Update {
+    Update::Opened {
+        id: id.into(),
+        model: "claude-opus-5-6".into(),
+        history: None,
+    }
+}
+
+fn claude(app: &Entity<CastleApp>, cx: &mut VisualTestContext, event: Event) {
+    app.update(cx, |app, cx| app.coding.receive(Agent::Claude, event, cx));
+    cx.run_until_parked();
+}
+
+fn write(cx: &mut VisualTestContext, app: &Entity<CastleApp>, text: &str) {
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.coding.current_mut().set_draft(text.into(), window, cx);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn claude_works_without_codex_and_signs_in_through_its_own_cli(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session) = code_window(cx, temp.path());
+    app.update(cx, |app, cx| app.coding.event(Event::MissingCli, cx));
+    click(cx, "code-use-claude");
+    let refused = "Code only uses a Claude subscription.";
+    claude(&app, cx, Event::SignedOut(Some(refused.into())));
+    assert!(cx.debug_bounds("code-sign-in").is_none());
+    app.update(cx, |app, _| {
+        assert_eq!(app.coding.active().notice.as_deref(), Some(refused));
+    });
+    cx.update(|window, cx| {
+        use gpui_kit::test::TestWindowExt;
+        window.click("code-copy-login", cx);
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some("claude auth login"));
+    });
+    claude(&app, cx, ready("a", "Claude Pro"));
+    click(cx, "code-folder");
+    cx.simulate_path_prompt_response(|_| Some(vec![temp.path().join("Example")]));
+    cx.run_until_parked();
+    write(cx, &app, "Update the parser");
+    click(cx, "code-send");
+    app.update(cx, |app, cx| {
+        assert!(matches!(
+            app.coding.commands.pop(),
+            Some(Action::Send { .. })
+        ));
+        assert_eq!(app.coding.current().agent, Agent::Claude);
+        assert_eq!(app.coding.plan_label(), "Claude Pro");
+        app.flush_code(cx);
+        let saved = fs::read_to_string(temp.path().join("cache/code/agent.json")).unwrap();
+        assert_eq!(saved, "\"Claude\"");
+    });
+    session.shutdown();
+}
+
+#[gpui::test]
+fn offers_the_only_installed_agent_until_someone_chooses(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let (app, cx, session) = code_window(cx, temp.path());
+    claude(&app, cx, ready("a", "Claude Pro"));
+    app.update(cx, |app, cx| {
+        assert_eq!(app.coding.agent(), Agent::Codex);
+        app.coding.event(Event::MissingCli, cx);
+    });
+    cx.run_until_parked();
+    app.update(cx, |app, cx| {
+        assert_eq!(app.coding.agent(), Agent::Claude);
+        app.flush_code(cx);
+        assert!(!temp.path().join("cache/code/agent.json").exists());
+    });
+    click(cx, "code-use-codex");
+    app.update(cx, |app, _| {
+        assert_eq!(app.coding.agent(), Agent::Codex);
+    });
+    session.shutdown();
+}
+
+#[gpui::test]
+fn both_agents_work_at_once_and_an_account_change_affects_only_its_own(
+    cx: &mut gpui::TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session) = open_example(cx, temp.path(), |_| {});
+    claude(&app, cx, ready("a", "Claude Pro"));
+    write(cx, &app, "Codex task");
+    click(cx, "code-send");
+    let codex_key = app.update(cx, |app, _| app.coding.current().key());
+    cx.simulate_keystrokes("cmd-shift-n");
+    cx.run_until_parked();
+    write(cx, &app, "Claude task");
+    app.update(cx, |app, _| {
+        // A skill belongs to one agent. A file does not.
+        app.coding.current_mut().options.attachments = vec![
+            Attachment::Skill {
+                name: "review".into(),
+                path: "review".into(),
+            },
+            Attachment::Path("notes/plan.md".into()),
+        ];
+        app.coding.commands.clear();
+    });
+    choose_menu_item(cx, "code-agent", "Claude");
+    let claude_key = app.update(cx, |app, cx| {
+        let t = app.coding.current();
+        assert_eq!((t.agent, t.options.attachments.len()), (Agent::Claude, 1));
+        assert_eq!(t.draft.read(cx).value(), "Claude task");
+        assert!(matches!(app.coding.commands[0], Action::Close(key) if key == t.key()));
+        // An answer the previous agent was still preparing.
+        let key = t.key();
+        let skills = vec![("old".into(), "old".into())];
+        app.coding.event(
+            Event::Thread(key, Update::Skills(temp.path().into(), skills)),
+            cx,
+        );
+        assert!(app.coding.current().skills.is_empty());
+        // Two threads can't edit one checkout at once, so move the first.
+        app.coding.threads[0].folder = None;
+        key
+    });
+    click(cx, "code-send");
+    assert!(cx.debug_bounds("code-agent").is_none());
+    claude(&app, cx, Event::Thread(claude_key, opened("claude-1")));
+    app.update(cx, |app, cx| {
+        assert!(app.coding.threads.iter().all(Thread::busy));
+        app.coding
+            .receive(Agent::Claude, ready("b", "Claude Max"), cx);
+    });
+    cx.run_until_parked();
+    app.update(cx, |app, cx| {
+        let coding = &app.coding;
+        let codex = coding
+            .threads
+            .iter()
+            .find(|t| t.key() == codex_key)
+            .unwrap();
+        assert!(codex.busy() && coding.codex.ready());
+        assert!(coding.threads.iter().all(|t| t.key() != claude_key));
+        // The page stays with the agent whose account changed.
+        assert_eq!(coding.agent(), Agent::Claude);
+        assert!(coding.current().turns.is_empty());
+        assert!(coding.claude.preferences.threads.is_empty());
+        app.coding
+            .receive(Agent::Claude, Event::Disconnected("Gone".into()), cx);
+        assert!(app.coding.threads[0].busy());
+        assert!(!app.coding.ready());
+    });
+    session.shutdown();
+}
+
+#[gpui::test]
+fn lists_claude_threads_started_here_and_drops_missing_ones(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session) = open_example(cx, temp.path(), |_| {});
+    claude(&app, cx, ready("a", "Claude Pro"));
+    choose_menu_item(cx, "code-agent", "Claude");
+    write(cx, &app, "Fix the parser");
+    click(cx, "code-send");
+    let key = app.update(cx, |app, _| app.coding.current().key());
+    for update in [
+        opened("claude-1"),
+        Update::Finished(None),
+        Update::Renamed("Parser".into()),
+    ] {
+        claude(&app, cx, Event::Thread(key, update));
+    }
+    // Another account sees nothing, and the first one gets its list back.
+    claude(&app, cx, ready("b", "Claude Pro"));
+    claude(&app, cx, ready("a", "Claude Pro"));
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.open_code_project(temp.path().join("Example"), None, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    app.update(cx, |app, _| {
+        let folder = app.coding.current().folder.clone().unwrap();
+        let recent = app.coding.recent_threads(&folder);
+        assert_eq!(recent.len(), 1);
+        assert_eq!(
+            (recent[0].0, &*recent[0].1.title),
+            (Agent::Claude, "Parser")
+        );
+    });
+    click(cx, "code-recent-0");
+    let key = app.update(cx, |app, _| {
+        assert!(matches!(
+            app.coding.commands.pop(),
+            Some(Action::Resume { id, .. }) if id == "claude-1"
+        ));
+        app.coding.current().key()
+    });
+    claude(
+        &app,
+        cx,
+        Event::Thread(key, Update::Missing("Claude no longer has it.".into())),
+    );
+    app.update(cx, |app, _| {
+        let t = app.coding.current();
+        assert!(t.unsent() && t.notice.is_some());
+        let folder = t.folder.clone().unwrap();
+        assert!(app.coding.recent_threads(&folder).is_empty());
+        assert!(app.coding.claude.preferences.threads.is_empty());
+    });
+    session.shutdown();
+}
+
+#[gpui::test]
+fn typing_and_project_settings_do_not_depend_on_the_agent(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session) = open_example(cx, temp.path(), |_| {});
+    claude(&app, cx, ready("a", "Claude Pro"));
+    click(cx, "code-settings");
+    cx.update(|window, cx| {
+        use gpui_kit::test::TestWindowExt;
+        window.click("code-send-on-enter", cx);
+    });
+    app.update(cx, |app, _| {
+        let path = temp.path().join("Example").canonicalize().unwrap();
+        app.coding
+            .set_project_context(&path, Some("Use tabs".into()));
+        app.coding.toggle_favorite(&path);
+    });
+    click(cx, "code-panel-close");
+    choose_menu_item(cx, "code-agent", "Claude");
+    app.update(cx, |app, _| {
+        let path = temp.path().join("Example").canonicalize().unwrap();
+        let coding = &mut app.coding;
+        assert_eq!(coding.agent(), Agent::Claude);
+        assert!(coding.claude.preferences.newline_on_enter && coding.newline_on_enter());
+        assert_eq!(coding.project_context(&path).unwrap(), "Use tabs");
+        assert_eq!(coding.projects(), std::slice::from_ref(&path));
+        coding.toggle_favorite(&path);
+        assert!(!coding.favorite_project(&path));
+        coding.set_project_context(&path, None);
+        assert!(coding.project_context(&path).is_none());
+    });
+    session.shutdown();
+}

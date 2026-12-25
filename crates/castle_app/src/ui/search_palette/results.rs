@@ -59,8 +59,8 @@ const PAGES: [(&str, &str, &str, &str, &str); 7] = [
     ),
     (
         "Code",
-        "Work on a local project with Codex",
-        "agent agents ai coding codex developer threads chat",
+        "Work on a local project with Codex or Claude",
+        "agent agents ai coding codex claude developer threads chat",
         "/code",
         "diagram-tree",
     ),

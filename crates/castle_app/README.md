@@ -43,21 +43,31 @@ it closes the window.
 
 ## Code
 
-On Mac, install the [Codex CLI](https://developers.openai.com/codex/cli/) and
-open **Code** in the top bar. Castle uses the CLI’s ChatGPT sign-in. If
-prompted, choose **Sign in with ChatGPT** and finish in the browser. Your
-plan’s Codex limits and credits apply. Code has no API-key fallback.
+Code works with Codex, Claude or both. Install the
+[Codex CLI](https://developers.openai.com/codex/cli/) or
+[Claude Code](https://code.claude.com/docs/en/setup) on your Mac and open
+**Code** in the top bar. Your plan’s limits apply. Code has no API-key
+fallback.
 
-After sign-in, **Usage** at the bottom of the thread list shows the Codex
-window with the lowest percentage left. Hover over it to see your OpenAI
-plan, the remaining percentage for each limit and automatic reset times.
+- For Codex, Castle uses the CLI’s ChatGPT sign-in. If prompted, choose
+  **Sign in with ChatGPT** and finish in the browser.
+- For Claude, run `claude auth login` in Terminal and use your Claude
+  subscription. Castle never signs in to Claude itself.
+
+Choose the agent for a new thread before sending the first message. It
+stays with that thread. Threads with different agents can run at once.
+
+After sign-in, **Usage** at the bottom of the thread list shows the limit
+with the lowest percentage left for the selected thread’s agent. Hover over
+it to see your plan, the remaining percentage for each limit and automatic
+reset times.
 When Codex reports available resets, the same panel shows how many you
 have and when they expire. All times use your local time zone.
 
 Choose a trusted folder. In `cargo xtask dev`, **Open Castle checkout** selects
 the checkout that launched Castle. Ask for a plan, a review or a change
-in the same thread. Codex can edit files, run commands and send source
-and command output to OpenAI. Inspect requests for additional access
+in the same thread. The agent can edit files, run commands and send source
+and command output to OpenAI or Anthropic. Inspect requests for additional access
 before choosing **Allow once**.
 
 Open **Code settings** with the gear, even before choosing a folder.

@@ -281,7 +281,7 @@ fn unsent_comments_survive_closing_castle(cx: &mut gpui::TestAppContext) {
     app.update(cx, |app, cx| {
         assert!(app.coding.current().has_draft(cx));
         app.flush_code(cx);
-        let saved = fs::read_to_string(app.coding.cache.as_ref().unwrap()).unwrap();
+        let saved = fs::read_to_string(app.coding.codex.cache.as_ref().unwrap()).unwrap();
         let saved: recovery::Preferences = serde_json::from_str(&saved).unwrap();
         assert_eq!(
             saved.drafts[0].message.prompt,

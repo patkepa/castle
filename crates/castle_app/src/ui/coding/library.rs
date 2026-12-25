@@ -90,8 +90,10 @@ impl CastleApp {
                             window,
                             cx,
                         );
-                        t.notice =
-                            Some("Review the attached text before sending it to Codex.".into());
+                        t.notice = Some(format!(
+                            "Review the attached text before sending it to {}.",
+                            t.agent.name()
+                        ));
                     }
                     Err(error) => t.notice = Some(error.to_string()),
                 }
@@ -104,7 +106,7 @@ impl CastleApp {
     pub(super) fn insert_code_context(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let folder = self.coding.current().folder.as_ref();
         let Some(text) = folder
-            .and_then(|f| self.coding.preferences.memory.get(f.path()))
+            .and_then(|f| self.coding.project_context(f.path()))
             .cloned()
         else {
             return;
@@ -130,10 +132,11 @@ impl CastleApp {
             return column();
         };
         let path = folder.path().to_owned();
-        let saved = self.coding.preferences.memory.get(&path);
-        let mut view = column().child(caption(
-            "Save text on this device. Insert it into a message to share it with Codex.",
-        ));
+        let saved = self.coding.project_context(&path);
+        let mut view = column().child(caption(format!(
+            "Save text on this device. Insert it into a message to share it with {}.",
+            t.agent.name()
+        )));
         let label = if saved.is_some() {
             "Replace with draft"
         } else {
@@ -145,8 +148,7 @@ impl CastleApp {
                 .disabled(t.draft.read(cx).value().trim().is_empty())
                 .on_click(cx.listener(move |app, _, _, cx| {
                     let text = app.coding.current().draft.read(cx).value().to_string();
-                    app.coding.preferences.memory.insert(target.clone(), text);
-                    app.coding.dirty = true;
+                    app.coding.set_project_context(&target, Some(text));
                     cx.notify();
                 })),
         );
@@ -167,8 +169,7 @@ impl CastleApp {
                 ))
                 .child(button("code-forget", "Forget").on_click(cx.listener(
                     move |app, _, _, cx| {
-                        app.coding.preferences.memory.remove(&path);
-                        app.coding.dirty = true;
+                        app.coding.set_project_context(&path, None);
                         cx.notify();
                     },
                 )));
@@ -223,7 +224,8 @@ impl CastleApp {
                     match result {
                         Ok(_) => app.show_context_feedback("Saved answer to Notes", cx),
                         Err(error) => {
-                            app.coding.notice = Some(format!("Couldn’t save note. {error}"));
+                            app.coding.active_mut().notice =
+                                Some(format!("Couldn’t save note. {error}"));
                             cx.notify();
                         }
                     }

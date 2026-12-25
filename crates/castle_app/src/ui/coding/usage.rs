@@ -1,6 +1,6 @@
 //! Account usage is shared across Code threads, independent of their context windows.
 use super::{
-    Action, CastleApp, Coding, Connection,
+    Action, Agent, CastleApp, Coding,
     view::{caption, column, row},
 };
 use crate::{theme::*, ui::icons::icon};
@@ -97,8 +97,15 @@ fn usage_meter(index: usize, group: &str, window: &UsageWindow) -> Div {
 }
 
 impl Coding {
+    fn provider(&self) -> &'static str {
+        match self.agent() {
+            Agent::Codex => "OpenAI",
+            Agent::Claude => "Claude",
+        }
+    }
+
     pub(super) fn usage_remaining(&self) -> String {
-        let Some(usage) = &self.account_usage else {
+        let Some(usage) = &self.active().account_usage else {
             return "Checking…".into();
         };
         usage
@@ -116,7 +123,7 @@ impl Coding {
     }
 
     pub(super) fn usage_summary(&self) -> String {
-        let Some(usage) = &self.account_usage else {
+        let Some(usage) = &self.active().account_usage else {
             return "Checking usage…".into();
         };
         let mut lines = usage
@@ -154,10 +161,15 @@ impl Coding {
             .child(
                 row()
                     .justify_between()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("OpenAI"))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.provider()),
+                    )
                     .child(caption(self.plan_label()).truncate()),
             );
         let Some(usage) = self
+            .active()
             .account_usage
             .as_ref()
             .filter(|u| !u.groups.is_empty() || u.resets.is_some())
@@ -166,7 +178,7 @@ impl Coding {
         };
         let mut index = 0;
         for group in &usage.groups {
-            if usage.groups.len() > 1 || group.name != "Codex" {
+            if usage.groups.len() > 1 || group.name != self.agent().name() {
                 details = details.child(caption(group.name.clone()).truncate());
             }
             for window in group.windows() {
@@ -194,7 +206,7 @@ impl Coding {
 impl CastleApp {
     pub(in crate::ui) fn code_usage_footer(&self, cx: &Context<Self>) -> Option<Div> {
         let coding = &self.coding;
-        if !matches!(coding.connection, Connection::Ready(_)) {
+        if !coding.ready() {
             return None;
         }
         let app = cx.weak_entity();
@@ -205,7 +217,8 @@ impl CastleApp {
                     .debug_selector(|| "code-usage".into())
                     .role(Role::Group)
                     .aria_label(format!(
-                        "OpenAI usage, {}, {}",
+                        "{} usage, {}, {}",
+                        coding.provider(),
                         coding.plan_label(),
                         coding.usage_summary()
                     ))

@@ -26,7 +26,7 @@ pub enum Content {
 
 const OUTPUT_LIMIT: usize = 32 * 1024;
 
-fn trim_output(text: &mut String) {
+pub(super) fn trim_output(text: &mut String) {
     if text.len() > OUTPUT_LIMIT {
         text.replace_range(..text.ceil_char_boundary(text.len() - OUTPUT_LIMIT), "…\n");
     }

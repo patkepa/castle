@@ -5,6 +5,7 @@ use castle_runtime::{LibrarySession, LibrarySessionOptions, RuntimeEvent};
 use gpui::{Modifiers, VisualTestContext, size};
 use std::{fs, path::Path, time::Duration};
 
+mod agents;
 mod review;
 mod suggestions;
 
@@ -527,7 +528,7 @@ fn steers_queues_and_recovers_without_replaying_work(cx: &mut gpui::TestAppConte
             "A second change"
         );
         app.flush_code(cx);
-        let path = app.coding.cache.clone().unwrap();
+        let path = app.coding.codex.cache.clone().unwrap();
         let data = fs::read_to_string(path).unwrap();
         assert!(data.contains("A second change"));
         assert!(!data.contains("Only review the parser"));
@@ -622,7 +623,7 @@ fn steers_queues_and_recovers_without_replaying_work(cx: &mut gpui::TestAppConte
     click(cx, "code-close");
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
-            app.resume_thread("thread", window, cx);
+            app.resume_thread(Agent::Codex, "thread", window, cx);
             assert!(matches!(
                 app.coding.commands.pop(),
                 Some(Action::Resume { id, .. }) if id == "thread"
@@ -709,7 +710,7 @@ fn separates_thread_options_from_defaults_and_keeps_drafts_when_switching(
             ]),
             cx,
         );
-        assert!(app.coding.model_error.is_none());
+        assert!(app.coding.codex.model_error.is_none());
     });
     choose_menu_item(cx, "code-default-model", "model-a");
     choose_menu_item(cx, "code-default-effort", "Extra high");
@@ -828,23 +829,31 @@ fn separates_thread_options_from_defaults_and_keeps_drafts_when_switching(
     });
     cx.run_until_parked();
     app.update(cx, |app, cx| {
-        assert!(app.coding.preferences.selections.is_empty());
-        assert!(app.coding.preferences.defaults.options().model.is_none());
-        assert!(!app.coding.preferences.newline_on_enter);
-        assert!(app.coding.models.is_empty());
+        assert!(app.coding.codex.preferences.selections.is_empty());
+        assert!(
+            app.coding
+                .codex
+                .preferences
+                .defaults
+                .options()
+                .model
+                .is_none()
+        );
+        assert!(!app.coding.codex.preferences.newline_on_enter);
+        assert!(app.coding.codex.models.is_empty());
         assert!(matches!(app.coding.commands.pop(), Some(Action::Models)));
         app.coding.event(ready("one"), cx);
     });
     cx.run_until_parked();
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
-            assert!(app.coding.preferences.newline_on_enter);
+            assert!(app.coding.codex.preferences.newline_on_enter);
             app.open_code_project(temp.path().join("Example"), None, window, cx);
             assert_eq!(
                 app.coding.current().options.effort.as_deref(),
                 Some("xhigh")
             );
-            app.resume_thread("saved", window, cx);
+            app.resume_thread(Agent::Codex, "saved", window, cx);
             assert_eq!(
                 app.coding.current().options.model.as_deref(),
                 Some("model-b")
@@ -887,7 +896,13 @@ fn separates_thread_options_from_defaults_and_keeps_drafts_when_switching(
             Some("model-b")
         );
         assert_eq!(
-            app.coding.preferences.defaults.options().effort.as_deref(),
+            app.coding
+                .codex
+                .preferences
+                .defaults
+                .options()
+                .effort
+                .as_deref(),
             Some("low")
         );
     });

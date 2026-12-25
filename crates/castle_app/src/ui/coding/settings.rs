@@ -47,7 +47,15 @@ pub(super) enum Scope {
 
 impl Coding {
     pub(super) fn plan_label(&self) -> String {
-        let Connection::Ready(plan) = &self.connection else {
+        let connection = &self.active().connection;
+        if self.agent() == Agent::Claude {
+            // The CLI already gives the plan its full name.
+            return match connection {
+                Connection::Ready(plan) => plan.clone(),
+                _ => "Claude".into(),
+            };
+        }
+        let Connection::Ready(plan) = connection else {
             return "ChatGPT".into();
         };
         match plan.as_str() {
@@ -58,30 +66,34 @@ impl Coding {
         }
     }
 
-    pub(super) fn refresh_models(&mut self) {
-        if !self.models_loading {
-            self.models_loading = self.send(Action::Models);
-            self.model_error = (!self.models_loading).then(|| "Codex is disconnected.".into());
+    pub(super) fn refresh_models(&mut self, agent: Agent) {
+        if !self.backend(agent).models_loading {
+            let loading = self.send_to(agent, Action::Models);
+            let backend = self.backend_mut(agent);
+            backend.models_loading = loading;
+            backend.model_error = (!loading).then(|| format!("{} is disconnected.", agent.name()));
         }
     }
 
     pub(super) fn sync_send_key(&self, cx: &mut Context<CastleApp>) {
+        let send = !self.newline_on_enter();
         for t in &self.threads {
             t.draft.update(cx, |draft, cx| {
-                draft.set_submit_on_enter(!self.preferences.newline_on_enter, cx);
+                draft.set_submit_on_enter(send, cx);
             });
         }
     }
 
     pub(super) fn remember_model(&mut self, index: usize) {
         let t = &self.threads[index];
-        let Some(id) = &t.id else { return };
-        if t.archived || (t.options.model.is_none() && t.options.effort.is_none()) {
-            self.preferences.selections.remove(id);
+        let Some(id) = t.id.clone() else { return };
+        let choice = (!t.archived && (t.options.model.is_some() || t.options.effort.is_some()))
+            .then(|| Selection::from_thread(t));
+        let selections = &mut self.backend_mut(t.agent).preferences.selections;
+        if let Some(choice) = choice {
+            selections.insert(id, choice);
         } else {
-            self.preferences
-                .selections
-                .insert(id.clone(), Selection::from_thread(t));
+            selections.remove(&id);
         }
         self.dirty = true;
     }
@@ -97,7 +109,7 @@ fn choice_item(
     thread_item(app, key, label, move |app, window, cx| {
         let coding = &mut app.coding;
         if scope == Scope::Defaults {
-            coding.preferences.defaults = choice.clone();
+            coding.active_mut().preferences.defaults = choice.clone();
         } else {
             let t = coding.current_mut();
             if t.busy() {
@@ -147,7 +159,9 @@ pub(super) fn section(label: &'static str) -> Div {
 impl CastleApp {
     pub(super) fn code_model_picker(&self, scope: Scope, cx: &Context<Self>) -> Div {
         let coding = &self.coding;
+        let backend = coding.active();
         let t = coding.current();
+        let agent = t.agent.name();
         let key = t.key();
         let defaults = scope == Scope::Defaults;
         let composer = scope == Scope::Composer;
@@ -158,7 +172,7 @@ impl CastleApp {
             Scope::Defaults => ("code-default-model", "code-default-effort"),
         };
         let mut current = if defaults {
-            coding.preferences.defaults.clone()
+            backend.preferences.defaults.clone()
         } else {
             Selection::from_thread(t)
         };
@@ -166,7 +180,7 @@ impl CastleApp {
             current.model = Some(t.model.clone());
         }
         let selection_id = current.model.clone();
-        let model = coding
+        let model = backend
             .models
             .iter()
             .find(|m| Some(&m.id) == current.model.as_ref());
@@ -182,7 +196,7 @@ impl CastleApp {
         let label = current
             .model
             .clone()
-            .unwrap_or_else(|| "Codex default".into());
+            .unwrap_or_else(|| format!("{agent} default"));
         let title = format!("Model · {label}");
         let mut controls = row().flex_wrap().gap_1();
         let trigger = toolbar_button(model_id)
@@ -199,7 +213,7 @@ impl CastleApp {
             let Some(view) = app.upgrade() else {
                 return menu;
             };
-            let coding = &view.read(cx).coding;
+            let backend = view.read(cx).coding.active();
             let mut menu = menu
                 .min_w(px(195.))
                 .max_h(px(320.))
@@ -210,9 +224,9 @@ impl CastleApp {
                 choice_item(&app, key, scope, label, choice).checked(checked)
             };
             if allow_default {
-                menu = menu.item(item("Codex default".into(), Selection::default()));
+                menu = menu.item(item(format!("{agent} default"), Selection::default()));
             }
-            for m in &coding.models {
+            for m in &backend.models {
                 let choice = if current.model.as_ref() == Some(&m.id) && !invalid_effort {
                     current.clone()
                 } else {
@@ -226,8 +240,8 @@ impl CastleApp {
                 };
                 menu = menu.item(item(m.id.clone(), choice));
             }
-            if coding.models.is_empty() {
-                menu = menu.label(if coding.models_loading {
+            if backend.models.is_empty() {
+                menu = menu.label(if backend.models_loading {
                     "Loading models…"
                 } else {
                     "No models available"
@@ -235,16 +249,16 @@ impl CastleApp {
             }
             menu.separator().item(
                 thread_item(&app, key, "Refresh models", |app, _, cx| {
-                    app.coding.refresh_models();
+                    app.coding.refresh_models(app.coding.agent());
                     cx.notify();
                 })
-                .disabled(coding.models_loading),
+                .disabled(backend.models_loading),
             )
         });
         controls = controls.child(menu);
         if let Some(model) = model.filter(|m| !m.efforts.is_empty()) {
             let active = if defaults {
-                &coding.preferences.defaults.effort
+                &backend.preferences.defaults.effort
             } else {
                 &t.options.effort
             };
@@ -279,14 +293,16 @@ impl CastleApp {
             );
         }
         if !composer
-            && !coding.models.is_empty()
-            && coding.model_error.is_none()
+            && !backend.models.is_empty()
+            && backend.model_error.is_none()
             && let Some(id) = selection_id
         {
             if model.is_none() {
                 return column().child(controls).child(
-                    caption(format!("Codex no longer lists {id}. Choose another model."))
-                        .text_color(rgb(WAITING)),
+                    caption(format!(
+                        "{agent} no longer lists {id}. Choose another model."
+                    ))
+                    .text_color(rgb(WAITING)),
                 );
             }
             if invalid_effort {
@@ -301,6 +317,8 @@ impl CastleApp {
 
     pub(super) fn code_settings(&self, t: &Thread, cx: &mut Context<Self>) -> Div {
         let coding = &self.coding;
+        let backend = coding.active();
+        let agent = coding.agent();
         let mut settings = column().child(
             row()
                 .flex_wrap()
@@ -316,10 +334,10 @@ impl CastleApp {
                 .child(
                     button("code-refresh-models", "Refresh")
                         .child(icon("refresh", 14, MUTED))
-                        .disabled(coding.models_loading)
+                        .disabled(backend.models_loading)
                         .tooltip("Refresh models and usage")
                         .on_click(cx.listener(|app, _, _, cx| {
-                            app.coding.refresh_models();
+                            app.coding.refresh_models(app.coding.agent());
                             cx.notify();
                         })),
                 ),
@@ -346,22 +364,25 @@ impl CastleApp {
             "Choose a model to see reasoning options. Defaults apply to this account."
         };
         models = models.child(caption(hint));
-        if let Some(error) = &coding.model_error {
+        if let Some(error) = &backend.model_error {
             models = models
                 .child(caption(format!("Couldn’t load models. {error}")).text_color(rgb(WAITING)));
-        } else if coding.models.is_empty() {
-            models = models.child(caption(if coding.models_loading {
-                "Loading models…"
+        } else if backend.models.is_empty() {
+            models = models.child(caption(if backend.models_loading {
+                "Loading models…".into()
             } else {
-                "Codex returned no models. Refresh to try again."
+                format!("{} returned no models. Refresh to try again.", agent.name())
             }));
         }
-        let enter = !coding.preferences.newline_on_enter;
+        let enter = !coding.newline_on_enter();
         let mut behavior = section("Composer")
             .child(div().debug_selector(|| "code-send-on-enter".into()).child(
                 switch("code-send-on-enter", "Send with Return", enter)
                     .on_change(cx.listener(|app, value: &bool, _, cx| {
-                        app.coding.preferences.newline_on_enter = !*value;
+                        for agent in Agent::ALL {
+                            let preferences = &mut app.coding.backend_mut(agent).preferences;
+                            preferences.newline_on_enter = !*value;
+                        }
                         app.coding.sync_send_key(cx);
                         app.coding.dirty = true;
                         cx.notify();
@@ -374,25 +395,20 @@ impl CastleApp {
             }));
         if cfg!(target_os = "macos") {
             behavior = behavior
-                .child(
-                    div().debug_selector(|| "code-notify".into()).child(
-                        switch(
-                            "code-notify",
-                            "Desktop notifications",
-                            coding.preferences.notify,
-                        )
-                        .on_change(cx.listener(
-                            |app, value: &bool, _, cx| {
-                                app.coding.preferences.notify = *value;
-                                if *value {
-                                    recovery::notify(-1);
-                                }
-                                app.coding.dirty = true;
-                                cx.notify();
-                            },
-                        )),
+                .child(div().debug_selector(|| "code-notify".into()).child(
+                    switch("code-notify", "Desktop notifications", coding.notify()).on_change(
+                        cx.listener(|app, value: &bool, _, cx| {
+                            for agent in Agent::ALL {
+                                app.coding.backend_mut(agent).preferences.notify = *value;
+                            }
+                            if *value {
+                                recovery::notify(-1);
+                            }
+                            app.coding.dirty = true;
+                            cx.notify();
+                        }),
                     ),
-                )
+                ))
                 .child(caption(
                     "Notify me when a background thread finishes or needs input.",
                 ));
@@ -402,6 +418,9 @@ impl CastleApp {
             settings = settings.child(section("Project context").child(self.code_memory(t, cx)));
         }
         settings.child(section("Workspace access")
-            .child(caption("Codex can edit project files and run commands without asking first. Network access is restricted.")))
+            .child(caption(match agent {
+                Agent::Codex => "Codex can edit project files and run commands without asking first. Network access is restricted.",
+                Agent::Claude => "Claude can edit project files and run sandboxed commands without asking first. Network access and anything outside the project need approval. Your Claude Code settings, hooks, plugins and MCP servers also apply.",
+            })))
     }
 }

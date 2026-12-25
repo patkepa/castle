@@ -27,7 +27,8 @@ castle_app (GPUI) ──► castle_runtime ──► castle_core
   note order. In-process replies preserve typed errors so both editors
   can recognize a stale revision without parsing its message.
   The desktop [Code tab](docs/gpui-agent-panel.md#code) uses a separate
-  window-scoped runtime that talks to the local Codex app server over stdio.
+  window-scoped runtime that talks to the local Codex app server and the
+  Claude CLI over stdio. Each has its own adapter behind one interface.
   Source edits and coding transcripts stay outside the library session.
 - `crates/castle_core` parses Markdown, normalizes links, validates records,
   applies mutations and generates local snapshots. It owns the record schemas.

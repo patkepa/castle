@@ -1,6 +1,7 @@
 //! A coding session belongs to the window, independently of any open library.
-//! Only the adapter speaks the Codex wire protocol. The app supplies explicit
+//! Only the adapters speak a provider's wire protocol. The app supplies explicit
 //! working directories and prompts, never chat credentials or library tools.
+mod claude;
 mod codex;
 pub mod git;
 mod process;
@@ -13,12 +14,33 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 pub use transcript::{Content, Item, Turn};
 
 pub const SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "linux"));
 pub type Key = u64;
+
+/// The local CLI that runs a thread and owns its conversation.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum Agent {
+    #[default]
+    Codex,
+    Claude,
+}
+
+impl Agent {
+    pub const ALL: [Self; 2] = [Self::Codex, Self::Claude];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Codex => "Codex",
+            Self::Claude => "Claude",
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Workspace {
@@ -206,6 +228,27 @@ pub enum Action {
     Close(Key),
 }
 
+impl Action {
+    /// The thread this belongs to, or nothing for the account as a whole.
+    pub fn key(&self) -> Option<Key> {
+        match self {
+            Self::SignIn | Self::List(_) | Self::Models | Self::Limits | Self::More { .. } => None,
+            Self::Archive(key) | Self::Stop(key) | Self::Close(key) => Some(*key),
+            Self::Resume { key, .. }
+            | Self::Send { key, .. }
+            | Self::Steer { key, .. }
+            | Self::Answer { key, .. }
+            | Self::Skills { key, .. }
+            | Self::Files { key, .. }
+            | Self::Rename { key, .. }
+            | Self::Fork { key, .. }
+            | Self::Compact { key, .. }
+            | Self::Older { key, .. }
+            | Self::Decide { key, .. } => Some(*key),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Approval {
     pub request: u64,
@@ -258,6 +301,8 @@ pub enum Update {
     Skills(PathBuf, Vec<(String, PathBuf)>),
     Renamed(String),
     Archived,
+    /// The CLI no longer has this conversation. Unsent text must survive.
+    Missing(String),
     Text {
         id: String,
         delta: String,
@@ -273,20 +318,39 @@ pub enum Update {
 }
 
 /// Dropping the only handle closes the command channel and interrupts live turns.
-pub struct Client(mpsc::UnboundedSender<Action>);
+pub struct Client {
+    actions: mpsc::UnboundedSender<Action>,
+    ended: oneshot::Receiver<()>,
+}
 
 impl Client {
-    pub fn connect(emit: impl Fn(Event) + Send + 'static) -> Self {
-        let (send, receive) = mpsc::unbounded_channel();
+    pub fn connect(agent: Agent, emit: impl Fn(Event) + Send + 'static) -> Self {
+        let (actions, receive) = mpsc::unbounded_channel();
+        let (running, ended) = oneshot::channel();
         std::thread::spawn(move || {
-            if let Err(error) = process::run(receive, &emit) {
+            let _running: oneshot::Sender<()> = running;
+            let run = match agent {
+                Agent::Codex => process::run,
+                Agent::Claude => claude::run,
+            };
+            if let Err(error) = run(receive, &emit) {
                 emit(Event::Disconnected(format!("{error:#}")));
             }
         });
-        Self(send)
+        Self { actions, ended }
+    }
+
+    /// Interrupts live turns at once. The future resolves when the CLI has
+    /// ended. Wait for it before exiting, or a turn could go on without Castle.
+    pub fn close(self) -> impl Future<Output = ()> + 'static {
+        let Self { actions, ended } = self;
+        drop(actions);
+        async move {
+            let _ = ended.await;
+        }
     }
 
     pub fn send(&self, action: Action) -> bool {
-        self.0.send(action).is_ok()
+        self.actions.send(action).is_ok()
     }
 }

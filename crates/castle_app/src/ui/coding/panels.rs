@@ -114,9 +114,7 @@ impl CastleApp {
     fn code_manage(&self, t: &Thread, cx: &mut Context<Self>) -> Div {
         let key = t.key();
         let name = t.field.read(cx).value().trim().to_owned();
-        let pin =
-            t.id.as_ref()
-                .is_some_and(|id| self.coding.preferences.pins.contains(id));
+        let pin = self.coding.pinned(t);
         let allow = t.id.is_some() && !t.busy() && !t.repo.action;
         let manage = row()
             .flex_wrap()
@@ -131,7 +129,7 @@ impl CastleApp {
                     .disabled(t.id.is_none())
                     .on_click(cx.listener(|app, _, _, cx| {
                         if let Some(id) = app.coding.current().id.clone() {
-                            let pins = &mut app.coding.preferences.pins;
+                            let pins = &mut app.coding.active_mut().preferences.pins;
                             if !pins.remove(&id) {
                                 pins.insert(id);
                             }
@@ -246,7 +244,13 @@ impl CastleApp {
     }
 
     pub(super) fn code_projects(&self, cx: &mut Context<Self>) -> Div {
-        let prefs = &self.coding.preferences;
+        let drafts: Vec<_> = Agent::ALL
+            .into_iter()
+            .flat_map(|agent| {
+                let drafts = &self.coding.backend(agent).preferences.drafts;
+                drafts.iter().enumerate().map(move |(i, d)| (agent, i, d))
+            })
+            .collect();
         let mut view = column();
         if let Some(folder) = &self.coding.current().folder {
             view = view
@@ -264,10 +268,10 @@ impl CastleApp {
         if self.coding.threads.len() > 1 {
             view = view.child(self.other_code_threads(cx));
         }
-        if !prefs.drafts.is_empty() {
+        if !drafts.is_empty() {
             view = view.child(caption("Unfinished drafts · review before sending"));
         }
-        for (i, draft) in prefs.drafts.iter().enumerate() {
+        for (row_index, (agent, i, draft)) in drafts.into_iter().enumerate() {
             let path = draft.path.clone();
             let title = format!(
                 "{} · {}",
@@ -280,16 +284,17 @@ impl CastleApp {
             view = view.child(
                 row()
                     .child(
-                        toolbar_button(("code-load-draft", i))
+                        toolbar_button(("code-load-draft", row_index))
                             .min_w_0()
                             .flex_1()
                             .child(div().truncate().child(title))
                             .on_click(cx.listener(move |app, _, window, cx| {
                                 if let Some(path) = &path {
-                                    app.open_code_project(path.clone(), Some(i), window, cx);
-                                } else if i < app.coding.preferences.drafts.len() {
-                                    let draft = app.coding.preferences.drafts.remove(i);
+                                    let draft = Some((agent, i));
+                                    app.open_code_project(path.clone(), draft, window, cx);
+                                } else if let Some(draft) = app.coding.take_draft(agent, i) {
                                     app.new_thread(window, cx);
+                                    app.choose_agent(agent, window, cx);
                                     app.coding.current_mut().restore_message(
                                         draft.message,
                                         window,
@@ -300,11 +305,10 @@ impl CastleApp {
                             })),
                     )
                     .child(
-                        toolbar_button(("code-forget-draft", i))
+                        toolbar_button(("code-forget-draft", row_index))
                             .label("Discard")
                             .on_click(cx.listener(move |app, _, _, cx| {
-                                if i < app.coding.preferences.drafts.len() {
-                                    app.coding.preferences.drafts.remove(i);
+                                if app.coding.take_draft(agent, i).is_some() {
                                     app.coding.dirty = true;
                                     cx.notify();
                                 }
@@ -312,14 +316,13 @@ impl CastleApp {
                     ),
             );
         }
-        let mut projects = prefs.projects.clone();
-        projects.sort_by_key(|p| !prefs.favorites.contains(p));
+        let projects = self.coding.projects();
         if !projects.is_empty() {
             view = view.child(caption("Recent projects"));
         }
         for (i, path) in projects.into_iter().enumerate() {
             let folder = path.clone();
-            let favorite = prefs.favorites.contains(&path);
+            let favorite = self.coding.favorite_project(&path);
             let name = path
                 .file_name()
                 .unwrap_or(path.as_os_str())
@@ -347,11 +350,7 @@ impl CastleApp {
                         toolbar_button(("code-pin-project", i))
                             .label(if favorite { "Unpin" } else { "Pin" })
                             .on_click(cx.listener(move |app, _, _, cx| {
-                                let pins = &mut app.coding.preferences.favorites;
-                                if !pins.remove(&path) {
-                                    pins.insert(path.clone());
-                                }
-                                app.coding.dirty = true;
+                                app.coding.toggle_favorite(&path);
                                 cx.notify();
                             })),
                     ),
@@ -379,26 +378,18 @@ impl CastleApp {
                 );
             }
         }
-        if let Some(recent) = t
-            .folder
-            .as_ref()
-            .and_then(|f| self.coding.recent.get(f.path()))
-        {
-            for (i, r) in recent.iter().enumerate().filter(|(_, r)| {
-                r.title.to_lowercase().contains(&query)
-                    && !self
-                        .coding
-                        .threads
-                        .iter()
-                        .any(|t| t.id.as_ref() == Some(&r.id))
-            }) {
+        if let Some(folder) = &t.folder {
+            for (i, (agent, r)) in self.coding.recent_threads(folder).into_iter().enumerate() {
+                if !r.title.to_lowercase().contains(&query) {
+                    continue;
+                }
                 matches += 1;
                 let id = r.id.clone();
                 list = list.child(
                     toolbar_button(("code-match-recent", i))
                         .child(div().min_w_0().flex_1().truncate().child(r.title.clone()))
                         .on_click(cx.listener(move |app, _, window, cx| {
-                            app.resume_thread(&id, window, cx)
+                            app.resume_thread(agent, &id, window, cx)
                         })),
                 );
             }

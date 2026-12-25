@@ -118,7 +118,7 @@ impl CastleApp {
                 div()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Codex"),
+                    .child(self.coding.agent().name()),
             );
 
         if let Some(duration) = turn.duration_ms {

@@ -1,5 +1,6 @@
 //! Window-scoped coding threads. Library content enters a draft only through
-//! an explicit action. The local Codex CLI owns the conversation history.
+//! an explicit action. Each thread belongs to one local CLI, which owns its
+//! conversation history.
 mod actions;
 mod library;
 mod panels;
@@ -18,8 +19,8 @@ use std::{
 };
 
 use castle_runtime::coding::{
-    AccountUsage, Action, Approval, Attachment, Client, Content, Event, Item, Key, Model, Options,
-    Question, Recent, Turn, Update, Workspace,
+    AccountUsage, Action, Agent, Approval, Attachment, Client, Content, Event, Item, Key, Model,
+    Options, Question, Recent, Turn, Update, Workspace,
 };
 use gpui::{Context, Entity, Focusable, PathPromptOptions, ScrollHandle, Window, prelude::*, px};
 use gpui_kit::component::input::{InputEvent, TextareaState};
@@ -27,29 +28,39 @@ use gpui_kit::component::input::{InputEvent, TextareaState};
 use super::CastleApp;
 use crate::route::Route;
 
+/// One CLI's connection, and what belongs to the account it is signed in to.
 #[derive(Default)]
-pub(super) struct Coding {
+struct Backend {
     client: Option<Client>,
     generation: u64,
-    cursors: HashMap<PathBuf, String>,
+    connection: Connection,
+    owner: Option<String>,
     models: Vec<Model>,
     models_loading: bool,
     model_error: Option<String>,
     account_usage: Option<AccountUsage>,
     preferences: recovery::Preferences,
     cache: Option<PathBuf>,
+    recent: HashMap<PathBuf, Vec<Recent>>,
+    cursors: HashMap<PathBuf, String>,
+    notice: Option<String>,
+}
+
+#[derive(Default)]
+pub(super) struct Coding {
+    codex: Backend,
+    claude: Backend,
+    /// For a new thread when no other thread is open.
+    agent: Agent,
+    agent_chosen: bool,
     close_confirmed: bool,
     journal: Option<gpui::Task<()>>,
     ticker: Option<gpui::Task<()>>,
     dirty: bool,
     visible: bool,
     pending_prompt: Option<String>,
-    connection: Connection,
-    owner: Option<String>,
     threads: Vec<Thread>,
     selected: usize,
-    recent: HashMap<PathBuf, Vec<Recent>>,
-    notice: Option<String>,
     #[cfg(test)]
     commands: Vec<Action>,
 }
@@ -89,6 +100,7 @@ struct Questions {
 }
 
 struct Thread {
+    agent: Agent,
     page_focus: gpui::FocusHandle,
     draft: Entity<TextareaState>,
     field: Entity<TextareaState>,
@@ -140,10 +152,16 @@ enum Activity {
     Stopping,
 }
 
+fn placeholder(agent: Agent) -> String {
+    format!("Ask {} to make a change or explain the code…", agent.name())
+}
+
 impl Thread {
     fn new(
+        agent: Agent,
         folder: Option<Workspace>,
-        prefs: &recovery::Preferences,
+        options: Options,
+        send_on_enter: bool,
         window: &mut Window,
         cx: &mut Context<CastleApp>,
     ) -> Self {
@@ -151,8 +169,8 @@ impl Thread {
             TextareaState::new(window, cx)
                 .auto_grow(2, 5)
                 .soft_wrap(true)
-                .submit_on_enter(!prefs.newline_on_enter)
-                .placeholder("Ask Codex to make a change or explain the code…")
+                .submit_on_enter(send_on_enter)
+                .placeholder(placeholder(agent))
         });
         let field = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -182,13 +200,14 @@ impl Thread {
         })
         .detach();
         Self {
+            agent,
             page_focus: cx.focus_handle(),
             draft,
             field,
             answer,
             panel: Panel::None,
             title: None,
-            options: prefs.defaults.options(),
+            options,
             repo: Default::default(),
             review: review::Review::new(window, cx),
             queue: VecDeque::new(),
@@ -234,6 +253,28 @@ impl Thread {
         self.files.clear();
         self.skills.clear();
         self.images.clear();
+    }
+
+    fn set_agent(&mut self, agent: Agent, window: &mut Window, cx: &mut Context<CastleApp>) {
+        self.agent = agent;
+        self.model.clear();
+        // Skills belong to one agent.
+        let attachments = &mut self.options.attachments;
+        attachments.retain(|a| !matches!(a, Attachment::Skill { .. }));
+        self.skills.clear();
+        self.files.clear();
+        self.query = None;
+        self.suggestions.open = false;
+        self.notice = None;
+        self.panel = Panel::None;
+        self.draft.update(cx, |draft, cx| {
+            draft.set_placeholder(placeholder(agent), window, cx);
+        });
+    }
+
+    /// Nothing has been sent, so the agent can still change.
+    fn unsent(&self) -> bool {
+        self.id.is_none() && self.turns.is_empty() && !self.busy() && !self.repo.action
     }
 
     fn key(&self) -> Key {
@@ -335,6 +376,12 @@ impl Thread {
             Update::Archived => {
                 self.archived = true;
                 self.activity = Activity::Idle;
+            }
+            Update::Missing(message) => {
+                self.id = None;
+                self.title = None;
+                self.activity = Activity::Idle;
+                self.notice = Some(message);
             }
             Update::Notice(message) => {
                 if self.activity == Activity::Archiving {
@@ -464,37 +511,153 @@ impl Coding {
         &mut self.threads[self.selected]
     }
 
+    /// The agent of the selected thread.
+    fn agent(&self) -> Agent {
+        let thread = self.threads.get(self.selected);
+        thread.map_or(self.agent, |thread| thread.agent)
+    }
+
+    fn backend(&self, agent: Agent) -> &Backend {
+        match agent {
+            Agent::Codex => &self.codex,
+            Agent::Claude => &self.claude,
+        }
+    }
+
+    fn backend_mut(&mut self, agent: Agent) -> &mut Backend {
+        match agent {
+            Agent::Codex => &mut self.codex,
+            Agent::Claude => &mut self.claude,
+        }
+    }
+
+    /// The backend of the selected thread.
+    fn active(&self) -> &Backend {
+        self.backend(self.agent())
+    }
+
+    fn active_mut(&mut self) -> &mut Backend {
+        self.backend_mut(self.agent())
+    }
+
+    fn ready(&self) -> bool {
+        self.active().ready()
+    }
+
     fn send(&mut self, action: Action) -> bool {
+        let agent = match action.key() {
+            Some(key) => match self.threads.iter().find(|t| t.key() == key) {
+                Some(thread) => thread.agent,
+                None => return false,
+            },
+            None => self.agent(),
+        };
+        self.send_to(agent, action)
+    }
+
+    fn send_to(&mut self, agent: Agent, action: Action) -> bool {
         #[cfg(test)]
-        if self.client.is_none() {
+        if self.backend(agent).client.is_none() {
             self.commands.push(action);
             return true;
         }
-        self.client
+        self.backend(agent)
+            .client
             .as_ref()
             .is_some_and(|client| client.send(action))
     }
 
+    /// Lets go of every thread. GPUI waits briefly for the result on quit.
+    pub(super) fn close(&mut self) -> impl Future<Output = ()> + use<> {
+        let clients = Agent::ALL.map(|agent| self.backend_mut(agent).client.take());
+        *self = Self::default();
+        let ends = clients.map(|client| client.map(Client::close));
+        async move {
+            for end in ends.into_iter().flatten() {
+                end.await;
+            }
+        }
+    }
+
+    fn pinned(&self, thread: &Thread) -> bool {
+        let pins = &self.backend(thread.agent).preferences.pins;
+        thread.id.as_ref().is_some_and(|id| pins.contains(id))
+    }
+
+    /// Stored threads in this project that aren't open, from every agent that
+    /// is connected.
+    fn recent_threads(&self, folder: &Workspace) -> Vec<(Agent, &Recent)> {
+        let mut recent = vec![];
+        for agent in Agent::ALL {
+            let backend = self.backend(agent);
+            if backend.ready()
+                && let Some(threads) = backend.recent.get(folder.path())
+            {
+                recent.extend(threads.iter().map(|r| (agent, r)));
+            }
+        }
+        recent.retain(|(_, r)| !self.threads.iter().any(|t| t.id.as_ref() == Some(&r.id)));
+        recent
+    }
+
+    #[cfg(test)]
     fn event(&mut self, event: Event, cx: &mut Context<CastleApp>) {
+        self.receive(Agent::Codex, event, cx);
+    }
+
+    /// Asks every connected agent for its threads in this project.
+    fn list_threads(&mut self, folder: &Workspace) {
+        for agent in Agent::ALL {
+            if self.backend(agent).ready() {
+                self.send_to(agent, Action::List(folder.clone()));
+            }
+        }
+    }
+
+    fn new_thread_for(
+        &self,
+        agent: Agent,
+        folder: Option<Workspace>,
+        window: &mut Window,
+        cx: &mut Context<CastleApp>,
+    ) -> Thread {
+        let options = self.backend(agent).preferences.defaults.options();
+        Thread::new(agent, folder, options, !self.newline_on_enter(), window, cx)
+    }
+
+    /// Another account must never see this one's threads.
+    fn leave_account(&mut self, agent: Agent, cx: &mut Context<CastleApp>) {
+        let current = self.agent();
+        let selected = self.threads.get(self.selected).map(Thread::key);
+        self.reset_account(agent, cx);
+        self.threads.retain(|t| t.agent != agent);
+        let position = self.threads.iter().position(|t| Some(t.key()) == selected);
+        // Past the end, `ensure_code` adds an empty thread for this agent, so
+        // the page says what happened instead of showing unrelated work.
+        self.selected = position.unwrap_or(self.threads.len());
+        self.agent = current;
+    }
+
+    fn receive(&mut self, agent: Agent, event: Event, cx: &mut Context<CastleApp>) {
         match event {
-            Event::MissingCli => self.connection = Connection::Missing,
+            Event::MissingCli => self.backend_mut(agent).connection = Connection::Missing,
             Event::SignedOut(message) => {
-                if self.owner.take().is_some() {
-                    self.reset_account(cx);
-                    self.recent.clear();
-                    self.threads.clear();
-                    self.selected = 0;
+                if self.backend_mut(agent).owner.take().is_some() {
+                    self.leave_account(agent, cx);
                 }
-                self.notice = message;
-                self.connection = Connection::SignedOut;
+                let backend = self.backend_mut(agent);
+                backend.notice = message;
+                backend.connection = Connection::SignedOut;
             }
             Event::Disconnected(error) => {
-                self.client = None;
-                self.models_loading = false;
-                self.account_usage = None;
-                self.notice = Some(error);
-                self.connection = Connection::Failed;
-                for thread in self.threads.iter_mut().filter(|t| t.busy()) {
+                let backend = self.backend_mut(agent);
+                backend.client = None;
+                backend.models_loading = false;
+                backend.account_usage = None;
+                backend.notice = Some(error);
+                backend.connection = Connection::Failed;
+                let threads = self.threads.iter_mut().filter(|t| t.agent == agent);
+                for thread in threads.filter(|t| t.busy()) {
                     thread.update(Update::Finished(Some(
                         "Connection lost. Check the folder before retrying.".into(),
                     )));
@@ -502,130 +665,207 @@ impl Coding {
             }
             Event::OpenBrowser(url) => cx.open_url(&url),
             Event::Ready { plan, owner } => {
-                let changed = self
-                    .owner
-                    .as_ref()
-                    .is_some_and(|previous| *previous != owner);
+                let backend = self.backend(agent);
+                let changed = backend.owner.as_ref().is_some_and(|old| *old != owner);
+                let first = changed || !backend.ready();
                 if changed {
                     // A reconnect may have picked up a different CLI login.
-                    // Never attach a previous account's threads to it.
-                    self.reset_account(cx);
-                    self.recent.clear();
-                    self.threads.clear();
-                    self.selected = 0;
+                    self.leave_account(agent, cx);
                 }
-                self.owner = Some(owner);
-                let first = changed || !matches!(self.connection, Connection::Ready(_));
-                self.connection = Connection::Ready(plan);
+                let backend = self.backend_mut(agent);
+                backend.owner = Some(owner);
+                backend.connection = Connection::Ready(plan);
                 if first {
-                    self.refresh_models();
-                }
-                if first
-                    && let Some(folder) = self
+                    self.refresh_models(agent);
+                    if let Some(folder) = self
                         .threads
                         .get(self.selected)
                         .and_then(|t| t.folder.clone())
-                {
-                    self.send(Action::List(folder));
+                    {
+                        self.send_to(agent, Action::List(folder));
+                    }
                 }
             }
             Event::Models(models) => {
-                self.models_loading = false;
-                self.model_error = None;
-                self.models = models;
+                let backend = self.backend_mut(agent);
+                backend.models_loading = false;
+                backend.model_error = None;
+                backend.models = models;
             }
             Event::ModelsFailed(error) => {
-                self.models_loading = false;
-                self.model_error = Some(error);
+                let backend = self.backend_mut(agent);
+                backend.models_loading = false;
+                backend.model_error = Some(error);
             }
-            Event::Limits(usage) => self.account_usage = Some(usage),
-            Event::More(path, threads) => self.recent.entry(path).or_default().extend(threads),
+            Event::Limits(usage) => self.backend_mut(agent).account_usage = Some(usage),
+            Event::More(path, threads) => {
+                let recent = &mut self.backend_mut(agent).recent;
+                recent.entry(path).or_default().extend(threads);
+            }
             Event::Cursor(path, cursor) => {
-                self.cursors.remove(&path);
+                let cursors = &mut self.backend_mut(agent).cursors;
+                cursors.remove(&path);
                 if let Some(c) = cursor {
-                    self.cursors.insert(path, c);
+                    cursors.insert(path, c);
                 }
             }
             Event::Recent(path, threads) => {
-                self.recent.insert(path, threads);
+                self.backend_mut(agent).recent.insert(path, threads);
             }
-            Event::Notice(message) => self.notice = Some(message),
-            Event::Thread(key, update) => {
-                if let Some(index) = self.threads.iter().position(|t| t.key() == key) {
-                    let thread = &mut self.threads[index];
-                    if let Update::Renamed(name) = &update
-                        && let Some(id) = &thread.id
-                    {
-                        self.preferences.names.insert(id.clone(), name.clone());
-                    }
-                    if let Update::Opened { id, .. } = &update
-                        && let Some(name) = self.preferences.names.get(id)
-                    {
-                        thread.title = Some(name.clone());
-                    }
-                    if matches!(
-                        update,
-                        Update::Finished(_) | Update::Approval(_) | Update::Question { .. }
-                    ) && thread.activity != Activity::Resuming
-                        && (!self.visible || index != self.selected)
-                    {
-                        thread.unread = true;
-                        if self.preferences.notify {
-                            recovery::notify(match update {
-                                Update::Finished(None) => 0,
-                                Update::Finished(Some(_)) => 1,
-                                _ => 2,
-                            });
-                        }
-                    }
-                    if matches!(
-                        update,
-                        Update::Opened { .. }
-                            | Update::Finished(_)
-                            | Update::Renamed(_)
-                            | Update::Steered(_)
-                            | Update::SteerFailed(_)
-                            | Update::Archived
-                    ) {
-                        self.dirty = true;
-                    }
-                    if matches!(update, Update::Archived)
-                        && let Some(id) = &thread.id
-                    {
-                        self.preferences.pins.remove(id);
-                        self.preferences.names.remove(id);
-                        for recent in self.recent.values_mut() {
-                            recent.retain(|r| r.id != *id);
-                        }
-                    }
-                    let model_changed = matches!(
-                        update,
-                        Update::Opened { .. } | Update::Model(_) | Update::Archived
-                    );
-                    thread.update(update);
-                    if model_changed {
-                        self.remember_model(index);
-                    }
-                }
-            }
+            Event::Notice(message) => self.backend_mut(agent).notice = Some(message),
+            Event::Thread(key, update) => self.receive_update(agent, key, update),
         }
         cx.notify();
+    }
+
+    fn receive_update(&mut self, agent: Agent, key: Key, update: Update) {
+        // A thread can change agents before its first message.
+        let mut threads = self.threads.iter();
+        let Some(index) = threads.position(|t| t.key() == key && t.agent == agent) else {
+            return;
+        };
+        let notify = self.notify();
+        let backend = match agent {
+            Agent::Codex => &mut self.codex,
+            Agent::Claude => &mut self.claude,
+        };
+        let thread = &mut self.threads[index];
+        match &update {
+            Update::Renamed(name) => {
+                if let Some(id) = &thread.id {
+                    backend.preferences.names.insert(id.clone(), name.clone());
+                    backend.rename_recent(id, name);
+                }
+            }
+            Update::Opened { id, history, .. } => {
+                if let Some(name) = backend.preferences.names.get(id) {
+                    thread.title = Some(name.clone());
+                }
+                // Claude has no list of threads to ask for, so keep one here.
+                if agent == Agent::Claude
+                    && history.is_none()
+                    && let Some(folder) = &thread.folder
+                {
+                    backend.remember_thread(id, folder.path(), thread.title());
+                }
+            }
+            Update::Archived | Update::Missing(_) => {
+                if let Some(id) = &thread.id {
+                    backend.forget_thread(id);
+                }
+            }
+            _ => {}
+        }
+        if matches!(
+            update,
+            Update::Finished(_) | Update::Approval(_) | Update::Question { .. }
+        ) && thread.activity != Activity::Resuming
+            && (!self.visible || index != self.selected)
+        {
+            thread.unread = true;
+            if notify {
+                recovery::notify(match update {
+                    Update::Finished(None) => 0,
+                    Update::Finished(Some(_)) => 1,
+                    _ => 2,
+                });
+            }
+        }
+        self.dirty |= matches!(
+            update,
+            Update::Opened { .. }
+                | Update::Finished(_)
+                | Update::Renamed(_)
+                | Update::Steered(_)
+                | Update::SteerFailed(_)
+                | Update::Archived
+                | Update::Missing(_)
+        );
+        let model_changed = matches!(
+            update,
+            Update::Opened { .. } | Update::Model(_) | Update::Archived
+        );
+        thread.update(update);
+        if model_changed {
+            self.remember_model(index);
+        }
+    }
+}
+
+impl Backend {
+    fn ready(&self) -> bool {
+        matches!(self.connection, Connection::Ready(_))
+    }
+
+    fn rename_recent(&mut self, id: &str, name: &str) {
+        for saved in &mut self.preferences.threads {
+            if saved.id == id {
+                saved.title = name.into();
+            }
+        }
+        for recent in self.recent.values_mut().flatten() {
+            if recent.id == id {
+                recent.title = name.into();
+            }
+        }
+    }
+
+    fn remember_thread(&mut self, id: &str, path: &std::path::Path, title: String) {
+        let threads = &mut self.preferences.threads;
+        threads.retain(|saved| saved.id != id);
+        threads.insert(
+            0,
+            recovery::SavedThread {
+                id: id.into(),
+                path: path.to_owned(),
+                title,
+            },
+        );
+        threads.truncate(500);
+        self.show_saved_threads();
+    }
+
+    fn show_saved_threads(&mut self) {
+        self.recent.clear();
+        for saved in &self.preferences.threads {
+            let recent = self.recent.entry(saved.path.clone()).or_default();
+            recent.push(Recent {
+                id: saved.id.clone(),
+                title: saved.title.clone(),
+            });
+        }
+    }
+
+    fn forget_thread(&mut self, id: &str) {
+        self.preferences.pins.remove(id);
+        self.preferences.names.remove(id);
+        self.preferences.selections.remove(id);
+        self.preferences.threads.retain(|saved| saved.id != id);
+        for recent in self.recent.values_mut() {
+            recent.retain(|r| r.id != id);
+        }
     }
 }
 
 impl CastleApp {
     pub(super) fn ensure_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.coding.visible = self.route == Route::Code && window.is_window_active();
-        if self.route == Route::Code
-            && self.coding.threads.is_empty()
-            && self.library_state.snapshot().is_some()
+        let first = self.coding.threads.is_empty();
+        if self.coding.threads.get(self.coding.selected).is_none()
+            && (!first || (self.route == Route::Code && self.library_state.snapshot().is_some()))
         {
-            self.coding
-                .threads
-                .push(Thread::new(None, &self.coding.preferences, window, cx));
-            // Headless shell navigation tests must never launch a real CLI.
-            if self.coding.generation == 0 && !cfg!(test) {
-                self.connect_code(cx);
+            if first && !self.coding.agent_chosen {
+                self.restore_code_agent();
+            }
+            let agent = self.coding.agent;
+            let thread = self.coding.new_thread_for(agent, None, window, cx);
+            self.coding.threads.push(thread);
+            self.coding.selected = self.coding.threads.len() - 1;
+            for agent in Agent::ALL {
+                // Headless shell navigation tests must never launch a real CLI.
+                if self.coding.backend(agent).generation == 0 && !cfg!(test) {
+                    self.connect_code(agent, cx);
+                }
             }
         }
         if self.coding.threads.is_empty() {
@@ -634,24 +874,25 @@ impl CastleApp {
         self.sync_code(window, cx);
     }
 
-    fn connect_code(&mut self, cx: &mut Context<Self>) {
-        self.coding.connection = Connection::Checking;
-        self.coding.notice = None;
-        self.coding.generation += 1;
-        let generation = self.coding.generation;
+    fn connect_code(&mut self, agent: Agent, cx: &mut Context<Self>) {
+        let backend = self.coding.backend_mut(agent);
+        backend.connection = Connection::Checking;
+        backend.notice = None;
+        backend.generation += 1;
+        let generation = backend.generation;
         let (send, receive) = async_channel::bounded(256);
-        self.coding.client = Some(Client::connect(move |event| {
+        backend.client = Some(Client::connect(agent, move |event| {
             let _ = send.send_blocking(event);
         }));
         cx.spawn(async move |this, cx| {
             while let Ok(event) = receive.recv().await {
                 let result = this.update(cx, |this, cx| {
-                    if this.coding.generation != generation {
+                    if this.coding.backend(agent).generation != generation {
                         return false;
                     }
-                    this.coding.event(event, cx);
+                    this.coding.receive(agent, event, cx);
                     while let Ok(event) = receive.try_recv() {
-                        this.coding.event(event, cx);
+                        this.coding.receive(agent, event, cx);
                     }
                     true
                 });
@@ -677,7 +918,7 @@ impl CastleApp {
     }
 
     pub(super) fn search_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.coding.connection, Connection::Ready(_))
+        if self.coding.ready()
             && let Some(t) = self.coding.threads.get(self.coding.selected)
             && t.folder.is_some()
             && !t.waiting()
@@ -702,9 +943,7 @@ impl CastleApp {
             .or_else(|| next.clone().find(|&i| threads[i].unread));
         if let Some(index) = index {
             self.select_thread(index, window, cx);
-        } else if self.coding.current().folder.is_some()
-            && matches!(self.coding.connection, Connection::Ready(_))
-        {
+        } else if self.coding.current().folder.is_some() && self.coding.ready() {
             self.set_code_panel(Panel::None, window, cx);
         }
     }
@@ -719,8 +958,9 @@ impl CastleApp {
     }
 
     fn new_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let folder = self.coding.current().folder.clone();
-        let thread = Thread::new(folder, &self.coding.preferences, window, cx);
+        let current = self.coding.current();
+        let (agent, folder) = (current.agent, current.folder.clone());
+        let thread = self.coding.new_thread_for(agent, folder, window, cx);
         self.coding.threads.push(thread);
         self.select_thread(self.coding.threads.len() - 1, window, cx);
     }
@@ -731,25 +971,62 @@ impl CastleApp {
             return;
         }
         let key = thread.key();
-        let folder = thread.folder.clone();
+        let (agent, folder) = (thread.agent, thread.folder.clone());
         self.coding.send(Action::Close(key));
         self.coding.threads.remove(self.coding.selected);
         self.coding.dirty = true;
         if self.coding.threads.is_empty() {
-            self.coding.threads.push(Thread::new(
-                folder.clone(),
-                &self.coding.preferences,
-                window,
-                cx,
-            ));
+            let thread = self
+                .coding
+                .new_thread_for(agent, folder.clone(), window, cx);
+            self.coding.threads.push(thread);
         }
         if let Some(folder) = folder {
-            self.coding.send(Action::List(folder));
+            self.coding.list_threads(&folder);
         }
         self.select_thread(self.coding.threads.len() - 1, window, cx);
     }
 
-    fn resume_thread(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Picks who works on a thread. Its draft stays.
+    fn choose_agent(&mut self, agent: Agent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.coding.current().unsent() {
+            return;
+        }
+        if self.coding.agent() != agent {
+            self.switch_agent(agent, window, cx);
+            let defaults = self.coding.backend(agent).preferences.defaults.options();
+            let thread = self.coding.current_mut();
+            thread.options.model = defaults.model;
+            thread.options.effort = defaults.effort;
+            if let Some(folder) = thread.folder.clone()
+                && self.coding.backend(agent).ready()
+            {
+                self.coding.send_to(agent, Action::List(folder));
+            }
+        }
+        self.coding.agent = agent;
+        self.coding.agent_chosen = true;
+        self.coding.dirty = true;
+        window.focus(&self.coding.current().draft.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn switch_agent(&mut self, agent: Agent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.coding.agent() != agent {
+            // The other agent may have started for its skills or files.
+            let key = self.coding.current().key();
+            self.coding.send(Action::Close(key));
+            self.coding.current_mut().set_agent(agent, window, cx);
+        }
+    }
+
+    fn resume_thread(
+        &mut self,
+        agent: Agent,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(folder) = self.coding.current().folder.clone() else {
             return;
         };
@@ -769,21 +1046,21 @@ impl CastleApp {
         {
             self.new_thread(window, cx);
         }
+        self.switch_agent(agent, window, cx);
         let key = self.coding.current().key();
         if self.coding.send(Action::Resume {
             key,
             folder,
             id: id.to_owned(),
         }) {
-            let title = self
-                .coding
+            let backend = self.coding.backend(agent);
+            let title = backend
                 .recent
                 .values()
                 .flatten()
                 .find(|r| r.id == id)
                 .map(|r| r.title.clone());
-            let selection = self
-                .coding
+            let selection = backend
                 .preferences
                 .selections
                 .get(id)
@@ -801,7 +1078,7 @@ impl CastleApp {
 
     fn choose_code_folder(&mut self, checkout: bool, window: &mut Window, cx: &mut Context<Self>) {
         let thread = self.coding.current();
-        if self.chooser_open || !matches!(self.coding.connection, Connection::Ready(_)) {
+        if self.chooser_open || !self.coding.ready() {
             return;
         }
         let key = thread.key();
@@ -834,7 +1111,7 @@ impl CastleApp {
                 this.chooser_open = false;
                 cx.notify();
                 if this.route != Route::Code
-                    || !matches!(this.coding.connection, Connection::Ready(_))
+                    || !this.coding.ready()
                     || this
                         .coding
                         .threads

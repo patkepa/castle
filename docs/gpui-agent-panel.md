@@ -5,7 +5,8 @@ need no command-line tools, plug-ins or local model installation. Local
 retrieval works offline. For model answers, select a connection under
 [AI settings](../crates/castle_app/src/ui/ai_chat/settings.rs).
 
-[Code](#code) connects separately to the local Codex CLI on desktop.
+[Code](#code) connects separately to the local Codex and Claude CLIs on
+desktop.
 
 ## Castle chat account and consent
 
@@ -61,10 +62,14 @@ shows how to search the web while keeping library access off.
 ## Code
 
 The [Code tab](../crates/castle_app/src/ui/coding.rs) is a native client of
-[Codex App Server](https://developers.openai.com/codex/app-server/). Opening
-the tab starts one local CLI process for the window. It communicates over
-stdio. There is no Castle coding daemon or model proxy. iPhone and iPad
-cannot run the local CLI, so they retain Castle chat and omit Code.
+[Codex App Server](https://developers.openai.com/codex/app-server/) and of
+the [Claude CLI](#claude). Either works without the other. Opening the tab
+connects to both over stdio. Choose an agent before a thread’s first
+message. It stays with that thread. There is no Castle coding daemon or
+model proxy. iPhone and iPad cannot run a local CLI, so they retain Castle
+chat and omit Code.
+
+The sections below describe Codex. [Claude](#claude) lists what differs.
 
 ### Why use a coding runtime?
 
@@ -159,14 +164,14 @@ results. Closing a thread releases it without deleting Codex history.
 On a reconnect, Castle reads the stored turns before sending a follow-up.
 
 Castle keeps Code settings, thread model choices, pinned items, project
-context, text drafts and queued messages in a local JSON cache for the
+context, text drafts and queued messages in a local JSON cache for each
 CLI account, outside Castle libraries and sync. The cache may contain
 source or note excerpts.
 Restore drafts from **Recent projects** and review them before sending.
 Clipboard images expire on close. Optional notifications in the packaged
 Mac app report a status without including project or conversation text.
 
-Castle supplies no library search tool to Code. **Implement with Codex…**
+Castle supplies no library search tool to Code. **Implement in Code…**
 on a task fills a draft. Dropping a note or Canvas tab inserts a bounded
 excerpt, using selected Canvas nodes when available. **Save draft as
 context** in Code settings stores text for that project. Use **Insert
@@ -178,6 +183,56 @@ editable task form.
 The [runtime interface](../crates/castle_runtime/src/coding.rs) separates
 GPUI actions and events from transport details. Keep provider-specific
 requests out of the composer and library chat.
+
+### Claude
+
+The [adapter](../crates/castle_runtime/src/coding/claude.rs) runs the
+installed, unmodified `claude` CLI and exchanges JSON lines with it. The
+messages follow the types published with the Claude Agent SDK. They were
+checked against CLI 2.1.358. A later CLI can change them.
+
+> [!IMPORTANT]
+> Anthropic [does not let third-party apps](https://code.claude.com/docs/en/legal-and-compliance)
+> offer Claude.ai login or route requests through users’ plan credentials.
+> People may sign in to Claude Code themselves. The documentation does not
+> say how this applies to an app that drives the user’s own CLI. Ask
+> Anthropic before distributing Castle with this feature.
+
+**Account.** Castle has no Claude sign-in and never reads credentials. It
+asks a short-lived `claude` process for the account, models and usage. Only
+a Claude subscription is accepted. Castle removes API keys and provider
+settings from the environment it passes on, and refuses an account that
+reports either. The check repeats when a thread’s process starts, before
+the first message is sent. After an account change, Castle closes that
+account’s threads.
+
+**Processes.** Each open thread has its own process, started by the first
+message or by typing `@` or `$`. Changing the model or effort restarts it
+and resumes the conversation. Quitting Castle interrupts running turns. If
+Castle crashes or is forced to quit, Claude can still finish its current
+turn. Background tasks and scheduled wake-ups are off, so no work starts
+after a turn ends.
+
+**Permissions.** Castle requests the CLI’s `acceptEdits` mode and its
+sandbox, and stops the turn if the CLI doesn’t confirm both. Claude edits
+project files and runs sandboxed commands without a prompt. Network access,
+commands outside the sandbox and files outside the project ask each time.
+**Allow once** never saves a rule. Your `CLAUDE.md`, settings, permission
+rules, hooks, plugins and MCP servers apply as in Terminal, so a rule of
+your own can allow more.
+
+**History.** The CLI stores conversations in `~/.claude/projects` in an
+[undocumented format](../crates/castle_runtime/src/coding/claude/history.rs).
+Castle reads it to reopen or fork a thread and skips what it doesn’t
+recognize. The sidebar lists only Claude threads started in Castle.
+Archiving one removes it from that list and leaves Claude’s copy. The CLI
+[deletes old conversations](https://code.claude.com/docs/en/settings) by
+itself, after 30 days by default.
+
+**Settings.** Models, defaults, pins and drafts belong to each agent’s
+account. **Send with Return**, notifications, recent projects and project
+context apply to both. Two threads can’t edit the same checkout at once,
+whichever agents they use.
 
 ## Castle chat runtime boundaries
 
@@ -220,12 +275,12 @@ confirm that forgetting the active key returns to local retrieval even
 when another key remains saved.
 
 To check Code without spending credits, run `cargo xtask check-gpui`. A
-scripted child process exercises JSON lines over real pipes. Protocol tests
+scripted child process for each agent exercises JSON lines over real pipes. Protocol tests
 cover sign-in, billing isolation, concurrent turns, history and cancellation.
 A GPUI test uses a temporary library and simulated coding events.
 
 For a live check, launch `cargo xtask dev -- --library /path/to/Copy.castle`,
 open Code and select a disposable checkout. Ask Codex to add a small test
 and run it. Compare the displayed changes with the working tree, interrupt
-a follow-up, then reopen the folder and resume the thread. This uses the
-signed-in ChatGPT account.
+a follow-up, then reopen the folder and resume the thread. Repeat with
+Claude. This uses the signed-in ChatGPT and Claude accounts.

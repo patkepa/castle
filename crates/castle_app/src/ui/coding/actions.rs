@@ -160,7 +160,7 @@ impl CastleApp {
         if self.chat_visible()
             || self.chooser_open
             || self.search_palette.is_some()
-            || !matches!(self.coding.connection, Connection::Ready(_))
+            || !self.coding.ready()
         {
             return;
         }
@@ -320,6 +320,7 @@ impl CastleApp {
         let Some(msg) = t.recovered.take() else {
             return;
         };
+        let agent = t.agent;
         let action = Action::Send {
             key,
             folder: t.folder.clone().unwrap(),
@@ -327,8 +328,7 @@ impl CastleApp {
             prompt: msg.prompt.clone(),
             options: msg.options.clone(),
         };
-        let sent =
-            matches!(self.coding.connection, Connection::Ready(_)) && self.coding.send(action);
+        let sent = self.coding.backend(agent).ready() && self.coding.send_to(agent, action);
         let thread = &mut self.coding.threads[i];
         if sent {
             thread.repo.baseline = baseline;

@@ -1,4 +1,4 @@
-use std::{env, path::PathBuf, process::Stdio, time::Duration};
+use std::{env, ffi::OsString, path::PathBuf, process::Stdio, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use tokio::{
@@ -10,23 +10,31 @@ use tokio::{
 
 use super::{Action, Event, SUPPORTED, codex::Server};
 
-fn command() -> Result<Option<Command>> {
-    // Finder launches have a short PATH. Include the standalone Codex install
+/// The CLI's location, with a PATH its own tools can use.
+pub(super) fn find(name: &str) -> Result<Option<(PathBuf, OsString)>> {
+    // Finder launches have a short PATH. Include the standalone installs
     // and the usual toolchains without running an interactive login shell.
     let mut paths: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default())
         .filter(|path| path.is_absolute())
         .collect();
     if let Some(home) = env::home_dir() {
-        paths.extend([home.join(".local/bin"), home.join(".cargo/bin")]);
+        paths.extend([".local/bin", ".claude/local", ".cargo/bin"].map(|p| home.join(p)));
     }
     paths.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
-    let Some(executable) = paths.iter().map(|p| p.join("codex")).find(|p| p.is_file()) else {
+    let Some(executable) = paths.iter().map(|p| p.join(name)).find(|p| p.is_file()) else {
+        return Ok(None);
+    };
+    Ok(Some((executable, env::join_paths(paths)?)))
+}
+
+fn command() -> Result<Option<Command>> {
+    let Some((executable, path)) = find("codex")? else {
         return Ok(None);
     };
     let mut command = Command::new(executable);
     command
         .args(["app-server", "--forced-login-method", "chatgpt"])
-        .env("PATH", env::join_paths(paths)?)
+        .env("PATH", path)
         .env_remove("OPENAI_API_KEY")
         .env_remove("CODEX_API_KEY")
         .env_remove("OPENAI_BASE_URL")

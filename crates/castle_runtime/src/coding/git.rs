@@ -238,6 +238,30 @@ pub fn diff(folder: &Workspace, path: &str) -> Result<String> {
     Ok(text)
 }
 
+/// A patch between two versions of a project file, headed the way `diff` heads
+/// it. Git makes both, so an unchanged edit compares equal line for line.
+pub(super) fn compare(folder: &Workspace, path: &str, before: &str, after: &str) -> Result<String> {
+    let temp = tempfile::tempdir()?;
+    std::fs::write(temp.path().join("before"), before)?;
+    std::fs::write(temp.path().join("after"), after)?;
+    let out = command(folder)?
+        .args(["diff", "--no-index", "--no-ext-diff", "--no-textconv"])
+        .args(["--no-color", "--"])
+        .args(["before", "after"].map(|name| temp.path().join(name)))
+        .output()
+        .context("Could not run Git.")?;
+    let text = String::from_utf8(out.stdout)?;
+    let (_, hunks) = text.split_once("\n@@ ").context("No text changes.")?;
+    let old = if before.is_empty() {
+        "/dev/null".into()
+    } else {
+        format!("a/{path}")
+    };
+    Ok(format!(
+        "diff --git a/{path} b/{path}\n--- {old}\n+++ b/{path}\n@@ {hunks}"
+    ))
+}
+
 // Only accept a normal single-file update whose complete hunks match the
 // server's turn diff. Pre-existing, staged, moved and binary files are excluded.
 pub fn matches_turn(path: &str, patch: &str, turn: &str) -> bool {

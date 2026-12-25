@@ -226,11 +226,11 @@ impl CastleApp {
 
         cx.on_app_quit(|this, cx| {
             this.flush_code(cx);
-            this.coding = coding::Coding::default();
+            let stopping = this.coding.close();
             this.journal_task_form(cx);
             this.save_before_quitting(cx);
             this.stop_playback(cx);
-            async {}
+            stopping
         })
         .detach();
 

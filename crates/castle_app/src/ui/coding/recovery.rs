@@ -1,5 +1,5 @@
 //! Private per-account session preferences. Only explicit drafts are journaled,
-//! never Codex history, credential data or approval answers.
+//! never conversations, credential data or approval answers.
 use super::*;
 use gpui::{App, PromptLevel};
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,15 @@ pub(super) struct Preferences {
     pub newline_on_enter: bool,
     pub notify: bool,
     pub memory: HashMap<PathBuf, String>,
+    /// Claude threads started here, latest first. Codex keeps its own list.
+    pub threads: Vec<SavedThread>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct SavedThread {
+    pub id: String,
+    pub path: PathBuf,
+    pub title: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -28,13 +37,78 @@ pub(super) struct Draft {
 }
 
 impl Coding {
+    // These two are about typing and this device, not about an agent. The
+    // switches set both, and either may be the only one signed in.
+    pub(super) fn newline_on_enter(&self) -> bool {
+        Agent::ALL.map(|a| self.backend(a).preferences.newline_on_enter) != [false; 2]
+    }
+
+    pub(super) fn notify(&self) -> bool {
+        Agent::ALL.map(|a| self.backend(a).preferences.notify) != [false; 2]
+    }
+
+    /// Text saved for a project, whichever agent it was saved with.
+    pub(super) fn project_context(&self, path: &Path) -> Option<&String> {
+        let saved = |agent| self.backend(agent).preferences.memory.get(path);
+        saved(self.agent()).or_else(|| Agent::ALL.into_iter().find_map(saved))
+    }
+
+    pub(super) fn set_project_context(&mut self, path: &Path, text: Option<String>) {
+        for agent in Agent::ALL {
+            self.backend_mut(agent).preferences.memory.remove(path);
+        }
+        if let Some(text) = text {
+            let memory = &mut self.active_mut().preferences.memory;
+            memory.insert(path.to_owned(), text);
+        }
+        self.dirty = true;
+    }
+
+    pub(super) fn take_draft(&mut self, agent: Agent, index: usize) -> Option<Draft> {
+        let drafts = &mut self.backend_mut(agent).preferences.drafts;
+        (index < drafts.len()).then(|| drafts.remove(index))
+    }
+
+    pub(super) fn toggle_favorite(&mut self, path: &Path) {
+        if self.favorite_project(path) {
+            for agent in Agent::ALL {
+                self.backend_mut(agent).preferences.favorites.remove(path);
+            }
+        } else {
+            let favorites = &mut self.active_mut().preferences.favorites;
+            favorites.insert(path.to_owned());
+        }
+        self.dirty = true;
+    }
+
+    pub(super) fn favorite_project(&self, path: &Path) -> bool {
+        Agent::ALL
+            .into_iter()
+            .any(|agent| self.backend(agent).preferences.favorites.contains(path))
+    }
+
+    /// Recent projects from both agents, the selected one's first.
+    pub(super) fn projects(&self) -> Vec<PathBuf> {
+        let mut projects = self.active().preferences.projects.clone();
+        for agent in Agent::ALL {
+            for path in &self.backend(agent).preferences.projects {
+                if !projects.contains(path) {
+                    projects.push(path.clone());
+                }
+            }
+        }
+        projects.sort_by_key(|path| !self.favorite_project(path));
+        projects
+    }
+
     pub(super) fn remember(&mut self, folder: &Workspace) {
         let path = folder.path();
-        self.preferences.projects.retain(|p| p != path);
-        self.preferences.projects.insert(0, path.to_owned());
-        let favorites = &self.preferences.favorites;
+        let preferences = &mut self.active_mut().preferences;
+        preferences.projects.retain(|p| p != path);
+        preferences.projects.insert(0, path.to_owned());
+        let favorites = &preferences.favorites;
         let mut count = 0;
-        self.preferences.projects.retain(|p| {
+        preferences.projects.retain(|p| {
             if favorites.contains(p) {
                 true
             } else {
@@ -45,9 +119,9 @@ impl Coding {
         self.dirty = true;
     }
 
-    fn snapshot(&self, cx: &App) -> Preferences {
-        let mut prefs = self.preferences.clone();
-        for thread in &self.threads {
+    fn snapshot(&self, agent: Agent, cx: &App) -> Preferences {
+        let mut prefs = self.backend(agent).preferences.clone();
+        for thread in self.threads.iter().filter(|t| t.agent == agent) {
             let current = Message {
                 prompt: thread.message_text(cx),
                 options: thread.options.clone(),
@@ -81,22 +155,21 @@ impl Coding {
         prefs
     }
 
-    pub(super) fn reset_account(&mut self, cx: &App) {
-        if let Some(path) = self.cache.take() {
-            let _ = save(&path, &self.snapshot(cx));
+    pub(super) fn reset_account(&mut self, agent: Agent, cx: &App) {
+        if let Some(path) = self.backend_mut(agent).cache.take() {
+            let _ = save(&path, &self.snapshot(agent, cx));
         }
-        self.journal = None;
-        self.preferences = Preferences::default();
-        self.models.clear();
-        self.models_loading = false;
-        self.model_error = None;
-        self.account_usage = None;
-        self.cursors.clear();
+        let backend = self.backend_mut(agent);
+        *backend = Backend {
+            client: backend.client.take(),
+            generation: backend.generation,
+            ..Default::default()
+        };
         self.pending_prompt = None;
     }
 }
 
-fn save(path: &Path, prefs: &Preferences) -> anyhow::Result<()> {
+fn save(path: &Path, prefs: &impl Serialize) -> anyhow::Result<()> {
     let parent = path.parent().unwrap();
     std::fs::create_dir_all(parent)?;
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
@@ -108,40 +181,74 @@ fn save(path: &Path, prefs: &Preferences) -> anyhow::Result<()> {
 impl CastleApp {
     pub(in crate::ui) fn flush_code(&mut self, cx: &App) {
         self.coding.journal = None;
-        if let Some(path) = &self.coding.cache
-            && let Err(error) = save(path, &self.coding.snapshot(cx))
-        {
-            self.coding.notice = Some(format!("Couldn’t save Code drafts. {error}"));
+        for agent in Agent::ALL {
+            if let Some(path) = &self.coding.backend(agent).cache
+                && let Err(error) = save(path, &self.coding.snapshot(agent, cx))
+            {
+                self.coding.backend_mut(agent).notice =
+                    Some(format!("Couldn’t save Code drafts. {error}"));
+            }
+        }
+        if self.coding.agent_chosen {
+            // Losing this only changes which agent the next launch offers.
+            let _ = save(&self.code_agent_file(), &self.coding.agent);
         }
     }
 
-    pub(super) fn sync_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(account) = &self.coding.owner
-            && self.coding.cache.is_none()
+    fn code_agent_file(&self) -> PathBuf {
+        self.launcher.cache_root().join("code/agent.json")
+    }
+
+    pub(super) fn restore_code_agent(&mut self) {
+        if let Ok(data) = std::fs::read(self.code_agent_file())
+            && let Ok(agent) = serde_json::from_slice(&data)
         {
-            let file = self
-                .launcher
-                .cache_root()
-                .join("code")
-                .join(format!("{}.json", castle_runtime::source_revision(account)));
-            if let Ok(data) = std::fs::read(&file) {
-                match serde_json::from_slice(&data) {
-                    Ok(prefs) => self.coding.preferences = prefs,
-                    Err(_) => {
-                        self.coding.notice = Some(
-                            "Couldn’t read Code drafts. The damaged file was kept separately."
-                                .into(),
-                        );
-                        if std::fs::rename(&file, file.with_extension("unreadable")).is_err() {
-                            return;
-                        }
+            self.coding.agent = agent;
+            self.coding.agent_chosen = true;
+        }
+    }
+
+    /// Opens the signed-in account's saved state. Returns false to retry later.
+    fn load_code_account(&mut self, agent: Agent, cx: &mut Context<Self>) -> bool {
+        let backend = self.coding.backend_mut(agent);
+        let Some(account) = backend.owner.as_ref().filter(|_| backend.cache.is_none()) else {
+            return true;
+        };
+        let file = self
+            .launcher
+            .cache_root()
+            .join("code")
+            .join(format!("{}.json", castle_runtime::source_revision(account)));
+        if let Ok(data) = std::fs::read(&file) {
+            match serde_json::from_slice(&data) {
+                Ok(prefs) => backend.preferences = prefs,
+                Err(_) => {
+                    backend.notice = Some(
+                        "Couldn’t read Code drafts. The damaged file was kept separately.".into(),
+                    );
+                    if std::fs::rename(&file, file.with_extension("unreadable")).is_err() {
+                        return false;
                     }
                 }
             }
-            self.coding.cache = Some(file);
-            self.coding.sync_send_key(cx);
         }
-        if self.coding.dirty && self.coding.cache.is_some() {
+        backend.cache = Some(file);
+        if agent == Agent::Claude {
+            backend.show_saved_threads();
+        }
+        self.coding.sync_send_key(cx);
+        true
+    }
+
+    pub(super) fn sync_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for agent in Agent::ALL {
+            if !self.load_code_account(agent, cx) && agent == self.coding.agent() {
+                return;
+            }
+        }
+        if self.coding.dirty
+            && Agent::ALL.map(|a| self.coding.backend(a).cache.is_some()) != [false; 2]
+        {
             self.coding.dirty = false;
             let timer = cx
                 .background_executor()
@@ -154,7 +261,19 @@ impl CastleApp {
                 });
             }));
         }
-        if !matches!(self.coding.connection, Connection::Ready(_)) {
+        // Offer the installed CLI first when there is only one.
+        if !self.coding.agent_chosen
+            && self.coding.current().unsent()
+            && matches!(self.coding.active().connection, Connection::Missing)
+            && let Some(other) = Agent::ALL
+                .into_iter()
+                .find(|&agent| self.coding.backend(agent).ready())
+        {
+            self.choose_agent(other, window, cx);
+            self.coding.agent_chosen = false;
+        }
+        let ready = Agent::ALL.map(|a| self.coding.backend(a).ready());
+        if !ready.contains(&true) {
             return;
         }
         if !cfg!(test)
@@ -185,13 +304,13 @@ impl CastleApp {
             self.coding.dirty = true;
         }
         if self.coding.threads.iter().any(|t| t.archived) {
-            let selected = self.coding.current().key();
-            let folder = self.coding.current().folder.clone();
+            let current = self.coding.current();
+            let selected = current.key();
+            let (agent, folder) = (current.agent, current.folder.clone());
             self.coding.threads.retain(|t| !t.archived);
             if self.coding.threads.is_empty() {
-                self.coding
-                    .threads
-                    .push(Thread::new(folder, &self.coding.preferences, window, cx));
+                let thread = self.coding.new_thread_for(agent, folder, window, cx);
+                self.coding.threads.push(thread);
             }
             self.coding.selected = self
                 .coding
@@ -221,7 +340,12 @@ impl CastleApp {
                     refresh.push((t.key(), folder));
                 }
             }
-            if t.dispatch && !t.queue_paused && !t.busy() && !t.repo.action {
+            if t.dispatch
+                && ready[t.agent as usize]
+                && !t.queue_paused
+                && !t.busy()
+                && !t.repo.action
+            {
                 t.dispatch = false;
                 if let Some(msg) = t.queue.pop_front() {
                     work.push((t.key(), msg));
@@ -283,7 +407,7 @@ impl CastleApp {
     pub(super) fn open_code_project(
         &mut self,
         path: PathBuf,
-        draft: Option<usize>,
+        draft: Option<(Agent, usize)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -300,11 +424,15 @@ impl CastleApp {
     pub(super) fn open_code_workspace(
         &mut self,
         folder: Workspace,
-        draft: Option<usize>,
+        draft: Option<(Agent, usize)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let saved = draft.and_then(|i| self.coding.preferences.drafts.get(i).cloned());
+        let saved = draft.and_then(|(agent, i)| {
+            let drafts = &self.coding.backend(agent).preferences.drafts;
+            drafts.get(i).cloned()
+        });
+        let agent = draft.map_or(self.coding.agent(), |(agent, _)| agent);
         if let Some(id) = saved.as_ref().and_then(|d| d.id.as_ref())
             && let Some(index) = self
                 .coding
@@ -324,13 +452,16 @@ impl CastleApp {
             {
                 self.new_thread(window, cx);
             }
-            let coding = &mut self.coding;
-            coding.threads[coding.selected]
-                .set_folder(folder.clone(), &coding.preferences.defaults);
+            if agent != self.coding.agent() {
+                self.choose_agent(agent, window, cx);
+            }
+            let defaults = self.coding.active().preferences.defaults.clone();
+            let thread = self.coding.current_mut();
+            thread.set_folder(folder.clone(), &defaults);
             self.coding.remember(&folder);
-            self.coding.send(Action::List(folder));
+            self.coding.list_threads(&folder);
             if let Some(id) = saved.as_ref().and_then(|d| d.id.as_ref()) {
-                self.resume_thread(id, window, cx);
+                self.resume_thread(agent, id, window, cx);
             }
         }
         if let Some(saved) = saved {
@@ -342,7 +473,8 @@ impl CastleApp {
                 t.options = saved.message.options;
                 t.set_draft(saved.message.prompt, window, cx);
             }
-            self.coding.preferences.drafts.remove(draft.unwrap());
+            let (agent, index) = draft.unwrap();
+            self.coding.take_draft(agent, index);
             self.coding.dirty = true;
         }
         window.focus(&self.coding.current().draft.focus_handle(cx), cx);

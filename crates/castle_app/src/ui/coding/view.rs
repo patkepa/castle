@@ -6,7 +6,9 @@ use gpui_kit::component::{
     menu::{DropdownMenu, PopupMenuItem},
 };
 
-use super::{Action, Activity, Approval, CastleApp, Connection, Panel, Thread, transcript::code};
+use super::{
+    Action, Activity, Agent, Approval, CastleApp, Connection, Panel, Thread, transcript::code,
+};
 use crate::{
     theme::*,
     ui::{
@@ -16,6 +18,9 @@ use crate::{
         sidebar::sidebar_label,
     },
 };
+
+/// Castle never signs in to Claude itself. The CLI does, in the user's shell.
+const LOGIN: &str = "claude auth login";
 
 // Menus can outlive the thread or CLI login they were opened on.
 pub(super) fn thread_item(
@@ -29,7 +34,7 @@ pub(super) fn thread_item(
         let _ = app.update(cx, |app, cx| {
             let coding = &app.coding;
             if app.route == crate::route::Route::Code
-                && matches!(coding.connection, Connection::Ready(_))
+                && coding.ready()
                 && coding
                     .threads
                     .get(coding.selected)
@@ -86,10 +91,9 @@ impl CastleApp {
         let coding = &self.coding;
         let mut list = column().gap_0();
         let mut threads: Vec<_> = coding.threads.iter().enumerate().rev().collect();
-        let pinned = |t: &Thread| {
-            t.id.as_ref()
-                .is_some_and(|id| coding.preferences.pins.contains(id))
-        };
+        let pinned = |t: &Thread| coding.pinned(t);
+        // Name the agent only when there is something to tell apart.
+        let mixed = Agent::ALL.map(|a| coding.threads.iter().any(|t| t.agent == a)) == [true; 2];
         threads.sort_by_key(|(_, t)| (!pinned(t), t.folder_name()));
         let mut group = None;
         for (index, thread) in threads {
@@ -111,6 +115,11 @@ impl CastleApp {
                 .map(|s| s.branch.clone())
                 .or_else(|| pinned(thread).then(|| thread.folder_name()).flatten())
                 .unwrap_or_default();
+            let folder = match (mixed, folder.is_empty()) {
+                (false, _) => folder,
+                (true, true) => thread.agent.name().into(),
+                (true, false) => format!("{} · {folder}", thread.agent.name()),
+            };
             let selected = index == coding.selected;
             list = list.child(
                 div()
@@ -143,15 +152,9 @@ impl CastleApp {
                     })),
             );
         }
-        if let Some(folder) = &coding.current().folder
-            && let Some(recent) = coding.recent.get(folder.path())
-            && matches!(coding.connection, Connection::Ready(_))
-        {
-            let mut rows = recent
-                .iter()
-                .filter(|r| !coding.threads.iter().any(|t| t.id.as_ref() == Some(&r.id)))
-                .peekable();
-            if rows.peek().is_some() {
+        if let Some(folder) = &coding.current().folder {
+            let mut rows = coding.recent_threads(folder);
+            if !rows.is_empty() {
                 list = list.child(
                     sidebar_label(format!(
                         "Recent in {}",
@@ -160,29 +163,39 @@ impl CastleApp {
                     .truncate(),
                 );
             }
-            let mut rows: Vec<_> = rows.collect();
-            rows.sort_by_key(|r| !coding.preferences.pins.contains(&r.id));
-            for (index, thread) in rows.into_iter().enumerate() {
+            let pins = |agent| &coding.backend(agent).preferences.pins;
+            rows.sort_by_key(|(agent, r)| !pins(*agent).contains(&r.id));
+            let mixed = Agent::ALL.map(|a| rows.iter().any(|(agent, _)| *agent == a)) == [true; 2];
+            for (index, (agent, thread)) in rows.into_iter().enumerate() {
                 let id = thread.id.clone();
+                let title = if mixed {
+                    format!("{} · {}", agent.name(), thread.title)
+                } else {
+                    thread.title.clone()
+                };
                 list = list.child(
-                    self.sidebar_row(("code-recent", index), None, thread.title.clone(), false)
+                    self.sidebar_row(("code-recent", index), None, title, false)
                         .debug_selector(move || format!("code-recent-{index}"))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.resume_thread(&id, window, cx)
+                            this.resume_thread(agent, &id, window, cx)
                         })),
                 );
             }
         }
         if let Some(folder) = coding.current().folder.clone()
-            && let Some(cursor) = coding.cursors.get(folder.path()).cloned()
+            && let Some((agent, cursor)) = Agent::ALL.into_iter().find_map(|agent| {
+                let cursor = coding.backend(agent).cursors.get(folder.path())?;
+                Some((agent, cursor.clone()))
+            })
         {
             list = list.child(button("code-recent-more", "Load older threads").on_click(
                 cx.listener(move |app, _, _, cx| {
-                    app.coding.cursors.remove(folder.path());
-                    app.coding.send(Action::More {
+                    app.coding.backend_mut(agent).cursors.remove(folder.path());
+                    let action = Action::More {
                         folder: folder.clone(),
                         cursor: cursor.clone(),
-                    });
+                    };
+                    app.coding.send_to(agent, action);
                     cx.notify();
                 }),
             ));
@@ -206,7 +219,7 @@ impl CastleApp {
         let thread = coding.current();
         let compact = self.page_width(window) < 580.;
         let empty = thread.turns.is_empty();
-        let ready = matches!(coding.connection, Connection::Ready(_));
+        let ready = coding.ready();
         let blocked =
             thread.waiting() || matches!(thread.activity, Activity::Resuming | Activity::Archiving);
         let review = self.code_review_width(window).filter(|_| {
@@ -319,7 +332,7 @@ impl CastleApp {
             .px(self.metrics().reader_inset_x)
             .when(width < 580., |body| body.px_4())
             .py_4();
-        if let Some(message) = coding.notice.as_ref().or(thread.notice.as_ref()) {
+        if let Some(message) = coding.active().notice.as_ref().or(thread.notice.as_ref()) {
             body = body.child(
                 row()
                     .child(
@@ -333,7 +346,7 @@ impl CastleApp {
                         icon_button("code-dismiss", "small-cross", "Dismiss notice", false)
                             .tooltip(message.clone())
                             .on_click(cx.listener(|app, _, _, cx| {
-                                app.coding.notice = None;
+                                app.coding.active_mut().notice = None;
                                 app.coding.current_mut().notice = None;
                                 cx.notify();
                             })),
@@ -344,7 +357,7 @@ impl CastleApp {
             body = body.child(self.code_panel(thread, cx));
         } else if !ready || thread.folder.is_none() {
             body = body.child(self.code_setup(cx));
-            if matches!(coding.connection, Connection::Ready(_)) {
+            if ready {
                 body = body.child(
                     div()
                         .id("code-recent-projects")
@@ -430,43 +443,112 @@ impl CastleApp {
             )
     }
 
-    fn code_title(&self, title: &'static str) -> Div {
+    fn code_title(&self, title: impl Into<SharedString>) -> Div {
         div()
             .text_size(self.metrics().library_heading)
             .font_weight(FontWeight::SEMIBOLD)
-            .child(title)
+            .child(title.into())
+    }
+
+    /// Shown until a project is open. Later the composer has the same choice.
+    fn code_agent_choice(&self, cx: &Context<Self>) -> Div {
+        let mut choice = row().gap_1();
+        for (agent, id) in Agent::ALL
+            .into_iter()
+            .zip(["code-use-codex", "code-use-claude"])
+        {
+            let selected = self.coding.agent() == agent;
+            choice = choice.child(
+                toolbar_button(id)
+                    .debug_selector(move || id.into())
+                    .label(agent.name())
+                    .selected(selected)
+                    .when(selected, |b| b.bg(rgb(ACTIVE)))
+                    .on_click(
+                        cx.listener(move |app, _, window, cx| app.choose_agent(agent, window, cx)),
+                    ),
+            );
+        }
+        choice
+    }
+
+    fn code_agent_menu(&self, thread: &Thread, cx: &Context<Self>) -> impl IntoElement {
+        let current = thread.agent;
+        let key = thread.key();
+        let app = cx.weak_entity();
+        toolbar_button("code-agent")
+            .debug_selector(|| "code-agent".into())
+            .accessibility_label(format!("Agent · {}", current.name()))
+            .tooltip("Choose an agent for this thread")
+            .child(div().text_sm().child(current.name()))
+            .child(icon("chevron-down", 12, MUTED))
+            .dropdown_menu_with_anchor(gpui::Anchor::BottomLeft, move |menu, _, _| {
+                Agent::ALL
+                    .into_iter()
+                    .fold(menu.min_w(px(150.)).label("Agent"), |menu, agent| {
+                        menu.item(
+                            thread_item(&app, key, agent.name(), move |app, window, cx| {
+                                app.choose_agent(agent, window, cx);
+                            })
+                            .checked(agent == current),
+                        )
+                    })
+            })
     }
 
     fn code_setup(&self, cx: &mut Context<Self>) -> Div {
-        let setup = column().flex_1().justify_center().gap_3();
+        let agent = self.coding.agent();
+        let name = agent.name();
+        let setup = column()
+            .flex_1()
+            .justify_center()
+            .gap_3()
+            .when(self.coding.current().unsent(), |setup| {
+                setup.child(self.code_agent_choice(cx))
+            });
         let retry = |label| {
             button("code-retry", label)
-                .on_click(cx.listener(|this, _, _, cx| this.connect_code(cx)))
+                .on_click(cx.listener(move |this, _, _, cx| this.connect_code(agent, cx)))
         };
-        match self.coding.connection {
-            Connection::Checking => setup.child(caption("Connecting to Codex…")),
-            Connection::Missing => {
-                let guide = primary_action("code-install", "Installation guide", cx).on_click(
+        match (&self.coding.active().connection, agent) {
+            (Connection::Checking, _) => setup.child(caption(format!("Connecting to {name}…"))),
+            (Connection::Missing, _) => {
+                let url = match agent {
+                    Agent::Codex => "https://developers.openai.com/codex/cli/",
+                    Agent::Claude => "https://code.claude.com/docs/en/setup",
+                };
+                let guide = primary_action("code-install", "Installation guide", cx)
+                    .on_click(cx.listener(move |_, _, _, cx| cx.open_url(url)));
+                setup
+                    .child(self.code_title(format!("Install {name} CLI")))
+                    .child(caption(format!(
+                        "Castle uses the {name} CLI on this computer. Install it, then try again."
+                    )))
+                    .child(row().child(guide).child(retry("Try again")))
+            }
+            (Connection::Failed, _) => setup
+                .child(self.code_title(format!("{name} disconnected")))
+                .child(row().child(retry("Reconnect"))),
+            (Connection::SignedOut, Agent::Claude) => {
+                let copy = primary_action("code-copy-login", "Copy command", cx).on_click(
                     cx.listener(|_, _, _, cx| {
-                        cx.open_url("https://developers.openai.com/codex/cli/");
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(LOGIN.into()));
                     }),
                 );
                 setup
-                    .child(self.code_title("Install Codex CLI"))
-                    .child(caption(
-                        "Castle uses the Codex CLI on this computer. Install it, then try again.",
-                    ))
-                    .child(row().child(guide).child(retry("Try again")))
+                    .child(self.code_title("Sign in to Claude"))
+                    .child(caption(format!(
+                        "Run {LOGIN} in Terminal and use your Claude subscription. Then check again."
+                    )))
+                    .child(row().child(copy).child(retry("Check again")))
             }
-            Connection::Failed => setup
-                .child(self.code_title("Codex disconnected"))
-                .child(row().child(retry("Reconnect"))),
-            Connection::SignedOut => {
+            (Connection::SignedOut, Agent::Codex) => {
                 let login = primary_action("code-sign-in", "Sign in with ChatGPT", cx).on_click(
                     cx.listener(|this, _, _, cx| {
                         if this.coding.send(Action::SignIn) {
-                            this.coding.notice = None;
-                            this.coding.connection = Connection::SigningIn;
+                            let backend = this.coding.active_mut();
+                            backend.notice = None;
+                            backend.connection = Connection::SigningIn;
                             cx.notify();
                         }
                     }),
@@ -478,10 +560,10 @@ impl CastleApp {
                     ))
                     .child(row().child(login).child(retry("Check again")))
             }
-            Connection::SigningIn => setup
+            (Connection::SigningIn, _) => setup
                 .child(caption("Finish signing in in your browser."))
                 .child(row().child(retry("Cancel"))),
-            Connection::Ready(_) => {
+            (Connection::Ready(_), _) => {
                 let choose = primary_action("code-folder", "Choose folder", cx)
                     .disabled(self.chooser_open)
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -500,9 +582,9 @@ impl CastleApp {
                         });
                 setup
                     .child(self.code_title("Open a project"))
-                    .child(caption(
-                        "Choose a trusted folder. Codex can read files, make edits and run commands.",
-                    ))
+                    .child(caption(format!(
+                        "Choose a trusted folder. {name} can read files, make edits and run commands."
+                    )))
                     .child(actions)
             }
         }
@@ -523,7 +605,7 @@ impl CastleApp {
             button("code-send", "Send").disabled(true).bg(rgb(ACTIVE))
         } else {
             primary_action("code-send", "Send", cx)
-                .tooltip(if self.coding.preferences.newline_on_enter {
+                .tooltip(if self.coding.newline_on_enter() {
                     "Send (⌘Return)"
                 } else {
                     "Send (Return)"
@@ -543,6 +625,9 @@ impl CastleApp {
         let tools = row()
             .gap_1()
             .child(self.code_attachments_menu(thread, cx))
+            .when(thread.unsent(), |tools| {
+                tools.child(self.code_agent_menu(thread, cx))
+            })
             .child(self.code_model_picker(super::settings::Scope::Composer, cx));
         let actions = row()
             .gap_1()
@@ -633,7 +718,7 @@ impl CastleApp {
             .child(self.code_extras(thread, cx))
             .child(
                 Textarea::new(&thread.draft)
-                    .aria_label("Message Codex")
+                    .aria_label(format!("Message {}", thread.agent.name()))
                     .accessibility_id("code-draft")
                     .appearance(false)
                     .bordered(false)
@@ -681,7 +766,7 @@ impl CastleApp {
                     .current()
                     .folder
                     .as_ref()
-                    .is_some_and(|f| coding.preferences.memory.contains_key(f.path()))
+                    .is_some_and(|f| coding.project_context(f.path()).is_some())
                 {
                     menu.separator().item(thread_item(
                         &app,
