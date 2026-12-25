@@ -5,7 +5,7 @@ mod worktrees;
 use super::Workspace;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -20,8 +20,6 @@ pub struct Change {
     pub status: String,
     pub added: usize,
     pub removed: usize,
-    /// Commits since the status's `base` changed this file too.
-    pub committed: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -144,7 +142,6 @@ pub fn status(folder: &Workspace) -> Result<Option<Status>> {
                 status: record[..2].to_owned(),
                 added,
                 removed,
-                committed: false,
             })
         })
         .collect();
@@ -171,19 +168,25 @@ pub fn work(folder: &Workspace) -> Result<Option<Status>> {
     let Some(base) = worktrees::fork_point(folder, &status.head) else {
         return Ok(Some(status));
     };
-    let names = |kind, commits: &[&str]| {
-        let diff = ["diff", "--relative", "--no-renames", "-z", kind];
-        git(folder, &[&diff, commits, &["--", "."]].concat())
-    };
-    let committed = names("--name-only", &[&base, &status.head])?;
-    let committed: HashSet<_> = committed.split_terminator('\0').collect();
     let counts = counts(folder, &base)?;
     let mut uncommitted: HashMap<_, _> = status
         .changes
         .drain(..)
         .map(|change| (change.path.clone(), change))
         .collect();
-    let tracked = names("--name-status", &[&base])?;
+    let tracked = git(
+        folder,
+        &[
+            "diff",
+            "--name-status",
+            "--relative",
+            "--no-renames",
+            "-z",
+            &base,
+            "--",
+            ".",
+        ],
+    )?;
     let mut fields = tracked.split_terminator('\0');
     let mut changes = vec![];
     while let (Some(letter), Some(path)) = (fields.next(), fields.next()) {
@@ -194,7 +197,6 @@ pub fn work(folder: &Workspace) -> Result<Option<Status>> {
             status: status.unwrap_or_else(|| letter.to_owned()),
             added,
             removed,
-            committed: committed.contains(path),
         });
     }
     // What is left and tracked has the text it had at the start again.

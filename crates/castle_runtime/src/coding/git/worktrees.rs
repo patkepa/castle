@@ -308,19 +308,8 @@ mod tests {
         commit(&repo);
 
         let now = work(&linked).unwrap().unwrap();
-        let found: Vec<_> = now
-            .changes
-            .iter()
-            .map(|c| (&*c.path, &*c.status, c.committed))
-            .collect();
-        assert_eq!(
-            found,
-            [
-                ("added", "A", true),
-                ("file", " M", true),
-                ("new", "??", false)
-            ]
-        );
+        let found: Vec<_> = now.changes.iter().map(|c| (&*c.path, &*c.status)).collect();
+        assert_eq!(found, [("added", "A"), ("file", " M"), ("new", "??")]);
         assert_eq!((now.changes[1].added, now.changes[1].removed), (2, 1));
         assert_ne!(now.base, now.head);
         let texts = patches(&linked, &now, &now.changes);
@@ -332,7 +321,6 @@ mod tests {
         let uncommitted = status(&linked).unwrap().unwrap();
         assert_eq!(uncommitted.changes.len(), 2);
         assert_eq!(uncommitted.base, uncommitted.head);
-        assert!(uncommitted.changes.iter().all(|c| !c.committed));
     }
 
     #[test]

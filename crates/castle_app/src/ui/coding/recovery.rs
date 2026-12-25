@@ -20,6 +20,8 @@ pub(super) struct Preferences {
     pub memory: HashMap<PathBuf, String>,
     /// Claude threads started here, latest first. Codex keeps its own list.
     pub threads: Vec<SavedThread>,
+    /// Worktrees that agents moved to, by thread.
+    pub worktrees: HashMap<String, PathBuf>,
     /// Threads archived in Castle, latest first, so they can be restored.
     pub archived: Vec<SavedThread>,
 }
@@ -348,7 +350,7 @@ impl CastleApp {
             }
             if t.repo.refresh
                 && !t.repo.loading
-                && let Some(folder) = t.folder.clone()
+                && let Some(folder) = t.place().cloned()
             {
                 t.repo.refresh = false;
                 if folder.git_root.is_some() {

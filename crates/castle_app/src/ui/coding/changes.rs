@@ -155,7 +155,16 @@ impl CastleApp {
                     })),
             );
         }
-        let view = view.child(drafts).children(self.outside_comments(t, cx));
+        let committed = status.base != status.head;
+        let view = view
+            .child(drafts)
+            .when(committed, |view| {
+                view.child(
+                    caption("Includes commits since this worktree branched off.")
+                        .debug_selector(|| "code-changes-since".into()),
+                )
+            })
+            .children(self.outside_comments(t, cx));
         if t.repo.patches.is_empty() {
             return view.child(caption("Reading changes…"));
         }

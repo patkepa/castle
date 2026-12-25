@@ -75,7 +75,7 @@ impl Projects {
 
 impl Thread {
     pub(super) fn checkout(&self) -> Option<&Path> {
-        self.folder.as_ref().map(Workspace::checkout)
+        self.place().map(Workspace::checkout)
     }
 }
 
@@ -122,6 +122,28 @@ impl Coding {
         }
         groups.sort_by_key(|group| (name(group.path).to_lowercase(), group.path));
         groups
+    }
+
+    /// Someone removed the worktree a thread's agent worked in. The thread goes
+    /// back to its folder, unless there is a new one in the same place.
+    pub(super) fn renew_worktree(&mut self, index: usize) {
+        let thread = &mut self.threads[index];
+        let backend = match thread.agent {
+            Agent::Codex => &mut self.codex,
+            Agent::Claude => &mut self.claude,
+        };
+        let folder = thread.folder.as_ref();
+        let saved = thread.id.as_ref().zip(folder);
+        thread.worktree = saved.and_then(|(id, folder)| backend.saved_worktree(id, folder));
+        thread.repo.moved();
+        backend.remember_worktree(thread);
+        let (idle, key) = (!thread.busy(), thread.key());
+        if idle {
+            // The CLI can still be in the folder that is gone.
+            self.send(Action::Close(key));
+        }
+        self.projects.refresh = true;
+        self.dirty = true;
     }
 
     /// Why this checkout's threads can't be closed yet.
@@ -185,6 +207,7 @@ impl Backend {
             self.forget_thread(&id);
         }
         self.preferences.archived.retain(|t| !inside(&t.path));
+        self.preferences.worktrees.retain(|_, path| !inside(path));
         self.preferences.projects.retain(|path| !inside(path));
         self.preferences.favorites.retain(|path| !inside(path));
         self.recent.retain(|path, _| !inside(path));

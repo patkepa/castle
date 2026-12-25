@@ -2,7 +2,7 @@
 use super::*;
 use std::{path::PathBuf, process::Command};
 
-fn git(folder: &Path, args: &[&str]) -> String {
+pub(super) fn git(folder: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .arg("-C")
         .arg(folder)
@@ -39,7 +39,7 @@ pub(super) fn default_folder(root: &Path) -> PathBuf {
     folder
 }
 
-fn open_work<'a>(
+pub(super) fn open_work<'a>(
     cx: &'a mut gpui::TestAppContext,
     root: &Path,
 ) -> (
@@ -58,7 +58,7 @@ fn open_work<'a>(
 }
 
 /// Sends a first message and lets the turn end.
-fn finish_turn(cx: &mut VisualTestContext, app: &Entity<CastleApp>, id: &str) -> Key {
+pub(super) fn finish_turn(cx: &mut VisualTestContext, app: &Entity<CastleApp>, id: &str) -> Key {
     cx.simulate_input("Fix the parser");
     click(cx, "code-send");
     let key = app.update(cx, |app, cx| {
@@ -77,7 +77,7 @@ fn finish_turn(cx: &mut VisualTestContext, app: &Entity<CastleApp>, id: &str) ->
     key
 }
 
-fn notice(app: &Entity<CastleApp>, cx: &mut VisualTestContext) -> String {
+pub(super) fn notice(app: &Entity<CastleApp>, cx: &mut VisualTestContext) -> String {
     app.update(cx, |app, _| {
         app.coding.current().notice.clone().unwrap_or_default()
     })

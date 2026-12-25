@@ -252,7 +252,7 @@ impl CastleApp {
         let Some(t) = self.coding.threads.iter().find(|t| t.key() == key) else {
             return;
         };
-        let Some(folder) = t.folder.clone() else {
+        let Some(folder) = t.place().cloned() else {
             return;
         };
         let collision = self.coding.occupied(t);
@@ -488,8 +488,11 @@ impl CastleApp {
             cx.notify();
             return;
         }
+        // The conversation so far is about the files its agent works on.
+        let worktree = t.worktree.clone();
         self.new_thread_here(window, cx);
         let t = self.coding.current_mut();
+        t.work_in(worktree);
         t.options.model = model;
         t.options.effort = effort;
         if let Some(prompt) = prompt {

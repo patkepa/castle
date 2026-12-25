@@ -63,7 +63,7 @@ fn finish_a_turn(app: &Entity<CastleApp>, cx: &mut VisualTestContext) -> Key {
 }
 
 /// Comments on lines of a changed file, as choosing them in the diff does.
-fn comment(
+pub(super) fn comment(
     app: &Entity<CastleApp>,
     cx: &mut VisualTestContext,
     path: &'static str,
@@ -86,7 +86,7 @@ fn sent(app: &Entity<CastleApp>, cx: &mut VisualTestContext) -> String {
     })
 }
 
-fn comments(app: &Entity<CastleApp>, cx: &mut VisualTestContext) -> Vec<String> {
+pub(super) fn comments(app: &Entity<CastleApp>, cx: &mut VisualTestContext) -> Vec<String> {
     app.update(cx, |app, _| {
         let comments = &app.coding.current().review.comments;
         comments.iter().map(|c| c.text.clone()).collect()

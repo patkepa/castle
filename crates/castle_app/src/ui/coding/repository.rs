@@ -67,6 +67,20 @@ impl Default for Repository {
     }
 }
 
+impl Repository {
+    /// Starts over in another checkout. The patches stay until the new ones
+    /// replace them, as comments are placed by them.
+    pub(super) fn moved(&mut self) {
+        *self = Self {
+            patches: std::mem::take(&mut self.patches),
+            action: self.action,
+            // A file that is still loading belongs to the other checkout.
+            revision: self.revision + 1,
+            ..Self::default()
+        };
+    }
+}
+
 /// One entry for each changed file, even when its patch can't be shown.
 fn read_patches(folder: &Workspace, status: &git::Status) -> Vec<(Patch, DiffFile)> {
     let texts = git::patches(folder, status, &status.changes);
@@ -105,8 +119,7 @@ impl Thread {
         !self.busy()
             && !repo.action
             && self
-                .folder
-                .as_ref()
+                .place()
                 .is_some_and(|f| f.git_root.as_deref() == Some(f.path()))
             && repo.baseline.is_some()
             && !repo.changed_before(path)
@@ -142,7 +155,7 @@ impl CastleApp {
             let path = folder.path().to_owned();
             let result = worker
                 .spawn(async move {
-                    let status = git::status(&folder)?;
+                    let status = git::work(&folder)?;
                     let patches = patches.then(|| {
                         let status = status.as_ref();
                         status.map_or_else(Vec::new, |status| read_patches(&folder, status))
@@ -150,24 +163,31 @@ impl CastleApp {
                     anyhow::Ok((status, patches))
                 })
                 .await;
-            let _ =
-                this.update(cx, |app, cx| {
-                    if let Some(t) = app.coding.threads.iter_mut().find(|t| {
-                        t.key() == key && t.folder.as_ref().is_some_and(|f| f.path() == path)
-                    }) {
-                        t.repo.loading = false;
-                        match result {
-                            Ok((status, patches)) => {
-                                t.repo.status = status;
-                                if let Some(patches) = patches {
-                                    t.show_patches(patches, cx);
-                                }
-                            }
-                            Err(e) => t.notice = Some(format!("Git status unavailable. {e}")),
+            let _ = this.update(cx, |app, cx| {
+                let mut threads = app.coding.threads.iter();
+                let Some(index) = threads
+                    .position(|t| t.key() == key && t.place().is_some_and(|f| f.path() == path))
+                else {
+                    return;
+                };
+                let t = &mut app.coding.threads[index];
+                t.repo.loading = false;
+                if t.worktree.as_ref().is_some_and(|w| w.verify().is_err()) {
+                    app.coding.renew_worktree(index);
+                    cx.notify();
+                    return;
+                }
+                match result {
+                    Ok((status, patches)) => {
+                        t.repo.status = status;
+                        if let Some(patches) = patches {
+                            t.show_patches(patches, cx);
                         }
-                        cx.notify();
                     }
-                });
+                    Err(e) => t.notice = Some(format!("Git status unavailable. {e}")),
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -179,7 +199,7 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) {
         let t = self.coding.current_mut();
-        let Some(folder) = t.folder.clone() else {
+        let Some(folder) = t.place().cloned() else {
             return;
         };
         if t.repo.action {
@@ -231,7 +251,7 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) {
         let t = self.coding.current_mut();
-        let Some(folder) = t.folder.clone() else {
+        let (Some(place), Some(folder)) = (t.place().cloned(), t.folder.clone()) else {
             return;
         };
         let key = t.key();
@@ -246,7 +266,10 @@ impl CastleApp {
         cx.spawn(async move |this, cx| {
             let (path, result) = background
                 .spawn(async move {
-                    let result = git::source(&folder, std::path::Path::new(&path));
+                    // The conversation names files by their path in the folder.
+                    let file = std::path::Path::new(&path);
+                    let result = git::source(&place, file)
+                        .or_else(|error| git::source(&folder, file).map_err(|_| error));
                     (path, result)
                 })
                 .await;
@@ -279,7 +302,7 @@ impl CastleApp {
         let key = t.key();
         let patch = t.repo.patches.iter().find(|patch| patch.path == path);
         let (Some(folder), Some(before), Some(patch), Some(turn)) = (
-            t.folder.clone(),
+            t.place().cloned(),
             t.repo.baseline.clone(),
             patch.and_then(|patch| patch.text.clone().ok()),
             t.turns.last().map(|turn| turn.diff.clone()),
