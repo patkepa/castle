@@ -511,6 +511,19 @@ pub fn undo(
     Ok(())
 }
 
+/// A repository with one commit, and a worktree of it.
+#[cfg(test)]
+pub(super) fn project_with_worktree(root: &Path) -> (Workspace, Workspace) {
+    let path = root.join("repo");
+    std::fs::create_dir(&path).unwrap();
+    git(&Workspace::open(&path).unwrap(), &["init", "-b", "main"]).unwrap();
+    std::fs::write(path.join("file"), "base\n").unwrap();
+    let repo = Workspace::open(&path).unwrap();
+    tests::commit(&repo);
+    let linked = worktree(&repo, None).unwrap();
+    (repo, linked)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

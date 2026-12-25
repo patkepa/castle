@@ -466,6 +466,7 @@ impl Thread {
                 self.options.effort = None;
             }
             Update::Usage(label) => self.usage = label,
+            Update::Worktree(_) => return,
             Update::Skills(path, skills) => {
                 if self.folder.as_ref().is_some_and(|f| f.path() == path) {
                     self.skills = skills;

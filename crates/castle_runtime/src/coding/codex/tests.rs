@@ -631,3 +631,53 @@ fn unarchiving_lists_the_folder_again_only_after_codex_confirms() {
     assert!(matches!(events.borrow_mut().pop(), Some(Event::Unarchived(id)) if id == "one"));
     reply(&mut server, "thread/list", json!({"data":[]}));
 }
+
+#[test]
+fn follows_codex_by_its_edits_and_commands() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let (folder, linked) = crate::coding::git::project_with_worktree(&root);
+    let events = RefCell::new(Vec::new());
+    let emit = |e| events.borrow_mut().push(e);
+    let mut server = connected(&emit, json!({"type":"chatgpt"}));
+    send(&mut server, &folder, 1, None);
+    reply(&mut server, "thread/start", opened(&folder, "one"));
+    reply(&mut server, "turn/start", json!({"turn":{"id":"a"}}));
+    events.borrow_mut().clear();
+    let mut run = |item: Value| {
+        server
+            .message(json!({"method":"item/completed",
+                "params":{"threadId":"one","turnId":"a","item":item}}))
+            .unwrap();
+        let events: Vec<_> = events.borrow_mut().drain(..).collect();
+        let places = events.into_iter().filter_map(|event| match event {
+            Event::Thread(1, Update::Worktree(place)) => {
+                Some(place.map(|place| place.path().to_owned()))
+            }
+            _ => None,
+        });
+        places.collect::<Vec<_>>()
+    };
+    let command = |cwd: &Workspace, status: &str, actions: Value| {
+        json!({"type":"commandExecution","id":"c","command":"make","cwd":cwd.path(),
+            "status":status,"commandActions":actions})
+    };
+    let nothing: [Option<std::path::PathBuf>; 0] = [];
+    let there = [Some(linked.path().to_owned())];
+    for status in ["declined", "failed"] {
+        assert_eq!(run(command(&linked, status, json!([]))), nothing);
+    }
+    let read = json!([{"type":"read"}]);
+    assert_eq!(run(command(&linked, "completed", read)), nothing);
+    assert_eq!(run(command(&linked, "completed", json!([]))), there);
+    assert_eq!(run(command(&folder, "completed", json!([]))), nothing);
+    let edit = |path: Value, status: &str| {
+        json!({"type":"fileChange","id":"f","status":status,
+            "changes":[{"path":path,"diff":"+added"}]})
+    };
+    assert_eq!(run(edit(json!("file"), "failed")), nothing);
+    // Codex can name a file by its path in the project.
+    assert_eq!(run(edit(json!("file"), "completed")), [None]);
+    let path = json!(linked.path().join("file"));
+    assert_eq!(run(edit(path, "completed")), there);
+}

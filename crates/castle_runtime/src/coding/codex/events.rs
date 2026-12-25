@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 use super::{Event, Key, Pending, Server, Update};
 use crate::coding::{
-    Approval, Item, Question,
+    Approval, Content, Item, Question,
     transcript::{outcome, patch},
 };
 
@@ -131,7 +131,12 @@ impl Server<'_> {
                         patches.remove(&row.id);
                     }
                 }
-                Update::Item(row)
+                let read_only = matches!(row.content, Content::Inspection { .. });
+                self.update(key, Update::Item(row));
+                if method == "item/completed" && !read_only {
+                    self.follow(key, item);
+                }
+                return;
             }
             "item/fileChange/patchUpdated" => {
                 self.runs
@@ -157,6 +162,31 @@ impl Server<'_> {
             _ => return,
         };
         self.update(key, update);
+    }
+
+    /// Moves the chat to where a finished step says the work is.
+    fn follow(&mut self, key: Key, item: &Value) {
+        if item["status"] != "completed" {
+            return;
+        }
+        let run = self.runs.get_mut(&key).unwrap();
+        let update = match item["type"].as_str() {
+            Some("commandExecution") => {
+                let cwd = item["cwd"].as_str();
+                cwd.and_then(|cwd| run.place.entered(cwd.as_ref()))
+            }
+            Some("fileChange") => {
+                let last = item["changes"]
+                    .as_array()
+                    .and_then(|changes| changes.last());
+                let path = last.and_then(|change| change["path"].as_str());
+                path.and_then(|path| run.place.edited(&run.folder.path().join(path)))
+            }
+            _ => None,
+        };
+        if let Some(update) = update {
+            self.update(key, update);
+        }
     }
 
     pub(super) fn request(&mut self, method: &str, id: &Value, p: &Value) {

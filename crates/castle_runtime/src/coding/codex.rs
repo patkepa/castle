@@ -14,7 +14,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
-use super::{Action, Event, Key, Options, Recent, Turn, Update, Workspace};
+use super::{Action, Event, Key, Options, Recent, Turn, Update, Workspace, place::Place};
 
 enum Pending {
     Initialize,
@@ -43,6 +43,7 @@ enum Pending {
 
 struct Run {
     folder: Workspace,
+    place: Place,
     thread: Option<String>,
     turn: Option<String>,
     // None means a history-only resume until turn/start is dispatched.
@@ -243,6 +244,7 @@ impl<'a> Server<'a> {
         self.runs.insert(
             key,
             Run {
+                place: Place::new(folder.clone()),
                 folder,
                 thread: id,
                 turn: None,

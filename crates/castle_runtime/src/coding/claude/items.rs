@@ -1,6 +1,6 @@
 //! Claude's tool calls as transcript rows. Live events and stored history
 //! share them, so a reopened thread looks the way it did while it ran.
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
@@ -49,7 +49,7 @@ pub(super) fn edits_files(name: &str) -> bool {
     matches!(name, "Edit" | "MultiEdit" | "Write" | "NotebookEdit")
 }
 
-fn edited_path(input: &Value) -> &str {
+pub(super) fn edited_path(input: &Value) -> &str {
     input["file_path"]
         .as_str()
         .or_else(|| input["notebook_path"].as_str())
@@ -287,7 +287,7 @@ impl Plan {
 }
 
 struct Edit {
-    path: String,
+    path: PathBuf,
     before: String,
     after: String,
 }
@@ -298,11 +298,8 @@ struct Edit {
 pub(super) struct Edits(Vec<Edit>);
 
 impl Edits {
-    pub(super) fn record(&mut self, result: &Value, root: &Path) {
-        let Some(path) = result["filePath"]
-            .as_str()
-            .and_then(|p| Path::new(p).strip_prefix(root).ok()?.to_str())
-        else {
+    pub(super) fn record(&mut self, result: &Value) {
+        let Some(path) = result["filePath"].as_str().map(Path::new) else {
             return;
         };
         let original = result["originalFile"].as_str();
@@ -336,12 +333,16 @@ impl Edits {
         }
     }
 
-    /// One Git patch per file, from before the turn to after its last edit.
+    /// One Git patch per file in the folder, from before the turn to after its
+    /// last edit.
     pub(super) fn diff(&self, folder: &Workspace) -> String {
         self.0
             .iter()
             .filter(|e| e.before != e.after)
-            .filter_map(|e| git::compare(folder, &e.path, &e.before, &e.after).ok())
+            .filter_map(|e| {
+                let path = e.path.strip_prefix(folder.path()).ok()?.to_str()?;
+                git::compare(folder, path, &e.before, &e.after).ok()
+            })
             .collect()
     }
 }
@@ -489,10 +490,10 @@ mod tests {
         for (original, old, new) in [(before, "    1", "    10"), (&middle, "    2", "    20")] {
             let result =
                 json!({"filePath":path,"originalFile":original,"oldString":old,"newString":new});
-            edits.record(&result, &root);
+            edits.record(&result);
         }
         let outside = json!({"filePath":"/elsewhere/a","originalFile":"","content":"x"});
-        edits.record(&outside, &root);
+        edits.record(&outside);
         fs::write(&path, &after).unwrap();
         let turn = edits.diff(&folder);
         let preview = git::diff(&folder, "lib.rs").unwrap();

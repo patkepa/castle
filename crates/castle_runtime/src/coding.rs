@@ -4,6 +4,7 @@
 mod claude;
 mod codex;
 pub mod git;
+mod place;
 mod process;
 mod transcript;
 
@@ -360,6 +361,9 @@ pub enum Update {
         delta: String,
     },
     Diff(String),
+    /// The agent moved to another checkout of the project, which Git has
+    /// confirmed, or back to the thread's own folder.
+    Worktree(Option<Workspace>),
     Approval(Approval),
     Resolved(u64),
     Finished(Option<String>),

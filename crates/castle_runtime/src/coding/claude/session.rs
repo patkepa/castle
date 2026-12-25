@@ -3,7 +3,7 @@
 //! starts only when a person sends something, and ends with the CLI's result.
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -15,7 +15,9 @@ use super::{
     account,
     items::{self, DECLINED, Edits, Outcome, Plan},
 };
-use crate::coding::{Approval, Attachment, Content, Event, Item, Key, Question, Update, Workspace};
+use crate::coding::{
+    Approval, Attachment, Content, Event, Item, Key, Question, Update, Workspace, place::Place,
+};
 
 pub(super) const STOPPED: &str = "Stopped. Applied changes remain in the folder.";
 const IMAGE_LIMIT: u64 = 3_750_000;
@@ -52,6 +54,9 @@ pub(super) struct Session<'a> {
     id: String,
     owner: String,
     folder: Workspace,
+    place: Place,
+    /// Where commands run.
+    cwd: PathBuf,
     pub(super) outbox: Vec<Value>,
     started: Instant,
     ready: bool,
@@ -147,6 +152,8 @@ impl<'a> Session<'a> {
             key,
             id,
             owner,
+            place: Place::new(folder.clone()),
+            cwd: folder.path().to_owned(),
             folder,
             outbox: vec![],
             started: Instant::now(),
@@ -385,7 +392,7 @@ impl<'a> Session<'a> {
         self.tools.clear();
         self.block = None;
         if !run.compacting {
-            let diff = run.edits.diff(&self.folder);
+            let diff = run.edits.diff(self.place.current());
             if !diff.is_empty() {
                 self.update(Update::Diff(diff));
             }
@@ -560,7 +567,7 @@ impl<'a> Session<'a> {
                 } else {
                     ""
                 };
-                let folder = self.folder.path().display();
+                let folder = self.cwd.display();
                 (
                     "Allow this command?",
                     format!("{folder}\n$ {}{escape}", field("command")),
@@ -594,15 +601,37 @@ impl<'a> Session<'a> {
         }));
     }
 
+    /// The CLI says where it is when a turn starts. That is the project, or a
+    /// worktree of it that Claude entered in an earlier turn.
+    fn arrive(&mut self, cwd: &Path) -> bool {
+        if cwd != self.folder.path() {
+            let update = self.place.entered(cwd);
+            if cwd.canonicalize().ok().as_deref() != Some(self.place.current().checkout()) {
+                return false;
+            }
+            if let Some(update) = update {
+                self.update(update);
+            }
+        }
+        self.cwd = cwd.to_owned();
+        true
+    }
+
     fn system(&mut self, m: &Value) -> Result<()> {
-        let Some(run) = &mut self.run else {
+        if self.run.is_none() {
             return Ok(());
-        };
+        }
+        let init = m["subtype"] == "init";
+        let arrived = init
+            && m["cwd"]
+                .as_str()
+                .is_some_and(|cwd| self.arrive(cwd.as_ref()));
+        let run = self.run.as_mut().unwrap();
         match m["subtype"].as_str() {
             Some("init") => {
                 ensure!(
                     m["session_id"] == self.id.as_str()
-                        && m["cwd"].as_str() == self.folder.path().to_str()
+                        && arrived
                         && m["permissionMode"] == "acceptEdits"
                         && m["sandbox_enabled"] == true
                         && m["apiKeySource"] == "none",
@@ -728,24 +757,43 @@ impl<'a> Session<'a> {
             let Some((name, input)) = self.tools.remove(id) else {
                 continue;
             };
-            let root = self.folder.path();
             if block["is_error"] != true {
                 if items::edits_files(&name)
                     && let Some(run) = &mut self.run
                 {
-                    run.edits.record(result, root);
+                    run.edits.record(result);
                 }
+                self.follow(&name, &input, result);
                 if let Some(steps) = self.plan.apply(&name, &input, result) {
                     self.update(Update::Plan(steps));
                 }
             }
             let outcome = Outcome::Finished(block, result);
+            let root = self.folder.path();
             if let Some(content) = items::tool(&name, &input, &outcome, root) {
                 self.update(Update::Item(Item {
                     id: id.into(),
                     content,
                 }));
             }
+        }
+    }
+
+    /// Moves the chat to where a finished call says the work is.
+    fn follow(&mut self, name: &str, input: &Value, result: &Value) {
+        let path = match name {
+            "EnterWorktree" => result["worktreePath"].as_str().map(PathBuf::from),
+            "ExitWorktree" => Some(self.folder.path().to_owned()),
+            _ if items::edits_files(name) => Some(items::edited_path(input).into()),
+            _ => None,
+        };
+        let Some(path) = path else { return };
+        let update = self.place.edited(&path);
+        if !items::edits_files(name) {
+            self.cwd = path;
+        }
+        if let Some(update) = update {
+            self.update(update);
         }
     }
 
