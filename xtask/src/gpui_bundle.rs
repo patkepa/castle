@@ -64,10 +64,12 @@ pub(super) fn package(xtask: &Xtask, args: PackageArgs) -> Result<()> {
         root.join("resources/app-icons/castle.icns"),
         resources.join("Castle.icns"),
     )?;
-    fs::copy(
-        root.join("crates/castle_app/assets/blueprint-icons-LICENSE"),
-        resources.join("blueprint-icons-LICENSE"),
-    )?;
+    for license in ["blueprint-icons-LICENSE", "lobe-icons-LICENSE"] {
+        fs::copy(
+            root.join("crates/castle_app/assets").join(license),
+            resources.join(license),
+        )?;
+    }
     fs::write(
         contents.join("Info.plist"),
         desktop_info_plist(

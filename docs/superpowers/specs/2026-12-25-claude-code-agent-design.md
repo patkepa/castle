@@ -40,4 +40,5 @@ Use the `claude` CLI that is already installed and signed in as a second agent i
 - **(call)** Changing the model or effort restarts that thread's process and resumes the conversation, because the launch flags are documented and the live equivalents are not.
 - **(call)** Background tasks and scheduled wake-ups are turned off. Otherwise Claude could start a turn after Castle shows the thread as finished.
 - **(call)** Each agent keeps its own settings, pins, drafts and defaults per account, as Codex does now. **Send with Return** and notifications apply to both. Recent projects and saved project context are visible from either.
+- **(changed later on 25 December)** One model menu lists both agents' models, with an icon for each agent. Choosing a model picks the agent, so there is no separate agent menu.
 - **(call)** Castle remembers the Claude threads it starts, so archiving one only removes it from Castle's list.

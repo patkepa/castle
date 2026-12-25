@@ -987,11 +987,12 @@ impl CastleApp {
         self.select_thread(self.coding.threads.len() - 1, window, cx);
     }
 
-    /// Picks who works on a thread. Its draft stays.
+    /// Picks who works on a thread. Its draft stays, and so do open settings.
     fn choose_agent(&mut self, agent: Agent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.coding.current().unsent() {
             return;
         }
+        let settings = self.coding.current().panel == Panel::Settings;
         if self.coding.agent() != agent {
             self.switch_agent(agent, window, cx);
             let defaults = self.coding.backend(agent).preferences.defaults.options();
@@ -1007,7 +1008,11 @@ impl CastleApp {
         self.coding.agent = agent;
         self.coding.agent_chosen = true;
         self.coding.dirty = true;
-        window.focus(&self.coding.current().draft.focus_handle(cx), cx);
+        if settings {
+            self.coding.current_mut().panel = Panel::Settings;
+        } else {
+            window.focus(&self.coding.current().draft.focus_handle(cx), cx);
+        }
         cx.notify();
     }
 

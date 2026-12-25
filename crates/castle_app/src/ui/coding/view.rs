@@ -1,6 +1,6 @@
 use gpui::{Context, Div, Focusable, FontWeight, SharedString, Window, div, prelude::*, px, rgb};
 use gpui_kit::component::{
-    Disableable, Selectable,
+    Disableable, Icon, Selectable, Sizable,
     button::Button,
     input::{self, Enter, Textarea},
     menu::{DropdownMenu, PopupMenuItem},
@@ -21,6 +21,18 @@ use crate::{
 
 /// Castle never signs in to Claude itself. The CLI does, in the user's shell.
 const LOGIN: &str = "claude auth login";
+
+/// Product marks from Lobe Icons. See assets/lobe-icons-LICENSE.
+pub(super) fn agent_icon(agent: Agent) -> Icon {
+    let (svg, color): (&[u8], _) = match agent {
+        Agent::Codex => (include_bytes!("../../../assets/codex.svg"), TEXT),
+        Agent::Claude => (include_bytes!("../../../assets/claude.svg"), 0xd97757),
+    };
+    Icon::empty()
+        .data(svg)
+        .with_size(px(14.))
+        .text_color(rgb(color))
+}
 
 // Menus can outlive the thread or CLI login they were opened on.
 pub(super) fn thread_item(
@@ -450,7 +462,7 @@ impl CastleApp {
             .child(title.into())
     }
 
-    /// Shown until a project is open. Later the composer has the same choice.
+    /// Which agent to set up. Once one is ready, the model menu covers both.
     fn code_agent_choice(&self, cx: &Context<Self>) -> Div {
         let mut choice = row().gap_1();
         for (agent, id) in Agent::ALL
@@ -461,7 +473,9 @@ impl CastleApp {
             choice = choice.child(
                 toolbar_button(id)
                     .debug_selector(move || id.into())
-                    .label(agent.name())
+                    .accessibility_label(agent.name())
+                    .child(agent_icon(agent))
+                    .child(agent.name())
                     .selected(selected)
                     .when(selected, |b| b.bg(rgb(ACTIVE)))
                     .on_click(
@@ -472,40 +486,13 @@ impl CastleApp {
         choice
     }
 
-    fn code_agent_menu(&self, thread: &Thread, cx: &Context<Self>) -> impl IntoElement {
-        let current = thread.agent;
-        let key = thread.key();
-        let app = cx.weak_entity();
-        toolbar_button("code-agent")
-            .debug_selector(|| "code-agent".into())
-            .accessibility_label(format!("Agent · {}", current.name()))
-            .tooltip("Choose an agent for this thread")
-            .child(div().text_sm().child(current.name()))
-            .child(icon("chevron-down", 12, MUTED))
-            .dropdown_menu_with_anchor(gpui::Anchor::BottomLeft, move |menu, _, _| {
-                Agent::ALL
-                    .into_iter()
-                    .fold(menu.min_w(px(150.)).label("Agent"), |menu, agent| {
-                        menu.item(
-                            thread_item(&app, key, agent.name(), move |app, window, cx| {
-                                app.choose_agent(agent, window, cx);
-                            })
-                            .checked(agent == current),
-                        )
-                    })
-            })
-    }
-
     fn code_setup(&self, cx: &mut Context<Self>) -> Div {
         let agent = self.coding.agent();
         let name = agent.name();
-        let setup = column()
-            .flex_1()
-            .justify_center()
-            .gap_3()
-            .when(self.coding.current().unsent(), |setup| {
-                setup.child(self.code_agent_choice(cx))
-            });
+        let setup = column().flex_1().justify_center().gap_3().when(
+            self.coding.current().unsent() && !self.coding.ready(),
+            |setup| setup.child(self.code_agent_choice(cx)),
+        );
         let retry = |label| {
             button("code-retry", label)
                 .on_click(cx.listener(move |this, _, _, cx| this.connect_code(agent, cx)))
@@ -582,9 +569,9 @@ impl CastleApp {
                         });
                 setup
                     .child(self.code_title("Open a project"))
-                    .child(caption(format!(
-                        "Choose a trusted folder. {name} can read files, make edits and run commands."
-                    )))
+                    .child(caption(
+                        "Choose a trusted folder. Agents can read files, make edits and run commands.",
+                    ))
                     .child(actions)
             }
         }
@@ -625,9 +612,6 @@ impl CastleApp {
         let tools = row()
             .gap_1()
             .child(self.code_attachments_menu(thread, cx))
-            .when(thread.unsent(), |tools| {
-                tools.child(self.code_agent_menu(thread, cx))
-            })
             .child(self.code_model_picker(super::settings::Scope::Composer, cx));
         let actions = row()
             .gap_1()

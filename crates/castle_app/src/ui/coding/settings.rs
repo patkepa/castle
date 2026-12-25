@@ -1,6 +1,6 @@
 //! Model choices belong to either the active thread or future threads on this
 //! CLI account. Never copy attachments when saving or applying a preference.
-use super::view::{caption, column, row, thread_item};
+use super::view::{agent_icon, caption, column, row, thread_item};
 use super::*;
 use crate::{
     theme::*,
@@ -11,7 +11,7 @@ use crate::{
 };
 use gpui::{Anchor, Div, FontWeight, div, rgb};
 use gpui_kit::component::{
-    Disableable,
+    Disableable, Side,
     menu::{DropdownMenu, PopupMenuItem},
 };
 
@@ -99,20 +99,42 @@ impl Coding {
     }
 }
 
+impl Backend {
+    /// What to do before this agent has models to offer, and whether that is
+    /// up to the user.
+    fn next_step(&self, agent: Agent) -> Option<(String, bool)> {
+        let step = match self.connection {
+            Connection::Ready(_) => return None,
+            Connection::Checking => "Connecting to",
+            Connection::Missing => "Install",
+            Connection::SignedOut | Connection::SigningIn => "Sign in to",
+            Connection::Failed => "Reconnect",
+        };
+        let waiting = matches!(self.connection, Connection::Checking);
+        Some((format!("{step} {}…", agent.name()), !waiting))
+    }
+}
+
+/// Choosing another agent's model for a thread also hands it to that agent.
 fn choice_item(
     app: &gpui::WeakEntity<CastleApp>,
     key: Key,
     scope: Scope,
+    agent: Agent,
     label: String,
     choice: Selection,
 ) -> PopupMenuItem {
     thread_item(app, key, label, move |app, window, cx| {
-        let coding = &mut app.coding;
         if scope == Scope::Defaults {
-            coding.active_mut().preferences.defaults = choice.clone();
+            app.coding.backend_mut(agent).preferences.defaults = choice.clone();
         } else {
+            if app.coding.current().busy() {
+                return;
+            }
+            app.choose_agent(agent, window, cx);
+            let coding = &mut app.coding;
             let t = coding.current_mut();
-            if t.busy() {
+            if t.agent != agent {
                 return;
             }
             t.options.model = choice.model.clone();
@@ -122,7 +144,7 @@ fn choice_item(
             }
             coding.remember_model(coding.selected);
         }
-        coding.dirty = true;
+        app.coding.dirty = true;
         cx.notify();
     })
 }
@@ -157,11 +179,14 @@ pub(super) fn section(label: &'static str) -> Div {
 }
 
 impl CastleApp {
+    /// One menu for the agent and its model. A thread keeps its agent after the
+    /// first message, and defaults belong to the agent being shown.
     pub(super) fn code_model_picker(&self, scope: Scope, cx: &Context<Self>) -> Div {
         let coding = &self.coding;
         let backend = coding.active();
         let t = coding.current();
-        let agent = t.agent.name();
+        let selected = t.agent;
+        let agent = selected.name();
         let key = t.key();
         let defaults = scope == Scope::Defaults;
         let composer = scope == Scope::Composer;
@@ -197,62 +222,96 @@ impl CastleApp {
             .model
             .clone()
             .unwrap_or_else(|| format!("{agent} default"));
-        let title = format!("Model · {label}");
+        let title = format!("{agent} model · {label}");
         let mut controls = row().flex_wrap().gap_1();
         let trigger = toolbar_button(model_id)
             .debug_selector(move || model_id.into())
             .accessibility_label(title.clone())
             .tooltip(title)
             .disabled(!enabled)
-            .max_w(px(if composer { 170. } else { 205. }))
+            .max_w(px(if composer { 195. } else { 230. }))
+            .child(agent_icon(selected))
             .child(div().truncate().min_w_0().text_sm().child(label))
             .child(icon("chevron-down", 12, MUTED));
         let app = cx.weak_entity();
         let allow_default = defaults || t.id.is_none();
+        let agents = if !defaults && t.unsent() {
+            Agent::ALL.to_vec()
+        } else {
+            vec![selected]
+        };
         let menu = trigger.dropdown_menu_with_anchor(anchor, move |menu, _, cx| {
             let Some(view) = app.upgrade() else {
                 return menu;
             };
-            let backend = view.read(cx).coding.active();
+            let coding = &view.read(cx).coding;
             let mut menu = menu
                 .min_w(px(195.))
-                .max_h(px(320.))
+                .max_h(px(420.))
                 .scrollable(true)
+                .check_side(Side::Right)
                 .label("Model");
-            let item = |label: String, choice: Selection| {
-                let checked = choice.model == current.model;
-                choice_item(&app, key, scope, label, choice).checked(checked)
-            };
-            if allow_default {
-                menu = menu.item(item(format!("{agent} default"), Selection::default()));
-            }
-            for m in &backend.models {
-                let choice = if current.model.as_ref() == Some(&m.id) && !invalid_effort {
-                    current.clone()
+            for &agent in &agents {
+                let backend = coding.backend(agent);
+                let name = agent.name();
+                if let Some((step, enabled)) = backend.next_step(agent) {
+                    let step = thread_item(&app, key, step, move |app, window, cx| {
+                        app.choose_agent(agent, window, cx);
+                    });
+                    menu = menu
+                        .item(step.icon(agent_icon(agent)).disabled(!enabled))
+                        .separator();
+                    continue;
+                }
+                // Another agent starts from its own defaults.
+                let current = if agent == selected {
+                    &current
                 } else {
-                    Selection {
-                        model: Some(m.id.clone()),
-                        effort: m
-                            .efforts
-                            .contains(&m.default_effort)
-                            .then(|| m.default_effort.clone()),
-                    }
+                    &backend.preferences.defaults
                 };
-                menu = menu.item(item(m.id.clone(), choice));
+                let item = |label: String, choice: Selection| {
+                    let checked = agent == selected && choice.model == current.model;
+                    choice_item(&app, key, scope, agent, label, choice)
+                        .icon(agent_icon(agent))
+                        .checked(checked)
+                };
+                if allow_default {
+                    menu = menu.item(item(format!("{name} default"), Selection::default()));
+                }
+                for m in &backend.models {
+                    let listed = |effort: &String| m.efforts.contains(effort);
+                    let choice = if current.model.as_ref() == Some(&m.id)
+                        && current.effort.as_ref().is_none_or(listed)
+                    {
+                        current.clone()
+                    } else {
+                        Selection {
+                            model: Some(m.id.clone()),
+                            effort: Some(m.default_effort.clone()).filter(listed),
+                        }
+                    };
+                    menu = menu.item(item(m.id.clone(), choice));
+                }
+                if backend.models.is_empty() {
+                    menu = menu.label(if backend.models_loading {
+                        format!("Loading {name} models…")
+                    } else {
+                        format!("No {name} models available")
+                    });
+                }
+                menu = menu.separator();
             }
-            if backend.models.is_empty() {
-                menu = menu.label(if backend.models_loading {
-                    "Loading models…"
-                } else {
-                    "No models available"
-                });
-            }
-            menu.separator().item(
-                thread_item(&app, key, "Refresh models", |app, _, cx| {
-                    app.coding.refresh_models(app.coding.agent());
+            let mut refresh = agents.clone();
+            refresh.retain(|&agent| coding.backend(agent).ready());
+            let loading = refresh.iter().all(|&a| coding.backend(a).models_loading);
+            menu.item(
+                thread_item(&app, key, "Refresh models", move |app, _, cx| {
+                    for &agent in &refresh {
+                        app.coding.refresh_models(agent);
+                    }
                     cx.notify();
                 })
-                .disabled(backend.models_loading),
+                .disabled(loading),
             )
         });
         controls = controls.child(menu);
@@ -284,8 +343,15 @@ impl CastleApp {
                                 effort: Some(effort.clone()),
                             };
                             menu = menu.item(
-                                choice_item(&app, key, scope, choice_label(effort), choice)
-                                    .checked(effort == &active),
+                                choice_item(
+                                    &app,
+                                    key,
+                                    scope,
+                                    selected,
+                                    choice_label(effort),
+                                    choice,
+                                )
+                                .checked(effort == &active),
                             );
                         }
                         menu
@@ -344,8 +410,8 @@ impl CastleApp {
         );
         let mut models = section("Model and reasoning");
         for (scope, label) in [
-            (Scope::Thread, "This thread"),
-            (Scope::Defaults, "New threads"),
+            (Scope::Thread, "This thread".to_owned()),
+            (Scope::Defaults, format!("New {} threads", agent.name())),
         ] {
             if scope == Scope::Thread && t.folder.is_none() {
                 continue;

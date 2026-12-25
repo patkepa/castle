@@ -64,10 +64,12 @@ shows how to search the web while keeping library access off.
 The [Code tab](../crates/castle_app/src/ui/coding.rs) is a native client of
 [Codex App Server](https://developers.openai.com/codex/app-server/) and of
 the [Claude CLI](#claude). Either works without the other. Opening the tab
-connects to both over stdio. Choose an agent before a thread’s first
-message. It stays with that thread. There is no Castle coding daemon or
-model proxy. iPhone and iPad cannot run a local CLI, so they retain Castle
-chat and omit Code.
+connects to both over stdio. A new thread’s model menu lists both agents’
+models, and the choice also picks the agent. An agent that isn’t ready
+shows its next setup step there instead. After the first message the agent
+stays with the thread. There is no Castle coding daemon or model proxy.
+iPhone and iPad cannot run a local CLI, so they retain Castle chat and
+omit Code.
 
 The sections below describe Codex. [Claude](#claude) lists what differs.
 
@@ -117,8 +119,8 @@ forms are declined. Unsupported callbacks return an error.
 
 ### Running and reviewing work
 
-- The gear opens **Code settings** after sign-in. **New threads** sets this
-  account’s defaults on this device. Choose **Codex default** to leave the
+- The gear opens **Code settings** after sign-in. **New Codex threads** sets
+  this account’s defaults on this device. Choose **Codex default** to leave the
   model to the CLI. Select a model to see the reasoning efforts it offers.
   **This thread** and the composer menus change only the selected thread.
   Existing queued messages retain their original options. **Refresh**

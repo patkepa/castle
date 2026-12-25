@@ -73,6 +73,7 @@ fn claude_works_without_codex_and_signs_in_through_its_own_cli(cx: &mut gpui::Te
 #[gpui::test]
 fn offers_the_only_installed_agent_until_someone_chooses(cx: &mut gpui::TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
     let (app, cx, session) = code_window(cx, temp.path());
     claude(&app, cx, ready("a", "Claude Pro"));
     app.update(cx, |app, cx| {
@@ -85,10 +86,18 @@ fn offers_the_only_installed_agent_until_someone_chooses(cx: &mut gpui::TestAppC
         app.flush_code(cx);
         assert!(!temp.path().join("cache/code/agent.json").exists());
     });
-    click(cx, "code-use-codex");
+    // Nothing to set up, so the first question is which project.
+    assert!(cx.debug_bounds("code-use-codex").is_none());
+    click(cx, "code-folder");
+    cx.simulate_path_prompt_response(|_| Some(vec![temp.path().join("Example")]));
+    cx.run_until_parked();
+    choose_menu_item(cx, "code-model", "Install Codex…");
+    assert!(cx.debug_bounds("code-install").is_some());
     app.update(cx, |app, _| {
         assert_eq!(app.coding.agent(), Agent::Codex);
     });
+    click(cx, "code-use-claude");
+    assert!(cx.debug_bounds("code-composer").is_some());
     session.shutdown();
 }
 
@@ -117,7 +126,7 @@ fn both_agents_work_at_once_and_an_account_change_affects_only_its_own(
         ];
         app.coding.commands.clear();
     });
-    choose_menu_item(cx, "code-agent", "Claude");
+    choose_menu_item(cx, "code-model", "Claude default");
     let claude_key = app.update(cx, |app, cx| {
         let t = app.coding.current();
         assert_eq!((t.agent, t.options.attachments.len()), (Agent::Claude, 1));
@@ -136,7 +145,6 @@ fn both_agents_work_at_once_and_an_account_change_affects_only_its_own(
         key
     });
     click(cx, "code-send");
-    assert!(cx.debug_bounds("code-agent").is_none());
     claude(&app, cx, Event::Thread(claude_key, opened("claude-1")));
     app.update(cx, |app, cx| {
         assert!(app.coding.threads.iter().all(Thread::busy));
@@ -171,7 +179,7 @@ fn lists_claude_threads_started_here_and_drops_missing_ones(cx: &mut gpui::TestA
     let cx = &mut native_text(cx);
     let (app, cx, session) = open_example(cx, temp.path(), |_| {});
     claude(&app, cx, ready("a", "Claude Pro"));
-    choose_menu_item(cx, "code-agent", "Claude");
+    choose_menu_item(cx, "code-model", "Claude default");
     write(cx, &app, "Fix the parser");
     click(cx, "code-send");
     let key = app.update(cx, |app, _| app.coding.current().key());
@@ -241,7 +249,7 @@ fn typing_and_project_settings_do_not_depend_on_the_agent(cx: &mut gpui::TestApp
         app.coding.toggle_favorite(&path);
     });
     click(cx, "code-panel-close");
-    choose_menu_item(cx, "code-agent", "Claude");
+    choose_menu_item(cx, "code-model", "Claude default");
     app.update(cx, |app, _| {
         let path = temp.path().join("Example").canonicalize().unwrap();
         let coding = &mut app.coding;
@@ -254,5 +262,104 @@ fn typing_and_project_settings_do_not_depend_on_the_agent(cx: &mut gpui::TestApp
         coding.set_project_context(&path, None);
         assert!(coding.project_context(&path).is_none());
     });
+    session.shutdown();
+}
+
+fn models(names: [&str; 2]) -> Event {
+    Event::Models(
+        names
+            .map(|id| Model {
+                id: id.into(),
+                efforts: vec!["low".into(), "high".into()],
+                default_effort: "low".into(),
+            })
+            .into(),
+    )
+}
+
+fn menu_lists(cx: &mut VisualTestContext, button: &'static str, label: &str) -> bool {
+    use gpui_kit::test::TestWindowExt;
+    click(cx, button);
+    let listed = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .within("popup-menu")
+            .try_find_by_label(label)
+            .is_some()
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    listed
+}
+
+#[gpui::test]
+fn one_menu_offers_every_model_until_the_first_message(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session) = open_example(cx, temp.path(), |_| {});
+    app.update(cx, |app, cx| {
+        app.coding.event(models(["codex-a", "codex-b"]), cx);
+    });
+    claude(&app, cx, Event::SignedOut(None));
+    write(cx, &app, "Fix the parser");
+
+    // An agent that isn't ready leads to its own setup, and back.
+    choose_menu_item(cx, "code-model", "Sign in to Claude…");
+    assert!(cx.debug_bounds("code-copy-login").is_some());
+    click(cx, "code-use-codex");
+    claude(&app, cx, ready("a", "Claude Pro"));
+    claude(&app, cx, models(["claude-a", "claude-b"]));
+
+    // Choosing a model also chooses its agent.
+    choose_menu_item(cx, "code-model", "claude-b");
+    check_menu_selection(cx, "code-model", "claude-b");
+    cx.update(|window, cx| {
+        let t = app.read(cx).coding.current();
+        assert_eq!(t.agent, Agent::Claude);
+        assert_eq!(t.options.model.as_deref(), Some("claude-b"));
+        assert_eq!(t.options.effort.as_deref(), Some("low"));
+        assert_eq!(t.draft.read(cx).value(), "Fix the parser");
+        assert!(t.draft.focus_handle(cx).is_focused(window));
+    });
+    choose_menu_item(cx, "code-model", "codex-a");
+    app.update(cx, |app, _| {
+        let t = app.coding.current();
+        assert_eq!(t.agent, Agent::Codex);
+        assert_eq!(t.options.model.as_deref(), Some("codex-a"));
+    });
+
+    // Settings has the same menu and stays open. Defaults belong to one agent.
+    click(cx, "code-settings");
+    choose_menu_item(cx, "code-thread-model", "claude-a");
+    assert!(!menu_lists(cx, "code-default-model", "codex-a"));
+    choose_menu_item(cx, "code-default-model", "claude-b");
+    choose_menu_item(cx, "code-default-effort", "High");
+    choose_menu_item(cx, "code-thread-model", "codex-b");
+    click(cx, "code-panel-close");
+
+    // The effort saved for a model comes with it.
+    choose_menu_item(cx, "code-model", "claude-b");
+    app.update(cx, |app, _| {
+        let t = app.coding.current();
+        assert_eq!(t.options.effort.as_deref(), Some("high"));
+        assert!(
+            app.coding
+                .codex
+                .preferences
+                .defaults
+                .options()
+                .model
+                .is_none()
+        );
+    });
+    assert!(menu_lists(cx, "code-model", "codex-a"));
+
+    // The agent stays with the thread once it has work.
+    click(cx, "code-send");
+    let key = app.update(cx, |app, _| app.coding.current().key());
+    claude(&app, cx, Event::Thread(key, opened("claude-1")));
+    claude(&app, cx, Event::Thread(key, Update::Finished(None)));
+    assert!(menu_lists(cx, "code-model", "claude-a"));
+    assert!(!menu_lists(cx, "code-model", "codex-a"));
     session.shutdown();
 }

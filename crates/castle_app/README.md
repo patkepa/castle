@@ -54,8 +54,10 @@ fallback.
 - For Claude, run `claude auth login` in Terminal and use your Claude
   subscription. Castle never signs in to Claude itself.
 
-Choose the agent for a new thread before sending the first message. It
-stays with that thread. Threads with different agents can run at once.
+The model menu in a new thread lists Codex and Claude models together, each
+with its agent’s icon. Choosing a model also chooses the agent. After the
+first message the thread keeps its agent, and the menu lists only that
+agent’s models. Threads with different agents can run at once.
 
 After sign-in, **Usage** at the bottom of the thread list shows the limit
 with the lowest percentage left for the selected thread’s agent. Hover over
@@ -71,9 +73,10 @@ and command output to OpenAI or Anthropic. Inspect requests for additional acces
 before choosing **Allow once**.
 
 Open **Code settings** with the gear, even before choosing a folder.
-Set the model and reasoning effort for **New threads** or change **This
-thread** from the composer. The effort menu appears for models that offer
-reasoning choices. **Refresh** reloads available models and usage.
+Set the model and reasoning effort for the current agent’s new threads, or
+change **This thread** here or from the composer. The effort menu appears
+for models that offer reasoning choices. **Refresh** reloads available
+models and usage.
 Turn off **Send with Return** to write multiple lines with Return. In that
 case, ⌘Return sends an idle draft and **Queue** schedules a follow-up.
 
