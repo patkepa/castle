@@ -57,6 +57,7 @@ pub use castle_core::{
     resolve_canvas_media,
 };
 use castle_core::{CanvasLibrary, SheetLibrary};
+pub use castle_core::{DrawingChange, DrawingFile, DrawingPage};
 pub use castle_core::{
     MAX_PREVIEW_COLUMNS, MAX_PREVIEW_ROWS, ManagedSheet, SheetCellKind, SpreadsheetDocument,
     SpreadsheetWorkbook, spreadsheet_column_label,
@@ -678,6 +679,20 @@ enum LibraryCommand {
         title: String,
         reply: Reply<CanvasDocument>,
     },
+    ReadDrawings {
+        page: DrawingPage,
+        reply: Reply<DrawingFile>,
+    },
+    EditDrawings {
+        page: DrawingPage,
+        change: DrawingChange,
+        reply: Reply<DrawingFile>,
+    },
+    SaveNote {
+        input: SaveSourceInput,
+        change: DrawingChange,
+        reply: Reply<SaveSourceResult>,
+    },
 
     RunCreationAction {
         action: CastleCreation,
@@ -899,6 +914,32 @@ impl LibraryClient {
     /// Renames a canvas within its folder and updates the links to it.
     pub fn rename_canvas(&self, path: String, title: String) -> Result<CanvasDocument> {
         self.request(|reply| LibraryCommand::RenameCanvas { path, title, reply })
+    }
+
+    pub fn drawings(&self, page: DrawingPage) -> Result<DrawingFile> {
+        self.request(|reply| LibraryCommand::ReadDrawings { page, reply })
+    }
+
+    /// Adds, replaces and removes strokes. What else is on the page stays.
+    pub fn edit_drawings(&self, page: DrawingPage, change: DrawingChange) -> Result<DrawingFile> {
+        self.request(|reply| LibraryCommand::EditDrawings {
+            page,
+            change,
+            reply,
+        })
+    }
+
+    /// Saves a note together with the ink that its edits have moved.
+    pub fn save_note(
+        &self,
+        input: SaveSourceInput,
+        change: DrawingChange,
+    ) -> Result<SaveSourceResult> {
+        self.request(|reply| LibraryCommand::SaveNote {
+            input,
+            change,
+            reply,
+        })
     }
 
     pub fn add_media(&self, source: PathBuf) -> Result<String> {
@@ -1378,6 +1419,25 @@ fn run_library_session(
             }
             LibraryCommand::RenameCanvas { path, title, reply } => {
                 let result = service.commit_write(|service| service.rename_canvas(&path, &title));
+                updates.finish_mutation(&service, reply, result);
+            }
+            LibraryCommand::ReadDrawings { page, reply } => {
+                send_reply(reply, service.drawings(&page));
+            }
+            LibraryCommand::EditDrawings {
+                page,
+                change,
+                reply,
+            } => {
+                let result = service.commit_write(|service| service.edit_drawings(&page, change));
+                send_reply(reply, result);
+            }
+            LibraryCommand::SaveNote {
+                input,
+                change,
+                reply,
+            } => {
+                let result = service.commit_write(|service| service.save_note(input, change));
                 updates.finish_mutation(&service, reply, result);
             }
             LibraryCommand::ReadCalendarEvent { note_id, reply } => {

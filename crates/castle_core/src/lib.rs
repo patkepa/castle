@@ -5,6 +5,7 @@ mod canvas_media;
 mod castle_actions;
 mod compiler;
 mod configuration;
+mod drawings;
 mod frontmatter;
 mod index_projection;
 mod library_creation;
@@ -39,6 +40,7 @@ pub use compiler::{
     compile_source_overrides, is_custom_collection, is_library_section,
 };
 pub use configuration::{CastleConfiguration, load_castle_configuration};
+pub use drawings::{DrawingChange, DrawingFile, DrawingPage};
 pub use index_projection::{
     INDEX_PROJECTION_SCHEMA_VERSION, IndexDomainData, IndexEntity, IndexEntityKind, IndexLink,
     IndexLinkKind, IndexNote, IndexProjection, build_index_projection, normalize_search_text,

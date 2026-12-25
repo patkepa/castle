@@ -618,3 +618,100 @@ fn offline_media_move_does_not_prevent_recovery_of_pending_markdown() -> Result<
     );
     Ok(())
 }
+
+/// Answers pushes as a server from before drawings does: one that starts an
+/// entry it has already seen is refused.
+fn older_server(pushes: usize) -> Result<(String, std::thread::JoinHandle<Vec<String>>)> {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let address = format!("http://{}", listener.local_addr()?);
+    let thread = std::thread::spawn(move || {
+        let mut seen = vec![castle_sync::drawing_identity("castle-drawings/a.json").unwrap()];
+        for cursor in 1..=pushes {
+            let mut stream = listener.accept().unwrap().0;
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+                if line.trim().is_empty() {
+                    break;
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let castle_sync::Request::Push { change, .. } = serde_json::from_slice(&body).unwrap()
+            else {
+                panic!("not a push");
+            };
+            let is_known = seen.contains(&change.identity);
+            let (status, body) = if is_known && change.parent.is_none() {
+                (
+                    "400 Bad Request",
+                    serde_json::json!({"error": "Invalid entry ancestry"}),
+                )
+            } else {
+                seen.push(change.identity.clone());
+                let result = change.entry.clone();
+                let revision = castle_sync::Revision {
+                    author: "owner".into(),
+                    accepted_ns: 1,
+                    cursor: cursor as i64,
+                    change,
+                    result,
+                    conflict: false,
+                };
+                ("200 OK", serde_json::to_value(revision).unwrap())
+            };
+            let body = body.to_string();
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+        seen
+    });
+    Ok((address, thread))
+}
+
+#[test]
+fn a_server_that_refuses_a_shared_identity_gets_an_ordinary_new_file() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("test.castle");
+    Project::import(
+        &{
+            let source = temp.path().join("source");
+            fs::create_dir(&source)?;
+            source
+        },
+        &path,
+    )?;
+    // The folder, the refused file, and the file again under another identity.
+    let (address, server) = older_server(3)?;
+    let mut project = Project::open(&path)?;
+    project.enable_sync(&address)?;
+    drop(project);
+    let mut library = Library::open(&path)?;
+    fs::create_dir(library.root().join("castle-drawings"))?;
+    fs::write(
+        library.root().join("castle-drawings/a.json"),
+        "{\"strokes\":[]}",
+    )?;
+    library.commit()?;
+    drop(library);
+    let project = Project::open(&path)?;
+    project.upload_pending(&castle_sync::Client::new(&address, String::new())?)?;
+    let seen = server.join().unwrap();
+    assert_eq!(seen.len(), 3);
+    assert_eq!(
+        seen[1],
+        castle_sync::drawing_identity("castle-drawings").unwrap()
+    );
+    assert_ne!(seen[2], seen[0]);
+    Ok(())
+}

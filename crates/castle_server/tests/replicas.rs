@@ -749,3 +749,159 @@ fn offline_calendar_edits_and_date_moves_leave_one_valid_event() -> Result<()> {
     }
     Ok(())
 }
+
+/// Two devices that share a project, and what each draws.
+struct Drawers {
+    dir: tempfile::TempDir,
+    client: Client,
+    project: String,
+    files: [std::path::PathBuf; 2],
+    _service: Service,
+}
+
+impl Drawers {
+    fn new() -> Result<Self> {
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join("store");
+        let ticket = ticket(&db, "owner")?;
+        let (service, url) = launch(&db)?;
+        let (client, _) = signin(&url, ticket)?;
+        let source = dir.path().join("source");
+        fs::create_dir_all(source.join("notes"))?;
+        fs::write(source.join("notes/hello.md"), "# Hello\n")?;
+        let files = ["a.castle", "b.castle"].map(|name| dir.path().join(name));
+        Project::import(&source, &files[0])?;
+        let mut first = Project::open(&files[0])?;
+        first.publish(&client, "Drawings")?;
+        let project = first.project_id()?;
+        drop(first);
+        Project::download(&client, &project, &files[1])?;
+        Ok(Self {
+            dir,
+            client,
+            project,
+            files,
+            _service: service,
+        })
+    }
+
+    fn open(&self, device: usize) -> Result<castle_core::CastleService> {
+        castle_core::CastleService::open(castle_core::ServiceOptions {
+            library_root: self.files[device].clone(),
+            repository_root: self.dir.path().to_owned(),
+            daemon_cache: None,
+        })
+    }
+
+    fn edit<T>(
+        &self,
+        device: usize,
+        edit: impl FnOnce(&mut castle_core::CastleService) -> Result<T>,
+    ) -> Result<T> {
+        let mut service = self.open(device)?;
+        let result = service.commit_write(edit)?;
+        service.project_library.checkpoint()?;
+        Ok(result)
+    }
+
+    fn change(
+        &self,
+        device: usize,
+        page: &DrawingPage,
+        put: &[&str],
+        erase: &[&str],
+    ) -> Result<()> {
+        let change = castle_core::DrawingChange {
+            put: put
+                .iter()
+                .map(|id| serde_json::json!({"id": id, "points": "0,0"}))
+                .collect(),
+            remove: erase.iter().map(|id| (*id).to_owned()).collect(),
+        };
+        self.edit(device, |service| service.edit_drawings(page, change))?;
+        Ok(())
+    }
+
+    fn sync(&self) -> Result<()> {
+        for device in [0, 1, 0] {
+            Project::open(&self.files[device])?.exchange(&self.client)?;
+        }
+        ensure!(self.client.conflicts(&self.project)?.is_empty(), "Conflict");
+        Ok(())
+    }
+
+    /// The strokes on a page, which have to be the same on both devices.
+    fn ink(&self, page: &DrawingPage) -> Result<Vec<String>> {
+        let [a, b] = [0, 1].map(|device| -> Result<Vec<String>> {
+            let file = self.open(device)?.drawings(page)?;
+            let ids = file.strokes.iter().map(|stroke| stroke["id"].as_str());
+            let mut ids: Vec<_> = ids.map(|id| id.unwrap().to_owned()).collect();
+            ids.sort();
+            Ok(ids)
+        });
+        let (a, b) = (a?, b?);
+        ensure!(a == b, "The devices differ: {a:?} and {b:?}");
+        Ok(a)
+    }
+}
+
+use castle_core::DrawingPage;
+
+#[test]
+fn two_devices_can_start_the_same_drawing_file_offline() -> Result<()> {
+    let devices = Drawers::new()?;
+    let month = DrawingPage::Calendar("2026-12".into());
+    let note = DrawingPage::Note("notes/hello".into());
+    devices.change(0, &month, &["a"], &[])?;
+    devices.change(0, &month, &["b"], &[])?;
+    devices.change(0, &note, &["c"], &[])?;
+    devices.change(1, &month, &["d"], &[])?;
+    devices.change(1, &month, &["e"], &[])?;
+    devices.change(1, &note, &["f"], &[])?;
+    devices.sync()?;
+    assert_eq!(devices.ink(&month)?, ["a", "b", "d", "e"]);
+    assert_eq!(devices.ink(&note)?, ["c", "f"]);
+    Ok(())
+}
+
+#[test]
+fn an_erased_stroke_does_not_return_after_sync() -> Result<()> {
+    let devices = Drawers::new()?;
+    let month = DrawingPage::Calendar("2026-12".into());
+    devices.change(0, &month, &["a", "b"], &[])?;
+    devices.sync()?;
+    devices.change(0, &month, &["c"], &["a"])?;
+    devices.change(1, &month, &["d"], &[])?;
+    devices.sync()?;
+    assert_eq!(devices.ink(&month)?, ["b", "c", "d"]);
+    Ok(())
+}
+
+#[test]
+fn a_drawing_file_can_be_deleted_and_started_again() -> Result<()> {
+    let devices = Drawers::new()?;
+    let note = DrawingPage::Note("notes/hello".into());
+    devices.change(0, &note, &["old"], &[])?;
+    devices.sync()?;
+    devices.edit(0, |service| {
+        let source = service.read_source("notes/hello")?;
+        service.delete_source(castle_core::DeleteSourceInput {
+            note_id: source.note_id,
+            source_file: source.source_file,
+            expected_revision: source.revision,
+        })
+    })?;
+    devices.sync()?;
+    assert!(devices.ink(&note)?.is_empty());
+    devices.edit(1, |service| {
+        service.create_source(castle_core::CreateSourceInput {
+            note_id: "notes/hello".into(),
+            source_file: "notes/hello.md".into(),
+            markdown: "# Hello again\n".into(),
+        })
+    })?;
+    devices.change(1, &note, &["new"], &[])?;
+    devices.sync()?;
+    assert_eq!(devices.ink(&note)?, ["new"]);
+    Ok(())
+}

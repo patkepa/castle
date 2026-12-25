@@ -20,6 +20,11 @@ enum Undo {
         from: PathBuf,
         to: PathBuf,
     },
+    /// Ink that followed its note into or out of Trash.
+    Drawing {
+        from: PathBuf,
+        to: PathBuf,
+    },
     Folder(PathBuf),
 }
 
@@ -90,6 +95,13 @@ impl CastleService {
         }
     }
 
+    /// Sync tells drawings apart by their path, so it is not told of moves.
+    pub(super) fn record_drawing_move(&mut self, from: PathBuf, to: PathBuf) {
+        if let Some(writes) = &mut self.writes {
+            writes.undo.push(Undo::Drawing { from, to });
+        }
+    }
+
     fn track_move(&mut self, from: &Path, to: &Path) {
         let relative = |path: &Path| {
             path.strip_prefix(&self.library_root)
@@ -119,6 +131,7 @@ impl CastleService {
                     }
                 }
                 Undo::Folder(path) => fs::remove_dir(path)?,
+                Undo::Drawing { from, to } => rename_source(&to, &from)?,
                 Undo::Rename { from, to } => {
                     if from.starts_with(&trash) {
                         fs::create_dir_all(from.parent().unwrap())?;

@@ -23,6 +23,7 @@ use std::{
 pub use sync::{CloudPoller, Transfer};
 
 use anyhow::{Context, Result, bail, ensure};
+use castle_sync::is_drawing;
 use sha2::{Digest, Sha256};
 use tokio::runtime::Runtime;
 use turso::{Builder, Connection, params};
@@ -470,7 +471,8 @@ impl Project {
                 let mut renames = HashMap::<&String, &String>::new();
                 if self.sync_enabled {
                     for (to, from) in moves {
-                        if old.contains_key(from)
+                        if !is_drawing(from)
+                            && old.contains_key(from)
                             && !new.contains_key(from)
                             && new.contains_key(to)
                             && !old.contains_key(to)
@@ -483,6 +485,8 @@ impl Project {
                     for (name, stamp) in old
                         .iter()
                         .filter(|(name, _)| !new.contains_key(*name) && !explicit.contains(*name))
+                        // A drawing's path is its identity, so it is never moved.
+                        .filter(|(name, _)| !is_drawing(name))
                     {
                         if let Some(identity) = stamp.identity {
                             removed

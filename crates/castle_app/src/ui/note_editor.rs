@@ -35,6 +35,7 @@ pub(super) use field::FieldInput;
 mod find;
 mod header;
 mod images;
+mod ink;
 mod input;
 mod links;
 mod menus;
@@ -150,6 +151,8 @@ pub(super) enum NoteEvent {
     Edited,
     Undo,
     Redo,
+    /// Ink was added or erased.
+    Drew,
     /// Another window or app has the keyboard now.
     Left,
     Returned,
@@ -173,6 +176,7 @@ pub(super) struct NoteEditor {
     anchor: Option<gpui::Bounds<Pixels>>,
     dismissed: Option<castle_runtime::Selection>,
     images: images::Images,
+    ink: ink::Ink,
     numbering: Numbering,
     /// What each block's texts are drawn from, until the block changes.
     rows: Vec<Option<Rc<[BlockNode]>>>,
@@ -224,6 +228,7 @@ impl NoteEditor {
             anchor: None,
             dismissed: None,
             images: images::Images::default(),
+            ink: ink::Ink::new(blocks, cx),
             numbering: Numbering::of(blocks),
             rows: vec![None; count],
             context: blocks::render_context(&host, cx),
@@ -335,6 +340,7 @@ impl NoteEditor {
         for (range, count) in changes {
             self.replace_rows(range, count);
         }
+        self.follow_ink();
         let numbering = Numbering::of(self.state.document().blocks());
         if !numbering.has_same_footnotes(&self.numbering) {
             self.rows.fill(None);
@@ -706,6 +712,16 @@ impl Render for NoteEditor {
                 view,
                 child: rows.into_any_element(),
             });
+        let editor = if embedded {
+            editor.into_any_element()
+        } else {
+            let page = div().relative().w_full().flex_1().min_h_0();
+            page.flex()
+                .flex_col()
+                .child(editor)
+                .children(self.ink_surface(cx))
+                .into_any_element()
+        };
         div()
             .when_some(self.field.as_ref(), |el, field| {
                 el.track_focus(&field.scope)

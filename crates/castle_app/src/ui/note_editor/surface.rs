@@ -487,6 +487,7 @@ impl Element for Surface {
             if view.host.set_page_width(page) {
                 cx.notify();
             }
+            view.measure_ink(bounds, window);
             view.measure_field(cx);
             view.resize_body(bounds, window);
             view.laid_out(bounds, cx);
@@ -511,6 +512,7 @@ impl Element for Surface {
             window.paint_quad(fill(bounds, rgba(SELECTION)));
         }
         let view = self.view.read(cx);
+        view.paint_ink(window);
         view.paint_touch_handles(bounds, window);
         NoteEditor::listen_touch(self.view.clone(), hitbox.clone(), window);
         if view.reading_progress
@@ -564,7 +566,7 @@ impl Element for Surface {
                 if phase == DispatchPhase::Bubble {
                     if is_pressed {
                         view.update(cx, |view, cx| view.mouse_move(event, window, cx));
-                    } else if event.pressed_button.is_none() {
+                    } else if event.pressed_button.is_none() && !view.read(cx).ink.on() {
                         view.update(cx, |view, cx| view.hover_link(event.position, bounds, cx));
                     }
                 }

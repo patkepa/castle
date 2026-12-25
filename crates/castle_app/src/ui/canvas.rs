@@ -20,7 +20,7 @@ mod drawing;
 mod edge_path;
 mod edges;
 mod find;
-mod geometry;
+pub(super) mod geometry;
 mod gestures;
 mod guides;
 #[cfg(test)]
@@ -46,7 +46,7 @@ mod spatial;
 mod standalone;
 mod surface;
 mod view;
-mod viewport;
+pub(super) mod viewport;
 mod web_preview;
 
 use std::{
@@ -903,7 +903,7 @@ impl CastleApp {
                         NoteEvent::Undo => Some(false),
                         NoteEvent::Redo => Some(true),
                         NoteEvent::Edited => None,
-                        NoteEvent::Left | NoteEvent::Returned => return,
+                        NoteEvent::Drew | NoteEvent::Left | NoteEvent::Returned => return,
                     };
                     this.apply_canvas_edit(history, cx);
                 }

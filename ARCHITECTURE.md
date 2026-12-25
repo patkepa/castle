@@ -45,6 +45,13 @@ castle_app (GPUI) ──► castle_runtime ──► castle_core
   under its cache directory and sends changes to clients over stdout.
   `crates/castle_mcp` exposes local knowledge tools.
 
+`crates/castle_app/src/ui/ink` holds the pens, strokes and undo that Canvas, the
+calendar and notes share. A calendar or note stroke is pinned to a place, and
+the page tells where that place is on the screen. `castle-drawings/` in the
+project has one JSON file for each month of the calendar and each note. A note
+and the ink that its edits have moved are saved in one transaction.
+`castle_sync` merges these files stroke by stroke.
+
 The [Canvas elements guide](docs/canvas-elements-plan.md) explains how to
 register a widget, route input and store portable state in a JSON Canvas file.
 

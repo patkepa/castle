@@ -1,4 +1,5 @@
 mod form;
+pub(super) mod ink;
 mod model;
 pub(in crate::ui) use model::month_days;
 mod month;
@@ -33,6 +34,7 @@ use super::{
     library_context::{castle_link, popup_copy, popup_item},
 };
 use crate::{route::Route, theme::*};
+use ink::Strip;
 use model::{DAY_END, Item, ItemKind, View, minutes_label, place, scheduled_items, week_days};
 use selection::{Selection, Spot};
 
@@ -320,7 +322,8 @@ impl CastleApp {
             )
         };
         let floating = self.calendar.uses_popover();
-        let calendar = div()
+        let calendar = self
+            .draws_on_calendar(div(), cx)
             .relative()
             .flex()
             .flex_col()
@@ -617,6 +620,7 @@ impl CastleApp {
                     ),
             )
             .child(div().flex_1())
+            .children(self.calendar_ink_tools(cx))
             .child(
                 div()
                     .flex()
@@ -693,6 +697,8 @@ impl CastleApp {
     ) -> AnyElement {
         // Seven columns need less drawn around them than one.
         let week = days.len() == 7;
+        let view = if week { View::Week } else { View::Day };
+        let ink = |strip, date| self.calendar_ink.region(view, strip, date);
         let preview = self
             .calendar
             .selection
@@ -735,6 +741,8 @@ impl CastleApp {
             .children(days.iter().map(|day| {
                 let active = matches!(preview, Some(Spot::Slot(date, _)) if date == day.date);
                 let heading = column(div())
+                    .relative()
+                    .child(ink(Strip::Heading, day.date))
                     .flex()
                     .items_center()
                     .px_2()
@@ -760,10 +768,15 @@ impl CastleApp {
             }));
         let all_day = days
             .iter()
-            .any(|day| day.items.iter().any(Item::all_day))
+            .any(|day| {
+                day.items.iter().any(Item::all_day)
+                    // The row stays for its ink when its last entry has gone.
+                    || self.calendar_ink.holds(view, Strip::AllDay, day.date)
+            })
             .then(|| {
                 div()
                     .id("calendar-all-day")
+                    .debug_selector(|| "calendar-all-day".into())
                     .flex()
                     .flex_none()
                     .max_h(px(112.))
@@ -781,12 +794,19 @@ impl CastleApp {
                             .child("All day"),
                     )
                     .children(days.iter().map(|day| {
-                        column(div()).flex().flex_col().p_1().gap_1().children(
-                            day.items
-                                .iter()
-                                .filter(|item| item.all_day())
-                                .map(|item| self.calendar_note(*item, day.date, None, cx)),
-                        )
+                        column(div())
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .p_1()
+                            .gap_1()
+                            .child(ink(Strip::AllDay, day.date))
+                            .children(
+                                day.items
+                                    .iter()
+                                    .filter(|item| item.all_day())
+                                    .map(|item| self.calendar_note(*item, day.date, None, cx)),
+                            )
                     }))
             });
         let dragging = self.calendar.selection.is_some() || self.calendar.event_drag.is_some();
@@ -870,7 +890,7 @@ impl CastleApp {
                             .bg(rgb(ACCENT)),
                     );
                 }
-                column(div()).child(timeline)
+                column(div()).child(timeline.child(ink(Strip::Hours, date)))
             }));
         div()
             .id("calendar-time-grid")
@@ -881,6 +901,7 @@ impl CastleApp {
             .overflow_x_scroll()
             .child(
                 div()
+                    .relative()
                     .flex()
                     .flex_col()
                     .h_full()
@@ -901,7 +922,8 @@ impl CastleApp {
                             .track_scroll(scroll)
                             .pb(self.scroll_clearance())
                             .child(tracks),
-                    ),
+                    )
+                    .child(self.calendar_ink.overlay(view)),
             )
             .into_any_element()
     }

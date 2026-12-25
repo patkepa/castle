@@ -13,10 +13,14 @@ use super::{
     NoteEditor,
     blocks::{Host, leaf_key},
 };
-use crate::{route::Route, ui::CastleApp};
+use crate::{
+    route::Route,
+    ui::{CastleApp, form_factor::FormFactor},
+};
 
 mod accessibility;
 mod header;
+mod ink;
 mod input;
 mod menus;
 mod records;
@@ -302,6 +306,16 @@ fn open_file<'a>(
     source: &str,
     cx: &'a mut TestAppContext,
 ) -> (Library, &'a mut VisualTestContext) {
+    open_in_layout(path, id, source, FormFactor::Desktop, cx)
+}
+
+fn open_in_layout<'a>(
+    path: &str,
+    id: &str,
+    source: &str,
+    layout: FormFactor,
+    cx: &'a mut TestAppContext,
+) -> (Library, &'a mut VisualTestContext) {
     let temp = tempfile::tempdir().unwrap();
     let library = temp.path().join("library");
     let cache = temp.path().join("cache");
@@ -324,10 +338,11 @@ fn open_file<'a>(
     let mut content = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
         let app = cx.new(|cx| {
-            let mut app = CastleApp::new(
+            let mut app = CastleApp::with_layout(
                 SessionLauncher::new(repository(), &cache),
                 Ok(vec![]),
                 Ok(None),
+                layout,
                 cx,
             );
             app.library_chooser_visible = false;

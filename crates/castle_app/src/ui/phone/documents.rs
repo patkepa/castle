@@ -44,6 +44,9 @@ impl CastleApp {
                     )
                 },
             )
+            .when_some(self.note_draw_button(px(44.), cx), |bar, button| {
+                bar.action(button.rounded_full())
+            })
             .when(self.route.is_note() && self.editor.is_none(), |bar| {
                 if self.showing_bundled_help() {
                     bar.action(text_action("phone-customize-help", "Customize").on_click(
@@ -63,6 +66,7 @@ impl CastleApp {
             .flex()
             .flex_col()
             .child(bar)
+            .children(self.note_ink_bar(cx))
             .children(self.library_entry_form(cx))
             .child(self.render_content(heading, window, cx))
     }

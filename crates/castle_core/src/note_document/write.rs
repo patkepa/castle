@@ -364,7 +364,7 @@ impl NoteDocument {
 
 /// A block as it goes into the file.
 pub(super) struct Shown<'a> {
-    block: &'a Block,
+    pub(super) block: &'a Block,
     containers: Cow<'a, [Container]>,
     content: Cow<'a, Content>,
 }

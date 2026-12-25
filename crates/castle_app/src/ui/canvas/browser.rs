@@ -156,7 +156,7 @@ fn page_area(mut area: Bounds<Pixels>, details: bool, selected: bool) -> Bounds<
     let action = crate::ui::form_factor::FormFactor::current()
         .metrics()
         .canvas_action;
-    let tools = super::drawing::Drawing::toolbar_layout(area.size, action);
+    let tools = crate::ui::ink::ToolbarLayout::new(area.size, action);
     area.size.height -= if area.size.width < px(440.) {
         px(112.)
     } else {

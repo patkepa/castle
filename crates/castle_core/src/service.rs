@@ -1,3 +1,4 @@
+mod drawings;
 mod trash;
 mod writes;
 pub use trash::TrashItem;
@@ -842,6 +843,7 @@ impl CastleService {
             return Err(reason);
         }
         self.record_rename(&source_path, &trash_path);
+        self.trash_drawings(std::slice::from_ref(&input.note_id), &trash_id)?;
         Ok(DeleteSourceResult {
             note_id: input.note_id,
             source_file,
@@ -867,6 +869,7 @@ impl CastleService {
         sync_directory(trash_path.parent().unwrap_or(&self.library_root));
         self.source_files_by_note_id.remove(&input.note_id);
         self.record_rename(&source_path, &trash_path);
+        self.trash_drawings(std::slice::from_ref(&input.note_id), &trash_id)?;
         Ok(DeleteSourceResult {
             note_id: input.note_id,
             source_file,
@@ -904,6 +907,7 @@ impl CastleService {
         if entry_count > 0 && !input.recursive {
             bail!("Castle will not remove a folder containing content without confirmation.");
         }
+        let notes = self.notes_within(&source_directory);
         let (trash_path, trash_id) =
             storage_folder_trash_destination(&self.library_root, &source_directory)?;
         rename_source(&folder_path, &trash_path)?;
@@ -912,6 +916,7 @@ impl CastleService {
             return Err(reason);
         }
         self.record_rename(&folder_path, &trash_path);
+        self.trash_drawings(&notes, &trash_id)?;
         Ok(DeleteFolderResult {
             source_directory,
             entry_count,
@@ -960,6 +965,7 @@ impl CastleService {
             return Err(reason);
         }
         self.record_rename(&trash_path, &source_path);
+        self.restore_drawings(&input.trash_id)?;
         prune_empty_trash_directories(trash_path.parent().unwrap_or(&trash_root), &trash_root);
         Ok(SaveSourceResult {
             note_id: input.note_id,
@@ -990,6 +996,7 @@ impl CastleService {
         self.source_files_by_note_id
             .insert(input.note_id.clone(), source_file.clone());
         self.record_rename(&trash_path, &source_path);
+        self.restore_drawings(&input.trash_id)?;
         prune_empty_trash_directories(trash_path.parent().unwrap_or(&trash_root), &trash_root);
         Ok(SaveSourceResult {
             note_id: input.note_id,

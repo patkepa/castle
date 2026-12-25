@@ -173,6 +173,7 @@ impl CastleApp {
         if self.calendar.busy() || !self.can_leave_calendar_form(cx) {
             return;
         }
+        self.calendar_ink.stop();
         self.calendar.selected_event = None;
         self.calendar.popover = EventAnchor::new(selection.pointer_day());
         // A trailing or leading day belongs to the grid already on screen.
@@ -193,6 +194,7 @@ impl CastleApp {
         if self.calendar.busy() || !self.can_leave_calendar_form(cx) {
             return;
         }
+        self.calendar_ink.stop();
         let Some(client) = self.client.clone() else {
             return;
         };
@@ -761,6 +763,10 @@ impl CastleApp {
                 feedback.when_some(self.calendar.error.as_ref(), |feedback, error| {
                     feedback.child(
                         div()
+                            .id("calendar-error")
+                            .debug_selector(|| "calendar-error".into())
+                            .role(gpui::Role::Alert)
+                            .aria_label(error.clone())
                             .px_4()
                             .py_2()
                             .text_xs()

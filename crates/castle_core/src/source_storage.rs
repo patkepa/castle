@@ -466,6 +466,10 @@ fn visible_entries(root: &Path) -> impl Iterator<Item = Result<(PathBuf, EntrySt
         .min_depth(1)
         .into_iter()
         .filter_entry(|entry| {
+            // Nothing in the library is compiled from drawings.
+            if entry.depth() == 1 && entry.file_name() == crate::drawings::FOLDER {
+                return false;
+            }
             !entry.file_name().to_string_lossy().starts_with('.')
                 || (entry.depth() == 2
                     && entry.file_type().is_file()

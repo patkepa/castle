@@ -1,3 +1,4 @@
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 use castle_runtime::{CalendarEvent, CalendarEventRecurrence, Task};
@@ -11,7 +12,8 @@ const SCHEDULED_TASK: u32 = 0x6faa87;
 /// Stands in for the note of an event that has not been saved.
 pub(super) const DRAFT_ID: &str = "new-event";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub(super) enum View {
     Day,
     Week,

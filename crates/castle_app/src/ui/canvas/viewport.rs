@@ -7,10 +7,10 @@ use gpui::{Context, Pixels, Point, point, px};
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct CanvasViewport {
-    pub(super) x: f64,
-    pub(super) y: f64,
-    pub(super) zoom: f64,
+pub(in crate::ui) struct CanvasViewport {
+    pub(in crate::ui) x: f64,
+    pub(in crate::ui) y: f64,
+    pub(in crate::ui) zoom: f64,
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
