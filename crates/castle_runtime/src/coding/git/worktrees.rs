@@ -340,6 +340,22 @@ mod tests {
     }
 
     #[test]
+    fn a_conflicted_file_is_listed_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = repository(&temp.path().join("repo"));
+        let linked = worktree(&repo, None).unwrap();
+        for text in ["ours", "theirs"] {
+            git(&linked, &["checkout", "-B", text, "main"]).unwrap();
+            fs::write(linked.path().join("file"), text).unwrap();
+            commit(&linked);
+        }
+        assert!(git(&linked, &["merge", "ours"]).is_err());
+        let now = work(&linked).unwrap().unwrap();
+        let found: Vec<_> = now.changes.iter().map(|c| (&*c.path, &*c.status)).collect();
+        assert_eq!(found, [("file", "UU")]);
+    }
+
+    #[test]
     fn an_edit_that_was_taken_back_is_no_change() {
         let temp = tempfile::tempdir().unwrap();
         let repo = repository(&temp.path().join("repo"));

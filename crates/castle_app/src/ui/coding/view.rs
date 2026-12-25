@@ -62,6 +62,13 @@ pub(super) fn caption(text: impl Into<SharedString>) -> Div {
     div().text_xs().text_color(rgb(MUTED)).child(text.into())
 }
 
+/// Says that a chat works in a worktree. It never gives way to a long branch.
+pub(super) fn worktree_mark(selector: String) -> Div {
+    caption("worktree")
+        .debug_selector(move || selector.clone())
+        .flex_none()
+}
+
 pub(super) fn row() -> Div {
     div().flex().min_w_0().items_center().gap_2()
 }

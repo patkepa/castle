@@ -1,7 +1,7 @@
 //! The list of agents beside the page. Each project is one group, whichever
 //! worktrees its agents work in.
-use super::projects::{Entry, Group, name};
-use super::view::{caption, column, row};
+use super::projects::{Group, name};
+use super::view::{caption, column, row, worktree_mark};
 use super::*;
 use crate::{
     theme::*,
@@ -11,7 +11,6 @@ use crate::{
         sidebar::sidebar_label,
     },
 };
-use castle_runtime::coding::git;
 use gpui::{
     Anchor, AnyElement, App, Div, FontWeight, Role, SharedString, Stateful, WeakEntity, div, rgb,
 };
@@ -34,13 +33,6 @@ fn item(
                 action(app, window, cx);
             }
         });
-    })
-}
-
-fn archive_item(app: &WeakEntity<CastleApp>, label: &'static str, path: &Path) -> PopupMenuItem {
-    let path = path.to_owned();
-    item(app, label, move |app, window, cx| {
-        app.archive_checkout(&path, window, cx);
     })
 }
 
@@ -124,12 +116,10 @@ impl CastleApp {
         let coding = &self.coding;
         let collapsed = coding.projects.saved.collapsed.contains(group.path);
         let title = name(group.path);
-        let count = group.entries.len();
+        let count = group.threads.len();
         let threads = || {
-            group.entries.iter().filter_map(|entry| match entry {
-                Entry::Thread(index) => Some((*index, &coding.threads[*index])),
-                Entry::Checkout(_) => None,
-            })
+            let indices = group.threads.iter();
+            indices.map(|&index| (index, &coding.threads[index]))
         };
         // A hidden thread still has to be able to ask for attention.
         let (status, color) = threads()
@@ -180,11 +170,8 @@ impl CastleApp {
             .on_click(cx.listener(move |app, _, _, cx| app.toggle_code_project(&path, cx)));
         let mut view = column().gap_0().child(header);
         if !collapsed {
-            for entry in group.entries {
-                view = view.child(match entry {
-                    Entry::Thread(index) => self.code_thread_row(index, cx),
-                    Entry::Checkout(checkout) => self.code_checkout_row(checkout, cx),
-                });
+            for index in group.threads {
+                view = view.child(self.code_thread_row(index, cx));
             }
         }
         view
@@ -203,17 +190,11 @@ impl CastleApp {
             thread.status(cx)
         };
         let label = thread.list_title(cx);
-        let branch = thread
-            .repo
-            .status
-            .as_ref()
-            .map(|status| status.branch.clone())
-            .or_else(|| {
-                let checkout = coding.projects.checkout(checkout.as_deref()?)?;
-                checkout.branch.clone()
-            })
+        let branch = coding
+            .branch(thread)
             .or_else(|| coding.pinned(thread).then(|| thread.folder_name())?)
             .unwrap_or_default();
+        let worktree = thread.place().is_some_and(Workspace::in_worktree);
         // Name the agent only when there is something to tell apart.
         let mixed = Agent::ALL.map(|a| coding.threads.iter().any(|t| t.agent == a)) == [true; 2];
         let detail = match (mixed, branch.is_empty()) {
@@ -225,7 +206,10 @@ impl CastleApp {
             .id(("code-thread", index))
             .debug_selector(move || format!("code-thread-{index}"))
             .role(Role::Button)
-            .aria_label(format!("{label} {detail} {status}"))
+            .aria_label(format!(
+                "{label} {detail} {}{status}",
+                if worktree { "worktree " } else { "" }
+            ))
             .tab_index(0)
             .cursor_pointer()
             .rounded_md()
@@ -244,11 +228,19 @@ impl CastleApp {
                     .text_size(px(13.))
                     .child(label.clone()),
             )
-            .when(!detail.is_empty() || !status.is_empty(), |r| {
+            .when(!detail.is_empty() || worktree || !status.is_empty(), |r| {
+                let place = row()
+                    .gap_1()
+                    .flex_1()
+                    .child(caption(detail).truncate().min_w_0())
+                    .when(worktree, |place| {
+                        let selector = format!("code-thread-worktree-{index}");
+                        place.child(caption("·")).child(worktree_mark(selector))
+                    });
                 r.child(
                     row()
                         .mt_1()
-                        .child(caption(detail).truncate().flex_1().min_w_0())
+                        .child(place)
                         .child(caption(status).text_color(rgb(color))),
                 )
             })
@@ -276,67 +268,17 @@ impl CastleApp {
                     app.archive_thread(key, cx);
                 });
                 let menu = menu.item(archive.disabled(!thread.can_archive(cx)));
-                match thread.checkout() {
-                    Some(path) if coding.projects.linked(path) => menu
-                        .item(archive_item(&app, "Archive worktree", path))
-                        .separator()
-                        .item(remove_item(&app, path)),
-                    _ => menu,
+                match thread.place().filter(|place| place.in_worktree()) {
+                    Some(place) => menu.separator().item(remove_item(&app, place.checkout())),
+                    None => menu,
                 }
             },
         )
     }
 
-    fn code_checkout_row(&self, checkout: &git::Checkout, cx: &mut Context<Self>) -> AnyElement {
-        let folder = name(&checkout.path);
-        let label = checkout.branch.clone().unwrap_or_else(|| folder.clone());
-        let removing = self.coding.projects.removing.contains(&checkout.path);
-        let path = checkout.path.clone();
-        let selector = format!("code-checkout-{folder}");
-        let row = self
-            .sidebar_row(
-                SharedString::from(format!("code-checkout-{}", path.display())),
-                Some(icon("folder-close", 14, MUTED).into_any_element()),
-                label.clone(),
-                false,
-            )
-            .debug_selector(move || selector.clone())
-            .aria_label(format!("Start an agent in {folder} on {label}"))
-            .pr(px(MENU_ROOM))
-            .when(removing, |row| {
-                row.child(caption("Removing…").text_color(rgb(WAITING)))
-            })
-            .on_click(cx.listener(move |app, _, window, cx| {
-                app.open_code_project(path.clone(), None, window, cx);
-                app.close_sidebar_overlay(cx);
-            }));
-        let app = cx.weak_entity();
-        let (path, linked) = (checkout.path.clone(), checkout.linked);
-        with_menu(
-            row,
-            format!("code-checkout-menu-{}", checkout.path.display()),
-            format!("code-checkout-menu-{folder}"),
-            &label,
-            move |menu, _| {
-                let open = path.clone();
-                let menu = menu
-                    .item(item(&app, "New thread", move |app, window, cx| {
-                        app.open_code_project(open.clone(), None, window, cx);
-                    }))
-                    .item(archive_item(&app, "Archive", &path));
-                if linked {
-                    menu.separator().item(remove_item(&app, &path))
-                } else {
-                    menu
-                }
-            },
-        )
-    }
-
-    /// Everything hidden from the groups above. A click brings it back.
+    /// Threads hidden from the groups above. A click brings one back.
     fn code_archived(&self, cx: &mut Context<Self>) -> Option<Div> {
         let coding = &self.coding;
-        let checkouts = &coding.projects.saved.archived;
         let threads: Vec<_> = Agent::ALL
             .into_iter()
             .flat_map(|agent| {
@@ -344,12 +286,11 @@ impl CastleApp {
                 archived.iter().map(move |saved| (agent, saved))
             })
             .collect();
-        let count = checkouts.len() + threads.len();
-        if count == 0 {
+        if threads.is_empty() {
             return None;
         }
         let open = coding.projects.show_archived;
-        let title = format!("Archived ({count})");
+        let title = format!("Archived ({})", threads.len());
         let header = self
             .sidebar_row(
                 "code-archived",
@@ -369,53 +310,20 @@ impl CastleApp {
         if !open {
             return Some(view);
         }
-        let restore = |id: String, label: String| {
-            self.sidebar_row(
-                SharedString::from(id),
-                Some(icon("undo", 14, MUTED).into_any_element()),
-                label.clone(),
-                false,
-            )
-            .aria_label(format!("Restore {label}"))
-            .pr(px(MENU_ROOM))
-        };
-        for path in checkouts {
-            let folder = name(path);
-            let selector = format!("code-archived-{folder}");
-            let target = path.clone();
-            let row = restore(format!("code-archived-{}", path.display()), folder.clone())
-                .debug_selector(move || selector.clone())
-                .on_click(cx.listener(move |app, _, _, cx| app.restore_checkout(&target, cx)));
-            let app = cx.weak_entity();
-            let path = path.clone();
-            view = view.child(with_menu(
-                row,
-                format!("code-archived-menu-{}", path.display()),
-                format!("code-archived-menu-{folder}"),
-                &folder,
-                move |menu, cx| {
-                    let target = path.clone();
-                    let menu = menu.item(item(&app, "Restore", move |app, _, cx| {
-                        app.restore_checkout(&target, cx);
-                    }));
-                    let linked =
-                        |app: Entity<CastleApp>| app.read(cx).coding.projects.linked(&path);
-                    if app.upgrade().is_some_and(linked) {
-                        menu.separator().item(remove_item(&app, &path))
-                    } else {
-                        menu
-                    }
-                },
-            ));
-        }
         for (index, (agent, saved)) in threads.into_iter().enumerate() {
             let id = saved.id.clone();
             view = view.child(
-                restore(format!("code-archived-{id}"), saved.title.clone())
-                    .debug_selector(move || format!("code-archived-thread-{index}"))
-                    .on_click(cx.listener(move |app, _, window, cx| {
-                        app.restore_thread(agent, id.clone(), window, cx);
-                    })),
+                self.sidebar_row(
+                    SharedString::from(format!("code-archived-{id}")),
+                    Some(icon("undo", 14, MUTED).into_any_element()),
+                    saved.title.clone(),
+                    false,
+                )
+                .aria_label(format!("Restore {}", saved.title))
+                .debug_selector(move || format!("code-archived-thread-{index}"))
+                .on_click(cx.listener(move |app, _, window, cx| {
+                    app.restore_thread(agent, id.clone(), window, cx);
+                })),
             );
         }
         Some(view)

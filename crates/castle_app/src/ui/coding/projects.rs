@@ -13,8 +13,6 @@ pub(super) struct Saved {
     /// The default folder, which holds the user's projects.
     pub folder: Option<PathBuf>,
     pub collapsed: BTreeSet<PathBuf>,
-    /// Checkouts left out of the sidebar. Nothing on disk changes.
-    pub archived: BTreeSet<PathBuf>,
 }
 
 #[derive(Default)]
@@ -30,15 +28,10 @@ pub(super) struct Projects {
     scanning: bool,
 }
 
-pub(super) enum Entry<'a> {
-    Thread(usize),
-    /// A checkout without an open thread.
-    Checkout(&'a git::Checkout),
-}
-
 pub(super) struct Group<'a> {
     pub path: &'a Path,
-    pub entries: Vec<Entry<'a>>,
+    /// Where its threads are in the list of all threads.
+    pub threads: Vec<usize>,
 }
 
 pub(super) fn name(path: &Path) -> String {
@@ -50,10 +43,6 @@ impl Projects {
     pub(super) fn checkout(&self, path: &Path) -> Option<&git::Checkout> {
         let mut checkouts = self.list.iter().flat_map(|project| &project.checkouts);
         checkouts.find(|checkout| checkout.path == path)
-    }
-
-    pub(super) fn linked(&self, path: &Path) -> bool {
-        self.checkout(path).is_some_and(|checkout| checkout.linked)
     }
 
     pub(super) fn is_default(&self, path: &Path) -> bool {
@@ -77,51 +66,42 @@ impl Thread {
     pub(super) fn checkout(&self) -> Option<&Path> {
         self.place().map(Workspace::checkout)
     }
+
+    /// Whether a thread started in a checkout or works there. It needs both.
+    fn uses(&self, checkout: &Path) -> bool {
+        let started = self.folder.as_ref().map(Workspace::checkout);
+        [started, self.checkout()].contains(&Some(checkout))
+    }
 }
 
 impl Coding {
-    /// The sidebar's projects by name. Each lists its open threads, latest
-    /// first, and then the checkouts nobody is working in.
+    /// The projects of open threads by name, each with its latest thread first.
     pub(super) fn groups(&self) -> Vec<Group<'_>> {
         let mut groups: Vec<Group> = vec![];
-        let mut add = |path, entry| match groups.iter_mut().find(|g| g.path == path) {
-            Some(group) => group.entries.push(entry),
-            None => groups.push(Group {
-                path,
-                entries: vec![entry],
-            }),
-        };
         for (index, thread) in self.threads.iter().enumerate().rev() {
-            if let Some(folder) = &thread.folder
-                && !self.pinned(thread)
-            {
-                add(folder.project(), Entry::Thread(index));
-            }
-        }
-        let recent = self.projects();
-        for project in &self.projects.list {
-            // A repository nobody has used here stays in the project list.
-            let known = project.checkouts.iter().any(|checkout| {
-                checkout.linked
-                    || recent.iter().any(|path| path.starts_with(&checkout.path))
-                    || self
-                        .threads
-                        .iter()
-                        .any(|t| t.checkout() == Some(&checkout.path))
-            });
-            for checkout in project.checkouts.iter().filter(|_| known) {
-                if !self.projects.saved.archived.contains(&checkout.path)
-                    && !self
-                        .threads
-                        .iter()
-                        .any(|t| t.checkout() == Some(&checkout.path))
-                {
-                    add(&project.path, Entry::Checkout(checkout));
-                }
+            let Some(folder) = thread.folder.as_ref().filter(|_| !self.pinned(thread)) else {
+                continue;
+            };
+            let path = folder.project();
+            match groups.iter_mut().find(|group| group.path == path) {
+                Some(group) => group.threads.push(index),
+                None => groups.push(Group {
+                    path,
+                    threads: vec![index],
+                }),
             }
         }
         groups.sort_by_key(|group| (name(group.path).to_lowercase(), group.path));
         groups
+    }
+
+    /// The branch a thread's agent works on.
+    pub(super) fn branch(&self, thread: &Thread) -> Option<String> {
+        let status = thread.repo.status.as_ref();
+        status.map(|status| status.branch.clone()).or_else(|| {
+            let checkout = self.projects.checkout(thread.checkout()?)?;
+            checkout.branch.clone()
+        })
     }
 
     /// Someone removed the worktree a thread's agent worked in. The thread goes
@@ -150,7 +130,7 @@ impl Coding {
     fn checkout_in_use(&self, path: &Path, cx: &App) -> Option<String> {
         let name = name(path);
         let threads = self.threads.iter();
-        for thread in threads.filter(|t| t.checkout() == Some(path)) {
+        for thread in threads.filter(|t| t.uses(path)) {
             if thread.busy() || thread.repo.action {
                 return Some(format!("An agent is working in {name}. Stop it first."));
             }
@@ -171,7 +151,7 @@ impl Coding {
             self.projects.removing.remove(path);
         }
         for thread in &mut self.threads {
-            if thread.checkout() == Some(path) {
+            if thread.uses(path) {
                 thread.repo.action = locked;
             }
         }
@@ -272,7 +252,6 @@ impl CastleApp {
         }
         // The agent may have started in the old project for its skills or files.
         self.coding.send(Action::Close(t.key()));
-        self.restore_checkout(folder.checkout(), cx);
         self.coding.projects.refresh = true;
         self.coding.current_mut().move_to(folder.clone());
         if !self.coding.projects.is_default(folder.path()) {
@@ -299,12 +278,11 @@ impl CastleApp {
         projects.refresh = false;
         projects.scanning = true;
         let folder = projects.saved.folder.clone();
-        let archived = projects.saved.archived.clone();
         let open = self.coding.threads.iter().filter_map(|t| t.folder.as_ref());
         let mut paths: Vec<_> = open.map(|folder| folder.project().to_owned()).collect();
         let background = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
-            let (list, error, gone) = background
+            let (list, error) = background
                 .spawn(async move {
                     let mut error = None;
                     if let Some(folder) = &folder {
@@ -316,12 +294,7 @@ impl CastleApp {
                     paths.sort();
                     paths.dedup();
                     let list = paths.iter().map(|path| git::project(path)).collect();
-                    // A missing parent can be a disk that isn't connected.
-                    let gone: Vec<_> = archived
-                        .into_iter()
-                        .filter(|path| !path.exists() && path.parent().is_some_and(Path::exists))
-                        .collect();
-                    (list, error, gone)
+                    (list, error)
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
@@ -329,10 +302,6 @@ impl CastleApp {
                 projects.scanning = false;
                 projects.list = list;
                 projects.error = error;
-                if !gone.is_empty() {
-                    projects.saved.archived.retain(|path| !gone.contains(path));
-                    app.save_code_projects();
-                }
                 cx.notify();
             });
         })
@@ -396,31 +365,6 @@ impl CastleApp {
         cx.notify();
     }
 
-    /// Hides a checkout and lets go of its threads, which stay in its history.
-    pub(super) fn archive_checkout(
-        &mut self,
-        path: &Path,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(reason) = self.coding.checkout_in_use(path, cx) {
-            self.coding.current_mut().notice = Some(reason);
-        } else {
-            self.leave_checkout(path, window, cx);
-            let archived = &mut self.coding.projects.saved.archived;
-            archived.insert(path.to_owned());
-            self.save_code_projects();
-        }
-        cx.notify();
-    }
-
-    pub(super) fn restore_checkout(&mut self, path: &Path, cx: &mut Context<Self>) {
-        if self.coding.projects.saved.archived.remove(path) {
-            self.save_code_projects();
-            cx.notify();
-        }
-    }
-
     pub(super) fn archive_thread(&mut self, key: Key, cx: &mut Context<Self>) {
         let mut threads = self.coding.threads.iter();
         if let Some(index) = threads.position(|t| t.key() == key)
@@ -461,8 +405,9 @@ impl CastleApp {
         cx.notify();
     }
 
-    /// Closes a checkout's threads and shows another one, from the same project
-    /// if there is one.
+    /// Closes the threads that started in a deleted checkout and shows another
+    /// one, from the same project if there is one. A thread that only moved
+    /// there goes back to its folder.
     fn leave_checkout(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let coding = &mut self.coding;
         let current = coding.current();
@@ -470,7 +415,7 @@ impl CastleApp {
         let project = current.folder.as_ref().map(|f| f.project().to_owned());
         let threads = std::mem::take(&mut coding.threads);
         for mut thread in threads {
-            if thread.checkout() != Some(path) {
+            if thread.folder.as_ref().map(Workspace::checkout) != Some(path) {
                 coding.threads.push(thread);
                 continue;
             }
@@ -478,11 +423,17 @@ impl CastleApp {
             // Text typed since the check has nowhere else to go.
             if thread.has_draft(cx) {
                 thread.folder = coding.projects.open_default();
+                thread.worktree = None;
                 thread.id = None;
                 thread.title = None;
                 thread.turns.clear();
                 thread.repo = Default::default();
                 coding.threads.push(thread);
+            }
+        }
+        for index in 0..coding.threads.len() {
+            if coding.threads[index].checkout() == Some(path) {
+                coding.renew_worktree(index);
             }
         }
         coding.dirty = true;
@@ -553,12 +504,10 @@ impl CastleApp {
                             app.coding.backend_mut(agent).forget_folder(&path);
                         }
                         let projects = &mut app.coding.projects;
-                        projects.saved.archived.remove(&path);
                         for project in &mut projects.list {
                             project.checkouts.retain(|c| c.path != path);
                         }
                         projects.refresh = true;
-                        app.save_code_projects();
                     }
                     Ok(false) => {}
                     Err(error) => {

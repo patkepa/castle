@@ -457,7 +457,6 @@ impl CastleApp {
             cx.notify();
             return;
         }
-        self.restore_checkout(folder.checkout(), cx);
         self.coding.projects.refresh = true;
         let saved = draft.and_then(|(agent, i)| {
             let drafts = &self.coding.backend(agent).preferences.drafts;

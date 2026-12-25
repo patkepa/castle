@@ -1,4 +1,4 @@
-//! Grouping, archiving and removing worktrees, on real repositories.
+//! Grouping chats by project and removing worktrees, on real repositories.
 use super::*;
 use std::{path::PathBuf, process::Command};
 
@@ -57,6 +57,16 @@ pub(super) fn open_work<'a>(
     (app, cx, session, folder)
 }
 
+/// Opens a chat right in a folder, as its recent projects do.
+pub(super) fn open_chat(cx: &mut VisualTestContext, app: &Entity<CastleApp>, path: &Path) {
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.open_code_project(path.to_owned(), None, window, cx);
+        });
+    });
+    cx.run_until_parked();
+}
+
 /// Sends a first message and lets the turn end.
 pub(super) fn finish_turn(cx: &mut VisualTestContext, app: &Entity<CastleApp>, id: &str) -> Key {
     cx.simulate_input("Fix the parser");
@@ -88,13 +98,9 @@ fn worktrees_and_their_agents_share_one_project_that_collapses(cx: &mut gpui::Te
     let temp = tempfile::tempdir().unwrap();
     let cx = &mut native_text(cx);
     let (app, cx, session, folder) = open_work(cx, temp.path());
-    // A repository without worktrees or threads waits in the project list.
-    assert!(cx.debug_bounds("code-project-repo").is_some());
-    assert!(cx.debug_bounds("code-project-other").is_none());
-    assert!(cx.debug_bounds("code-project-repo-next").is_none());
-    click(cx, "code-checkout-repo");
+    choose_menu_item(cx, "code-project-menu", "repo");
     let first = finish_turn(cx, &app, "one");
-    click(cx, "code-checkout-repo-next");
+    open_chat(cx, &app, &folder.join("repo-next"));
     cx.simulate_input("Try another way");
     click(cx, "code-send");
     app.update(cx, |app, cx| {
@@ -108,7 +114,7 @@ fn worktrees_and_their_agents_share_one_project_that_collapses(cx: &mut gpui::Te
             .iter()
             .find(|group| group.path == folder.join("repo"))
             .unwrap();
-        assert_eq!(repo.entries.len(), 2);
+        assert_eq!(repo.threads.len(), 2);
         let key = coding.current().key();
         let approval = Update::Approval(Approval {
             request: 1,
@@ -119,7 +125,7 @@ fn worktrees_and_their_agents_share_one_project_that_collapses(cx: &mut gpui::Te
         coding.event(Event::Thread(key, approval), cx);
         assert_ne!(key, first);
     });
-    assert!(cx.debug_bounds("code-checkout-repo-next").is_none());
+    assert!(cx.debug_bounds("code-project-repo-next").is_none());
     let rows = ["code-thread-0", "code-thread-1"];
     assert!(cx.debug_bounds("code-project-status").is_none());
     click(cx, "code-project-repo");
@@ -140,58 +146,123 @@ fn worktrees_and_their_agents_share_one_project_that_collapses(cx: &mut gpui::Te
 }
 
 #[gpui::test]
-fn an_archived_worktree_stays_on_disk_and_can_come_back(cx: &mut gpui::TestAppContext) {
+fn the_sidebar_lists_only_chats(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session, folder) = open_work(cx, temp.path());
+    // Git knows two more projects and a worktree, but no chat is in them.
+    app.update(cx, |app, _| {
+        assert_eq!(app.coding.projects.list.len(), 3);
+        assert_eq!(app.coding.groups().len(), 1);
+    });
+    assert!(cx.debug_bounds("code-project-Example").is_some());
+    assert!(cx.debug_bounds("code-project-repo").is_none());
+
+    choose_menu_item(cx, "code-project-menu", "repo");
+    finish_turn(cx, &app, "one");
+    let shown = |app: &Entity<CastleApp>, cx: &mut VisualTestContext| {
+        app.update(cx, |app, _| {
+            let groups = app.coding.groups();
+            assert_eq!(groups.len(), 1);
+            assert_eq!(groups[0].path, folder.join("repo"));
+            assert_eq!(groups[0].threads, [0]);
+            app.coding.branch(app.coding.current()).unwrap()
+        })
+    };
+    assert_eq!(shown(&app, cx), "main");
+    assert!(cx.debug_bounds("code-thread-worktree-0").is_none());
+    assert!(cx.debug_bounds("code-worktree").is_none());
+
+    app.update(cx, |app, cx| {
+        let key = app.coding.current().key();
+        let place = Workspace::open(&folder.join("repo-next")).unwrap();
+        let update = Update::Worktree(Some(place));
+        app.coding.event(Event::Thread(key, update), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(shown(&app, cx), "next");
+    assert!(cx.debug_bounds("code-thread-worktree-0").is_some());
+    assert!(cx.debug_bounds("code-worktree").is_some());
+    session.shutdown();
+}
+
+#[gpui::test]
+fn removing_a_worktree_keeps_the_chat_that_moved_there(cx: &mut gpui::TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let cx = &mut native_text(cx);
     let (app, cx, session, folder) = open_work(cx, temp.path());
     let worktree = folder.join("repo-next");
-    click(cx, "code-checkout-repo-next");
+    choose_menu_item(cx, "code-project-menu", "repo");
     let key = finish_turn(cx, &app, "one");
-    cx.simulate_input("Unsent");
-    choose_menu_item(cx, "code-thread-menu-0", "Archive worktree");
-    assert!(notice(&app, cx).contains("unsent message"));
-    cx.update(|window, cx| {
-        app.update(cx, |app, cx| {
-            let thread = app.coding.current_mut();
-            thread.set_draft(String::new(), window, cx);
-        });
+    app.update(cx, |app, cx| {
+        let update = Update::Worktree(Some(Workspace::open(&worktree).unwrap()));
+        app.coding.event(Event::Thread(key, update), cx);
+        app.coding.commands.clear();
     });
-    choose_menu_item(cx, "code-thread-menu-0", "Archive worktree");
+    cx.run_until_parked();
+    choose_menu_item(cx, "code-thread-menu-0", "Remove worktree…");
+    cx.simulate_prompt_answer("Remove worktree");
+    cx.run_until_parked();
+    assert!(!worktree.exists());
     app.update(cx, |app, _| {
-        assert!(app.coding.threads.iter().all(|t| t.key() != key));
+        let thread = app.coding.current();
+        assert_eq!((thread.key(), thread.id.as_deref()), (key, Some("one")));
+        assert_eq!(thread.turns.len(), 1);
+        assert_eq!(thread.checkout(), Some(&*folder.join("repo")));
+        assert!(!thread.repo.action);
+        // The next message starts the CLI again, outside the deleted folder.
         let closed = |action: &Action| matches!(action, Action::Close(k) if *k == key);
         assert!(app.coding.commands.iter().any(closed));
     });
-    assert!(worktree.join("file").exists());
-    assert!(cx.debug_bounds("code-checkout-repo-next").is_none());
-    assert!(cx.debug_bounds("code-archived-repo-next").is_none());
-    click(cx, "code-archived");
-    click(cx, "code-archived-repo-next");
-    assert!(cx.debug_bounds("code-checkout-repo-next").is_some());
-    assert!(cx.debug_bounds("code-archived").is_none());
+    session.shutdown();
+}
 
-    // Opening an archived worktree some other way also brings it back.
-    choose_menu_item(cx, "code-checkout-menu-repo-next", "Archive");
+#[gpui::test]
+fn a_worktree_stays_while_a_chat_that_started_there_works_elsewhere(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session, folder) = open_work(cx, temp.path());
+    let worktree = folder.join("repo-next");
+    open_chat(cx, &app, &worktree);
+    finish_turn(cx, &app, "one");
+    cx.simulate_input("Go on");
+    click(cx, "code-send");
+    app.update(cx, |app, cx| {
+        let key = app.coding.current().key();
+        let update = Update::Worktree(Some(Workspace::open(&folder.join("repo")).unwrap()));
+        app.coding.event(Event::Thread(key, update), cx);
+        assert_eq!(app.coding.current().checkout(), Some(&*folder.join("repo")));
+    });
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
-            app.open_code_project(worktree.clone(), None, window, cx);
+            app.remove_checkout(worktree.clone(), window, cx);
         });
     });
     cx.run_until_parked();
-    assert!(cx.debug_bounds("code-archived").is_none());
+    assert!(!cx.has_pending_prompt());
+    assert!(notice(&app, cx).contains("Stop it first"));
+    session.shutdown();
+}
 
-    // One deleted without Castle has nothing left to restore.
-    click(cx, "code-checkout-repo");
-    choose_menu_item(cx, "code-checkout-menu-repo-next", "Archive");
-    git(
-        &folder.join("repo"),
-        &["worktree", "remove", worktree.to_str().unwrap()],
-    );
+#[gpui::test]
+fn old_archived_worktrees_are_ignored(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session, folder) = open_work(cx, temp.path());
+    let file = temp.path().join("cache/code/projects.json");
+    let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    saved["archived"] = serde_json::json!([folder.join("repo-next")]);
+    fs::write(&file, saved.to_string()).unwrap();
     app.update(cx, |app, cx| {
-        app.coding.projects.refresh = true;
+        app.coding.projects = Default::default();
+        app.load_code_projects();
         cx.notify();
     });
     cx.run_until_parked();
+    app.update(cx, |app, _| {
+        assert_eq!(app.coding.projects.saved.folder.as_ref(), Some(&folder));
+        assert!(app.coding.projects.error.is_none());
+    });
     assert!(cx.debug_bounds("code-archived").is_none());
     session.shutdown();
 }
@@ -202,7 +273,7 @@ fn removing_a_worktree_asks_before_losing_work_and_keeps_the_branch(cx: &mut gpu
     let cx = &mut native_text(cx);
     let (app, cx, session, folder) = open_work(cx, temp.path());
     let worktree = folder.join("repo-next");
-    click(cx, "code-checkout-repo-next");
+    open_chat(cx, &app, &worktree);
     cx.simulate_input("Fix the parser");
     click(cx, "code-send");
     choose_menu_item(cx, "code-thread-menu-0", "Remove worktree…");
@@ -248,7 +319,6 @@ fn removing_a_worktree_asks_before_losing_work_and_keeps_the_branch(cx: &mut gpu
         assert!(!app.coding.projects().contains(&worktree));
         assert!(app.coding.projects.removing.is_empty());
     });
-    assert!(cx.debug_bounds("code-checkout-repo-next").is_none());
     session.shutdown();
 }
 
@@ -257,16 +327,18 @@ fn only_linked_worktrees_offer_removal(cx: &mut gpui::TestAppContext) {
     use gpui_kit::test::TestWindowExt;
     let temp = tempfile::tempdir().unwrap();
     let cx = &mut native_text(cx);
-    let (_, cx, session, _) = open_work(cx, temp.path());
-    for (menu, linked) in [
-        ("code-checkout-menu-repo", false),
-        ("code-checkout-menu-repo-next", true),
-    ] {
+    let (app, cx, session, folder) = open_work(cx, temp.path());
+    choose_menu_item(cx, "code-project-menu", "repo");
+    finish_turn(cx, &app, "one");
+    open_chat(cx, &app, &folder.join("repo-next"));
+    finish_turn(cx, &app, "two");
+    for (menu, linked) in [("code-thread-menu-0", false), ("code-thread-menu-1", true)] {
         click(cx, menu);
         cx.update(|window, cx| {
             window.render_frame(cx);
             let menu = window.within("popup-menu");
-            assert!(menu.try_find_by_label("New thread").is_some());
+            assert!(menu.try_find_by_label("Archive thread").is_some());
+            assert!(menu.try_find_by_label("Archive worktree").is_none());
             let remove = menu.try_find_by_label("Remove worktree…");
             assert_eq!(remove.is_some(), linked);
         });
@@ -281,7 +353,7 @@ fn an_archived_thread_can_be_restored_and_opens_again(cx: &mut gpui::TestAppCont
     let temp = tempfile::tempdir().unwrap();
     let cx = &mut native_text(cx);
     let (app, cx, session, _) = open_work(cx, temp.path());
-    click(cx, "code-checkout-repo");
+    choose_menu_item(cx, "code-project-menu", "repo");
     let key = finish_turn(cx, &app, "one");
     choose_menu_item(cx, "code-thread-menu-0", "Archive thread");
     app.update(cx, |app, cx| {
@@ -325,7 +397,15 @@ fn settings_choose_the_default_folder_and_list_its_projects(cx: &mut gpui::TestA
     let folder = default_folder(temp.path());
     let cx = &mut native_text(cx);
     let (app, cx, session) = open_example(cx, temp.path(), |_| {});
-    assert!(cx.debug_bounds("code-project-repo").is_none());
+    let listed = |app: &Entity<CastleApp>, cx: &mut VisualTestContext| {
+        app.update(cx, |app, _| {
+            let projects = app.coding.projects.list.iter();
+            projects
+                .map(|project| project.path.clone())
+                .collect::<Vec<_>>()
+        })
+    };
+    assert!(!listed(&app, cx).contains(&folder.join("repo")));
     cx.simulate_resize(size(px(1150.), px(1400.)));
     open_settings(cx);
     click(cx, "code-choose-default-folder");
@@ -334,7 +414,7 @@ fn settings_choose_the_default_folder_and_list_its_projects(cx: &mut gpui::TestA
         Some(vec![folder.clone()])
     });
     cx.run_until_parked();
-    assert!(cx.debug_bounds("code-project-repo").is_some());
+    assert!(listed(&app, cx).contains(&folder.join("repo")));
     let saved = fs::read_to_string(temp.path().join("cache/code/projects.json")).unwrap();
     assert!(saved.contains(folder.to_str().unwrap()));
     click(cx, "code-panel-close");
@@ -350,7 +430,7 @@ fn settings_choose_the_default_folder_and_list_its_projects(cx: &mut gpui::TestA
 
     open_settings(cx);
     click(cx, "code-clear-default-folder");
-    assert!(cx.debug_bounds("code-project-repo").is_none());
+    assert!(!listed(&app, cx).contains(&folder.join("repo")));
     assert!(cx.debug_bounds("code-project-other").is_some());
     session.shutdown();
 }
