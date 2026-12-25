@@ -4,13 +4,63 @@ use super::{
     view::{caption, column, row},
 };
 use crate::{theme::*, ui::icons::icon};
-use castle_runtime::coding::UsageWindow;
+use castle_runtime::coding::{ResetCredits, UsageWindow};
 use chrono::{DateTime, Local};
 use gpui::{Context, Div, FontWeight, Role, div, prelude::*, px, rgb};
 use gpui_kit::component::{Sizable, progress::Progress, tooltip::Tooltip};
+use std::collections::BTreeMap;
 
 fn remaining(window: &UsageWindow) -> String {
     format!("{} · {}% left", window.label, window.remaining_percent)
+}
+
+fn reset_summary(credits: &ResetCredits, now: i64) -> (String, Vec<String>) {
+    let mut available = credits.available;
+    let mut unknown = available.saturating_sub(credits.expirations.len());
+    let mut permanent = 0;
+    let mut dates = BTreeMap::new();
+    for &expiry in &credits.expirations {
+        match expiry {
+            None => permanent += 1,
+            Some(t) if t <= now => available = available.saturating_sub(1),
+            Some(t) => *dates.entry(t / 60).or_insert(0) += 1,
+        }
+    }
+    let title = match available {
+        1 => "1 reset available".to_owned(),
+        n => format!("{n} resets available"),
+    };
+    let mut lines = Vec::new();
+    for (minute, count) in dates {
+        let Some(date) = DateTime::from_timestamp(minute * 60, 0) else {
+            unknown += count;
+            continue;
+        };
+        let date = date
+            .with_timezone(&Local)
+            .format("%b %-d, %Y at %H:%M")
+            .to_string();
+        lines.push(match count {
+            1 if available == 1 => format!("Expires {date}"),
+            1 => format!("1 expires {date}"),
+            n => format!("{n} expire {date}"),
+        });
+    }
+    if permanent > 0 {
+        lines.push(if available == 1 {
+            "No expiration".into()
+        } else {
+            format!("{permanent} with no expiration")
+        });
+    }
+    if unknown > 0 {
+        lines.push(if unknown == available {
+            "Expiration unavailable".into()
+        } else {
+            format!("Expiration unavailable for {unknown}")
+        });
+    }
+    (title, lines)
 }
 
 fn usage_meter(index: usize, group: &str, window: &UsageWindow) -> Div {
@@ -48,23 +98,29 @@ fn usage_meter(index: usize, group: &str, window: &UsageWindow) -> Div {
 
 impl Coding {
     pub(super) fn usage_remaining(&self) -> String {
-        let Some(groups) = &self.limits else {
+        let Some(usage) = &self.account_usage else {
             return "Checking…".into();
         };
-        groups
+        usage
+            .groups
             .first()
             .and_then(|group| group.windows().min_by_key(|w| w.remaining_percent))
-            .map_or_else(|| "Unavailable".into(), remaining)
+            .map(remaining)
+            .or_else(|| {
+                usage
+                    .resets
+                    .as_ref()
+                    .map(|r| reset_summary(r, Local::now().timestamp()).0)
+            })
+            .unwrap_or_else(|| "Unavailable".into())
     }
 
     pub(super) fn usage_summary(&self) -> String {
-        let Some(groups) = &self.limits else {
+        let Some(usage) = &self.account_usage else {
             return "Checking usage…".into();
         };
-        if groups.is_empty() {
-            return "Usage unavailable".into();
-        }
-        groups
+        let mut lines = usage
+            .groups
             .iter()
             .map(|group| {
                 let summary = group
@@ -72,14 +128,22 @@ impl Coding {
                     .map(remaining)
                     .collect::<Vec<_>>()
                     .join("    ");
-                if groups.len() > 1 {
+                if usage.groups.len() > 1 {
                     format!("{} · {summary}", group.name)
                 } else {
                     summary
                 }
             })
-            .collect::<Vec<_>>()
-            .join("\n")
+            .collect::<Vec<_>>();
+        if let Some(credits) = &usage.resets {
+            let (title, dates) = reset_summary(credits, Local::now().timestamp());
+            lines.push(title);
+            lines.extend(dates);
+        }
+        if lines.is_empty() {
+            return "Usage unavailable".into();
+        }
+        lines.join("\n")
     }
 
     fn usage_details(&self) -> Div {
@@ -93,18 +157,35 @@ impl Coding {
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("OpenAI"))
                     .child(caption(self.plan_label()).truncate()),
             );
-        let Some(groups) = self.limits.as_ref().filter(|groups| !groups.is_empty()) else {
+        let Some(usage) = self
+            .account_usage
+            .as_ref()
+            .filter(|u| !u.groups.is_empty() || u.resets.is_some())
+        else {
             return details.child(caption(self.usage_summary()));
         };
         let mut index = 0;
-        for group in groups {
-            if groups.len() > 1 || group.name != "Codex" {
+        for group in &usage.groups {
+            if usage.groups.len() > 1 || group.name != "Codex" {
                 details = details.child(caption(group.name.clone()).truncate());
             }
             for window in group.windows() {
                 details = details.child(usage_meter(index, &group.name, window));
                 index += 1;
             }
+        }
+        if let Some(credits) = &usage.resets {
+            let (title, dates) = reset_summary(credits, Local::now().timestamp());
+            details = details.child(
+                column()
+                    .debug_selector(|| "code-usage-resets".into())
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .pt_2()
+                    .gap_1()
+                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).child(title))
+                    .children(dates.into_iter().map(caption)),
+            );
         }
         details
     }
@@ -151,5 +232,58 @@ impl CastleApp {
                     }),
             ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    #[test]
+    fn groups_resets_by_local_expiration_and_excludes_expired_credits() {
+        let first = Local
+            .with_ymd_and_hms(2027, 1, 7, 10, 30, 0)
+            .unwrap()
+            .timestamp();
+        let credits = ResetCredits {
+            available: 6,
+            expirations: vec![
+                Some(first + 3600),
+                None,
+                Some(first),
+                Some(first + 1),
+                Some(first - 60),
+            ],
+        };
+        let (title, dates) = reset_summary(&credits, first - 60);
+        assert_eq!(title, "5 resets available");
+        assert_eq!(
+            dates,
+            [
+                "2 expire Jan 7, 2027 at 10:30",
+                "1 expires Jan 7, 2027 at 11:30",
+                "1 with no expiration",
+                "Expiration unavailable for 1",
+            ]
+        );
+    }
+
+    #[test]
+    fn missing_credit_details_do_not_imply_a_permanent_reset() {
+        let mut credits = ResetCredits {
+            available: 1,
+            expirations: vec![],
+        };
+        let (title, dates) = reset_summary(&credits, 1);
+        assert_eq!(title, "1 reset available");
+        assert_eq!(dates, ["Expiration unavailable"]);
+        credits.expirations.push(None);
+        assert_eq!(reset_summary(&credits, 1).1, ["No expiration"]);
+        credits.expirations = vec![Some(1)];
+        assert_eq!(
+            reset_summary(&credits, 1),
+            ("0 resets available".into(), vec![])
+        );
     }
 }

@@ -90,7 +90,7 @@ impl Coding {
         self.models.clear();
         self.models_loading = false;
         self.model_error = None;
-        self.limits = None;
+        self.account_usage = None;
         self.cursors.clear();
         self.pending_prompt = None;
     }

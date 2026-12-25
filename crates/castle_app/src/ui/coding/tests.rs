@@ -114,34 +114,37 @@ fn open_example<'a>(
 
 #[gpui::test]
 fn usage_stays_below_scrolling_threads_and_updates_while_hovered(cx: &mut gpui::TestAppContext) {
-    use castle_runtime::coding::UsageWindow;
+    use castle_runtime::coding::{ResetCredits, UsageLimit, UsageWindow};
     use gpui_kit::test::TestWindowExt;
 
     let temp = tempfile::tempdir().unwrap();
     let cx = &mut native_text(cx);
     let (app, cx, session) = open_example(cx, temp.path(), |_| {});
-    let limits = |left| {
-        Event::Limits(vec![UsageLimit {
-            name: "Codex".into(),
-            primary: Some(UsageWindow {
-                label: "5h".into(),
-                remaining_percent: left,
-                resets_at: Some(1800000000),
-            }),
-            secondary: Some(UsageWindow {
-                label: "7d".into(),
-                remaining_percent: 36,
-                resets_at: None,
-            }),
-        }])
+    let limits = |left, resets| {
+        Event::Limits(AccountUsage {
+            groups: vec![UsageLimit {
+                name: "Codex".into(),
+                primary: Some(UsageWindow {
+                    label: "5h".into(),
+                    remaining_percent: left,
+                    resets_at: Some(1800000000),
+                }),
+                secondary: Some(UsageWindow {
+                    label: "7d".into(),
+                    remaining_percent: 36,
+                    resets_at: None,
+                }),
+            }],
+            resets,
+        })
     };
     let scroll = app.update(cx, |app, cx| {
         let coding = &mut app.coding;
         coding.event(Event::Models(vec![]), cx);
         assert_eq!(coding.usage_summary(), "Checking usage…");
-        coding.event(Event::Limits(vec![]), cx);
+        coding.event(Event::Limits(AccountUsage::default()), cx);
         assert_eq!(coding.usage_remaining(), "Unavailable");
-        coding.event(limits(83), cx);
+        coding.event(limits(83, None), cx);
         assert_eq!(coding.usage_remaining(), "7d · 36% left");
         assert_eq!(coding.usage_summary(), "5h · 83% left    7d · 36% left");
         let path = coding.current().folder.as_ref().unwrap().path().to_owned();
@@ -180,13 +183,26 @@ fn usage_stays_below_scrolling_threads_and_updates_while_hovered(cx: &mut gpui::
             Some(36.)
         );
     });
+    assert!(cx.debug_bounds("code-usage-resets").is_none());
     app.update(cx, |app, cx| {
         assert!(matches!(app.coding.commands.pop(), Some(Action::Limits)));
-        app.coding.event(limits(0), cx);
+        let resets = ResetCredits {
+            available: 2,
+            expirations: vec![Some(chrono::Local::now().timestamp() + 3600), None],
+        };
+        app.coding.event(limits(0, Some(resets)), cx);
         assert_eq!(app.coding.usage_remaining(), "5h · 0% left");
+        assert!(
+            app.coding
+                .usage_summary()
+                .contains("2 resets available\n1 expires ")
+        );
     });
     cx.run_until_parked();
+    let resets = cx.debug_bounds("code-usage-resets").unwrap();
+    assert!(resets.bottom() < usage.center().y);
     cx.update(|window, _| {
+        assert!(window.find(("code-usage-bar", 1_usize)).bounds().bottom() < resets.top());
         assert_eq!(
             window.find(("code-usage-bar", 0_usize)).numeric_value(),
             Some(0.)
@@ -196,6 +212,7 @@ fn usage_stays_below_scrolling_threads_and_updates_while_hovered(cx: &mut gpui::
     cx.run_until_parked();
     assert!(cx.debug_bounds("code-usage").is_none());
     assert!(cx.debug_bounds("code-usage-details").is_none());
+    assert!(cx.debug_bounds("code-usage-resets").is_none());
     session.shutdown();
 }
 

@@ -115,6 +115,21 @@ impl UsageLimit {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct ResetCredits {
+    pub available: usize,
+    /// One Unix timestamp per reported credit. None means it does not expire.
+    /// The provider may return fewer details than the available count.
+    pub expirations: Vec<Option<i64>>,
+}
+
+#[derive(Debug, Default)]
+pub struct AccountUsage {
+    /// The default allowance comes first.
+    pub groups: Vec<UsageLimit>,
+    pub resets: Option<ResetCredits>,
+}
+
 #[derive(Debug)]
 pub struct Question {
     pub id: String,
@@ -205,17 +220,13 @@ pub enum Event {
     Disconnected(String),
     SignedOut(Option<String>),
     OpenBrowser(String),
-    Ready {
-        plan: String,
-        owner: String,
-    },
+    Ready { plan: String, owner: String },
     Recent(PathBuf, Vec<Recent>),
     More(PathBuf, Vec<Recent>),
     Cursor(PathBuf, Option<String>),
     Models(Vec<Model>),
     ModelsFailed(String),
-    /// Account limits, with the default allowance first. Empty if unavailable.
-    Limits(Vec<UsageLimit>),
+    Limits(AccountUsage),
     Notice(String),
     Thread(Key, Update),
 }

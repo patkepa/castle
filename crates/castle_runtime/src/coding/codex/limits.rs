@@ -1,11 +1,31 @@
 use super::{Duration, Event, Instant, Pending, Server};
-use crate::coding::{UsageLimit, UsageWindow};
+use crate::coding::{AccountUsage, ResetCredits, UsageLimit, UsageWindow};
 use serde_json::{Value, json};
 
 #[derive(Default)]
 pub(super) struct Limits {
     last_read: Option<Instant>,
     groups: Vec<(String, UsageLimit)>,
+    resets: Option<ResetCredits>,
+}
+
+fn reset_credits(summary: &Value) -> Option<ResetCredits> {
+    let available = usize::try_from(summary["availableCount"].as_u64()?).ok()?;
+    let expirations = summary["credits"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|credit| credit["status"] == "available")
+        .filter_map(|credit| match credit.get("expiresAt")? {
+            Value::Null => Some(None),
+            time => time.as_i64().map(Some),
+        })
+        .take(available)
+        .collect();
+    Some(ResetCredits {
+        available,
+        expirations,
+    })
 }
 
 impl Server<'_> {
@@ -32,6 +52,8 @@ impl Server<'_> {
 
     pub(super) fn replace_limits(&mut self, result: &Value) {
         self.limits.groups.clear();
+        // Credits belong to the account. Rolling window updates omit them.
+        self.limits.resets = reset_credits(&result["rateLimitResetCredits"]);
         // The legacy snapshot is also present in the map on newer CLIs.
         self.limits.merge("codex", &result["rateLimits"]);
         if let Some(groups) = result["rateLimitsByLimitId"].as_object() {
@@ -49,14 +71,17 @@ impl Server<'_> {
     }
 
     fn emit_limits(&self) {
-        let limits = self
+        let groups = self
             .limits
             .groups
             .iter()
             .filter(|(_, group)| group.primary.is_some() || group.secondary.is_some())
             .map(|(_, group)| group.clone())
             .collect();
-        (self.emit)(Event::Limits(limits));
+        (self.emit)(Event::Limits(AccountUsage {
+            groups,
+            resets: self.limits.resets.clone(),
+        }));
     }
 }
 

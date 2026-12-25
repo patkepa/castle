@@ -366,7 +366,7 @@ fn refreshes_visible_models_and_reports_model_failures_separately_from_usage() {
     let Some(Event::Limits(limits)) = events.borrow_mut().pop() else {
         panic!("expected usage even though model/list failed");
     };
-    let primary = limits[0].primary.as_ref().unwrap();
+    let primary = limits.groups[0].primary.as_ref().unwrap();
     assert_eq!(primary.label, "5h");
     assert_eq!(primary.remaining_percent, 83);
     server.action(Action::Models);
@@ -403,6 +403,11 @@ fn merges_rolling_usage_without_losing_other_windows_or_counting_codex_twice() {
         "account/rateLimits/read",
         json!({
             "rateLimits":codex,
+            "rateLimitResetCredits":{"availableCount":3,"credits":[
+                {"status":"redeemed","expiresAt":1799980000},
+                {"status":"available","expiresAt":1800000001},
+                {"status":"available","expiresAt":null}
+            ]},
             "rateLimitsByLimitId":{
                 "codex":codex,
                 "other":{"limitName":"Other model","primary":{"usedPercent":0,"windowDurationMins":45}}
@@ -413,9 +418,13 @@ fn merges_rolling_usage_without_losing_other_windows_or_counting_codex_twice() {
         "method":"account/rateLimits/updated",
         "params":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":105},"secondary":null}}
     })).unwrap();
-    let Some(Event::Limits(limits)) = events.borrow_mut().pop() else {
+    let Some(Event::Limits(usage)) = events.borrow_mut().pop() else {
         panic!("expected updated usage");
     };
+    let resets = usage.resets.unwrap();
+    assert_eq!(resets.available, 3);
+    assert_eq!(resets.expirations, [Some(1800000001), None]);
+    let limits = usage.groups;
     assert_eq!(limits.len(), 2);
     assert_eq!(limits[0].name, "Codex");
     let windows: Vec<_> = limits
@@ -435,6 +444,31 @@ fn merges_rolling_usage_without_losing_other_windows_or_counting_codex_twice() {
 }
 
 #[test]
+fn replaces_reset_details_on_full_reads_and_distinguishes_zero_from_unknown() {
+    let events = RefCell::new(Vec::new());
+    let emit = |e| events.borrow_mut().push(e);
+    let mut server = connected(&emit, json!({"type":"chatgpt"}));
+    for (summary, expected) in [
+        (json!({"availableCount":2,"credits":null}), Some(2)),
+        (json!({"availableCount":0,"credits":[]}), Some(0)),
+        (Value::Null, None),
+    ] {
+        server.action(Action::Models);
+        reply(&mut server, "model/list", json!({"data":[]}));
+        let params = reply(
+            &mut server,
+            "account/rateLimits/read",
+            json!({"rateLimitResetCredits":summary}),
+        );
+        assert_ne!(params["excludeResetCreditDetails"], true);
+        let Some(Event::Limits(usage)) = events.borrow_mut().pop() else {
+            panic!("expected account usage");
+        };
+        assert_eq!(usage.resets.map(|r| r.available), expected);
+    }
+}
+
+#[test]
 fn hovering_reuses_recent_limits_and_a_failed_read_does_not_invent_a_balance() {
     let events = RefCell::new(Vec::new());
     let emit = |e| events.borrow_mut().push(e);
@@ -446,7 +480,9 @@ fn hovering_reuses_recent_limits_and_a_failed_read_does_not_invent_a_balance() {
     server
         .message(json!({"id":request["id"], "error":{"message":"Offline"}}))
         .unwrap();
-    assert!(matches!(events.borrow_mut().pop(), Some(Event::Limits(limits)) if limits.is_empty()));
+    assert!(
+        matches!(events.borrow_mut().pop(), Some(Event::Limits(usage)) if usage.groups.is_empty() && usage.resets.is_none())
+    );
     server.action(Action::Limits);
     assert!(server.outbox.is_empty());
     server.action(Action::Models);
