@@ -62,13 +62,16 @@ impl Frame {
     }
 }
 
+/// A stroke in pixels with its bounds, and the scale it was made for.
+type OnScreen = ((f64, f64), Rc<(Mark, Rect)>);
+
 pub(in crate::ui) struct Stroke<P> {
     id: String,
     pub(in crate::ui) pin: P,
     mark: Mark,
     /// As it was in the file, with anything a newer Castle added.
     value: Value,
-    on_screen: RefCell<Option<((f64, f64), Rc<(Mark, Rect)>)>>,
+    on_screen: RefCell<Option<OnScreen>>,
 }
 
 fn scaled(mark: &Mark, (x, y): (f64, f64)) -> Mark {

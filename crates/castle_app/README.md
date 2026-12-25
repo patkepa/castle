@@ -288,6 +288,29 @@ Switching boards saves changes to a library canvas and remembers the view
 for this library session. Export or discard changes to a standalone
 `.canvas` file before leaving it.
 
+## Drawing on the calendar and notes
+
+Click **Draw**, the pencil at the top of a note or of the calendar's Day, Week
+or Month view. The pen, highlighter, arrow and eraser work as they do on
+Canvas. While drawing, dragging selects no text and creates no events, and
+scrolling still moves the page. **⌘Z** and **⇧⌘Z** step through strokes. Press
+**Esc** or click the pencil again to stop. Ink then ignores the pointer.
+
+Ink stays where you put it until you erase it:
+
+- **Calendar:** ink belongs to a day and time, or to a place in a Month cell.
+  It stays there when you move or delete an event. Day, Week and Month each
+  keep their own ink. It gets wider and narrower with its day.
+- **Notes:** ink belongs to the character nearest its center, and an underline
+  to the line above it. It moves with that place when lines wrap differently or
+  you add a paragraph above. If you rewrite the words, erase the ink and draw it
+  again. If you delete the paragraph, its ink stays with the one that takes its
+  place.
+
+Moving a note to Trash takes its ink along, and restoring it brings the ink
+back. Markdown files stay unchanged. Castle saves ink as JSON in the project's
+`castle-drawings` folder, and syncs it stroke by stroke.
+
 ## Develop on macOS
 
 Install Xcode and rustup. In the repository root, rustup selects the version
