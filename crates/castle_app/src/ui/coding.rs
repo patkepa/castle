@@ -29,7 +29,9 @@ use castle_runtime::coding::{
     AccountUsage, Action, Agent, Approval, Attachment, Client, Content, Event, Item, Key, Model,
     Options, Question, Recent, Turn, Update, Workspace,
 };
-use gpui::{Context, Entity, Focusable, PathPromptOptions, ScrollHandle, Window, prelude::*, px};
+use gpui::{
+    Context, Entity, Focusable, PathPromptOptions, Pixels, ScrollHandle, Window, prelude::*, px,
+};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 
 use super::CastleApp;
@@ -152,6 +154,11 @@ struct Thread {
     /// What is open in the transcript, by turn.
     folds: HashSet<(usize, steps::Fold)>,
     scroll: ScrollHandle,
+    /// The turn being read and how far it is from the top, while messages
+    /// arrive above it.
+    reading: Option<(usize, Pixels)>,
+    /// The message box had the focus before a request took its place.
+    typing: bool,
     activity: Activity,
     approvals: VecDeque<Approval>,
     notice: Option<String>,
@@ -255,6 +262,8 @@ impl Thread {
             turns: vec![],
             folds: HashSet::new(),
             scroll: ScrollHandle::new(),
+            reading: None,
+            typing: false,
             activity: Activity::Idle,
             approvals: VecDeque::new(),
             notice: None,
@@ -318,6 +327,49 @@ impl Thread {
             self.draft
                 .update(cx, |draft, cx| draft.set_placeholder(text, window, cx));
         }
+    }
+
+    /// On the first visit there is no folder to work in, so there is no chat yet.
+    fn needs_folder(&self, projects: &projects::Projects) -> bool {
+        self.folder.is_none() && self.turns.is_empty() && projects.saved.folder.is_none()
+    }
+
+    /// Whether the agent's question or request is in the message box's place.
+    fn asking(&self) -> bool {
+        self.waiting() && self.activity != Activity::Stopping
+    }
+
+    /// The page's shortcuts need the focus while the message box is `hidden`.
+    /// Typing carries on in the box when it is back.
+    fn sync_focus(&mut self, hidden: bool, window: &mut Window, cx: &mut Context<CastleApp>) {
+        let draft = self.draft.focus_handle(cx);
+        if hidden {
+            if draft.is_focused(window) {
+                self.typing = true;
+                window.focus(&self.page_focus, cx);
+            }
+        } else if (std::mem::take(&mut self.typing) && self.page_focus.is_focused(window))
+            || self.answer.focus_handle(cx).is_focused(window)
+        {
+            window.focus(&draft, cx);
+        }
+    }
+
+    /// Keeps the turn being read in place when messages arrive above it.
+    fn sync_scroll(&mut self, window: &mut Window, cx: &mut Context<CastleApp>) {
+        let Some((turn, gap)) = self.reading.take() else {
+            return;
+        };
+        self.scroll
+            .scroll_to_top_of_item(turn + usize::from(self.older.is_some()));
+        // Only drawing it tells where its top is.
+        let scroll = self.scroll.clone();
+        cx.defer_in(window, move |_, _, cx| {
+            let mut offset = scroll.offset();
+            offset.y += gap;
+            scroll.set_offset(offset);
+            cx.notify();
+        });
     }
 
     /// No message has been sent or is on its way.
@@ -395,6 +447,9 @@ impl Thread {
             Update::Earlier(mut turns) => {
                 turns.retain(|t| t.id.is_none() || !self.turns.iter().any(|old| old.id == t.id));
                 let added = turns.len();
+                let (row, gap) = self.scroll.logical_scroll_top();
+                let turn = row.saturating_sub(usize::from(self.older.is_some()));
+                self.reading = Some((turn + added, gap));
                 turns.append(&mut self.turns);
                 self.turns = turns;
                 let folds = std::mem::take(&mut self.folds).into_iter();

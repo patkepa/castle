@@ -1,5 +1,6 @@
-//! Where a new thread works. The first visit asks for the default folder, and
-//! the composer's menu changes the project until the first message.
+//! Where a new thread works. The first visit asks for the default folder before
+//! it shows the chat. The composer's menu changes the project until the first
+//! message.
 use super::{
     projects::name,
     view::{caption, row, thread_item},
@@ -125,7 +126,7 @@ impl CastleApp {
             })
     }
 
-    /// Asks for the default folder, above a composer that already works.
+    /// Asks for the default folder, on the first visit or when it can't be opened.
     pub(super) fn code_first_folder(&self, cx: &mut Context<Self>) -> Div {
         let error = self.coding.projects.error.as_ref().map(|error| {
             caption(error.clone())

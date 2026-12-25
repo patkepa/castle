@@ -54,8 +54,9 @@ fallback.
 - For Claude, run `claude auth login` in Terminal and use your Claude
   subscription. Castle never signs in to Claude itself.
 
-Agents opens straight into a chat. The first time, choose a **Default
-folder**, the one that holds your projects. Every new thread starts there. Pick
+The first time you open Agents, choose a **Default folder**, the one that holds
+your projects. From then on Agents opens straight into a chat, and every new
+thread starts in that folder. Pick
 a project from the menu in the composer before your first message, or stay in
 the default folder. You can write and send while the agent is still connecting.
 

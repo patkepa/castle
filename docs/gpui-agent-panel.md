@@ -64,7 +64,9 @@ shows how to search the web while keeping library access off.
 The [Agents tab](../crates/castle_app/src/ui/coding.rs) is a native client of
 [Codex App Server](https://developers.openai.com/codex/app-server/) and of
 the [Claude CLI](#claude). Either works without the other. Opening the tab
-shows a chat at once and connects to both over stdio. A message sent before
+connects to both over stdio. The first time, it only asks for the
+[default folder](#projects-and-worktrees). After that it shows a chat at
+once. A message sent before
 that finishes goes out when its agent is ready. If the agent can’t run, the
 message returns to the composer. A new thread’s model menu lists both agents’
 models, and the choice also picks the agent. An agent that isn’t ready

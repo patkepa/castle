@@ -80,9 +80,8 @@ fn opens_a_chat_before_the_agent_connects(cx: &mut gpui::TestAppContext) {
     let folder = default_folder(temp.path());
     let cx = &mut native_text(cx);
     let (app, cx, session) = code_window(cx, temp.path());
-    assert!(cx.debug_bounds("code-composer").is_some());
-    // The first visit asks where the projects are, next to the message.
-    cx.simulate_input("Fix the parser");
+    // The first visit only asks where the projects are.
+    assert!(cx.debug_bounds("code-composer").is_none());
     click(cx, "code-folder");
     cx.simulate_path_prompt_response(|options| {
         assert!(options.directories && !options.files && !options.multiple);
@@ -90,6 +89,9 @@ fn opens_a_chat_before_the_agent_connects(cx: &mut gpui::TestAppContext) {
     });
     cx.run_until_parked();
     assert!(cx.debug_bounds("code-folder").is_none());
+    // The chat takes its place, ready to type in.
+    assert!(cx.debug_bounds("code-composer").is_some());
+    cx.simulate_input("Fix the parser");
     let saved = fs::read_to_string(temp.path().join("cache/code/projects.json")).unwrap();
     assert!(saved.contains(folder.to_str().unwrap()));
 
@@ -176,6 +178,7 @@ fn new_threads_start_in_the_default_folder(cx: &mut gpui::TestAppContext) {
     assert_eq!(checkout(&app, cx), None);
     assert!(cx.debug_bounds("code-folder").is_some());
     assert!(cx.debug_bounds("code-folder-error").is_some());
+    assert!(cx.debug_bounds("code-composer").is_some());
     // It is used again once it is back.
     fs::rename(temp.path().join("moved"), &folder).unwrap();
     app.update(cx, |app, cx| {

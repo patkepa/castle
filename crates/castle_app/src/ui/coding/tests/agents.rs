@@ -52,7 +52,7 @@ fn claude_works_without_codex_and_signs_in_through_its_own_cli(cx: &mut gpui::Te
     });
     claude(&app, cx, ready("a", "Claude Pro"));
     claude(&app, cx, models(["claude-a", "claude-b"]));
-    choose_menu_item(cx, "code-project-menu", "Other folder…");
+    pick_project(&app, cx);
     cx.simulate_path_prompt_response(|_| Some(vec![temp.path().join("Example")]));
     cx.run_until_parked();
     write(cx, &app, "Update the parser");
@@ -87,9 +87,9 @@ fn offers_the_only_installed_agent_until_someone_chooses(cx: &mut gpui::TestAppC
         app.flush_code(cx);
         assert!(!temp.path().join("cache/code/agent.json").exists());
     });
-    // Nothing to set up, so the chat is there.
+    // Nothing to set up, so only the folder is left to choose.
     assert!(cx.debug_bounds("code-use-codex").is_none());
-    choose_menu_item(cx, "code-project-menu", "Other folder…");
+    pick_project(&app, cx);
     cx.simulate_path_prompt_response(|_| Some(vec![temp.path().join("Example")]));
     cx.run_until_parked();
     choose_menu_item(cx, "code-model", "Install Codex…");

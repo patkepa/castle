@@ -376,6 +376,12 @@ impl CastleApp {
         for t in &mut self.coding.threads {
             t.review.settle(t.panel, &t.page_focus, window, cx);
             t.sync_placeholder(window, cx);
+            t.sync_focus(
+                t.asking() || t.needs_folder(&self.coding.projects),
+                window,
+                cx,
+            );
+            t.sync_scroll(window, cx);
         }
     }
 

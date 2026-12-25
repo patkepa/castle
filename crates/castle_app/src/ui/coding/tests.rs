@@ -101,6 +101,12 @@ fn test_models() -> Event {
     }])
 }
 
+/// Opens the picker for a single project. The first screen only offers the one
+/// for the default folder.
+fn pick_project(app: &Entity<CastleApp>, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| app.update(cx, |app, cx| app.choose_code_folder(window, cx)));
+}
+
 /// Signs in and opens the example project after `prepare` has set it up.
 fn open_example<'a>(
     cx: &'a mut gpui::TestAppContext,
@@ -119,7 +125,7 @@ fn open_example<'a>(
         );
         app.coding.event(test_models(), cx);
     });
-    choose_menu_item(cx, "code-project-menu", "Other folder…");
+    pick_project(&app, cx);
     cx.simulate_path_prompt_response(|_| Some(vec![root.join("Example")]));
     cx.run_until_parked();
     app.update(cx, |app, _| app.coding.commands.clear());
@@ -254,7 +260,7 @@ fn sign_in_send_follow_up_and_approve_in_the_originating_thread(cx: &mut gpui::T
         );
         app.coding.event(test_models(), cx);
     });
-    choose_menu_item(cx, "code-project-menu", "Other folder…");
+    pick_project(&app, cx);
     cx.simulate_path_prompt_response(|options| {
         assert!(options.directories && !options.files && !options.multiple);
         Some(vec![temp.path().join("Example")])
@@ -422,7 +428,7 @@ fn steers_queues_and_recovers_without_replaying_work(cx: &mut gpui::TestAppConte
         );
         app.coding.event(test_models(), cx);
     });
-    choose_menu_item(cx, "code-project-menu", "Other folder…");
+    pick_project(&app, cx);
     cx.simulate_path_prompt_response(|_| Some(vec![temp.path().join("Example")]));
     cx.run_until_parked();
     cx.simulate_input("Propose improvements");
@@ -771,7 +777,7 @@ fn separates_thread_options_from_defaults_and_keeps_drafts_when_switching(
         app.coding.selected = 0;
         cx.notify();
     });
-    choose_menu_item(cx, "code-project-menu", "Other folder…");
+    pick_project(&app, cx);
     cx.simulate_path_prompt_response(|_| Some(vec![temp.path().join("Example")]));
     cx.run_until_parked();
     cx.simulate_input("Original draft");
@@ -977,7 +983,7 @@ fn attachments_and_saved_context_stay_with_the_project(cx: &mut gpui::TestAppCon
             cx,
         );
     });
-    choose_menu_item(cx, "code-project-menu", "Other folder…");
+    pick_project(&app, cx);
     let folder = temp.path().join("Example").canonicalize().unwrap();
     cx.simulate_path_prompt_response(|_| Some(vec![folder.clone()]));
     cx.run_until_parked();

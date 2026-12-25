@@ -114,6 +114,7 @@ impl CastleApp {
         let coding = &self.coding;
         let thread = coding.current();
         let empty = thread.turns.is_empty();
+        let first = thread.needs_folder(&coding.projects);
         let ready = coding.ready();
         let open = coding.open();
         let blocked =
@@ -170,7 +171,11 @@ impl CastleApp {
             } else if empty {
                 body = body
                     .justify_center()
-                    .child(self.code_title("What should we build?"))
+                    .child(self.code_title(if first {
+                        "Where are your projects?"
+                    } else {
+                        "What should we build?"
+                    }))
                     .when(thread.folder.is_none(), |body| {
                         body.child(self.code_first_folder(cx))
                     });
@@ -190,7 +195,7 @@ impl CastleApp {
                 body = body.child(self.code_approval(thread, approval, cx));
             } else if !thread.questions.is_empty() && !stopping {
                 body = body.child(self.code_questions(thread, cx));
-            } else {
+            } else if !first {
                 body = body.child(self.code_composer(thread, width, window, cx));
             }
         }

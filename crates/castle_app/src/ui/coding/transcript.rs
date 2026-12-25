@@ -5,7 +5,7 @@ use gpui::{
 };
 use gpui_kit::{
     base::{TextView, TextViewStyle},
-    component::button::Button,
+    component::{button::Button, tooltip::Tooltip},
 };
 
 use super::{
@@ -326,7 +326,8 @@ impl CastleApp {
         text: &str,
         cx: &Context<Self>,
     ) -> Div {
-        // Only project-local Markdown links may open the internal source preview.
+        // Web links open in the browser, and only project-local ones may open the
+        // internal source preview. Anything else stays text.
         let app = cx.weak_entity();
         let key = thread.key();
         let style = TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx)).with_code_block(
@@ -348,9 +349,15 @@ impl CastleApp {
             .selectable(true)
             .scrollable(false)
             .image_source(|_| "16/media".into())
-            .link(|link, _| file_link(&link.url).map(|_| link.clone()))
+            .link(|link, _| {
+                (web_link(&link.url) || file_link(&link.url).is_some()).then(|| link.clone())
+            })
+            // The text of a link can say anything, so show where it goes.
+            .link_tooltip(|url, window, cx| Tooltip::new(url.clone()).build(window, cx))
             .on_link_click(move |url, _, _, cx| {
-                if let Some((path, line)) = file_link(url) {
+                if web_link(url) {
+                    cx.open_url(url);
+                } else if let Some((path, line)) = file_link(url) {
                     let _ = app.update(cx, |app, cx| {
                         if app
                             .coding
@@ -713,6 +720,13 @@ fn fold_row(
         )
 }
 
+fn web_link(url: &str) -> bool {
+    url.split_once("://").is_some_and(|(scheme, rest)| {
+        !rest.is_empty()
+            && (scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
+    })
+}
+
 fn file_link(url: &str) -> Option<(String, Option<usize>)> {
     let url = url.strip_prefix("file://").unwrap_or(url);
     if url.contains("://") || url.starts_with("//") || url.contains('?') {
@@ -772,6 +786,22 @@ pub(super) fn highlight_code(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_web_addresses_open_in_the_browser() {
+        for url in ["https://a.dev/b?c#d", "HTTP://a.dev"] {
+            assert!(web_link(url), "{url}");
+        }
+        for url in [
+            "src/a.rs:3",
+            "file:///etc/hosts",
+            "javascript:alert(1)",
+            "ssh://a.dev",
+            "https://",
+        ] {
+            assert!(!web_link(url), "{url}");
+        }
+    }
 
     #[test]
     fn rust_lifetimes_are_not_strings() {

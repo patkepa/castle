@@ -197,3 +197,167 @@ fn a_long_request_keeps_its_buttons_and_the_conversation_in_view(cx: &mut gpui::
     assert!(heights[0] > heights[1], "{heights:?}");
     session.shutdown();
 }
+
+fn request(id: u64) -> Update {
+    Update::Approval(Approval {
+        request: id,
+        title: "Allow this command?",
+        detail: "make".into(),
+        diff: false,
+    })
+}
+
+fn question(id: u64) -> Update {
+    Update::Question {
+        request: id,
+        questions: vec![Question {
+            id: "db".into(),
+            text: "Which database?".into(),
+            options: vec![("SQLite".into(), "Local".into())],
+        }],
+    }
+}
+
+fn draft(app: &Entity<CastleApp>, cx: &mut VisualTestContext) -> String {
+    app.update(cx, |app, cx| {
+        app.coding.current().draft.read(cx).value().to_string()
+    })
+}
+
+#[gpui::test]
+fn the_keyboard_works_while_an_agent_waits_and_after_the_answer(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
+    begin(&app, cx);
+    for waiting in [request(1), question(1)] {
+        update(&app, cx, vec![waiting]);
+        assert!(cx.debug_bounds("code-composer").is_none());
+        // An answer can be typed instead of picked.
+        cx.update(|window, cx| {
+            let thread = app.read(cx).coding.current();
+            if !thread.questions.is_empty() {
+                let answer = thread.answer.focus_handle(cx);
+                window.focus(&answer, cx);
+            }
+        });
+        update(&app, cx, vec![Update::Resolved(1)]);
+        cx.simulate_input("More ");
+        cx.run_until_parked();
+    }
+    // Typing carries on in the message once the request is gone.
+    assert_eq!(draft(&app, cx), "More More ");
+
+    for waiting in [request(2), question(2)] {
+        update(&app, cx, vec![waiting]);
+        app.update(cx, |app, _| app.coding.commands.clear());
+        cx.simulate_keystrokes("cmd-.");
+        cx.run_until_parked();
+        app.update(cx, |app, _| {
+            assert!(matches!(app.coding.commands[..], [Action::Stop(_)]));
+            let thread = app.coding.current_mut();
+            assert!(thread.activity == Activity::Stopping);
+            thread.activity = Activity::Working;
+            thread.approvals.clear();
+        });
+    }
+    session.shutdown();
+}
+
+#[gpui::test]
+fn a_request_leaves_the_focus_alone_outside_the_message(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
+    begin(&app, cx);
+    let elsewhere = cx.update(|window, cx| {
+        let handle = cx.focus_handle();
+        window.focus(&handle, cx);
+        handle
+    });
+    for change in [request(1), Update::Resolved(1)] {
+        update(&app, cx, vec![change]);
+        cx.update(|window, _| assert!(elsewhere.is_focused(window)));
+    }
+    session.shutdown();
+}
+
+#[gpui::test]
+fn earlier_messages_load_above_what_is_being_read(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
+    let turns = |ids: std::ops::Range<usize>| -> Vec<Turn> {
+        let turn = |id: usize| {
+            let mut turn = Turn {
+                id: Some(format!("turn-{id}")),
+                prompt: format!("Message {id}"),
+                ..Turn::default()
+            };
+            turn.put(Item {
+                id: "answer".into(),
+                content: Content::Message("A paragraph.\n\n".repeat(20)),
+            });
+            turn
+        };
+        ids.map(turn).collect()
+    };
+    let opened = Update::Opened {
+        id: "thread".into(),
+        model: "test".into(),
+        history: Some(turns(20..30)),
+    };
+    update(&app, cx, vec![opened]);
+    let scroll = app.update(cx, |app, _| app.coding.current().scroll.clone());
+    // Where a row is in the window.
+    let top = |row: usize| scroll.bounds_for_item(row).unwrap().top() + scroll.offset().y;
+    // At the very top, and in the middle of an answer. Even earlier messages
+    // bring their button back above the text.
+    for (offset, earlier, more) in [
+        (0., 16..20, Some("16")),
+        (-1000., 10..16, Some("10")),
+        (-1000., 0..10, None),
+    ] {
+        app.update(cx, |app, cx| {
+            // Pressing the button removes it.
+            app.coding.current_mut().older = None;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        scroll.set_offset(gpui::point(px(0.), px(offset)));
+        app.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        let (before, added) = (top(1), earlier.len());
+        let cursor = Update::OlderCursor(more.map(Into::into));
+        update(&app, cx, vec![Update::Earlier(turns(earlier)), cursor]);
+        let row = added + 1 + usize::from(more.is_some());
+        let moved = (top(row) - before).abs();
+        assert!(moved < px(1.), "moved by {moved:?} from {offset}");
+    }
+    session.shutdown();
+}
+
+#[gpui::test]
+fn web_links_in_an_answer_open_in_the_browser(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
+    begin(&app, cx);
+    let answer = "[The Rust reference on tokens](https://doc.rust-lang.org/reference/tokens.html)";
+    update(&app, cx, vec![say("a", answer), Update::Finished(None)]);
+    let (copy, turn) = (
+        cx.debug_bounds("code-copy-0").unwrap(),
+        app.update(cx, |app, _| {
+            app.coding.current().scroll.bounds_for_item(0).unwrap()
+        }),
+    );
+    // The answer is the line above its actions.
+    let line = gpui::point(turn.left() + px(30.), copy.top() - px(18.));
+    cx.simulate_click(line, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("https://doc.rust-lang.org/reference/tokens.html")
+    );
+    session.shutdown();
+}
