@@ -48,6 +48,11 @@ open **Code** in the top bar. Castle uses the CLI’s ChatGPT sign-in. If
 prompted, choose **Sign in with ChatGPT** and finish in the browser. Your
 plan’s Codex limits and credits apply. Code has no API-key fallback.
 
+After sign-in, **Usage** at the bottom of the thread list shows the Codex
+window with the lowest percentage left. Hover over it to see your OpenAI
+plan, the remaining percentage for each limit and any reset times in your
+local time zone.
+
 Choose a trusted folder. In `cargo xtask dev`, **Open Castle checkout** selects
 the checkout that launched Castle. Ask for a plan, a review or a change
 in the same thread. Codex can edit files, run commands and send source

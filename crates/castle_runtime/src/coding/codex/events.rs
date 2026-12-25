@@ -40,7 +40,9 @@ impl Server<'_> {
             "account/updated" if self.account.is_some() => {
                 self.call(Pending::Account, "account/read", json!({}));
             }
-            "account/rateLimits/updated" => self.limits(&p["rateLimits"]),
+            "account/rateLimits/updated" if self.account.is_some() => {
+                self.update_limits(&p["rateLimits"]);
+            }
             "thread/tokenUsage/updated" => {
                 let usage = &p["tokenUsage"];
                 if let Some(key) = self.key(p)

@@ -1,6 +1,7 @@
 //! Codex app-server v2 over stdio. Request IDs, UI keys and Codex
 //! thread/turn IDs have different lifetimes; never route by the selected tab.
 mod events;
+mod limits;
 mod requests;
 #[cfg(test)]
 mod tests;
@@ -59,6 +60,7 @@ pub(super) struct Server<'a> {
     pending: HashMap<u64, (Instant, Pending)>,
     login: Option<String>,
     account: Option<String>,
+    limits: limits::Limits,
     loaded: HashMap<Key, String>,
     runs: HashMap<Key, Run>,
 }
@@ -72,6 +74,7 @@ impl<'a> Server<'a> {
             pending: HashMap::new(),
             login: None,
             account: None,
+            limits: Default::default(),
             loaded: HashMap::new(),
             runs: HashMap::new(),
         };

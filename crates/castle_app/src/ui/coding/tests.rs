@@ -113,6 +113,93 @@ fn open_example<'a>(
 }
 
 #[gpui::test]
+fn usage_stays_below_scrolling_threads_and_updates_while_hovered(cx: &mut gpui::TestAppContext) {
+    use castle_runtime::coding::UsageWindow;
+    use gpui_kit::test::TestWindowExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session) = open_example(cx, temp.path(), |_| {});
+    let limits = |left| {
+        Event::Limits(vec![UsageLimit {
+            name: "Codex".into(),
+            primary: Some(UsageWindow {
+                label: "5h".into(),
+                remaining_percent: left,
+                resets_at: Some(1800000000),
+            }),
+            secondary: Some(UsageWindow {
+                label: "7d".into(),
+                remaining_percent: 36,
+                resets_at: None,
+            }),
+        }])
+    };
+    let scroll = app.update(cx, |app, cx| {
+        let coding = &mut app.coding;
+        coding.event(Event::Models(vec![]), cx);
+        assert_eq!(coding.usage_summary(), "Checking usage…");
+        coding.event(Event::Limits(vec![]), cx);
+        assert_eq!(coding.usage_remaining(), "Unavailable");
+        coding.event(limits(83), cx);
+        assert_eq!(coding.usage_remaining(), "7d · 36% left");
+        assert_eq!(coding.usage_summary(), "5h · 83% left    7d · 36% left");
+        let path = coding.current().folder.as_ref().unwrap().path().to_owned();
+        let recent = (0..60)
+            .map(|i| Recent {
+                id: i.to_string(),
+                title: format!("Thread {i}"),
+            })
+            .collect();
+        coding.event(Event::Recent(path, recent), cx);
+        app.focus_regions.sidebar_scroll.clone()
+    });
+    cx.run_until_parked();
+    let sidebar = cx.debug_bounds("castle-sidebar").unwrap();
+    let usage = cx.debug_bounds("code-usage").unwrap();
+    assert!(sidebar.bottom() - usage.bottom() < px(16.));
+    assert!(scroll.max_offset().y > px(0.));
+    scroll.scroll_to_bottom();
+    app.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert!(scroll.offset().y < px(0.));
+    assert_eq!(cx.debug_bounds("code-usage"), Some(usage));
+    assert!(cx.debug_bounds("code-usage-details").is_none());
+    cx.simulate_mouse_move(usage.center(), None, Modifiers::default());
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    let details = cx.debug_bounds("code-usage-details").unwrap();
+    assert!(details.top() >= px(0.) && details.bottom() < usage.center().y);
+    cx.update(|window, _| {
+        let primary = window.find(("code-usage-bar", 0_usize));
+        assert_eq!(primary.label(), Some("Codex 5h remaining"));
+        assert_eq!(primary.numeric_value(), Some(83.));
+        assert_eq!(
+            window.find(("code-usage-bar", 1_usize)).numeric_value(),
+            Some(36.)
+        );
+    });
+    app.update(cx, |app, cx| {
+        assert!(matches!(app.coding.commands.pop(), Some(Action::Limits)));
+        app.coding.event(limits(0), cx);
+        assert_eq!(app.coding.usage_remaining(), "5h · 0% left");
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| {
+        assert_eq!(
+            window.find(("code-usage-bar", 0_usize)).numeric_value(),
+            Some(0.)
+        );
+    });
+    app.update(cx, |app, cx| app.coding.event(Event::SignedOut(None), cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("code-usage").is_none());
+    assert!(cx.debug_bounds("code-usage-details").is_none());
+    session.shutdown();
+}
+
+#[gpui::test]
 fn sign_in_send_follow_up_and_approve_in_the_originating_thread(cx: &mut gpui::TestAppContext) {
     #[cfg(target_os = "macos")]
     let cx = &mut gpui::TestAppContext::build_with_text_system(

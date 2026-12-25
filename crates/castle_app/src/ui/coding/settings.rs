@@ -46,6 +46,18 @@ pub(super) enum Scope {
 }
 
 impl Coding {
+    pub(super) fn plan_label(&self) -> String {
+        let Connection::Ready(plan) = &self.connection else {
+            return "ChatGPT".into();
+        };
+        match plan.as_str() {
+            "" | "unknown" => "ChatGPT".into(),
+            "prolite" => "ChatGPT Pro Lite".into(),
+            "promax" => "ChatGPT Pro Max".into(),
+            _ => format!("ChatGPT {}", choice_label(&plan.replace('_', " "))),
+        }
+    }
+
     pub(super) fn refresh_models(&mut self) {
         if !self.models_loading {
             self.models_loading = self.send(Action::Models);
@@ -289,17 +301,6 @@ impl CastleApp {
 
     pub(super) fn code_settings(&self, t: &Thread, cx: &mut Context<Self>) -> Div {
         let coding = &self.coding;
-        let plan = match &coding.connection {
-            Connection::Ready(plan) if !plan.is_empty() && plan != "unknown" => {
-                format!("ChatGPT {}", choice_label(plan))
-            }
-            _ => "ChatGPT".to_owned(),
-        };
-        let usage = match coding.limits.as_str() {
-            "" if coding.models_loading => "Checking usage…",
-            "" => "Usage unavailable",
-            limits => limits,
-        };
         let mut settings = column().child(
             row()
                 .flex_wrap()
@@ -308,9 +309,9 @@ impl CastleApp {
                     div()
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(plan),
+                        .child(coding.plan_label()),
                 )
-                .child(caption(usage.to_owned()))
+                .child(caption(coding.usage_summary()))
                 .child(div().flex_1())
                 .child(
                     button("code-refresh-models", "Refresh")

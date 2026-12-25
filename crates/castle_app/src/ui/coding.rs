@@ -9,6 +9,7 @@ mod review;
 mod settings;
 mod suggestions;
 mod transcript;
+mod usage;
 mod view;
 
 use std::{
@@ -18,7 +19,7 @@ use std::{
 
 use castle_runtime::coding::{
     Action, Approval, Attachment, Client, Content, Event, Item, Key, Model, Options, Question,
-    Recent, Turn, Update, Workspace,
+    Recent, Turn, Update, UsageLimit, Workspace,
 };
 use gpui::{Context, Entity, Focusable, PathPromptOptions, ScrollHandle, Window, prelude::*, px};
 use gpui_kit::component::input::{InputEvent, TextareaState};
@@ -34,7 +35,7 @@ pub(super) struct Coding {
     models: Vec<Model>,
     models_loading: bool,
     model_error: Option<String>,
-    limits: String,
+    limits: Option<Vec<UsageLimit>>,
     preferences: recovery::Preferences,
     cache: Option<PathBuf>,
     close_confirmed: bool,
@@ -490,6 +491,7 @@ impl Coding {
             Event::Disconnected(error) => {
                 self.client = None;
                 self.models_loading = false;
+                self.limits = None;
                 self.notice = Some(error);
                 self.connection = Connection::Failed;
                 for thread in self.threads.iter_mut().filter(|t| t.busy()) {
@@ -536,7 +538,7 @@ impl Coding {
                 self.models_loading = false;
                 self.model_error = Some(error);
             }
-            Event::Limits(label) => self.limits = label,
+            Event::Limits(limits) => self.limits = Some(limits),
             Event::More(path, threads) => self.recent.entry(path).or_default().extend(threads),
             Event::Cursor(path, cursor) => {
                 self.cursors.remove(&path);

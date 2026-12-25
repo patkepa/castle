@@ -94,6 +94,27 @@ pub struct Model {
     pub default_effort: String,
 }
 
+#[derive(Clone, Debug)]
+pub struct UsageWindow {
+    pub label: String,
+    pub remaining_percent: u8,
+    /// Unix time in seconds, when supplied by the provider.
+    pub resets_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct UsageLimit {
+    pub name: String,
+    pub primary: Option<UsageWindow>,
+    pub secondary: Option<UsageWindow>,
+}
+
+impl UsageLimit {
+    pub fn windows(&self) -> impl Iterator<Item = &UsageWindow> {
+        self.primary.iter().chain(&self.secondary)
+    }
+}
+
 #[derive(Debug)]
 pub struct Question {
     pub id: String,
@@ -128,6 +149,7 @@ pub enum Action {
         answers: Vec<(String, String)>,
     },
     Models,
+    Limits,
     Skills {
         key: Key,
         folder: Workspace,
@@ -183,13 +205,17 @@ pub enum Event {
     Disconnected(String),
     SignedOut(Option<String>),
     OpenBrowser(String),
-    Ready { plan: String, owner: String },
+    Ready {
+        plan: String,
+        owner: String,
+    },
     Recent(PathBuf, Vec<Recent>),
     More(PathBuf, Vec<Recent>),
     Cursor(PathBuf, Option<String>),
     Models(Vec<Model>),
     ModelsFailed(String),
-    Limits(String),
+    /// Account limits, with the default allowance first. Empty if unavailable.
+    Limits(Vec<UsageLimit>),
     Notice(String),
     Thread(Key, Update),
 }

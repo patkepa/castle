@@ -363,9 +363,12 @@ fn refreshes_visible_models_and_reports_model_failures_separately_from_usage() {
             "rateLimits":{"primary":{"usedPercent":17,"windowDurationMins":300}}
         }),
     );
-    assert!(
-        matches!(events.borrow_mut().pop(), Some(Event::Limits(label)) if label == "5h · 83% left")
-    );
+    let Some(Event::Limits(limits)) = events.borrow_mut().pop() else {
+        panic!("expected usage even though model/list failed");
+    };
+    let primary = limits[0].primary.as_ref().unwrap();
+    assert_eq!(primary.label, "5h");
+    assert_eq!(primary.remaining_percent, 83);
     server.action(Action::Models);
     reply(
         &mut server,
@@ -383,6 +386,71 @@ fn refreshes_visible_models_and_reports_model_failures_separately_from_usage() {
     assert_eq!(models[0].id, "example");
     assert_eq!(models[0].efforts, ["low", "high"]);
     assert_eq!(models[0].default_effort, "high");
+}
+
+#[test]
+fn merges_rolling_usage_without_losing_other_windows_or_counting_codex_twice() {
+    let events = RefCell::new(Vec::new());
+    let emit = |e| events.borrow_mut().push(e);
+    let mut server = connected(&emit, json!({"type":"chatgpt"}));
+    server.action(Action::Limits);
+    let codex = json!({
+        "primary":{"usedPercent":17,"windowDurationMins":300,"resetsAt":1799990000},
+        "secondary":{"usedPercent":85,"windowDurationMins":10080,"resetsAt":1800000000}
+    });
+    reply(
+        &mut server,
+        "account/rateLimits/read",
+        json!({
+            "rateLimits":codex,
+            "rateLimitsByLimitId":{
+                "codex":codex,
+                "other":{"limitName":"Other model","primary":{"usedPercent":0,"windowDurationMins":45}}
+            }
+        }),
+    );
+    server.message(json!({
+        "method":"account/rateLimits/updated",
+        "params":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":105},"secondary":null}}
+    })).unwrap();
+    let Some(Event::Limits(limits)) = events.borrow_mut().pop() else {
+        panic!("expected updated usage");
+    };
+    assert_eq!(limits.len(), 2);
+    assert_eq!(limits[0].name, "Codex");
+    let windows: Vec<_> = limits
+        .iter()
+        .flat_map(|group| group.windows())
+        .map(|w| (w.label.as_str(), w.remaining_percent, w.resets_at))
+        .collect();
+    assert_eq!(
+        windows,
+        [
+            ("5h", 0, Some(1799990000)),
+            ("7d", 15, Some(1800000000)),
+            ("45 min", 100, None)
+        ]
+    );
+    assert_eq!(limits[1].name, "Other model");
+}
+
+#[test]
+fn hovering_reuses_recent_limits_and_a_failed_read_does_not_invent_a_balance() {
+    let events = RefCell::new(Vec::new());
+    let emit = |e| events.borrow_mut().push(e);
+    let mut server = connected(&emit, json!({"type":"chatgpt"}));
+    server.action(Action::Limits);
+    server.action(Action::Limits);
+    let request = server.outbox.remove(0);
+    assert_eq!(request["method"], "account/rateLimits/read");
+    server
+        .message(json!({"id":request["id"], "error":{"message":"Offline"}}))
+        .unwrap();
+    assert!(matches!(events.borrow_mut().pop(), Some(Event::Limits(limits)) if limits.is_empty()));
+    server.action(Action::Limits);
+    assert!(server.outbox.is_empty());
+    server.action(Action::Models);
+    assert_eq!(server.outbox[1]["method"], "account/rateLimits/read");
 }
 
 #[test]

@@ -322,8 +322,11 @@ impl CastleApp {
                 self.canvas_sidebar(cx),
             ),
         };
-        let notes =
-            (sidebar == SidebarApp::Library).then(|| self.library_sidebar_notes(library, cx));
+        let footer = match sidebar {
+            SidebarApp::Library => Some(self.library_sidebar_notes(library, cx)),
+            SidebarApp::Code => self.code_usage_footer(cx),
+            _ => None,
+        };
         Some(
             div()
                 .id("castle-sidebar")
@@ -354,7 +357,7 @@ impl CastleApp {
                         .pb_4()
                         .child(body),
                 )
-                .children(notes.map(|notes| notes.flex_none()))
+                .children(footer.map(|footer| footer.flex_none()))
                 .into_any_element(),
         )
     }

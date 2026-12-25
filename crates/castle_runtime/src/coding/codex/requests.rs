@@ -143,8 +143,9 @@ impl Server<'_> {
             }
             Action::Models => {
                 self.call(Pending::Models, "model/list", json!({}));
-                self.call(Pending::Limits, "account/rateLimits/read", json!({}));
+                self.read_limits(true);
             }
+            Action::Limits => self.read_limits(false),
             Action::Skills { key, folder } => self.call(
                 Pending::Skills(key, folder.path().to_owned()),
                 "skills/list",
@@ -264,28 +265,11 @@ impl Server<'_> {
             ))),
             Pending::SignIn => (self.emit)(Event::SignedOut(Some(error.into()))),
             Pending::Initialize | Pending::Account => bail!("Codex reported an error. {error}"),
-            Pending::Limits => (self.emit)(Event::Limits("Usage unavailable".into())),
+            Pending::Limits => self.replace_limits(&Value::Null),
             Pending::Models => (self.emit)(Event::ModelsFailed(error.into())),
             Pending::List(..) | Pending::Close => (self.emit)(Event::Notice(error.into())),
         }
         Ok(())
-    }
-
-    pub(super) fn limits(&self, limits: &Value) {
-        let windows = ["primary", "secondary"]
-            .iter()
-            .filter_map(|&key| {
-                let used = limits[key]["usedPercent"].as_u64()?;
-                let label = match limits[key]["windowDurationMins"].as_u64() {
-                    Some(n) if n % 1440 == 0 => format!("{}d", n / 1440),
-                    Some(n) if n % 60 == 0 => format!("{}h", n / 60),
-                    Some(n) => format!("{n} min"),
-                    None => key.to_owned(),
-                };
-                Some(format!("{label} · {}% left", 100_u64.saturating_sub(used)))
-            })
-            .collect::<Vec<_>>();
-        (self.emit)(Event::Limits(windows.join("    ")));
     }
 
     pub(super) fn extra_result(&mut self, pending: Pending, result: &Value) {
@@ -311,7 +295,7 @@ impl Server<'_> {
                     })
                     .collect(),
             )),
-            Pending::Limits => self.limits(&result["rateLimits"]),
+            Pending::Limits => self.replace_limits(result),
             Pending::Steer(key, prompt) => self.update(key, Update::Steered(prompt)),
             Pending::Rename(key, name) => self.update(key, Update::Renamed(name)),
             Pending::Archive(key) => {
