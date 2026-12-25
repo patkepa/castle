@@ -155,6 +155,7 @@ impl CastleService {
             return Err(error);
         }
         self.record_rename(&source, &destination);
+        self.restore_drawings(id)?;
         if let Some(parents) = parents {
             self.keep_parents(parents);
         }
