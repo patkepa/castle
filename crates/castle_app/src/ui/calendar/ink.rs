@@ -228,7 +228,10 @@ impl CastleApp {
                     } else {
                         match result {
                             Ok(file) => ink.layer.load(|pin| month_of(pin.date) == month, &file),
-                            Err(error) => this.calendar.error = Some(format!("{error:#}")),
+                            Err(error) => {
+                                let message = || format!("{error:#}");
+                                this.calendar.error.get_or_insert_with(message);
+                            }
                         }
                     }
                     cx.notify();
@@ -346,9 +349,10 @@ impl CastleApp {
         let app = cx.weak_entity();
         self.calendar_ink.on().then(|| {
             ink::surface(move |pointer, at, window, cx| {
-                let _ = app.update(cx, |this, cx| {
+                app.update(cx, |this, cx| {
                     this.draw_on_calendar(pointer, at, window, cx)
-                });
+                })
+                .unwrap_or(false)
             })
         })
     }
@@ -359,7 +363,7 @@ impl CastleApp {
         at: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let view = self.calendar.view;
         let ink = &mut self.calendar_ink;
         let frame_of = ink.frame_of();
@@ -371,14 +375,18 @@ impl CastleApp {
                     ink.layer.begin(&ink.tools, at, start, frame_of);
                 }
             }
-            _ if !ink.layer.is_drawing() => return,
+            _ if !ink.layer.is_drawing() => return false,
             Pointer::Move => ink.layer.extend(at, false, frame_of),
             Pointer::Up => {
                 let change = ink.layer.finish(at, frame_of);
                 self.save_calendar_ink(change, cx);
             }
+            Pointer::Cancel => {
+                ink.layer.cancel();
+            }
         }
         cx.notify();
+        true
     }
 
     fn step_calendar_ink(&mut self, forward: bool, cx: &mut Context<Self>) {

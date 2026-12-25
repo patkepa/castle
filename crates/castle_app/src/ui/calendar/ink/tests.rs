@@ -410,3 +410,162 @@ fn turning_drawing_on_closes_an_open_event(cx: &mut TestAppContext) {
         assert!(!page.shows("calendar-ink-pen"));
     });
 }
+
+impl Page<'_> {
+    /// A point in a day of Month, `down` pixels from the top of its cell.
+    fn cell(&mut self, date: &str, across: f32, down: f32) -> Spot {
+        self.cx.run_until_parked();
+        let id: &'static str = format!("month-create-{date}").leak();
+        let cell = self.cx.debug_bounds(id).unwrap();
+        point(
+            cell.left() + cell.size.width * across,
+            cell.top() + px(down),
+        )
+    }
+
+    fn touch(&mut self, phase: gpui::TouchPhase, position: Spot) {
+        self.cx.simulate_event(gpui::TouchEvent {
+            id: gpui::TouchId(1),
+            position,
+            phase,
+            ..Default::default()
+        });
+    }
+}
+
+#[gpui::test]
+fn month_ink_keeps_its_distance_from_the_top_when_cells_grow(cx: &mut TestAppContext) {
+    let project = Project::new();
+    project.open(cx, FormFactor::Desktop, 1240., 800., |page| {
+        page.choose(View::Month);
+        page.click("calendar-draw");
+        let day = "2026-12-23";
+        let line = [page.cell(day, 0.2, 44.), page.cell(day, 0.8, 44.)];
+        page.draw(&line);
+        let strokes = page.strokes();
+        assert_eq!(strokes[0]["pin"]["view"], "month");
+        assert_eq!(strokes[0]["pin"]["date"], day);
+    });
+    project.desktop(cx, 1700., |page| {
+        page.choose(View::Month);
+        page.click("calendar-draw");
+        let lower = page.cell("2026-12-23", 0.5, 100.);
+        assert!(!page.erases(lower));
+        let there = page.cell("2026-12-23", 0.5, 44.);
+        assert!(page.erases(there));
+    });
+}
+
+#[gpui::test]
+fn a_day_at_a_month_edge_carries_its_ink_into_both_months(cx: &mut TestAppContext) {
+    Project::new().desktop(cx, 1240., |page| {
+        page.choose(View::Month);
+        page.click("calendar-draw");
+        // The first weekend of January closes December's last week.
+        let day = "2027-01-02";
+        let line = [page.cell(day, 0.2, 60.), page.cell(day, 0.8, 60.)];
+        page.draw(&line);
+        assert!(page.strokes().is_empty());
+        let january = |page: &mut Page| {
+            page.cx.run_until_parked();
+            let month = DrawingPage::Calendar("2027-01".into());
+            let strokes = page.session.client().drawings(month).unwrap().strokes;
+            strokes.len()
+        };
+        assert_eq!(january(page), 1);
+        page.app
+            .update(page.cx, |app, cx| app.step_calendar(true, cx));
+        page.click("calendar-ink-eraser");
+        let there = page.cell(day, 0.5, 60.);
+        page.draw(&[there, there + point(px(2.), px(0.))]);
+        assert_eq!(january(page), 0);
+    });
+}
+
+#[gpui::test]
+fn one_finger_draws_on_the_phone_calendar(cx: &mut TestAppContext) {
+    use gpui::TouchPhase::{Cancelled, Ended, Moved, Started};
+    Project::new().open(cx, FormFactor::Phone, 390., 844., |page| {
+        page.click("calendar-draw");
+        let scroll = page
+            .app
+            .read_with(page.cx, |app, _| app.calendar.time_scroll.offset());
+        let hour = page
+            .app
+            .read_with(page.cx, |app, _| app.calendar.time_scroll.bounds());
+        let (from, to) = (
+            hour.center() - point(px(60.), px(40.)),
+            hour.center() + point(px(60.), px(40.)),
+        );
+        for end in [Cancelled, Ended] {
+            page.touch(Started, from);
+            page.touch(Moved, hour.center());
+            page.touch(Moved, to);
+            page.touch(end, to);
+            assert_eq!(page.strokes().len(), usize::from(end == Ended));
+        }
+        assert_eq!(page.strokes()[0]["pin"]["view"], "day");
+        let after = page
+            .app
+            .read_with(page.cx, |app, _| app.calendar.time_scroll.offset());
+        assert_eq!(after, scroll);
+        page.click("calendar-draw");
+        assert!(!page.shows("calendar-ink-pen"));
+    });
+}
+
+#[gpui::test]
+fn the_all_day_row_stays_for_its_ink(cx: &mut TestAppContext) {
+    let project = Project::new();
+    // Nothing lasts all day this week, so the row shows only for its ink.
+    project.desktop(cx, 1240., |page| {
+        assert!(!page.shows("calendar-all-day"));
+        let client = page.session.client();
+        let stroke = serde_json::json!({
+            "id": "a", "kind": "pen", "version": 1, "color": "#ff746b", "width": 4,
+            "points": "300,10 700,10",
+            "pin": {"view": "week", "strip": "all-day", "date": "2026-12-23"}
+        });
+        let change = castle_runtime::DrawingChange {
+            put: vec![stroke],
+            remove: vec![],
+        };
+        let month = DrawingPage::Calendar("2026-12".into());
+        client.edit_drawings(month, change).unwrap();
+    });
+    project.desktop(cx, 1240., |page| {
+        let row = page.cx.debug_bounds("calendar-all-day").unwrap();
+        page.click("calendar-draw");
+        let below = page.slot(23, 0, 0.5);
+        let there = point(below.x, row.top() + px(10.));
+        assert!(page.erases(there));
+        assert!(!page.shows("calendar-all-day"));
+    });
+}
+
+#[gpui::test]
+fn a_damaged_drawing_file_is_reported_and_kept(cx: &mut TestAppContext) {
+    let project = Project::new();
+    project.desktop(cx, 1240., |page| {
+        page.click("calendar-draw");
+        let line = [page.slot(23, 600, 0.3), page.slot(23, 600, 0.7)];
+        page.draw(&line);
+        let root = page.app.read_with(page.cx, |app, _| {
+            app.library_state
+                .snapshot()
+                .unwrap()
+                .library_root()
+                .to_owned()
+        });
+        let file = Path::new(&root).join("castle-drawings/calendar/2026-12.json");
+        fs::write(&file, "{").unwrap();
+        let line = [page.slot(22, 600, 0.3), page.slot(22, 600, 0.7)];
+        page.draw(&line);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "{");
+        assert!(page.shows("calendar-error"));
+        let message = page
+            .app
+            .read_with(page.cx, |app, _| app.calendar.error.clone());
+        assert!(message.unwrap().contains("could not save"));
+    });
+}

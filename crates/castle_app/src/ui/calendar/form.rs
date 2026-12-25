@@ -763,6 +763,10 @@ impl CastleApp {
                 feedback.when_some(self.calendar.error.as_ref(), |feedback, error| {
                     feedback.child(
                         div()
+                            .id("calendar-error")
+                            .debug_selector(|| "calendar-error".into())
+                            .role(gpui::Role::Alert)
+                            .aria_label(error.clone())
                             .px_4()
                             .py_2()
                             .text_xs()

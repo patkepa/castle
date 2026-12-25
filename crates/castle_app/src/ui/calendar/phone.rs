@@ -67,12 +67,13 @@ impl CastleApp {
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(date.format("%a, %b %-d").to_string()),
-                        ),
+                        )
+                        .children(self.calendar_ink_tools(cx)),
                 )
                 .child(self.calendar_transition(library, window, cx));
             (bar, page)
         };
-        div()
+        self.draws_on_calendar(div(), cx)
             .flex_1()
             .min_h_0()
             .flex()

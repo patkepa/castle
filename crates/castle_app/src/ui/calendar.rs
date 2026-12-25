@@ -776,6 +776,7 @@ impl CastleApp {
             .then(|| {
                 div()
                     .id("calendar-all-day")
+                    .debug_selector(|| "calendar-all-day".into())
                     .flex()
                     .flex_none()
                     .max_h(px(112.))

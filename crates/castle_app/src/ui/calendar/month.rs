@@ -56,6 +56,7 @@ impl CastleApp {
             )
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .flex()
@@ -89,7 +90,8 @@ impl CastleApp {
                                 days.into_iter()
                                     .map(|day| self.month_day(day, height, month, today, cx)),
                             ),
-                    ),
+                    )
+                    .child(self.calendar_ink.overlay(View::Month)),
             )
             .into_any_element()
     }
@@ -120,6 +122,7 @@ impl CastleApp {
             .overflow_hidden()
             .border_t_1()
             .border_color(rgb(LINE_SOFT))
+            .child(self.calendar_ink.region(View::Month, Strip::Cell, date))
             .child({
                 // Fills the day beneath its number and entries.
                 let area = div()
