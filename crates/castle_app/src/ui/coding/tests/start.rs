@@ -302,3 +302,48 @@ fn menus_name_an_exact_model_and_never_a_default(cx: &mut gpui::TestAppContext) 
     assert_eq!(chosen(&app, cx).0.as_deref(), Some("codex-a"));
     session.shutdown();
 }
+
+#[gpui::test]
+fn the_composer_hint_shows_only_before_the_first_message(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session, _) = open_projects(cx, temp.path());
+    let hint = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        app.update(cx, |app, cx| {
+            let draft = app.coding.current().draft.read(cx);
+            draft.presentation().placeholder().to_string()
+        })
+    };
+    let first = "Ask Codex to make a change or explain the code…";
+    assert_eq!(hint(cx), first);
+    // Git work on an empty chat isn't a message.
+    app.update(cx, |app, cx| {
+        app.coding.current_mut().repo.action = true;
+        cx.notify();
+    });
+    assert_eq!(hint(cx), first);
+    app.update(cx, |app, cx| {
+        app.coding.current_mut().repo.action = false;
+        cx.notify();
+    });
+
+    cx.simulate_input("Fix the parser");
+    click(cx, "code-send");
+    assert_eq!(sent(&app, cx).len(), 1);
+    assert_eq!(hint(cx), "");
+    app.update(cx, |app, cx| {
+        let key = app.coding.current().key();
+        let finished = Event::Thread(key, Update::Finished(None));
+        app.coding.event(finished, cx);
+        cx.notify();
+    });
+    assert_eq!(hint(cx), "");
+
+    // Another chat starts with the hint, and the first one stays without it.
+    cx.update(|window, cx| app.update(cx, |app, cx| app.new_thread(window, cx)));
+    assert_eq!(hint(cx), first);
+    cx.update(|window, cx| app.update(cx, |app, cx| app.select_thread(0, window, cx)));
+    assert_eq!(hint(cx), "");
+    session.shutdown();
+}

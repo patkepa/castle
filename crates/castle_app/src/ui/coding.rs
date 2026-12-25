@@ -293,14 +293,31 @@ impl Thread {
         self.suggestions.open = false;
         self.notice = None;
         self.panel = Panel::None;
-        self.draft.update(cx, |draft, cx| {
-            draft.set_placeholder(placeholder(agent), window, cx);
-        });
+        self.sync_placeholder(window, cx);
+    }
+
+    /// Suggests what to ask until the first message, then leaves the field empty.
+    fn sync_placeholder(&self, window: &mut Window, cx: &mut Context<CastleApp>) {
+        let text = if self.blank() {
+            placeholder(self.agent)
+        } else {
+            String::new()
+        };
+        // Setting it always notifies, and this runs before every render.
+        if *self.draft.read(cx).presentation().placeholder() != text {
+            self.draft
+                .update(cx, |draft, cx| draft.set_placeholder(text, window, cx));
+        }
+    }
+
+    /// No message has been sent or is on its way.
+    fn blank(&self) -> bool {
+        self.id.is_none() && self.turns.is_empty() && !self.busy()
     }
 
     /// Nothing has been sent, so the agent can still change.
     fn unsent(&self) -> bool {
-        self.id.is_none() && self.turns.is_empty() && !self.busy() && !self.repo.action
+        self.blank() && !self.repo.action
     }
 
     fn key(&self) -> Key {
