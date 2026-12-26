@@ -28,6 +28,20 @@ impl Thread {
 }
 
 impl CastleApp {
+    pub(in crate::ui) fn toggle_agent_changes(
+        &mut self,
+        _: &crate::ui::actions::ToggleAgentChanges,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let thread = self.coding.current();
+        if self.coding.ready() && thread.folder.is_some() && !thread.blocked() {
+            self.set_code_panel(Panel::Changes, window, cx);
+            // Keep the next bracket out of the draft so it can toggle Changes again.
+            window.focus(&self.coding.current().page_focus, cx);
+        }
+    }
+
     pub(super) fn code_header(
         &self,
         window: &Window,

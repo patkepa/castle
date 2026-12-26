@@ -94,6 +94,7 @@ impl Render for CastleApp {
                     shell
                         .key_context("Castle CastleAgents")
                         .on_action(cx.listener(Self::cycle_agent_thread))
+                        .on_action(cx.listener(Self::toggle_agent_changes))
                 },
             )
             .track_focus(&self.shell_focus)

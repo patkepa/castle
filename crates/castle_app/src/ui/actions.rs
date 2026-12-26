@@ -25,6 +25,7 @@ actions!(
         FocusSearch,
         ToggleSearchPalette,
         ToggleSidebar,
+        ToggleAgentChanges,
         ToggleAiChat,
         SubmitAiChat,
         AiComposerEnter,
@@ -82,7 +83,12 @@ actions!(
 );
 
 pub(crate) fn bind_keys(cx: &mut App) {
+    let sidebar_keys = Some(
+        "Castle && !CastleTextInput && !Input && !CastleTerminal && !CastleWidget && !PopupMenu",
+    );
     cx.bind_keys([
+        KeyBinding::new("[", ToggleSidebar, sidebar_keys),
+        KeyBinding::new("]", ToggleAgentChanges, sidebar_keys),
         KeyBinding::new("cmd-f", FocusSearch, None),
         KeyBinding::new("cmd-k", ToggleSearchPalette, None),
         KeyBinding::new("ctrl-k", ToggleSearchPalette, None),
