@@ -142,8 +142,6 @@ fn both_agents_work_at_once_and_an_account_change_affects_only_its_own(
             cx,
         );
         assert!(app.coding.current().skills.is_empty());
-        // Two threads can't edit one checkout at once, so move the first.
-        app.coding.threads[0].folder = None;
         key
     });
     click(cx, "code-send");

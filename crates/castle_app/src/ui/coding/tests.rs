@@ -540,16 +540,8 @@ fn steers_queues_and_recovers_without_replaying_work(cx: &mut gpui::TestAppConte
     cx.run_until_parked();
     app.update(cx, |app, _| assert_eq!(app.coding.threads.len(), 2));
     cx.simulate_input("A second change");
-    click(cx, "code-send");
+    cx.run_until_parked();
     app.update(cx, |app, cx| {
-        assert!(
-            app.coding
-                .current()
-                .notice
-                .as_ref()
-                .unwrap()
-                .contains("editing")
-        );
         assert_eq!(
             app.coding.current().draft.read(cx).value(),
             "A second change"

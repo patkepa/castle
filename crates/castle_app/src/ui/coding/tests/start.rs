@@ -283,11 +283,11 @@ fn a_project_chosen_while_connecting_stays_among_the_recent_ones(cx: &mut gpui::
 }
 
 #[gpui::test]
-fn the_default_folder_and_its_projects_work_at_once(cx: &mut gpui::TestAppContext) {
+fn chats_can_share_the_default_folder_and_the_same_checkout(cx: &mut gpui::TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let cx = &mut native_text(cx);
     let (app, cx, session, folder) = open_projects(cx, temp.path());
-    for project in [None, None, Some("repo"), Some("other")] {
+    for project in [None, None, Some("repo"), Some("other"), Some("repo")] {
         if let Some(project) = project {
             choose_menu_item(cx, "code-project-menu", project);
         }
@@ -299,16 +299,6 @@ fn the_default_folder_and_its_projects_work_at_once(cx: &mut gpui::TestAppContex
         assert_eq!(messages[0].0, path);
         click(cx, "code-new");
     }
-    // Two agents in one Git checkout would overwrite each other.
-    choose_menu_item(cx, "code-project-menu", "repo");
-    cx.simulate_input("Fix it differently");
-    click(cx, "code-send");
-    assert!(sent(&app, cx).is_empty());
-    assert_eq!(draft(&app, cx), "Fix it differently");
-    app.update(cx, |app, _| {
-        let notice = app.coding.current().notice.clone().unwrap();
-        assert!(notice.contains("Another thread is editing this checkout"));
-    });
     session.shutdown();
 }
 

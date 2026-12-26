@@ -278,19 +278,10 @@ impl CastleApp {
         let Some(folder) = t.place().cloned() else {
             return;
         };
-        let collision = self.coding.occupied(t);
         let beside = self.code_review_width(window).is_some();
         let t = &mut self.coding.threads[index];
         t.dispatch = false;
         self.coding.dirty = true;
-        if collision {
-            let reason = "Another thread is editing this checkout. Wait for it to finish or create an isolated worktree.";
-            t.notice = Some(reason.into());
-            t.queue_paused = true;
-            t.restore_message(msg, window, cx);
-            cx.notify();
-            return;
-        }
         t.notice = None;
         if !beside || t.panel != Panel::Changes {
             t.panel = Panel::None;

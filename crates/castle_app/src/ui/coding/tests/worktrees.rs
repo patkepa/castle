@@ -110,7 +110,7 @@ fn a_chat_follows_its_agent_into_a_worktree(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
-fn a_chat_in_a_worktree_leaves_its_project_free(cx: &mut gpui::TestAppContext) {
+fn chats_can_share_a_worktree_while_another_runs_in_the_project(cx: &mut gpui::TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let cx = &mut native_text(cx);
     let (app, cx, session, folder) = open_repo(cx, temp.path());
@@ -122,7 +122,7 @@ fn a_chat_in_a_worktree_leaves_its_project_free(cx: &mut gpui::TestAppContext) {
     move_to(&app, cx, Some(&folder.join("repo-next")));
     assert!(busy(&app, cx));
 
-    for (name, free) in [("repo-next", false), ("repo", true)] {
+    for name in ["repo-next", "repo"] {
         cx.update(|window, cx| {
             app.update(cx, |app, cx| {
                 app.open_code_project(folder.join(name), None, window, cx);
@@ -130,8 +130,8 @@ fn a_chat_in_a_worktree_leaves_its_project_free(cx: &mut gpui::TestAppContext) {
         });
         cx.simulate_input("Something else");
         click(cx, "code-send");
-        assert_eq!(busy(&app, cx), free, "{name}");
-        assert_eq!(notice(&app, cx).contains("Another thread"), !free);
+        assert!(busy(&app, cx), "{name}");
+        assert_eq!(checkout(&app, cx), folder.join(name));
     }
     session.shutdown();
 }
@@ -312,10 +312,9 @@ fn sending_notices_that_the_worktree_was_removed(cx: &mut gpui::TestAppContext) 
     });
     cx.simulate_input("Something else");
     click(cx, "code-send");
-    let other = app.update(cx, |app, _| {
+    app.update(cx, |app, _| {
         assert!(app.coding.current().busy());
         app.coding.commands.clear();
-        app.coding.current().key()
     });
     git(
         &repo,
@@ -336,15 +335,7 @@ fn sending_notices_that_the_worktree_was_removed(cx: &mut gpui::TestAppContext) 
     cx.simulate_input("Go on");
     click(cx, "code-send");
     assert_eq!(checkout(&app, cx), repo);
-    assert!(notice(&app, cx).contains("Another thread"));
-
-    // Its CLI starts again, as it can still be in the folder that is gone.
-    app.update(cx, |app, cx| {
-        let done = Event::Thread(other, Update::Finished(None));
-        app.coding.event(done, cx);
-    });
-    cx.run_until_parked();
-    click(cx, "code-send");
+    // Restart the CLI in the project even while the other chat is active.
     app.update(cx, |app, _| {
         let about = app
             .coding

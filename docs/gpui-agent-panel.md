@@ -177,14 +177,12 @@ forms are declined. Unsupported callbacks return an error.
   them as text below your note, each with its path and line numbers.
   A comment still being typed goes too. Unsent comments are saved with the
   text draft and return as text after a restart.
-- To edit in parallel, choose **New worktree from** in the **…** menu. Git creates a sibling
-  checkout and a local branch named `castle-…` from HEAD or the chosen
-  branch. Uncommitted edits stay in the original checkout. Closing the
-  thread leaves the worktree and branch in place. Castle prevents two
-  threads in the same window from editing the same checkout at once.
-  Threads in the default folder are an exception. They run beside each other
-  and beside threads in the projects inside it, so two of them can edit the
-  same file. Choose a project or a worktree to keep parallel work apart.
+- Threads can run at the same time in the same folder or checkout. They
+  share files, so one agent can overwrite another’s edits.
+  To keep edits separate, choose **New worktree from** in the **…** menu.
+  Git creates a sibling checkout and a local branch named `castle-…` from
+  HEAD or the chosen branch. Uncommitted edits stay in the original checkout.
+  Closing the thread leaves the worktree and branch in place.
 - A file’s own **…** menu opens the file or undoes the latest turn’s edits to
   it. Undo requires a repository opened at its root, a clean file before
   the latest turn, unchanged HEAD and branch, and an unstaged patch
@@ -347,8 +345,7 @@ itself, after 30 days by default.
 **Settings.** Models, defaults, pins and drafts belong to each agent’s
 account. Without a saved default, Castle uses the model from Claude Code’s own
 settings. **Send with Return**, notifications, recent projects and project
-context apply to both. The [rule about editing one checkout](#running-and-reviewing-work)
-holds whichever agents the threads use.
+context apply to both. Claude and Codex can [share a checkout](#running-and-reviewing-work).
 
 ## Castle chat runtime boundaries
 
