@@ -160,6 +160,7 @@ impl CastleApp {
                     ),
             );
         }
+        let mut visible_approval = None;
         if ready && thread.panel == Panel::Settings && !blocked {
             body = body.child(self.code_panel(thread, cx));
         } else if !open {
@@ -199,6 +200,7 @@ impl CastleApp {
             }
             let stopping = thread.activity == Activity::Stopping;
             if let Some(approval) = thread.approvals.front().filter(|_| !stopping) {
+                visible_approval = Some((thread.key(), approval.request));
                 body = body.child(self.code_approval(thread, approval, cx));
             } else if !thread.questions.is_empty() && !stopping {
                 body = body.child(self.code_questions(thread, cx));
@@ -211,7 +213,12 @@ impl CastleApp {
             .gap_0()
             .debug_selector(|| "code-page".into())
             .track_focus(&thread.page_focus)
-            .capture_key_down(cx.listener(Self::code_key))
+            .when(visible_approval.is_some(), |page| {
+                page.key_context("CastleAgentApproval")
+            })
+            .capture_key_down(cx.listener(move |app, event, window, cx| {
+                app.code_key(event, visible_approval, window, cx);
+            }))
             .capture_action(cx.listener(|app, _: &input::Search, window, cx| {
                 cx.stop_propagation();
                 app.search_code(window, cx);
@@ -541,20 +548,7 @@ impl CastleApp {
         let request = approval.request;
         let decide = |allow| {
             cx.listener(move |this, _, _, _| {
-                if this.coding.current().key() == key
-                    && this
-                        .coding
-                        .current()
-                        .approvals
-                        .front()
-                        .is_some_and(|a| a.request == request)
-                {
-                    this.coding.send(Action::Decide {
-                        key,
-                        request,
-                        allow,
-                    });
-                }
+                this.decide_code(key, request, allow);
             })
         };
         // As tall as the request, up to a point. The conversation keeps the rest.

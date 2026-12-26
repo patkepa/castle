@@ -679,9 +679,27 @@ impl CastleApp {
         cx.notify();
     }
 
+    pub(super) fn decide_code(&mut self, key: Key, request: u64, allow: bool) {
+        let thread = self.coding.current();
+        if thread.key() == key
+            && thread.asking()
+            && thread
+                .approvals
+                .front()
+                .is_some_and(|a| a.request == request)
+        {
+            self.coding.send(Action::Decide {
+                key,
+                request,
+                allow,
+            });
+        }
+    }
+
     pub(super) fn code_key(
         &mut self,
         e: &KeyDownEvent,
+        visible_approval: Option<(Key, u64)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -701,6 +719,12 @@ impl CastleApp {
             }
             "f" if command => self.search_code(window, cx),
             "." if command => self.stop_code(key, window, cx),
+            "enter" if !k.modifiers.modified() && !e.is_held && t.page_focus.is_focused(window) => {
+                let Some((key, request)) = visible_approval else {
+                    return;
+                };
+                self.decide_code(key, request, true);
+            }
             "enter" if command && focused && self.coding.current().busy() => {
                 self.code_followup(true, window, cx)
             }

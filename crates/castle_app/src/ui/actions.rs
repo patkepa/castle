@@ -186,7 +186,11 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", LibraryDown, Some("Castle")),
         KeyBinding::new("left", LibraryLeft, Some("Castle")),
         KeyBinding::new("right", LibraryRight, Some("Castle")),
-        KeyBinding::new("enter", OpenSelected, Some("Castle")),
+        KeyBinding::new(
+            "enter",
+            OpenSelected,
+            Some("Castle && !CastleAgentApproval"),
+        ),
         KeyBinding::new("shift-f10", OpenLibraryContext, Some(FOCUS_REGION_CONTEXT)),
         KeyBinding::new("menu", OpenLibraryContext, Some(FOCUS_REGION_CONTEXT)),
         KeyBinding::new("shift-f10", ShowContextMenu, Some("CastleTaskBrowser")),

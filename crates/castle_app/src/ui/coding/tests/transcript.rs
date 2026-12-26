@@ -225,6 +225,26 @@ fn draft(app: &Entity<CastleApp>, cx: &mut VisualTestContext) -> String {
 }
 
 #[gpui::test]
+fn plain_enter_allows_the_visible_request_once(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
+    begin(&app, cx);
+    update(&app, cx, vec![request(42)]);
+    app.update(cx, |app, _| app.coding.commands.clear());
+    cx.simulate_keystrokes("shift-enter");
+    cx.run_until_parked();
+    app.update(cx, |app, _| assert!(app.coding.commands.is_empty()));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    app.update(cx, |app, _| {
+        assert!(matches!(app.coding.commands.as_slice(),
+            [Action::Decide { key, request: 42, allow: true }] if *key == app.coding.current().key()));
+    });
+    session.shutdown();
+}
+
+#[gpui::test]
 fn the_keyboard_works_while_an_agent_waits_and_after_the_answer(cx: &mut gpui::TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let mut cx = native_text(cx);
