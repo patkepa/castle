@@ -3,6 +3,7 @@
 use super::{Status, git, root, same_part, status};
 use crate::coding::Workspace;
 use anyhow::{Context, Result, ensure};
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,6 +28,37 @@ pub struct Contents {
     pub status: Status,
     /// The latest commit is on no branch or tag, so only this checkout has it.
     pub unreferenced: bool,
+    index: [u8; 32],
+    files: Vec<FileState>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum FileState {
+    Missing,
+    Link(PathBuf),
+    File([u8; 32]),
+}
+
+// Git's line counts can't distinguish edits of the same size, and don't
+// describe untracked files at all. Read links themselves, never their targets.
+fn file_state(path: &Path) -> Result<FileState> {
+    let metadata = match path.symlink_metadata() {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(FileState::Missing);
+        }
+        result => result?,
+    };
+    if metadata.is_symlink() {
+        return Ok(FileState::Link(path.read_link()?));
+    }
+    ensure!(
+        metadata.is_file(),
+        "Cannot verify changes to {}",
+        path.display()
+    );
+    let mut digest = Sha256::new();
+    std::io::copy(&mut std::fs::File::open(path)?, &mut digest)?;
+    Ok(FileState::File(digest.finalize().into()))
 }
 
 /// The original checkout that a worktree root was made from, or the root.
@@ -155,9 +187,18 @@ pub fn contents(worktree: &Workspace) -> Result<Contents> {
             &["for-each-ref", "--count=1", "--contains", &status.head],
         )?
         .is_empty();
+    // The staged version can change independently of the working copy.
+    let index = git(worktree, &["ls-files", "--stage"])?;
+    let files = status
+        .changes
+        .iter()
+        .map(|change| file_state(&worktree.path().join(&change.path)))
+        .collect::<Result<_>>()?;
     Ok(Contents {
         status,
         unreferenced,
+        index: Sha256::digest(index).into(),
+        files,
     })
 }
 
@@ -181,6 +222,8 @@ pub fn remove(worktree: &Workspace, seen: &Contents) -> Result<()> {
         now.status.head == seen.status.head
             && now.status.branch == seen.status.branch
             && now.status.changes == seen.status.changes
+            && now.index == seen.index
+            && now.files == seen.files
             && now.unreferenced == seen.unreferenced,
         "The worktree changed in the meantime. Nothing was removed."
     );
@@ -290,6 +333,50 @@ mod tests {
 
         remove(&linked, &seen).unwrap();
         assert!(!linked.path().exists());
+    }
+
+    #[test]
+    fn removal_preserves_edits_with_unchanged_line_counts() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = repository(&temp.path().join("repo"));
+        let linked = worktree(&repo, None).unwrap();
+        let file = linked.path().join("file");
+        fs::write(&file, "first").unwrap();
+        let seen = contents(&linked).unwrap();
+        fs::write(&file, "later").unwrap();
+        assert!(remove(&linked, &seen).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"later");
+    }
+
+    #[test]
+    fn removal_preserves_edits_to_an_existing_untracked_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = repository(&temp.path().join("repo"));
+        let linked = worktree(&repo, None).unwrap();
+        let file = linked.path().join("draft");
+        fs::write(&file, [0, 1]).unwrap();
+        let seen = contents(&linked).unwrap();
+        fs::write(&file, [0, 2]).unwrap();
+        assert!(remove(&linked, &seen).is_err());
+        assert_eq!(fs::read(&file).unwrap(), [0, 2]);
+    }
+
+    #[test]
+    fn removal_preserves_changed_staged_content_with_the_same_working_copy() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = repository(&temp.path().join("repo"));
+        let linked = worktree(&repo, None).unwrap();
+        let file = linked.path().join("file");
+        let stage = |text: &str| {
+            fs::write(&file, text).unwrap();
+            git(&linked, &["add", "file"]).unwrap();
+            fs::write(&file, "working copy").unwrap();
+        };
+        stage("first");
+        let seen = contents(&linked).unwrap();
+        stage("later");
+        assert!(remove(&linked, &seen).is_err());
+        assert_eq!(git(&linked, &["show", ":file"]).unwrap(), "later");
     }
 
     #[test]
