@@ -66,8 +66,10 @@ pub(super) fn page(id: &str, cursor: Option<&str>) -> Value {
 impl Server<'_> {
     pub(super) fn list(&mut self, folder: Workspace, cursor: Option<String>) {
         if self.account.is_some() {
+            // Codex can label app-server threads as vscode. Pending::List
+            // still checks Castle ownership before showing any results.
             let params = json!({"cwd":folder.path(),"currentAccountOnly":true,"cursor":cursor,
-                "sourceKinds":["appServer"],"modelProviders":["openai"],"limit":100,"sortKey":"updated_at"});
+                "sourceKinds":["appServer","vscode"],"modelProviders":["openai"],"limit":100,"sortKey":"updated_at"});
             self.call(
                 Pending::List(folder, cursor.is_some()),
                 "thread/list",

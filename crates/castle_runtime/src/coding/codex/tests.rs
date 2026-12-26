@@ -193,12 +193,13 @@ fn resumes_only_castle_history_in_the_selected_project_and_reconciles_items() {
         &mut server,
         "thread/list",
         json!({"data":[
-            {"id":"one","cwd":folder.path(),"modelProvider":"openai","originator":"castle","preview":"Hi"},
-            {"id":"two","cwd":folder.path(),"modelProvider":"openai","originator":"other","preview":"Private"},
+            {"id":"one","cwd":folder.path(),"modelProvider":"openai","source":"vscode","originator":"castle","preview":"Hi"},
+            {"id":"two","cwd":folder.path(),"modelProvider":"openai","source":"vscode","originator":"other","preview":"Private"},
             {"id":"three","cwd":"/elsewhere","modelProvider":"openai","originator":"castle","preview":"Other"}
         ]}),
     );
     assert_eq!(params["currentAccountOnly"], true);
+    assert_eq!(params["sourceKinds"], json!(["appServer", "vscode"]));
     assert!(
         matches!(events.borrow_mut().pop(),Some(Event::Recent(_, v)) if v.len()==1 && v[0].id=="one")
     );
