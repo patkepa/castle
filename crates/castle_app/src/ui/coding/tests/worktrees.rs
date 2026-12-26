@@ -164,7 +164,7 @@ fn a_reopened_chat_and_its_forks_show_the_worktree_again(cx: &mut gpui::TestAppC
         assert_eq!(saved.get("two"), Some(&worktree));
     });
     // A new thread starts over in the project.
-    cx.update(|window, cx| app.update(cx, |app, cx| app.new_thread_here(window, cx)));
+    click(cx, "code-new");
     assert_eq!(checkout(&app, cx), folder.join("repo"));
     session.shutdown();
 }

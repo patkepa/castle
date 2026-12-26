@@ -151,10 +151,12 @@ fn an_early_message_returns_when_the_agent_cannot_run(cx: &mut gpui::TestAppCont
 }
 
 #[gpui::test]
-fn command_n_opens_a_new_chat_in_agents(cx: &mut gpui::TestAppContext) {
+fn command_n_opens_a_new_chat_in_the_selected_project(cx: &mut gpui::TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let (app, cx, session, _) = open_projects(cx, temp.path());
+    let cx = &mut native_text(cx);
+    let (app, cx, session, folder) = open_projects(cx, temp.path());
     cx.update(|_, cx| crate::ui::app_menu::install(cx));
+    choose_menu_item(cx, "code-project-menu", "repo");
     cx.simulate_input("Unsent draft");
     let first = app.read_with(cx, |app, _| app.coding.current().key());
     cx.simulate_keystrokes("cmd-n");
@@ -164,34 +166,50 @@ fn command_n_opens_a_new_chat_in_agents(cx: &mut gpui::TestAppContext) {
         assert_eq!(app.coding.threads.len(), 2);
         assert_ne!(app.coding.current().key(), first);
     });
+    assert_eq!(checkout(&app, cx), Some(folder.join("repo")));
+    assert_eq!(draft(&app, cx), "");
     session.shutdown();
 }
 
 #[gpui::test]
-fn new_threads_start_in_the_default_folder(cx: &mut gpui::TestAppContext) {
+fn new_threads_follow_the_selected_chat_project(cx: &mut gpui::TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let cx = &mut native_text(cx);
     let (app, cx, session, folder) = open_projects(cx, temp.path());
     assert_eq!(checkout(&app, cx).as_ref(), Some(&folder));
     choose_menu_item(cx, "code-project-menu", "repo");
     assert_eq!(checkout(&app, cx), Some(folder.join("repo")));
-    cx.simulate_input("Fix the parser");
-    click(cx, "code-send");
+    projects::finish_turn(cx, &app, "one");
     // The project is settled now, so the header names it instead.
     assert!(cx.debug_bounds("code-project-menu").is_none());
     assert!(cx.debug_bounds("code-project").is_some());
     click(cx, "code-new");
-    assert_eq!(checkout(&app, cx).as_ref(), Some(&folder));
-    check_menu_selection(cx, "code-project-menu", "work");
+    assert_eq!(checkout(&app, cx), Some(folder.join("repo")));
+    check_menu_selection(cx, "code-project-menu", "repo");
+
+    // Choosing another project doesn't change where the first chat starts a thread.
+    choose_menu_item(cx, "code-project-menu", "other");
+    cx.simulate_input("Stay here");
+    click(cx, "code-thread-0");
+    cx.simulate_keystrokes("cmd-shift-n");
+    cx.run_until_parked();
+    assert_eq!(checkout(&app, cx), Some(folder.join("repo")));
+    cx.simulate_input("Review my changes");
+    click(cx, "code-send");
+    let messages = sent(&app, cx);
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[1].0, folder.join("repo"));
+    session.shutdown();
+}
+
+#[gpui::test]
+fn a_missing_default_folder_can_be_reopened(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session, folder) = open_projects(cx, temp.path());
 
     // A disk can be missing. The chat stays and asks for another folder.
     fs::rename(&folder, temp.path().join("moved")).unwrap();
-    app.update(cx, |app, cx| {
-        app.coding.threads.truncate(1);
-        app.coding.threads[0].folder = None;
-        app.coding.selected = 0;
-        cx.notify();
-    });
     click(cx, "code-new");
     assert_eq!(checkout(&app, cx), None);
     assert!(cx.debug_bounds("code-folder").is_some());
@@ -370,7 +388,7 @@ fn the_composer_hint_shows_only_before_the_first_message(cx: &mut gpui::TestAppC
 }
 
 #[gpui::test]
-fn a_missing_default_folder_never_opens_another_project(cx: &mut gpui::TestAppContext) {
+fn a_missing_default_folder_does_not_displace_the_selected_project(cx: &mut gpui::TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let cx = &mut native_text(cx);
     let (app, cx, session, folder) = open_projects(cx, temp.path());
@@ -380,12 +398,12 @@ fn a_missing_default_folder_never_opens_another_project(cx: &mut gpui::TestAppCo
     cx.run_until_parked();
     cx.simulate_input("Fix the parser");
     click(cx, "code-send");
-    assert_eq!(checkout(&app, cx), Some(outside));
+    assert_eq!(checkout(&app, cx).as_ref(), Some(&outside));
 
     fs::rename(&folder, temp.path().join("moved")).unwrap();
     click(cx, "code-new");
-    assert_eq!(checkout(&app, cx), None);
-    assert!(cx.debug_bounds("code-folder-error").is_some());
+    assert_eq!(checkout(&app, cx), Some(outside));
+    assert!(cx.debug_bounds("code-folder").is_none());
     session.shutdown();
 }
 

@@ -469,7 +469,7 @@ impl CastleApp {
                     .map(|error| caption(error.clone()).text_color(rgb(WAITING))),
             )
             .child(caption(
-                "The folder that holds your projects. New chats start there, and their project menu lists its Git repositories. Until you choose one, agents can edit everything in this folder.",
+                "Your first chat starts here. New chats keep the current project. The project menu lists Git repositories in this folder. Agents working in the default folder can edit everything in it.",
             ))
     }
 

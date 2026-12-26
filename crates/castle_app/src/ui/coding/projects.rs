@@ -1,5 +1,5 @@
-//! Projects on this device and the checkouts agents work in. New threads start
-//! in the default folder. Git says which worktrees belong together.
+//! Projects on this device and the checkouts agents work in. Git says which
+//! worktrees belong together.
 use super::*;
 use castle_runtime::coding::git;
 use gpui::{App, PromptLevel};

@@ -82,11 +82,10 @@ fallback.
 - For Claude, run `claude auth login` in Terminal and use your Claude
   subscription. Castle never signs in to Claude itself.
 
-The first time you open Agents, choose a **Default folder**, the one that holds
-your projects. From then on Agents opens straight into a chat, and every new
-thread starts in that folder. Pick
-a project from the menu in the composer before your first message, or stay in
-the default folder. You can write and send while the agent is still connecting.
+The first time you open Agents, choose the **Default folder** that holds your
+projects. Your first chat starts there. **New thread** opens a blank chat in
+the selected chat’s project. You can switch projects in the composer before
+your first message and send while the agent is still connecting.
 
 The model menu in a new thread lists Codex and Claude models together, each
 with its agent’s icon. It starts on the model set in the CLI’s own
@@ -140,7 +139,8 @@ case, ⌘Return sends an idle draft and **Queue** schedules a follow-up.
 | ↑ / ↓ in an empty composer | Recall earlier prompts or return to an empty draft |
 | ↑ / ↓, then Return or Tab | Choose and attach an `@` file or `$` skill |
 | ⌘F / Escape | Search loaded messages and threads / close suggestions, a comment or the panel |
-| ⌘⇧N / ⌘⇧[ / ⌘⇧] | Start a thread / select the previous or next open thread |
+| ⌘N or ⌘⇧N | Start a thread in the current project |
+| ⌘⇧[ / ⌘⇧] | Select the previous or next open thread |
 
 Use the composer’s **+** menu for files, folders and images. Type `@` for
 project files or `$` for skills. Drop a note or Canvas tab onto the

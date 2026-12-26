@@ -709,7 +709,7 @@ impl Coding {
     }
 
     /// Whether another thread is changing the files this one would. A folder
-    /// of projects isn't one set of files, and new threads all start there.
+    /// of projects isn't one set of files.
     fn occupied(&self, thread: &Thread) -> bool {
         let Some(folder) = thread.place() else {
             return false;
@@ -1224,17 +1224,20 @@ impl CastleApp {
         cx.notify();
     }
 
-    /// A new thread in the default folder.
+    /// Start in the selected chat's original folder, even if its agent has
+    /// moved to a worktree. Reopen the default folder when starting there.
     pub(super) fn new_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(current) = self.coding.threads.get(self.coding.selected) else {
             return;
         };
-        let (agent, folder) = (current.agent, current.folder.clone());
-        let before = folder.as_ref().map(|folder| folder.path().to_owned());
-        let thread = self.coding.new_chat(agent, folder, window, cx);
-        if let Some(folder) = &thread.folder
-            && Some(folder.path()) != before.as_deref()
+        if let Some(folder) = &current.folder
+            && !self.coding.projects.is_default(folder.path())
         {
+            return self.new_thread_here(window, cx);
+        }
+        let missing = current.folder.is_none();
+        let thread = self.coding.new_chat(current.agent, None, window, cx);
+        if missing && let Some(folder) = &thread.folder {
             self.coding.list_threads(folder);
         }
         self.coding.threads.push(thread);

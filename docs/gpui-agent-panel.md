@@ -105,8 +105,8 @@ refreshes credentials. Signing in affects the shared CLI account.
 [ChatGPT plan usage](https://developers.openai.com/codex/auth/) is subject
 to the account’s limits. Castle chat settings do not control Agents.
 
-New threads work in the default folder until you choose a project, and can
-edit everything in it. Use trusted folders. Castle requests workspace
+An agent working in the default folder can edit every project in it.
+Use trusted folders. Castle requests workspace
 writes, restricted command network access and on-request approvals for
 every turn. It checks the permissions returned when opening a thread.
 Codex can edit files and run ordinary commands without a prompt. Asking
@@ -210,8 +210,12 @@ editable task form.
 
 ### Projects and worktrees
 
-**Default folder** in Agent settings is the folder that holds your projects.
-Every new thread starts there. Castle looks for Git repositories directly inside it, without
+**Default folder** in Agent settings is where your first chat starts.
+**New thread** uses the folder where the selected chat began, even if its
+agent has since moved to a worktree. You can pick another project in the
+composer before sending.
+
+Castle looks for Git repositories directly inside the default folder, without
 searching deeper. [Git’s own list](../crates/castle_runtime/src/coding/git/worktrees.rs)
 says which worktrees belong to a repository, so they can be anywhere on disk
 and made by any tool. Castle checks again when the window becomes active and

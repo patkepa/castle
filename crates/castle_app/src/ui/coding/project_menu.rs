@@ -137,7 +137,7 @@ impl CastleApp {
             .gap_3()
             .children(error)
             .child(caption(
-                "Choose the folder that holds your projects. New chats start there. Agents can read files, make edits and run commands in it.",
+                "Choose the folder that holds your projects. Your first chat starts there. Agents can read files, make edits and run commands in it.",
             ))
             .child(
                 row().child(
