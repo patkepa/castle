@@ -2,7 +2,7 @@ use super::*;
 use super::{
     actions::attachment_label,
     settings::section,
-    view::{caption, column, row},
+    view::{caption, chat_text, column, row},
 };
 use crate::{
     theme::*,
@@ -477,7 +477,7 @@ impl CastleApp {
                 i + 1,
                 q.questions.len()
             )))
-            .child(div().text_sm().child(question.text.clone()));
+            .child(div().map(chat_text).child(question.text.clone()));
         for (j, (label, description)) in question.options.iter().enumerate() {
             let value = label.clone();
             answers = answers
@@ -498,7 +498,12 @@ impl CastleApp {
             .p_3()
             .rounded_lg()
             .child(answers)
-            .child(Textarea::new(&t.answer).aria_label("Your answer").w_full())
+            .child(
+                Textarea::new(&t.answer)
+                    .aria_label("Your answer")
+                    .w_full()
+                    .map(chat_text),
+            )
             .child(
                 row()
                     .child(self.code_stop(t, cx))

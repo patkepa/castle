@@ -58,8 +58,15 @@ pub(super) fn thread_item(
     })
 }
 
+pub(super) fn chat_text<T: Styled>(element: T) -> T {
+    element.text_base().line_height(px(25.))
+}
+
 pub(super) fn caption(text: impl Into<SharedString>) -> Div {
-    div().text_xs().text_color(rgb(MUTED)).child(text.into())
+    div()
+        .text_size(px(13.))
+        .text_color(rgb(MUTED))
+        .child(text.into())
 }
 
 /// Says that a chat works in a worktree. It never gives way to a long branch.
@@ -478,8 +485,7 @@ impl CastleApp {
                     .appearance(false)
                     .bordered(false)
                     .w_full()
-                    .text_sm()
-                    .line_height(px(22.)),
+                    .map(chat_text),
             )
             .child(footer)
     }

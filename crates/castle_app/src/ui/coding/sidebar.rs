@@ -159,7 +159,7 @@ impl CastleApp {
             .px_1()
             .rounded_md()
             .cursor_pointer()
-            .text_size(px(12.))
+            .text_size(px(13.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(TEXT_SECONDARY))
             .hover(|header| header.bg(rgb(HOVER)))
@@ -263,7 +263,7 @@ impl CastleApp {
                 div()
                     .pr(px(action_width - 8.))
                     .truncate()
-                    .text_size(px(13.))
+                    .text_sm()
                     .child(label.clone()),
             )
             .when(!detail.is_empty() || worktree || !status.is_empty(), |r| {

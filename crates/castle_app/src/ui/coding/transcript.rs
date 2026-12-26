@@ -11,7 +11,7 @@ use gpui_kit::{
 use super::{
     Action, Activity, CastleApp, Thread, Turn, patch,
     steps::{self, Block, Fold},
-    view::{caption, column, row},
+    view::{caption, chat_text, column, row},
 };
 use crate::{
     theme::*,
@@ -45,18 +45,19 @@ fn prompt(text: String) -> Div {
             .rounded_lg()
             .px_4()
             .py_3()
-            .text_sm()
-            .line_height(px(22.))
+            .map(chat_text)
             .child(text),
     )
 }
 
 fn progress(text: impl Into<SharedString>) -> Div {
-    row()
-        .text_xs()
-        .text_color(rgb(TEXT_SECONDARY))
-        .child(icon("circle", 10, ACCENT_HOVER))
-        .child(div().min_w_0().flex_1().truncate().child(text.into()))
+    row().child(icon("circle", 10, ACCENT_HOVER)).child(
+        caption(text)
+            .min_w_0()
+            .flex_1()
+            .truncate()
+            .text_color(rgb(TEXT_SECONDARY)),
+    )
 }
 
 /// A message on its way to the agent, where its turn will appear.
@@ -311,7 +312,12 @@ impl CastleApp {
         match &thread.turns[turn].items[index].content {
             Content::Message(text) | Content::Progress(text) if text.is_empty() => None,
             Content::Message(text) => Some(self.code_answer(thread, (turn, index), text, cx)),
-            Content::Progress(text) => Some(caption(text.clone()).text_color(rgb(TEXT_SECONDARY))),
+            Content::Progress(text) => Some(
+                div()
+                    .map(chat_text)
+                    .text_color(rgb(TEXT_SECONDARY))
+                    .child(text.clone()),
+            ),
             Content::User(text) => Some(prompt(text.clone())),
             Content::Inspection { .. } | Content::Activity { .. } => {
                 Some(self.code_step(thread, (turn, index), None, cx))
@@ -332,12 +338,13 @@ impl CastleApp {
         let key = thread.key();
         let style = TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx)).with_code_block(
             gpui::StyleRefinement::default()
+                .text_sm()
                 .bg(rgb(PANEL))
                 .rounded_md()
                 .border_1()
                 .border_color(rgb(LINE)),
         );
-        div().text_sm().line_height(px(22.)).child(
+        div().map(chat_text).child(
             TextView::markdown(
                 SharedString::from(format!("answer-{turn}-{index}")),
                 text.to_owned(),
