@@ -223,20 +223,31 @@ pub(crate) fn compile_added_source(
     )
 }
 
+/// Single-source callers must refresh external changes before editing. The
+/// set of folders and the number of notes in each folder are then known.
 pub(crate) fn compile_source_override(
     previous: &CastleCompilation,
     source_path: &Path,
     markdown: String,
 ) -> Result<CastleCompilation> {
-    compile_source_overrides(
+    compile_overrides(
         previous,
         &BTreeMap::from([(source_path.to_owned(), markdown)]),
+        Some(&previous.knowledge_base),
     )
 }
 
 pub fn compile_source_overrides(
     previous: &CastleCompilation,
     source_overrides: &BTreeMap<PathBuf, String>,
+) -> Result<CastleCompilation> {
+    compile_overrides(previous, source_overrides, None)
+}
+
+fn compile_overrides(
+    previous: &CastleCompilation,
+    source_overrides: &BTreeMap<PathBuf, String>,
+    known_layout: Option<&KnowledgeBase>,
 ) -> Result<CastleCompilation> {
     if source_overrides.is_empty() {
         anyhow::bail!("Castle requires at least one changed source document");
@@ -304,7 +315,12 @@ pub fn compile_source_overrides(
     let compilation = finalize_compilation(
         previous.library_root.clone(),
         previous.repository_root.clone(),
-        &sections,
+        library_layout(
+            &previous.library_root,
+            &sections,
+            &compiled_notes,
+            known_layout,
+        )?,
         source_notes,
         compiled_notes,
         previous.asset_files.clone(),
@@ -465,10 +481,11 @@ fn compile_notes(
     }
     log_compile_phase("connections", connections_started);
 
+    let layout = library_layout(&library_root, sections, &notes, None)?;
     let compilation = finalize_compilation(
         library_root,
         repository_root,
-        sections,
+        layout,
         source_notes,
         notes,
         asset_files,
@@ -485,7 +502,7 @@ fn compile_notes(
 fn finalize_compilation(
     library_root: PathBuf,
     repository_root: PathBuf,
-    sections: &[SectionDefinition],
+    (sections, folders): (Vec<SectionSummary>, Vec<LibraryFolder>),
     source_notes: Vec<Arc<SourceNote>>,
     notes: Vec<Arc<SourceNote>>,
     asset_files: Vec<PathBuf>,
@@ -596,32 +613,6 @@ fn finalize_compilation(
             create_note_resource(note).map(Arc::new)
         })
         .collect::<Result<Vec<_>>>()?;
-    // Count each note once for each ancestor, including its collection.
-    let mut counts = HashMap::<&str, usize>::new();
-    for note in &notes {
-        let mut path = note.source_file.as_str();
-        while let Some((parent, _)) = path.rsplit_once('/') {
-            *counts.entry(parent).or_default() += 1;
-            path = parent;
-        }
-    }
-    let sections = sections
-        .iter()
-        .filter_map(|section| {
-            let icon = match section.kind {
-                SectionKind::Collection(icon) => icon,
-                SectionKind::Custom => "folder-open",
-                SectionKind::Records => return None,
-            };
-            Some(SectionSummary {
-                id: section.id.clone(),
-                label: section.label.clone(),
-                icon: icon.to_owned(),
-                count: counts.get(section.id.as_str()).copied().unwrap_or_default(),
-            })
-        })
-        .collect::<Vec<_>>();
-    let folders = collect_library_folders(&library_root, &sections, &counts)?;
     let catalog_notes = notes
         .iter()
         .zip(&note_resources)
@@ -682,6 +673,53 @@ fn finalize_compilation(
     };
     log_compile_phase("resources_and_catalog", resources_started);
     Ok(compilation)
+}
+
+fn library_layout(
+    library_root: &Path,
+    sections: &[SectionDefinition],
+    notes: &[Arc<SourceNote>],
+    known_layout: Option<&KnowledgeBase>,
+) -> Result<(Vec<SectionSummary>, Vec<LibraryFolder>)> {
+    if let Some(previous) = known_layout {
+        let mut folders = previous.folders.clone();
+        // Hidden entries do not invalidate the fingerprint, but still count
+        // towards whether a folder is empty. Only revisit known subfolders.
+        for folder in &mut folders {
+            let mut path = library_root.join(&folder.section_id);
+            path.extend(&folder.directory);
+            folder.entry_count = fs::read_dir(path)?.count();
+        }
+        return Ok((previous.sections.clone(), folders));
+    }
+
+    // Count each note once for each ancestor, including its collection.
+    let mut counts = HashMap::<&str, usize>::new();
+    for note in notes {
+        let mut path = note.source_file.as_str();
+        while let Some((parent, _)) = path.rsplit_once('/') {
+            *counts.entry(parent).or_default() += 1;
+            path = parent;
+        }
+    }
+    let sections = sections
+        .iter()
+        .filter_map(|section| {
+            let icon = match section.kind {
+                SectionKind::Collection(icon) => icon,
+                SectionKind::Custom => "folder-open",
+                SectionKind::Records => return None,
+            };
+            Some(SectionSummary {
+                id: section.id.clone(),
+                label: section.label.clone(),
+                icon: icon.to_owned(),
+                count: counts.get(section.id.as_str()).copied().unwrap_or_default(),
+            })
+        })
+        .collect::<Vec<_>>();
+    let folders = collect_library_folders(library_root, &sections, &counts)?;
+    Ok((sections, folders))
 }
 
 fn collect_library_folders(

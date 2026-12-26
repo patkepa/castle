@@ -338,6 +338,13 @@ impl AppSnapshot {
     }
 
     pub fn is_linked_by_title(&self, note_id: &str) -> bool {
+        // Avoid building the library-wide link index for an unreferenced note.
+        if self
+            .note_content(note_id)
+            .is_none_or(|note| note.backlink_note_ids.is_empty())
+        {
+            return false;
+        }
         self.compilation
             .note_links()
             .is_linked_by_title(&self.compilation, note_id)
@@ -2264,7 +2271,11 @@ mod tests {
             "# Garden Plan\n\n## First Steps\n\nDig.\n",
         )
         .unwrap();
-        fs::write(library.join("notes/today.md"), "# Today\n\nWater it.\n").unwrap();
+        fs::write(
+            library.join("notes/today.md"),
+            "# Today\n\nWater [[Garden Plan]].\n",
+        )
+        .unwrap();
         let options = CompileOptions::new(&library, temporary.path());
         let snapshot = AppSnapshot::new(
             SessionEpoch::next(),
@@ -2274,6 +2285,9 @@ mod tests {
             None,
         );
         let route = &snapshot.note_by_id("notes/plans/garden").unwrap().route;
+        assert!(snapshot.is_linked_by_title("notes/plans/garden"));
+        assert!(!snapshot.is_linked_by_title("notes/today"));
+        assert!(!snapshot.is_linked_by_title("notes/missing"));
         let resolve = |target| snapshot.resolve_note_link(target, false, "notes/today.md");
         let garden = |heading: Option<&str>| {
             Some(ResolvedNoteLink::Note {

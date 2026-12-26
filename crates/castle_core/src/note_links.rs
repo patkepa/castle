@@ -1,6 +1,6 @@
 //! Finding `[[links]]` in Markdown source.
 
-use std::{ops::Range, path::Path, sync::LazyLock};
+use std::{cell::LazyCell, collections::HashSet, ops::Range, path::Path, sync::LazyLock};
 
 use regex::Regex;
 
@@ -71,13 +71,20 @@ impl NoteLinkIndex {
         let Some(note) = compilation.compiled_notes.iter().find(|note| note.id == id) else {
             return false;
         };
+        if note.backlink_note_ids.is_empty() {
+            return false;
+        }
+        let backlinks: HashSet<_> = note.backlink_note_ids.iter().collect();
         let title = obsidian::normalize_note(&note.title);
         compilation
             .source_notes
             .iter()
-            .filter(|other| other.id != id && note.backlink_note_ids.contains(&other.id))
+            .filter(|other| other.id != id && backlinks.contains(&other.id))
             .any(|other| {
-                let protected = obsidian::protected_ranges(&other.content);
+                if !other.content.contains("[[") {
+                    return false;
+                }
+                let protected = LazyCell::new(|| obsidian::protected_ranges(&other.content));
                 note_link_spans(&other.content).any(|link| {
                     let target = obsidian::parse_target(link.contents).target;
                     !target.is_empty()

@@ -2449,6 +2449,42 @@ mod tests {
     }
 
     #[test]
+    fn saving_refreshes_folder_membership_and_counts_hidden_entries() -> Result<()> {
+        let (_root, mut service) = service_fixture();
+        let nested = service.project_library.root().join("notes/group/empty");
+        fs::create_dir_all(&nested)?;
+        fs::write(nested.parent().unwrap().join("other.md"), "# Other\n")?;
+        for i in 0..3 {
+            if i == 1 {
+                fs::write(nested.join(".hidden"), "hidden")?;
+                assert!(!service.library_changed_since_publication()?);
+            } else if i == 2 {
+                fs::remove_dir_all(&nested)?;
+            }
+            let original = service.read_source("notes/hello")?;
+            service.save_source(SaveSourceInput {
+                note_id: original.note_id,
+                source_file: original.source_file,
+                markdown: format!("# Hello\n\nEdit {i}.\n"),
+                expected_revision: original.revision,
+            })?;
+            let full = compile_library(&CompileOptions::for_library(
+                &service.project_library,
+                &service.repository_root,
+            ))?;
+            assert_eq!(
+                service.compilation.knowledge_base.folders,
+                full.knowledge_base.folders
+            );
+            assert_eq!(
+                service.compilation.knowledge_base.sections,
+                full.knowledge_base.sections
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn saving_one_note_keeps_external_creation_and_deletion_detectable() -> Result<()> {
         let (_root, mut service) = service_fixture();
         let original = service.read_source("notes/hello")?;

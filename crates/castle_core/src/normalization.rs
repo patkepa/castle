@@ -103,26 +103,29 @@ pub(crate) fn normalize_lookup(value: &str) -> String {
 }
 
 pub(crate) fn normalize_search_text(value: &str) -> String {
-    value
-        .nfkd()
-        .filter(|character| !is_combining_mark(*character))
-        .flat_map(|character| {
-            let replacement = match character.to_lowercase().next().unwrap_or(character) {
-                'ł' => "l",
-                'ø' => "o",
-                'đ' | 'ð' => "d",
-                'þ' => "th",
-                'æ' => "ae",
-                'œ' => "oe",
-                'ß' => "ss",
-                lowered => return lowered.to_string().chars().collect::<Vec<_>>(),
-            };
-            replacement.chars().collect::<Vec<_>>()
-        })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut result = String::with_capacity(value.len());
+    let mut space = false;
+    for character in value.nfkd().filter(|c| !is_combining_mark(*c)) {
+        if character.is_whitespace() {
+            space = !result.is_empty();
+            continue;
+        }
+        if space {
+            result.push(' ');
+            space = false;
+        }
+        match character.to_lowercase().next().unwrap_or(character) {
+            'ł' => result.push('l'),
+            'ø' => result.push('o'),
+            'đ' | 'ð' => result.push('d'),
+            'þ' => result.push_str("th"),
+            'æ' => result.push_str("ae"),
+            'œ' => result.push_str("oe"),
+            'ß' => result.push_str("ss"),
+            lowered => result.push(lowered),
+        }
+    }
+    result
 }
 
 /// Produces the path and heading slug used by Castle's compiler.
@@ -172,4 +175,21 @@ pub(crate) fn normalize_reference(value: &str) -> String {
 /// Compares content labels using Castle's English collation.
 pub fn locale_compare(left: &str, right: &str) -> std::cmp::Ordering {
     COLLATOR.compare(left, right)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_search_text;
+
+    #[test]
+    fn search_folds_letters_and_collapses_unicode_spaces() {
+        assert_eq!(
+            normalize_search_text(" \tZażółć\u{a0}\nŁÓDŹ\u{2003}ÆŒ Þøß Đð  "),
+            "zazolc lodz aeoe thoss dd"
+        );
+        assert_eq!(normalize_search_text(" A\u{301}  \u{308} b "), "a b");
+        assert_eq!(normalize_search_text("ﬃ Ａ ①"), "ffi a 1");
+        assert_eq!(normalize_search_text("\u{301} \n\t "), "");
+        assert_eq!(normalize_search_text(""), "");
+    }
 }

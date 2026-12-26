@@ -210,6 +210,28 @@ impl IndexPublisher {
     }
 
     pub fn resolve_current(&self) -> Result<ResolvedIndex> {
+        if let Some(resolved) = self.cached_current()? {
+            return Ok(resolved);
+        }
+        self.resolve_current_verified()
+    }
+
+    /// Skip checking the contents of a known generation we are about to replace.
+    /// Reuse, startup and manifest recovery still go through full verification.
+    pub fn needs_publication(&self, source_fingerprint: &str) -> Result<bool> {
+        if self
+            .cached_current()?
+            .is_some_and(|cached| cached.manifest.source_fingerprint != source_fingerprint)
+        {
+            return Ok(true);
+        }
+        Ok(self
+            .status()?
+            .manifest
+            .is_none_or(|manifest| manifest.source_fingerprint != source_fingerprint))
+    }
+
+    fn cached_current(&self) -> Result<Option<ResolvedIndex>> {
         let manifest_path = self.library_directory().join("current.json");
         let declared = fs::read(&manifest_path)
             .ok()
@@ -223,10 +245,10 @@ impl IndexPublisher {
                 && cached.manifest == declared
                 && cached.database_path.is_file()
             {
-                return Ok(cached.clone());
+                return Ok(Some(cached.clone()));
             }
         }
-        self.resolve_current_verified()
+        Ok(None)
     }
 
     fn resolve_current_verified(&self) -> Result<ResolvedIndex> {
@@ -500,6 +522,7 @@ async fn import_projection(
 
     for note in &projection.notes {
         let frontmatter_json = serde_json::to_string(&note.frontmatter)?;
+        let normalized_text = normalize_search_text(&note.search_text);
         insert_note
             .execute(params![
                 note.note_id.clone(),
@@ -514,7 +537,7 @@ async fn import_projection(
                 note.excerpt.clone(),
                 note.compiled_markdown.clone(),
                 note.search_text.clone(),
-                normalize_search_text(&note.search_text),
+                normalized_text.clone(),
                 note.source_revision.clone(),
                 note.source_line_offset as i64,
                 note.modified_at.clone(),
@@ -567,7 +590,7 @@ async fn import_projection(
                     .collect::<Vec<_>>()
                     .join(" "),
                 note.compiled_markdown.clone(),
-                normalize_search_text(&note.search_text),
+                normalized_text,
             ])
             .await?;
         for chunk in chunk_note(note) {
@@ -1072,6 +1095,27 @@ mod tests {
         let status = publisher.status().unwrap();
         assert_eq!(status.state, "ready");
         assert!(!status.recovered_manifest);
+    }
+
+    #[test]
+    fn publication_checks_recover_the_manifest_and_verify_before_reuse() {
+        let (_root, projection, publisher) = fixture();
+        let fingerprint = &projection.source_fingerprint;
+        assert!(publisher.needs_publication(fingerprint).unwrap());
+        let published = publisher.publish(&projection).unwrap();
+        assert!(publisher.needs_publication("changed").unwrap());
+        assert!(!publisher.needs_publication(fingerprint).unwrap());
+
+        fs::write(
+            publisher.library_directory().join("current.json"),
+            b"broken",
+        )
+        .unwrap();
+        assert!(!publisher.needs_publication(fingerprint).unwrap());
+        assert!(publisher.resolve_current().unwrap().recovered_manifest);
+
+        fs::write(published.database_path, b"broken").unwrap();
+        assert!(publisher.needs_publication(fingerprint).unwrap());
     }
 
     #[test]
