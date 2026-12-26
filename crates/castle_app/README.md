@@ -42,7 +42,7 @@ also let you browse without reopening a tabbed profile or note.
 Click a tab to return to its item, drag it to reorder, or click **×** to
 close it. **Control-Tab** and **Control-Shift-Tab** cycle through tabs.
 Outside text fields, **⌘⇧←** and **⌘⇧→** also cycle through tabs.
-On Mac, **⌘W** closes the current tab when the item has one. Otherwise
+On Mac, **⌘W** archives the selected Agents thread. Elsewhere, it closes the current tab when the item has one. Otherwise
 it closes the window.
 
 ## Dictation
@@ -151,6 +151,7 @@ case, ⌘Return sends an idle draft and **Queue** schedules a follow-up.
 | ↑ / ↓, then Return or Tab | Choose and attach an `@` file or `$` skill |
 | ⌘F / Escape | Search loaded messages and threads / close suggestions, a comment or the panel |
 | ⌘N or ⌘⇧N | Start a thread in the current project |
+| ⌘W | Archive the selected thread when idle and free of drafts |
 | ⌘⇧[ / ⌘⇧] | Select the previous or next open thread |
 
 Use the composer’s **+** menu for files, folders and images. Type `@` for

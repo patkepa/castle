@@ -397,6 +397,17 @@ impl CastleApp {
         cx.notify();
     }
 
+    /// Consume the shortcut even when archiving is disabled so a draft stays open.
+    pub(in crate::ui) fn archive_selected_thread(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(key) = self.coding.selected_thread_key() else {
+            return false;
+        };
+        if self.can_navigate_from_shell() && self.coding.open() {
+            self.archive_thread(key, cx);
+        }
+        true
+    }
+
     pub(super) fn archive_thread(&mut self, key: Key, cx: &mut Context<Self>) {
         let mut threads = self.coding.threads.iter();
         if let Some(index) = threads.position(|t| t.key() == key)

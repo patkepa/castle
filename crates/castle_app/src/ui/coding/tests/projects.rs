@@ -476,6 +476,30 @@ fn only_linked_worktrees_offer_removal(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+fn command_w_archives_the_selected_thread_and_protects_drafts(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session, _) = open_work(cx, temp.path());
+    cx.update(|_, cx| crate::ui::app_menu::install(cx));
+    choose_menu_item(cx, "code-project-menu", "repo");
+    let key = finish_turn(cx, &app, "one");
+    cx.simulate_input("Unsent draft");
+    cx.simulate_keystrokes("cmd-w");
+    cx.run_until_parked();
+    app.read_with(cx, |app, cx| {
+        let thread = app.coding.current();
+        assert_eq!(thread.draft.read(cx).value().to_string(), "Unsent draft");
+        assert!(!thread.busy());
+    });
+    cx.simulate_keystrokes("cmd-a backspace cmd-w");
+    cx.run_until_parked();
+    app.update(cx, |app, _| {
+        assert!(matches!(app.coding.commands.pop(), Some(Action::Archive(k)) if k == key));
+    });
+    session.shutdown();
+}
+
+#[gpui::test]
 fn hover_archive_targets_the_done_thread_without_selecting_it(cx: &mut gpui::TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let cx = &mut native_text(cx);

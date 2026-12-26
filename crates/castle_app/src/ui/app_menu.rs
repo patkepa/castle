@@ -73,7 +73,7 @@ pub(crate) fn install(cx: &mut App) {
             MenuItem::action("Save", SaveNote),
             MenuItem::action("Save a Copy…", SaveProjectCopy),
             MenuItem::separator(),
-            MenuItem::action("Close Tab or Window", CloseWindow),
+            MenuItem::action("Close Tab or Window / Archive Thread", CloseWindow),
         ]),
         edit,
         Menu::new("View").items([
@@ -180,8 +180,13 @@ fn close_active_window(cx: &mut App, quit: bool) {
     let _ = window.update(cx, |root, window, cx| {
         if let Some(view) = view_in_root(root, cx)
             && view.update(cx, |view, cx| {
-                if !quit && view.close_current_document(window, cx) {
-                    return false;
+                if !quit {
+                    if view.route == Route::Code && view.archive_selected_thread(cx) {
+                        return false;
+                    }
+                    if view.close_current_document(window, cx) {
+                        return false;
+                    }
                 }
                 view.prepare_window_close(quit, window, cx)
             })
