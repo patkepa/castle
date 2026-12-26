@@ -68,7 +68,6 @@ impl CastleApp {
         &self,
         view: &RelationshipView,
         index: &RelationshipIndex<'_>,
-        query: &str,
         selected: Option<&RelationshipNode>,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -98,7 +97,7 @@ impl CastleApp {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .child(self.render_people_graph(view, index, query, false, cx))
+                    .child(self.render_people_graph(view, false, cx))
                     .when_some(
                         selected.filter(|node| self.people.node_visible(node)),
                         |stage, node| {

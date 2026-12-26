@@ -1,6 +1,7 @@
 mod chrome;
 mod context_menu;
 mod editor;
+mod graph;
 #[cfg(test)]
 mod graph_tests;
 mod map;
@@ -22,8 +23,8 @@ use castle_runtime::{
 };
 use gpui::{
     AnyElement, Context, Div, Entity, FocusHandle, FontWeight, MouseButton, MouseDownEvent,
-    MouseMoveEvent, PathBuilder, Pixels, Point, ScrollEvent, ScrollHandle, ScrollSource,
-    SharedString, Stateful, Window, canvas, div, img, point, prelude::*, px, rgb,
+    MouseMoveEvent, Pixels, Point, ScrollEvent, ScrollHandle, ScrollSource, SharedString, Stateful,
+    Window, canvas, div, img, point, prelude::*, px, rgb,
 };
 use gpui_kit::component::{
     Sizable,
@@ -82,7 +83,8 @@ pub(super) struct PeopleState {
     focused_node: Option<FocusHandle>,
     simulation: simulation::Simulation,
     simulation_running: bool,
-    simulation_key: Option<(u64, u64)>,
+    graph: graph::Graph,
+    graph_key: Option<(u64, u64)>,
     filter_revision: u64,
     profile_scroll: ScrollHandle,
     zoom: f32,
@@ -160,7 +162,8 @@ impl PeopleState {
             focused_node: None,
             simulation: simulation::Simulation::default(),
             simulation_running: true,
-            simulation_key: None,
+            graph: graph::Graph::default(),
+            graph_key: None,
             filter_revision: 0,
             profile_scroll: ScrollHandle::new(),
             zoom: 0.62,
@@ -233,7 +236,8 @@ impl PeopleState {
         self.auto_fit = true;
         self.pins.clear();
         self.simulation = simulation::Simulation::default();
-        self.simulation_key = None;
+        self.graph = graph::Graph::default();
+        self.graph_key = None;
     }
 
     fn graph_position(&self, node: &RelationshipNode) -> (f32, f32) {
@@ -287,8 +291,12 @@ impl PeopleState {
     }
 
     fn graph_visible(&self) -> bool {
+        self.uses_graph() && !self.phone_profile
+    }
+
+    fn uses_graph(&self) -> bool {
         if let Some(view) = self.phone_view {
-            return view == phone::PhoneView::Graph && !self.phone_profile;
+            return view == phone::PhoneView::Graph;
         }
         self.mode == Mode::Graph || (self.mode == Mode::Split && self.browser == Browser::Graph)
     }
@@ -299,98 +307,80 @@ impl PeopleState {
             && (self.show_departments || node.kind != Kind::Department)
     }
 
-    fn graph_edges<'a>(
-        &self,
-        view: &'a RelationshipView,
-        visible: &HashSet<&'a str>,
-    ) -> Vec<(&'a str, &'a str, &'a RelationshipEdge)> {
-        let parents = view
-            .edges
-            .iter()
-            .filter(|edge| edge.kind == Edge::Department)
-            .map(|edge| (edge.target.as_str(), edge.source.as_str()))
-            .collect::<HashMap<_, _>>();
-        view.edges
-            .iter()
-            .filter_map(|edge| {
-                let draw = match edge.kind {
-                    Edge::PersonRelation => self.show_relations,
-                    Edge::NoteLink => self.show_links,
-                    Edge::Department => self.show_connections && self.show_departments,
-                    _ => self.show_connections,
-                };
-                let mut source = edge.source.as_str();
-                let target = edge.target.as_str();
-                if !self.show_departments && edge.kind == Edge::Person {
-                    source = parents.get(source).copied().unwrap_or(source);
-                }
-                (draw && visible.contains(source) && visible.contains(target))
-                    .then_some((source, target, edge))
-            })
-            .collect()
+    fn prepare_graph(
+        &mut self,
+        library: &AppSnapshot,
+        view: &RelationshipView,
+        cx: &mut Context<CastleApp>,
+    ) {
+        let key = (library.sequence(), self.filter_revision);
+        if self.graph_key != Some(key) {
+            let graph = graph::Graph::new(view, self);
+            let mut previous = std::mem::take(&mut self.node_focus);
+            self.node_focus = graph
+                .nodes
+                .iter()
+                .map(|node| {
+                    let id = &view.nodes[node.index].id;
+                    let handle = previous
+                        .remove(id)
+                        .unwrap_or_else(|| cx.focus_handle().tab_stop(true));
+                    (id.clone(), handle)
+                })
+                .collect();
+            self.avatars = graph
+                .nodes
+                .iter()
+                .filter_map(|node| {
+                    let node = &view.nodes[node.index];
+                    library
+                        .asset_path(&node.avatar_url)
+                        .map(|path| (node.id.clone(), path))
+                })
+                .collect();
+            self.simulation.reconcile(
+                (view.width, view.height),
+                graph.nodes.iter().map(|node| &view.nodes[node.index]),
+                graph
+                    .edges
+                    .iter()
+                    .map(|edge| (edge.source, edge.target, view.edges[edge.index].kind)),
+            );
+            self.graph = graph;
+            self.graph_key = Some(key);
+        }
+        self.graph.search(
+            view,
+            self.search.read(cx).text().trim(),
+            self.mode == Mode::Split,
+        );
     }
 }
 
 impl CastleApp {
     pub(super) fn animate_people_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.route != Route::RelationshipGraph
-            || !self.people.graph_visible()
+            || !self.people.uses_graph()
             || self.library_chooser_visible
             || self.library_state.error().is_some()
-            || self.search_palette.is_some()
         {
             return;
-        }
-        if self.people.touch.step_fling(&mut self.people.graph_origin) {
-            window.request_animation_frame();
         }
         let Some(library) = self.library_state.snapshot() else {
             return;
         };
-        let key = (library.sequence(), self.people.filter_revision);
-        if self.people.simulation_key != Some(key) {
-            let Some(view) = library
-                .relationship_views()
-                .and_then(|graph| graph.views.get(self.people.grouping))
-            else {
-                return;
-            };
-            let visible = view
-                .nodes
-                .iter()
-                .filter(|node| self.people.node_visible(node))
-                .map(|node| node.id.as_str())
-                .collect::<HashSet<_>>();
-            self.people
-                .node_focus
-                .retain(|id, _| visible.contains(id.as_str()));
-            for id in &visible {
-                self.people
-                    .node_focus
-                    .entry((*id).to_owned())
-                    .or_insert_with(|| cx.focus_handle().tab_stop(true));
-            }
-            let edges = self.people.graph_edges(view, &visible);
-            self.people.avatars = view
-                .nodes
-                .iter()
-                .filter_map(|node| {
-                    library
-                        .asset_path(&node.avatar_url)
-                        .map(|path| (node.id.clone(), path))
-                })
-                .collect();
-            self.people.simulation.reconcile(
-                (view.width, view.height),
-                view.nodes
-                    .iter()
-                    .filter(|node| visible.contains(node.id.as_str())),
-                edges
-                    .into_iter()
-                    .map(|(from, to, edge)| (from, to, edge.kind)),
-            );
-            self.people.simulation_key = Some(key);
+        let Some(view) = library
+            .relationship_views()
+            .and_then(|graph| graph.views.get(self.people.grouping))
+        else {
+            return;
+        };
+        // The graph can still render under the search palette or a sliding phone profile.
+        self.people.prepare_graph(library, view, cx);
+        if self.search_palette.is_some() || self.people.phone_profile {
+            return;
         }
+        let flinging = self.people.touch.step_fling(&mut self.people.graph_origin);
         self.people.focused_node = window
             .focused(cx)
             .filter(|_| self.people.graph_focus.contains_focused(window, cx));
@@ -400,19 +390,15 @@ impl CastleApp {
                 _ => None,
             };
             self.people.simulation.step(&self.people.pins, grabbed);
-            if self.people.simulation.active() {
-                window.request_animation_frame();
-            }
         }
+        let moving = self.people.simulation_running && self.people.simulation.active();
         if self.people.auto_fit {
             let framed = self.people.fit_graph();
-            if (!framed && self.people.graph_scroll.bounds().size.width <= px(0.))
-                || self.people.simulation_running && self.people.simulation.active()
-            {
-                window.request_animation_frame();
-            } else {
-                self.people.auto_fit = false;
-            }
+            self.people.auto_fit =
+                moving || (!framed && self.people.graph_scroll.bounds().size.width <= px(0.));
+        }
+        if moving || flinging || self.people.auto_fit {
+            window.request_animation_frame();
         }
         self.center_selected_person(window, cx);
     }
@@ -643,24 +629,26 @@ impl CastleApp {
         let hierarchy = self.people.mode == Mode::Hierarchy
             || (self.people.mode == Mode::Split && self.people.browser == Browser::Tree);
         let index = RelationshipIndex::new(view, hierarchy, self.people.selected.as_deref());
-        let query = self.people.search.read(cx).text().trim().to_lowercase();
-        let people = model::people(view, &self.people.excluded, &query);
         let selected = self
             .people
             .selected
             .as_deref()
             .and_then(|id| index.nodes.get(id).copied());
         if self.people.mode == Mode::Graph {
-            return self.render_graph_workspace(view, &index, &query, selected, cx);
+            return self.render_graph_workspace(view, &index, selected, cx);
         }
         let mode = self.people.mode;
         let browser = self.people.browser;
-        let main = match (mode, browser) {
-            (Mode::Graph, _) | (Mode::Split, Browser::Graph) => {
-                self.render_people_graph(view, &index, &query, false, cx)
+        let main = if mode == Mode::Split && browser == Browser::Graph {
+            self.render_people_graph(view, false, cx)
+        } else {
+            let query = self.people.search.read(cx).text().trim().to_lowercase();
+            let people = model::people(view, &self.people.excluded, &query);
+            if hierarchy {
+                self.render_people_hierarchy(&index, &people, !query.is_empty(), cx)
+            } else {
+                self.render_people_list(&people, cx)
             }
-            (Mode::Split, Browser::List) => self.render_people_list(&people, cx),
-            _ => self.render_people_hierarchy(&index, &people, !query.is_empty(), cx),
         };
         div()
             .flex()
@@ -756,8 +744,7 @@ impl CastleApp {
     }
 
     fn render_people_filters(&self, view: &RelationshipView, cx: &mut Context<Self>) -> Div {
-        let is_graph = self.people.mode == Mode::Graph
-            || (self.people.mode == Mode::Split && self.people.browser == Browser::Graph);
+        let is_graph = self.people.uses_graph();
         let category_ids = view
             .categories
             .iter()
@@ -850,18 +837,18 @@ impl CastleApp {
             if panel {
                 filters = filters.child(sidebar_label("Connections"));
             }
+            let selected_kind = self
+                .people
+                .selected
+                .as_ref()
+                .and_then(|id| view.nodes.iter().find(|node| node.id == *id))
+                .map(|node| node.kind);
             for (label, flag) in [
                 ("Show hierarchy", PeopleFlag::Connections),
                 ("Show departments", PeopleFlag::Departments),
                 ("Person relations", PeopleFlag::Relations),
                 ("Note links", PeopleFlag::Links),
             ] {
-                let selected_kind = self
-                    .people
-                    .selected
-                    .as_ref()
-                    .and_then(|id| view.nodes.iter().find(|node| node.id == *id))
-                    .map(|node| node.kind);
                 filters = filters.child(
                     Checkbox::new(label)
                         .when(panel, |filter| filter.mx_2())
@@ -892,79 +879,58 @@ impl CastleApp {
     fn render_people_graph(
         &self,
         view: &RelationshipView,
-        index: &RelationshipIndex<'_>,
-        query: &str,
         compact: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let visible = view
-            .nodes
-            .iter()
-            .filter(|node| self.people.node_visible(node))
-            .map(|node| node.id.as_str())
-            .collect::<HashSet<_>>();
+        let data = &self.people.graph;
         let scale = self.people.zoom;
-        let selected = self.people.selected.as_deref();
-        let edges = self.people.graph_edges(view, &visible);
-        let edge_count = edges.len();
+        let viewport = presentation::Viewport::new(
+            self.people.graph_origin,
+            self.people.graph_scroll.bounds().size,
+        );
+        let simulation = &self.people.simulation;
         let focus = self
             .people
             .hovered
             .as_deref()
-            .filter(|id| visible.contains(id))
-            .or(selected.filter(|id| visible.contains(id)));
-        let matches = view
-            .nodes
-            .iter()
-            .filter(|node| !query.is_empty() && matches_query(node, query))
-            .map(|node| node.id.as_str())
-            .collect::<HashSet<_>>();
-        let mut neighbors = HashSet::new();
+            .and_then(|id| simulation.slot(id))
+            .or_else(|| {
+                self.people
+                    .selected
+                    .as_deref()
+                    .and_then(|id| simulation.slot(id))
+            });
+        let positions = simulation.positions(&self.people.pins).collect::<Vec<_>>();
+        let mut neighbors = vec![false; data.nodes.len()];
         let mut lines = BTreeMap::new();
-        for (source, target, edge) in edges {
-            let (Some(from), Some(to)) = (index.nodes.get(source), index.nodes.get(target)) else {
-                continue;
-            };
+        for edge in &data.edges {
+            let (source, target) = (edge.source, edge.target);
+            // Neighbors and counts describe the whole filtered graph, even
+            // when only part of it is visible in the viewport.
             if Some(source) == focus {
-                neighbors.insert(target);
+                neighbors[target] = true;
             }
             if Some(target) == focus {
-                neighbors.insert(source);
+                neighbors[source] = true;
             }
-            let active = Some(source) == focus || Some(target) == focus;
+            let (x1, y1) = positions[source];
+            let (x2, y2) = positions[target];
+            let Some(line) = viewport.clip_edge(point(x1, y1) * scale, point(x2, y2) * scale)
+            else {
+                continue;
+            };
             let style = presentation::edge_style(
-                edge,
-                active,
+                &view.edges[edge.index],
+                Some(source) == focus || Some(target) == focus,
                 focus.is_some(),
-                matches.contains(source) || matches.contains(target),
+                data.nodes[source].matched || data.nodes[target].matched,
             );
-            let (x1, y1) = self.people.graph_position(from);
-            let (x2, y2) = self.people.graph_position(to);
-            lines.entry(style).or_insert_with(Vec::new).push((
-                x1 * scale,
-                y1 * scale,
-                x2 * scale,
-                y2 * scale,
-            ));
+            lines.entry(style).or_insert_with(Vec::new).push(line);
         }
         let width = px(view.width * scale);
         let height = px(view.height * scale);
         let extent = (view.width, view.height);
-        let touch_targets = view
-            .nodes
-            .iter()
-            .filter(|node| visible.contains(node.id.as_str()))
-            .map(|node| {
-                let (x, y) = self.people.graph_position(node);
-                let radius = simulation::node_radius(node.kind) * scale;
-                touch::NodeTarget {
-                    #[cfg(all(target_os = "ios", not(test)))]
-                    id: node.id.clone(),
-                    center: point(px(x * scale), px(y * scale)),
-                    reach: px(radius.max(8.)),
-                }
-            })
-            .collect();
+        let mut touch_targets = Vec::with_capacity(data.nodes.len());
         #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
         let pinch_owner = cx.entity().downgrade();
         let edge_canvas = canvas(
@@ -974,19 +940,7 @@ impl CastleApp {
             },
             move |bounds, (), window, _| {
                 for (style, group) in lines {
-                    let mut path = PathBuilder::stroke(px(f32::from(style.width) / 100.));
-                    for (x1, y1, x2, y2) in group {
-                        presentation::line(
-                            &mut path,
-                            bounds.origin,
-                            (x1, y1),
-                            (x2, y2),
-                            style.dashed,
-                        );
-                    }
-                    if let Ok(path) = path.build() {
-                        window.paint_path(path, gpui::rgba(style.color));
-                    }
+                    style.paint(&group, bounds.origin, window);
                 }
             },
         )
@@ -1002,104 +956,106 @@ impl CastleApp {
             .w(width)
             .h(height)
             .child(edge_canvas)
-            .children(
-                view.nodes
-                    .iter()
-                    .filter(|node| visible.contains(node.id.as_str()))
-                    .map(|node| {
-                        let id = node.id.clone();
-                        let drag_id = id.clone();
-                        let (x, y) = self.people.graph_position(node);
-                        let radius = simulation::node_radius(node.kind) * scale;
-                        let handle = self.people.node_focus.get(&id);
-                        let focused =
-                            handle.is_some() && self.people.focused_node.as_ref() == handle;
-                        let active = focused || Some(node.id.as_str()) == focus;
-                        let searched = matches.contains(node.id.as_str());
-                        let neighbor = neighbors.contains(node.id.as_str());
-                        let faded = focus.is_some() && !active && !neighbor;
-                        let hover_id = id.clone();
-                        let target = div()
-                            .id(SharedString::from(format!("people-graph-node-{id}")))
-                            .role(gpui::Role::Button)
-                            .aria_label(node.label.clone())
-                            .when_some(handle, |mark, handle| mark.track_focus(handle))
-                            .size(px((radius * 2.).max(16.)))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .focus(|mark| mark.border_1().border_color(rgb(ACCENT_HOVER)))
-                            .on_hover(cx.listener(move |this, over, _, cx| {
-                                if *over {
-                                    this.people.hovered = Some(hover_id.clone());
-                                } else if this.people.hovered.as_ref() == Some(&hover_id) {
-                                    this.people.hovered = None;
-                                }
-                                cx.notify();
-                            }))
-                            .child(presentation::marker(
+            .children(data.nodes.iter().enumerate().map(|(slot, entry)| {
+                let node = &view.nodes[entry.index];
+                let (x, y) = positions[slot];
+                let (left, top) = (x * scale, y * scale);
+                let radius = simulation::node_radius(node.kind) * scale;
+                let reach = px(radius.max(8.));
+                touch_targets.push(touch::NodeTarget {
+                    #[cfg(all(target_os = "ios", not(test)))]
+                    id: node.id.clone(),
+                    center: point(px(left), px(top)),
+                    reach,
+                });
+                let handle = &self.people.node_focus[&node.id];
+                let focused = self.people.focused_node.as_ref() == Some(handle);
+                let active = focused || Some(slot) == focus;
+                let searched = entry.matched;
+                let neighbor = neighbors[slot];
+                let faded = focus.is_some() && !active && !neighbor;
+                let labeled = active
+                    || searched
+                    || neighbor
+                    || scale >= presentation::label_threshold(node.kind);
+                let id = node.id.clone();
+                let target = div()
+                    .id(entry.element_id.clone())
+                    .role(gpui::Role::Button)
+                    .aria_label(node.label.clone())
+                    .track_focus(handle)
+                    .absolute()
+                    .left(px(left) - reach)
+                    .top(px(top) - reach)
+                    .size(reach * 2.)
+                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                        if event.click_count() == 2 {
+                            this.people.pins.remove(&id);
+                            this.people.simulation.reheat();
+                        }
+                        this.select_relationship(&id, cx);
+                        cx.notify();
+                    }));
+                // Retain every tab stop and accessible button, but avoid
+                // building offscreen markers, labels and context menus.
+                if !active && !viewport.contains_node(left, top, radius, labeled) {
+                    return target.into_any_element();
+                }
+                let hover_id = node.id.clone();
+                let drag_id = node.id.clone();
+                let target = target
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .focus(|mark| mark.border_1().border_color(rgb(ACCENT_HOVER)))
+                    .on_hover(cx.listener(move |this, over, _, cx| {
+                        if *over {
+                            this.people.hovered = Some(hover_id.clone());
+                        } else if this.people.hovered.as_ref() == Some(&hover_id) {
+                            this.people.hovered = None;
+                        }
+                        cx.notify();
+                    }))
+                    .child(presentation::marker(
+                        node,
+                        radius,
+                        active,
+                        searched,
+                        faded,
+                        self.people.avatars.get(&node.id),
+                    ))
+                    .when(labeled, |mark| {
+                        mark.child(
+                            presentation::label(
                                 node,
                                 radius,
-                                active,
-                                searched,
                                 faded,
-                                self.people.avatars.get(&id),
-                            ))
-                            .when(
-                                active
-                                    || searched
-                                    || neighbor
-                                    || scale >= presentation::label_threshold(node.kind),
-                                |mark| {
-                                    mark.child(
-                                        presentation::label(
-                                            node,
-                                            radius,
-                                            faded,
-                                            active || searched || neighbor,
-                                        )
-                                        .when(
-                                            focused,
-                                            |label| {
-                                                label
-                                                    .debug_selector(|| "focused-graph-label".into())
-                                            },
-                                        ),
-                                    )
+                                active || searched || neighbor,
+                            )
+                            .when(focused, |label| {
+                                label.debug_selector(|| "focused-graph-label".into())
+                            }),
+                        )
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            this.people.graph_focus.focus(window, cx);
+                            this.people.auto_fit = false;
+                            this.people.centering = None;
+                            this.people.drag = Some(GraphDrag {
+                                start: event.position,
+                                target: DragTarget::Node {
+                                    id: drag_id.clone(),
+                                    x,
+                                    y,
                                 },
-                            )
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                                    this.people.graph_focus.focus(window, cx);
-                                    this.people.auto_fit = false;
-                                    this.people.centering = None;
-                                    this.people.drag = Some(GraphDrag {
-                                        start: event.position,
-                                        target: DragTarget::Node {
-                                            id: drag_id.clone(),
-                                            x,
-                                            y,
-                                        },
-                                    });
-                                }),
-                            )
-                            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                                if event.click_count() == 2 {
-                                    this.people.pins.remove(&id);
-                                    this.people.simulation.reheat();
-                                }
-                                this.select_relationship(&id, cx);
-                                cx.notify();
-                            }));
-                        div()
-                            .absolute()
-                            .left(px(x * scale - radius.max(8.)))
-                            .top(px(y * scale - radius.max(8.)))
-                            .child(self.relationship_item_menu(target, node, true, cx))
-                    }),
-            );
+                            });
+                        }),
+                    );
+                self.relationship_item_menu(target, node, true, cx)
+            }));
         div()
             .relative()
             .flex()
@@ -1212,7 +1168,7 @@ impl CastleApp {
                     .child(graph),
             )
             .when(!compact, |page| {
-                page.child(self.render_people_graph_footer(visible.len(), edge_count))
+                page.child(self.render_people_graph_footer(data.nodes.len(), data.edges.len()))
                     .child(self.graph_tool_strip(cx))
             })
             .into_any_element()

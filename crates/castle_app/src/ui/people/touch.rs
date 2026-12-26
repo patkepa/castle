@@ -152,8 +152,16 @@ impl CastleApp {
     ) -> impl IntoElement {
         let owner = cx.entity().downgrade();
         let nodes = Rc::new(nodes);
+        let room = self.people.graph_scroll.bounds().size;
         canvas(
-            |viewport, window, _| window.insert_hitbox(viewport, HitboxBehavior::Normal),
+            move |viewport, window, _| {
+                // Culling uses the last completed layout. Redraw if a resize
+                // exposed more of a paused or settled graph.
+                if viewport.size.width > room.width || viewport.size.height > room.height {
+                    window.request_animation_frame();
+                }
+                window.insert_hitbox(viewport, HitboxBehavior::Normal)
+            },
             move |viewport, hitbox, window, _| {
                 let owner = owner.clone();
                 let nodes = nodes.clone();

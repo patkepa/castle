@@ -2,18 +2,17 @@ use super::*;
 use crate::ui::motion::advance_frame;
 use castle_app::SessionLauncher;
 use castle_runtime::{LibrarySession, LibrarySessionOptions, RuntimeEvent};
-use gpui::{Modifiers, TestAppContext};
+use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
 use gpui_kit::test::TestWindowExt;
 use std::{fs, path::Path, time::Duration};
 
-#[gpui::test]
-fn graph_camera_and_inspector_follow_pointer_controls(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let library = dir.path().join("library");
-    let cache = dir.path().join("cache");
+fn open<'a>(
+    cx: &'a mut TestAppContext,
+    temp: &Path,
+) -> (Entity<CastleApp>, &'a mut VisualTestContext, LibrarySession) {
+    let library = temp.join("library");
+    let cache = temp.join("cache");
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    fs::create_dir_all(library.join("people")).unwrap();
-    fs::write(library.join("people/test.md"), "---\ntype: person\nschema_version: 1\nid: person_test\nname: Test\nalignment: [friend]\nrelation: positive\nknown_from: [unknown]\nlocation: unknown\ntags: [relationship]\n---\n\n# Test\n").unwrap();
     let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
         crate::ui::import_test_project(&library),
         &repo,
@@ -52,6 +51,23 @@ fn graph_camera_and_inspector_follow_pointer_controls(cx: &mut TestAppContext) {
     });
     let app = content.unwrap();
     cx.update(|window, cx| window.render_frame(cx));
+    (app, cx, session)
+}
+
+fn add_person(folder: &Path, id: &str, name: &str, group: &str, extra: &str) {
+    fs::write(
+        folder.join(format!("{id}.md")),
+        format!("---\ntype: person\nschema_version: 1\nid: person_{id}\nname: {name}\nalignment: [friend]\nrelation: positive\nknown_from: [{group}]\nlocation: unknown\ntags: [relationship]\n{extra}---\n\n# {name}\n"),
+    ).unwrap();
+}
+
+#[gpui::test]
+fn graph_camera_and_inspector_follow_pointer_controls(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("library/people");
+    fs::create_dir_all(&folder).unwrap();
+    add_person(&folder, "test", "Test", "unknown", "");
+    let (app, cx, _session) = open(cx, dir.path());
     let (viewport, root) = cx.read(|cx| {
         let state = &app.read(cx).people;
         let viewport = state.graph_scroll.bounds();
@@ -100,4 +116,230 @@ fn graph_camera_and_inspector_follow_pointer_controls(cx: &mut TestAppContext) {
     let minus = cx.debug_bounds("graph-zoom-out").unwrap().center();
     cx.simulate_click(minus, Default::default());
     assert!(cx.read(|cx| app.read(cx).people.zoom) < zoom);
+}
+
+#[gpui::test]
+fn zoomed_out_marker_keeps_its_larger_click_target(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("library/people");
+    fs::create_dir_all(&folder).unwrap();
+    add_person(&folder, "ada", "Ada", "family", "");
+    let (app, cx, _session) = open(cx, dir.path());
+    let id = "person:person_ada";
+    let center = cx.update(|window, cx| {
+        let viewport = app.read(cx).people.graph_scroll.bounds();
+        app.update(cx, |app, _| {
+            let people = &mut app.people;
+            people.auto_fit = false;
+            people.zoom = 0.38;
+            let (x, y) = people.simulation.position(id).unwrap();
+            people.graph_origin = viewport.size.center() - point(px(x), px(y)) * people.zoom;
+        });
+        window.render_frame(cx);
+        let scale = window.scale_factor();
+        let center = viewport.center().scale(scale);
+        assert!(window.painted_quads().iter().any(|q| {
+            q.bounds.contains(&center)
+                && q.content_mask.bounds.contains(&center)
+                && q.corner_radii.top_left.0 > 0.
+                && q.bounds.size.width.0 <= 5. * scale
+        }));
+        viewport.center()
+    });
+    // At this zoom the dot is about four pixels across, but the button
+    // still extends eight pixels on either side of the center.
+    cx.simulate_click(center + point(px(6.), px(0.)), Modifiers::default());
+    assert_eq!(
+        cx.read(|cx| app.read(cx).people.selected.clone())
+            .as_deref(),
+        Some(id)
+    );
+}
+
+#[test]
+fn culling_keeps_crossings_partial_labels_and_unmeasured_graphs() {
+    let viewport =
+        presentation::Viewport::new(point(px(-200.), px(-100.)), size(px(300.), px(200.)));
+    let start = point(100., 150.);
+    let end = point(600., 250.);
+    assert!(viewport.clip_edge(start, end).is_some());
+    assert!(viewport.clip_edge(start, point(150., 250.)).is_none());
+    // The bounding box overlaps the top left corner, the line misses it.
+    assert!(viewport.clip_edge(start, point(220., 0.)).is_none());
+    assert!(viewport.clip_edge(end, start).is_some());
+    assert!(
+        viewport
+            .clip_edge(point(300., 200.), point(300., 200.))
+            .is_none()
+    );
+    assert!(viewport.contains_node(100., 150., 5., true));
+    assert!(!viewport.contains_node(100., 150., 5., false));
+    assert!(viewport.contains_node(250., 80., 5., true));
+    assert!(!viewport.contains_node(250., 40., 5., true));
+    let unmeasured = presentation::Viewport::new(Point::default(), Default::default());
+    assert!(unmeasured.contains_node(1200., 700., 5., false));
+    assert!(unmeasured.clip_edge(start, end).is_some());
+}
+
+#[gpui::test]
+fn filtering_remaps_edges_and_refreshes_the_current_search(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("library/people");
+    fs::create_dir_all(&folder).unwrap();
+    add_person(&folder, "ada", "Ada", "work/studio/design", "");
+    add_person(&folder, "bob", "Bob", "family", "");
+    let (app, cx, _session) = open(cx, dir.path());
+    cx.update(|window, cx| {
+        let ada = "person:person_ada";
+        let parent = |state: &PeopleState| {
+            let slot = state.simulation.slot(ada).unwrap();
+            state
+                .graph
+                .edges
+                .iter()
+                .find(|e| e.target == slot)
+                .unwrap()
+                .source
+        };
+        let state = &app.read(cx).people;
+        assert_eq!(
+            Some(parent(state)),
+            state.simulation.slot("company:work:studio")
+        );
+        let focus = state.node_focus[ada].clone();
+        app.update(cx, |app, cx| {
+            app.people
+                .search
+                .update(cx, |search, cx| search.set_text("  ADA ", cx));
+            app.people.show_departments = true;
+            app.people.filter_revision += 1;
+        });
+        window.render_frame(cx);
+        let state = &app.read(cx).people;
+        assert_eq!(
+            Some(parent(state)),
+            state.simulation.slot("department:work:studio:design")
+        );
+        assert_eq!(state.node_focus[ada], focus);
+        assert!(state.graph.nodes[state.simulation.slot(ada).unwrap()].matched);
+        app.update(cx, |app, _| {
+            app.people.excluded.insert("work".into());
+            app.people.filter_revision += 1;
+        });
+        window.render_frame(cx);
+        let state = &app.read(cx).people;
+        assert!(state.simulation.slot(ada).is_none());
+        assert!(!state.graph.nodes.iter().any(|node| node.matched));
+        assert_eq!(state.graph.edges.len(), 2);
+        app.update(cx, |app, _| app.people.set_grouping("relation"));
+        window.render_frame(cx);
+        let state = &app.read(cx).people;
+        assert!(state.graph.nodes[state.simulation.slot(ada).unwrap()].matched);
+        assert_eq!(
+            Some(parent(state)),
+            state.simulation.slot("category:positive")
+        );
+    });
+}
+
+#[gpui::test]
+fn unchanged_layout_stays_settled_until_a_connection_changes(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("library/people");
+    fs::create_dir_all(&folder).unwrap();
+    add_person(
+        &folder,
+        "ada",
+        "Ada",
+        "work",
+        "relation_to:\n  - person: \"[[people/bob]]\"\n    relation: positive\n",
+    );
+    add_person(&folder, "bob", "Bob", "family", "");
+    let (app, cx, _session) = open(cx, dir.path());
+    cx.update(|window, cx| {
+        app.update(cx, |app, _| {
+            let people = &mut app.people;
+            while people.simulation.active() {
+                people.simulation.step(&people.pins, None);
+            }
+            // Force a refresh without changing any nodes or connections.
+            people.graph_key = None;
+        });
+        window.render_frame(cx);
+        assert!(!app.read(cx).people.simulation.active());
+        app.update(cx, |app, _| {
+            app.people.show_relations = false;
+            app.people.filter_revision += 1;
+        });
+        window.render_frame(cx);
+        assert!(app.read(cx).people.simulation.active());
+    });
+}
+
+#[gpui::test]
+#[ignore = "generates a large people graph to measure GPUI redraws"]
+fn measure_people_graph(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("library/people");
+    fs::create_dir_all(&folder).unwrap();
+    const PEOPLE: usize = 600;
+    for i in 0..PEOPLE {
+        let relation = if i % 5 == 0 {
+            format!(
+                "relation_to:\n  - person: \"[[people/test{}]]\"\n    relation: positive\n",
+                (i + 17) % PEOPLE
+            )
+        } else {
+            String::new()
+        };
+        add_person(
+            &folder,
+            &format!("test{i}"),
+            &format!("Contact {:04}", (i * 193) % PEOPLE),
+            &format!("group{}", i % 12),
+            &relation,
+        );
+    }
+    let (app, cx, _session) = open(cx, dir.path());
+    cx.update(|window, cx| {
+        let viewport = app.read(cx).people.graph_scroll.bounds().size;
+        eprintln!("{PEOPLE} contacts, viewport {viewport:?}");
+        for (case, zoom, query, running) in [
+            ("overview pan", 0.38, "", false),
+            ("overview simulation", 0.38, "", true),
+            ("search pan", 0.38, "contact 001", false),
+            ("zoomed pan", 1.65, "", false),
+            ("zoomed simulation", 1.65, "", true),
+        ] {
+            app.update(cx, |app, cx| {
+                app.people.simulation_running = running;
+                app.people.auto_fit = false;
+                app.people.zoom = zoom;
+                app.people
+                    .search
+                    .update(cx, |search, cx| search.set_text(query, cx));
+            });
+            let mut timings = Vec::new();
+            for frame in 0..85 {
+                app.update(cx, |app, _| {
+                    let pan = ((frame % 20) as f32 - 10.) * 3.;
+                    app.people.graph_origin = point(
+                        viewport.width / 2. - px(780. * zoom) + px(pan),
+                        viewport.height / 2. - px(500. * zoom),
+                    );
+                });
+                let start = Instant::now();
+                window.render_frame(cx);
+                if frame >= 10 {
+                    timings.push(start.elapsed());
+                }
+            }
+            timings.sort_unstable();
+            eprintln!(
+                "{case}: median {:?}, p90 {:?}",
+                timings[timings.len() / 2],
+                timings[timings.len() * 9 / 10]
+            );
+        }
+    });
 }

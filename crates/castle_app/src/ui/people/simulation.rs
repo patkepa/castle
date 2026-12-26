@@ -26,6 +26,7 @@ struct Body {
     center_weight: f32,
 }
 
+#[derive(PartialEq)]
 struct Spring {
     source: usize,
     target: usize,
@@ -36,9 +37,39 @@ impl Simulation {
     pub fn reconcile<'a>(
         &mut self,
         size: (f32, f32),
-        nodes: impl Iterator<Item = &'a RelationshipNode>,
-        edges: impl Iterator<Item = (&'a str, &'a str, Edge)>,
+        nodes: impl Iterator<Item = &'a RelationshipNode> + Clone,
+        edges: impl Iterator<Item = (usize, usize, Edge)>,
     ) {
+        let springs = edges
+            .filter_map(|(source, target, kind)| {
+                (source != target).then_some(Spring {
+                    source,
+                    target,
+                    length: 180.
+                        * match kind {
+                            Edge::Category => 1.22,
+                            Edge::Company => 0.96,
+                            Edge::Department => 0.82,
+                            Edge::PersonRelation => 1.35,
+                            Edge::NoteLink => 1.55,
+                            Edge::Person => 0.88,
+                        },
+                })
+            })
+            .collect::<Vec<_>>();
+        // A new library snapshot often changes only note content. Keep a
+        // settled layout asleep unless its bodies, bounds or springs changed.
+        if (self.bounds.x, self.bounds.y) == size
+            && self.springs == springs
+            && self
+                .bodies
+                .iter()
+                .map(|body| &body.id)
+                .eq(nodes.clone().map(|node| &node.id))
+        {
+            return;
+        }
+        self.springs = springs;
         self.bounds = Vector::new(size.0, size.1);
         let mut previous = std::mem::take(&mut self.bodies)
             .into_iter()
@@ -72,32 +103,26 @@ impl Simulation {
                     }
                 }));
         }
-        self.springs = edges
-            .filter_map(|(source, target, kind)| {
-                let source = *self.index.get(source)?;
-                let target = *self.index.get(target)?;
-                (source != target).then_some(Spring {
-                    source,
-                    target,
-                    length: 180.
-                        * match kind {
-                            Edge::Category => 1.22,
-                            Edge::Company => 0.96,
-                            Edge::Department => 0.82,
-                            Edge::PersonRelation => 1.35,
-                            Edge::NoteLink => 1.55,
-                            Edge::Person => 0.88,
-                        },
-                })
-            })
-            .collect();
         self.force.resize(self.bodies.len(), Vector::default());
         self.reheat();
     }
 
+    pub fn slot(&self, id: &str) -> Option<usize> {
+        self.index.get(id).copied()
+    }
+
     pub fn position(&self, id: &str) -> Option<(f32, f32)> {
-        let p = self.bodies[*self.index.get(id)?].position;
+        let p = self.bodies[self.slot(id)?].position;
         Some((p.x, p.y))
+    }
+
+    pub fn positions(&self, pinned: &Positions) -> impl Iterator<Item = (f32, f32)> {
+        self.bodies.iter().map(|body| {
+            pinned
+                .get(&body.id)
+                .copied()
+                .unwrap_or((body.position.x, body.position.y))
+        })
     }
 
     pub fn extent(&self, pinned: &Positions) -> Option<((f32, f32), (f32, f32))> {
@@ -106,11 +131,7 @@ impl Simulation {
         }
         let mut min = Vector::new(f32::INFINITY, f32::INFINITY);
         let mut max = Vector::new(f32::NEG_INFINITY, f32::NEG_INFINITY);
-        for body in &self.bodies {
-            let (x, y) = pinned
-                .get(&body.id)
-                .copied()
-                .unwrap_or((body.position.x, body.position.y));
+        for (body, (x, y)) in self.bodies.iter().zip(self.positions(pinned)) {
             min.x = min.x.min(x - body.radius);
             min.y = min.y.min(y - body.radius);
             max.x = max.x.max(x + body.radius);
