@@ -12,7 +12,13 @@
     const reduce = matchMedia('(prefers-reduced-motion: reduce)');
     let paused = reduce.matches;
     let scene, mode, play, time = 0, last = 0, current, tick;
-    let peekStart = 0, peekSide = 1, spoken = -10, duration = 0;
+    let peekStart=0, peekSide=1, spoken=-10, duration=0;
+    const directions=[...document.querySelectorAll('.edges button')];
+    const fingers=[...document.querySelectorAll('.sill img')];
+    const requested=params.get('edge');
+    let retreat=null;
+    let cycle=!Peek.edges.includes(requested);
+    let edge=cycle ? 'sill' : requested;
     let level = Number($('#level').value)/100;
     const paint = createPortrait($('#stage'));
 
@@ -45,24 +51,65 @@
         }
     }
 
+    function setCycle(on) {
+        cycle=on;
+        $('#cycle').setAttribute('aria-pressed',String(cycle));
+    }
+    function highlight(next) {
+        for (const button of directions) {
+            button.setAttribute('aria-pressed',String(button.dataset.edge===next));
+        }
+    }
+    function startPeek(next) {
+        retreat=null;
+        edge=next;
+        document.body.dataset.edge=edge;
+        document.body.style.setProperty('--sill-side',peekSide);
+        highlight(edge);
+        // Reduced motion and paused switches hold a readable, fully exposed pose.
+        peekStart=time-(paused ? Peek.hold : 0);
+        play=Motion.playback('showreel',()=>Peek.cues(edge,time-peekStart));
+    }
+    function chooseEdge(next,replay=false) {
+        if (!replay) setCycle(false);
+        const t=time-peekStart;
+        if (paused || t<.24 || t>=7.22) {
+            startPeek(next);
+        } else {
+            // Finish withdrawing from the old edge before moving the window.
+            // Rapid choices replace the destination without restarting the exit.
+            if (!retreat) retreat={at:time,from:current};
+            retreat.next=next;
+            highlight(next);
+        }
+        draw();
+    }
+
     // One clock drives the portrait, window reveal and glints. Pausing also
     // freezes the spring samples so resuming can't introduce a time jump.
     function draw(dt=0) {
         time += dt;
-        play.advance(dt * (mode==='talk' || mode==='showreel' ? 1 : .72));
+        if (retreat && time-retreat.at>=.31) startPeek(retreat.next);
+        if (scene==='peek' && !retreat && time-peekStart>=Peek.duration) {
+            if (edge==='sill') peekSide*=-1;
+            const next=Peek.edges[(Peek.edges.indexOf(edge)+1)%Peek.edges.length];
+            startPeek(cycle ? next : edge);
+        }
+        play.advance(dt * (scene==='peek' || mode==='talk' || mode==='showreel' ? 1 : .72));
         const pose = play.frame();
         const age = time-spoken;
-        const windowPeek = scene==='peek';
-        if (windowPeek) {
-            const t = time-peekStart;
-            const reveal = paused && !dt && t===0 ? 1 : Motion.ease(t,.28,1.2) - Motion.ease(t,6.6,7.23);
-            document.body.style.setProperty('--rise',reveal);
-            document.body.style.setProperty('--peek-x',`calc(var(--note-width) * ${peekSide} * var(--position))`);
-            $('.sill').style.opacity = Motion.ease(reveal,.04,.32);
-            pose.pitch += .26;
-            pose.roll -= 3*peekSide;
-            pose.gazeY += .28;
-            if (t >= 9.2) { peekStart=time; peekSide*=-1; }
+        if (scene==='peek') {
+            const exit=retreat ? Motion.ease(time-retreat.at,0,.31) : 0;
+            if (retreat) {
+                const end=Peek.cues(edge,Peek.duration);
+                for(const key of ['peekX','peekY','angle']) {
+                    pose[key]=retreat.from[key]*(1-exit)+end[key]*exit;
+                }
+            }
+            fingers.forEach((finger,i)=>{
+                const grip=Peek.grip(edge,(retreat?.at ?? time)-peekStart,i)*(1-exit);
+                finger.style.setProperty('--grip',grip);
+            });
         }
         if (scene==='chat') {
             pose.yaw = .55+.42*pose.yaw;
@@ -105,6 +152,7 @@
     }
     function pause(value) {
         paused=value;
+        document.body.classList.toggle('paused',paused);
         icon($('#toggle'),paused?'play':'pause',paused?'Play':'Pause','Space');
         run();
     }
@@ -129,7 +177,14 @@
             button.setAttribute('aria-pressed',active);
             $('#'+button.dataset.view).hidden=!active;
         }
-        if (scene==='peek') {peekStart=time;peekSide=1;}
+        play=null;
+        retreat=null;
+        if (scene==='peek') {
+            startPeek(edge);
+            draw();
+            return;
+        }
+        delete document.body.dataset.edge;
         if (scene==='chat') {
             spoken=time; duration=1.75;
             $('#thread').scrollTop=$('#thread').scrollHeight;
@@ -157,11 +212,12 @@
         paint(current,0,level);
     });
     $('#toggle').onclick=()=>pause(!paused);
+    setCycle(cycle);
+    for(const button of directions) button.onclick=()=>chooseEdge(button.dataset.edge);
+    $('#cycle').onclick=()=>setCycle(!cycle);
     $('#again').onclick=()=>{
-        peekStart=time;
-        peekSide*=-1;
-        play.tap();
-        draw();
+        if (edge==='sill') peekSide*=-1;
+        chooseEdge(retreat?.next || edge,true);
     };
     $('#touch').onclick=()=>{
         if (paused) {
@@ -171,8 +227,14 @@
     window.addEventListener('pointermove',event=>{
         if (paused || event.pointerType==='touch') return;
         const {left,top,width,height}=$('#stage').getBoundingClientRect();
-        const x=(event.clientX-left-width*.5)/(width*.4);
-        const y=(event.clientY-top-height*.54)/(height*.49);
+        // Invert the root transform before aiming. Screen down is local up
+        // while she hangs from the ceiling.
+        const {angle=0,peekX=0,peekY=0}=current;
+        const a=angle*Math.PI/180, cos=Math.cos(a), sin=Math.sin(a);
+        const dx=(event.clientX-left)/width-.5-peekX;
+        const dy=(event.clientY-top)/height-.5-peekY;
+        const x=(dx*cos+dy*sin)/.4;
+        const y=(dy*cos-dx*sin-.05)/.49;
         play.aim(Math.tanh(x),Math.tanh(y));
     },{passive:true});
     document.documentElement.addEventListener('pointerleave',()=>play.leave());
@@ -196,10 +258,20 @@
         if (e.target.closest('input') || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
         if (e.code==='Space' && !e.target.closest('button')) {e.preventDefault();pause(!paused);}
         if (e.code==='KeyF') screenButton.click();
+        if (scene==='peek') {
+            const direction=directions.find(b=>b.getAttribute('aria-keyshortcuts')===e.key);
+            if (direction) {
+                e.preventDefault();
+                chooseEdge(direction.dataset.edge);
+            }
+        }
         if (scene==='portrait' && /^[1-6]$/.test(e.key)) select(expressions[e.key-1]?.[0]||'showreel');
     });
     sky();
-    switchScene(params.has('transparent') ? 'transparent' : ['chat','peek'].includes(params.get('scene')) ? params.get('scene') : 'portrait');
+    const view=params.get('scene');
+    const overlay=params.has('transparent');
+    if (view==='peek' && overlay) document.body.classList.add('peek-overlay');
+    switchScene(view==='peek' ? 'peek' : overlay ? 'transparent' : view==='chat' ? 'chat' : 'portrait');
     pause(paused);
 
     // A private character audition. No library reads, network calls or saved messages.

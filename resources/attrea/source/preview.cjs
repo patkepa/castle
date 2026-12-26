@@ -13,14 +13,15 @@ const actor={moc:bytes('runtime/'+refs.Moc),atlas:bytes('runtime/'+refs.Textures
     physics:bytes('runtime/'+refs.Physics)};
 const sdk=readFileSync(join(merwath,'apps/client/cubism/sdk.js'),'utf8');
 const host=readFileSync(join(live,'cubism-stage.js'),'utf8')
-    .replace(/\binner(Width|Height)\b/g,'canvas.client$1');
+    .replace(/\binner(Width|Height)\b/g,'canvas.client$1')
+    .replace('shortEdge <= 320','shortEdge <= 540');
 const thumbs={};
 for(const name of ['idle','smile','pensive','stern','talk']) {
     thumbs[name]='data:image/png;base64,'+bytes('art/'+name+'.png');
 }
 const scripts=[read('live/motion.js'),sdk,readFileSync(join(live,'cubism.js'),'utf8'),host,
     'window.AttreaData='+JSON.stringify(actor)+';window.AttreaThumbs='+JSON.stringify(thumbs)+';',
-    read('model.js'),read('player.js'),read('stage.js')];
+    read('peek.js'),read('model.js'),read('player.js'),read('stage.js')];
 const tag=code=>'<script>'+code.replace(/<\/script/gi,'<\\/script')+'\n</script>';
 const css=read('stage.css').replace('keep.png','data:image/png;base64,'+bytes('keep.png'));
 const html=read('index.html')

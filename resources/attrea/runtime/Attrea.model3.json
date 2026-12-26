@@ -42,6 +42,26 @@
         {
           "File": "Attrea.review.motion3.json"
         }
+      ],
+      "PeekSill": [
+        {
+          "File": "Attrea.peek-sill.motion3.json"
+        }
+      ],
+      "PeekLeft": [
+        {
+          "File": "Attrea.peek-left.motion3.json"
+        }
+      ],
+      "PeekRight": [
+        {
+          "File": "Attrea.peek-right.motion3.json"
+        }
+      ],
+      "PeekCeiling": [
+        {
+          "File": "Attrea.peek-ceiling.motion3.json"
+        }
       ]
     },
     "Expressions": [

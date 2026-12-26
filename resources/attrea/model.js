@@ -1,6 +1,7 @@
 // Attrea. Coordinates follow source/attrea.png. The inset leaves room for
 // her crown and the tips of the bob to swing inside the square canvas.
 function attrea({path, move, turn, scale, num}) {
+    const peek = typeof module === 'undefined' ? Peek : require('./peek');
     const black = '#060609', white = '#fff', silver = '#b6b8c5', slate = '#656775';
     const ink = d => path(d,black);
     const paper = d => path(d,white);
@@ -107,7 +108,8 @@ function attrea({path, move, turn, scale, num}) {
 
     function draw(add,p) {
         const {yaw,pitch,roll,sway,breath,lean,swing,bounce,sad,angry} = p;
-        const chest = base + move(6*sway+9*yaw,-11*breath+9*sad-7*angry)
+        const gravity=peek.gravity(p.angle);
+        const chest = base + turn(gravity.shoulder,627,660) + move(6*sway+9*yaw,-11*breath+9*sad-7*angry)
             + turn(.22*roll,615,1240);
         const head = base + move(7*sway+17*yaw,18*pitch-10*breath+14*sad)
             + turn(roll*.82,606,820) + scale(1+.033*lean,1+.033*lean,625,675);
@@ -117,16 +119,16 @@ function attrea({path, move, turn, scale, num}) {
         add('Cape',chest,cape);
         add('Collar',chest+move(4*yaw,-2*breath),collar);
         add('Neck',chest,ink('M462 834L544 1062L787 826Z'));
-        add('Left-trail',head+turn(lag+.36*bounce,424,428),leftTrail);
-        add('Right-trail',head+turn(lag-.54*bounce,810,443),rightTrail);
+        add('Left-trail',head+turn(lag+.36*bounce+gravity.bob+gravity.spread,424,428),leftTrail);
+        add('Right-trail',head+turn(lag-.54*bounce+gravity.bob-gravity.spread,810,443),rightTrail);
         add('Head',head+move(9*yaw,6*pitch),silhouette);
         add('Crown',hair+turn(.17*bounce,627,545),crown);
         for (const socket of sockets) eye(add,p,face,socket);
         add('Freckles',face,paper('M724 799H740V815H724Z M747 783H765V801H747Z'));
         mouth(add,p,face);
-        add('Fringe',hair+turn(.67*lag-.24*bounce,624,407),fringe);
+        add('Fringe',hair+turn(.67*lag-.24*bounce+.64*gravity.bob+.75*gravity.spread,624,407),fringe);
         add('Keep',hair,pin);
-        add('Key',hair+turn(-.75*roll-1.6*swing+3*sway,997,455),key);
+        add('Key',hair+turn(gravity.key-.75*roll-1.6*swing+3*sway,997,455),key);
         add('North-pixels',hair+move(-6*sway,5*breath),square(327,103,37));
         add('West-pixels',head+move(7*sway,9*breath),square(80,508,37)+square(121,478,26));
         add('East-pixels',head+move(-8*sway,-9*breath),

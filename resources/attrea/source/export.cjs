@@ -33,5 +33,22 @@ async function build() {
         '<g transform="translate(263 752) scale(.865)">'+fingers+'</g>' +
         '<g transform="translate(991 752) scale(-.865 .865)">'+fingers+'</g>';
     await sharp(svg(cel,1254,846,'0 0 1254 846')).png().toFile(join(root,'art','peek.png'));
+
+    // For side and ceiling overlays the model clips at its canvas edge.
+    // Keep an extra 56 pixels on that side to paint the foreground fingers.
+    const takes=require('../peek');
+    for (const [edge,x,y,angle,crop] of [
+        ['left',1254,627,-90,[416,0,894,1254]],
+        ['right',0,627,90,[-56,0,894,1254]],
+        ['ceiling',627,0,180,[0,-56,1254,1020]]
+    ]) {
+        const pose=takes.sample(edge,takes.hold);
+        const art='<clipPath id="window"><rect width="1254" height="1254"/></clipPath>'+
+            '<g clip-path="url(#window)"><g transform="'+takes.transform(pose)+'">'+model.portrait(pose)+'</g></g>'+
+            `<g transform="translate(${x} ${y}) rotate(${angle})">`+
+            '<g transform="translate(-364 -38) scale(.865)">'+fingers+'</g>'+
+            '<g transform="translate(364 -38) scale(-.865 .865)">'+fingers+'</g></g>';
+        await sharp(svg(art,crop[2],crop[3],crop.join(' '))).png().toFile(join(root,'art','peek-'+edge+'.png'));
+    }
 }
 build().catch(error=>{console.error(error);process.exitCode=1;});

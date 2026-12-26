@@ -13,7 +13,6 @@
     --note-width: min(48vw, 85dvh);
     --ledge: 40dvh;
     --position: .135;
-    --rise: 0;
     --thumb: clamp(44px, 9.5 * var(--unit), 124px);
 }
 * { box-sizing: border-box }
@@ -245,33 +244,108 @@ p { margin: 0 }
 }
 #level::-moz-range-thumb { width: .58em; height: .58em; background: white; transform: rotate(45deg); border: none; border-radius: 0 }
 
-/* The actor and the nearer fingertips follow the same ledge. */
-[data-scene=peek] #performer {
-    left: calc(50% + var(--peek-x));
-    top: var(--ledge);
+/* Stage and hands use one anchor on the selected edge of the note. */
+[data-scene=peek] {
+    --pin-x: calc(50% + var(--note-width)*var(--position)*var(--sill-side));
+    --pin-y: var(--ledge);
+    --actor: translate(-50%,-100%);
+    --grip-angle: 0deg;
+    --note-x: 50%;
+    --note-y: var(--ledge);
+    --note-offset: 0%;
+    --controls-y: max(4dvh,env(safe-area-inset-bottom));
+}
+body:is([data-edge=left],[data-edge=right]) {
+    --peek-size: min(46dvh,38vw);
+    --note-width: min(44vw,76dvh);
+    --note-x: calc(50% - var(--sign)*var(--peek-size)*.317);
+    --note-y: 45dvh;
+    --note-offset: -50%;
+    --pin-x: calc(var(--note-x) + var(--sign)*var(--note-width)*.5);
+    --pin-y: var(--note-y);
+    --grip-angle: calc(90deg * var(--sign));
+}
+body[data-edge=left] { --sign: -1; --actor: translate(-100%,-50%) }
+body[data-edge=right] { --sign: 1; --actor: translate(0,-50%) }
+body[data-edge=ceiling] {
+    --pin-x: 50%;
+    --pin-y: max(12dvh,82px + env(safe-area-inset-top));
+    --peek-size: min(40dvh,39vw);
+    --note-y: 44dvh;
+    --actor: translate(-50%,0);
+    --grip-angle: 180deg;
+}
+[data-scene=peek] #performer, .sill {
+    position: absolute;
+    left: var(--pin-x);
+    top: var(--pin-y);
     width: var(--peek-size);
+}
+[data-scene=peek] #performer {
     height: var(--peek-size);
-    transform: translate(-50%, calc(-63% * var(--rise)));
-    clip-path: inset(-8% -10% calc(100% - 63% * var(--rise)));
+    transform: var(--actor);
+    overflow: hidden;
 }
 [data-scene=peek] #astrolabe { display: none }
+[data-scene=peek] #touch { mask: none }
 #peek {
     position: absolute;
-    top: var(--ledge);
-    left: 50%;
-    transform: translateX(-50%);
-    width: var(--note-width);
+    inset: 0;
+    pointer-events: none;
     text-align: center;
 }
 .note {
+    position: absolute;
+    left: var(--note-x);
+    top: var(--note-y);
+    transform: translate(-50%,var(--note-offset));
+    width: var(--note-width);
+    display: flex;
+    flex-direction: column;
     border: 1px solid #fff9;
     background: linear-gradient(140deg, #31303666, #10101480 40%, #22212950), #19191ef7;
     border-radius: .72em;
     box-shadow: 0 1.6em 4em #02020777, inset 0 4px 14px #fff1;
+    transition: left .24s ease, top .24s ease, transform .24s ease, width .24s ease;
 }
-.sill { position: absolute; width: var(--peek-size); top: 0; left: calc(50% + var(--peek-x)); pointer-events: none }
-.sill img { position: absolute; width: 12%; left: -29%; transform: translateY(-42%); filter: drop-shadow(0 3px 1.5px #0008) }
-.sill img + img { left: 17%; transform: translateY(-42%) scaleX(-1) }
+body:is([data-edge=left],[data-edge=right]) .note { min-height: var(--peek-size) }
+.paused .note { transition: none }
+.sill { height: 0; transform: translateX(-50%) rotate(var(--grip-angle)) }
+.sill img {
+    --flip: 1;
+    position: absolute;
+    width: 12%;
+    top: 0;
+    left: 21%;
+    opacity: var(--grip,0);
+    transform: translateY(calc(-95% + var(--grip,0)*53%)) scale(var(--flip),var(--grip,0));
+    filter: drop-shadow(0 3px 1.5px #0008);
+    transform-origin: 50% 80%;
+}
+.sill img + img { left: 67%; --flip: -1 }
+.ceiling {
+    position: absolute;
+    left: 50%;
+    top: var(--pin-y);
+    width: min(86vw,1.8 * var(--peek-size));
+    height: 1px;
+    background: linear-gradient(90deg,transparent,#ffffffb3 30% 70%,transparent);
+    transform: translateX(-50%);
+    display: none;
+}
+[data-edge=ceiling] .ceiling { display: block }
+.ceiling::before, .ceiling::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 17%;
+    transform: translate(-50%,-50%);
+    width: .56em;
+    height: .88em;
+    background: #fff;
+    clip-path: polygon(50% 0,62% 40%,100% 50%,62% 60%,50% 100%,38% 60%,0 50%,38% 40%);
+}
+.ceiling::after { left: 83% }
 .bar {
     display: flex;
     align-items: center;
@@ -283,13 +357,69 @@ p { margin: 0 }
 .bar span { display: block; width: .58em; height: .58em; border-radius: 50%; background: #97969c; box-shadow: inset 0 1px #fff6 }
 .bar span:last-of-type { margin-right: .83em }
 .bar svg { margin-left: auto }
-article { padding: 1.18em 0 1.58em }
+article { display: grid; align-content: center; flex: 1; padding: 1.18em 0 1.58em }
 article h2 { font: 400 2.16em/1.1 var(--display); letter-spacing: -.03em; margin: 0 0 .4em }
 article p { font-size: 1.25em }
 article .rule { margin: 1em auto 0 }
-#again { margin: .64em auto 0; gap: .7em; min-height: 48px; padding: .35em 1em }
-#again svg { width: 1.76em; height: 1.76em }
-#again:hover { color: #d3cedb }
+.peek-controls {
+    position: absolute;
+    left: 50%;
+    bottom: var(--controls-y);
+    transform: translateX(-50%);
+    pointer-events: auto;
+    font-size: clamp(17px,2.1 * var(--unit),26px);
+    white-space: nowrap;
+}
+.edges, .replay { display: flex; justify-content: center; align-items: center }
+.edges {
+    gap: 1.5em;
+    border-bottom: 1px solid #fff4;
+    margin-bottom: .52em;
+}
+.edges button {
+    position: relative;
+    gap: .45em;
+    color: #d0cdd3;
+    padding: .5em .7em .7em;
+    min-height: 44px;
+}
+.edges button[aria-pressed=true], .peek-controls button:hover { color: white }
+.edges button[aria-pressed=true]::after {
+    content: "";
+    position: absolute;
+    bottom: -1px;
+    height: 2px;
+    width: 100%;
+    background: #fff;
+    box-shadow: 0 0 .45em #fff7;
+}
+.replay { gap: 2em }
+.replay button {
+    gap: .65em;
+    min-height: 44px;
+    padding: .35em;
+    color: #dddbe0;
+}
+#again svg { width: 1.43em; height: 1.43em }
+#cycle span {
+    display: flex;
+    width: 1.72em;
+    padding: .13em;
+    border-radius: 2em;
+    border: 1px solid currentColor;
+    align-items: center;
+    transition: background .2s;
+}
+#cycle span::after {
+    content: "";
+    width: .59em;
+    height: .59em;
+    border-radius: 50%;
+    background: currentColor;
+    transition: transform .2s;
+}
+#cycle[aria-pressed=true] span { background: white; border-color: white }
+#cycle[aria-pressed=true] span::after { background: #151519; transform: translateX(calc(.87em - 2px)) }
 
 [data-scene=chat] #performer { left: 26.5%; --size: min(50vw,86dvh) }
 #chat {
@@ -400,6 +530,25 @@ form svg { width: 1em; stroke-width: 2 }
     .expressions span { right: 50%; transform: translateX(50%); top: 121%; font-size: .85em }
     .expressions span::after { display: none }
     .glitch { width: min(82vw,47dvh); left: 50%; transform: translateX(-50%); bottom: max(3.2dvh,env(safe-area-inset-bottom)) }
+    [data-scene=peek] { --controls-y: max(5.5dvh,env(safe-area-inset-bottom)) }
+    body:is([data-edge=left],[data-edge=right]) {
+        --peek-size: min(57vw,42dvh);
+        --note-width: min(55vw,59dvh);
+        --note-y: 47dvh;
+    }
+    body:is([data-edge=left],[data-edge=right]) .note { font-size: min(3.75vw,2.1dvh) }
+    body:is([data-edge=left],[data-edge=right]) article { padding-inline: .87em }
+    body:is([data-edge=left],[data-edge=right]) article h2 { font-size: 1.67em }
+    body:is([data-edge=left],[data-edge=right]) article .rule { width: 72% }
+    body[data-edge=ceiling] {
+        --pin-y: max(17dvh,120px + env(safe-area-inset-top));
+        --peek-size: min(73vw,34dvh);
+        --note-y: 45dvh;
+    }
+    .peek-controls { width: min(93vw,28em); font-size: min(4.34vw,23px) }
+    .edges { gap: 0; justify-content: space-between }
+    .edges button { padding-inline: .24em; gap: .26em }
+    .edges svg { width: 1em }
     article h2 { font-size: 1.93em }
     article p { font-size: 1.1em }
     [data-scene=chat] #performer { --size: min(98vw,45dvh); left: 50% }
@@ -420,6 +569,12 @@ form svg { width: 1em; stroke-width: 2 }
     form { margin-top: .75em }
     form input { font-size: max(16px, .87em) }
 }
+@media (max-height: 630px) and (orientation: portrait) {
+    [data-scene=peek] { --controls-y: max(1.8dvh,env(safe-area-inset-bottom)) }
+    [data-scene=peek] .note { font-size: min(4vw,2.38dvh) }
+    [data-scene=peek] article { padding-block: .9em }
+    body[data-edge=ceiling] { --peek-size: 30dvh }
+}
 @media (max-height: 570px) and (orientation: landscape) {
     :root { --thumb: min(9.3dvh,8vw); --note-width: min(62vw,104dvh); --peek-size: 42dvh }
     header { padding-top: 0 }
@@ -438,12 +593,34 @@ form svg { width: 1em; stroke-width: 2 }
     #suggestions button { min-height: 30px; padding: .4em 1em }
     article { padding: .75em 0 }
     article .rule { margin-top: .5em }
-    #again { margin-top: .1em; min-height: 35px }
+    [data-scene=peek] {
+        --controls-y: max(1.7dvh,env(safe-area-inset-bottom));
+        --ledge: 39dvh;
+        --peek-size: 37dvh;
+    }
+    body:is([data-edge=left],[data-edge=right]) { --note-width: min(57vw,99dvh); --note-y: 46dvh }
+    body[data-edge=ceiling] { --pin-y: max(15dvh,55px); --peek-size: 30dvh; --note-y: 40dvh }
+    .peek-controls { display: flex; gap: 1.6em; align-items: center; font-size: min(2.2vw,15px) }
+    .edges { margin: 0; gap: .3em }
+    .edges button { padding: .32em; min-height: 36px }
+    .replay { gap: .7em }
+    .replay button { min-height: 36px }
+    .note { font-size: min(3dvh,13px) }
+    article h2 { font-size: 1.8em; margin-bottom: .24em }
+    article p { font-size: 1.15em }
 }
 [data-scene=transparent], [data-scene=transparent] main { background: transparent }
 [data-scene=transparent] :is(header,.sky,#astrolabe,section) { display:none }
 [data-scene=transparent] #performer { --size: min(91vw,91dvh); top: auto; bottom:0 }
 [data-scene=transparent] #touch { mask: none }
+.peek-overlay, .peek-overlay main { background: transparent }
+.peek-overlay :is(header,.sky,#peek) { display:none }
+.peek-overlay #performer {
+    --peek-size: min(100vw,100dvh);
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%,-50%);
+}
 @media (prefers-reduced-motion: reduce) {
     * { transition: none !important }
 }

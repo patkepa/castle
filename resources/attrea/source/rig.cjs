@@ -1,5 +1,6 @@
 // Cubism keyforms in PSD coordinates. The parent of a mesh moves its
 // local coordinate system, so gaze stays relative to the turning face.
+const peek = require('../peek');
 const unit = [-1,0,1];
 const angles = [-30,0,30];
 const lids = [0,.055,.12,.55,1];
@@ -10,6 +11,8 @@ const parameters = [
     ['BrowLY','Left brow'], ['BrowRY','Right brow'],
     ['MouthOpenY','Speech',[0,.25,.6,1]], ['MouthForm','Smile'],
     ['Breath','Breathing',[0,.5,1],.5],
+    ['PeekX','Window offset X',[-1.2,0,1.2]], ['PeekY','Window offset Y',[-1.2,0,1.2]],
+    ['PeekAngle','Lean and inversion',Array.from({length:19},(_,i)=>(i-5)*15)],
     ['HairFront','Lightning fringe'], ['HairSide','Bob and pixels'], ['HairBack','Key chain']
 ].map(([key,name,keys=unit,rest=0])=>({id:'Param'+key,name,keys,rest}));
 
@@ -44,7 +47,14 @@ function geometry(parts) {
     // Keep the hem on the canvas as the shoulders rise. The upper head plane
     // turns with the bangs. The features travel farther across the cheek.
     const head=[0,0,1254,1050];
-    warp('Chest',null,[-110,-80,1474,1334],12,14,['ParamBreath'],(x,y,v)=>{
+    const stage=[-270,-270,1794,1794];
+    warp('Entrance',null,stage,2,2,['ParamPeekX','ParamPeekY'],
+        (x,y,u,v)=>[x+1254*u,y+1254*v]);
+    warp('Lean','Entrance',stage,2,2,['ParamPeekAngle'],(x,y,a)=>{
+        const k=peek.scale(a);
+        return rotate(627+k*(x-627),627+k*(y-627),627,627,a);
+    });
+    warp('Chest','Lean',[-110,-80,1474,1334],12,14,['ParamBreath'],(x,y,v)=>{
         const lift=(v*2-1)*Math.min(1,Math.max(0,(1254-y)/260));
         return [x+.017*(x-627)*lift*Math.max(0,y-640)/540,y-11*lift];
     });
@@ -59,12 +69,16 @@ function geometry(parts) {
         const u=(x-610)/370;
         return [x+(18-8*u*u)*a/30,y-11*b/30];
     });
-    mesh('Cape','Chest',15,12);
-    mesh('Collar','Chest',12,7,['ParamAngleX'],(x,y,a)=>[x+4*a/30,y]);
-    mesh('Neck','Chest',6,5);
+    warp('Shoulder','Chest',stage,3,3,['ParamPeekAngle'],(x,y,a)=>
+        rotate(x,y,627,660,peek.gravity(a).shoulder));
+    mesh('Cape','Shoulder',15,12);
+    mesh('Collar','Shoulder',12,7,['ParamAngleX'],(x,y,a)=>[x+4*a/30,y]);
+    mesh('Neck','Shoulder',6,5);
     for(const [name,cx] of [['Left-trail',444],['Right-trail',790]]) {
-        mesh(name,'HeadTurn',12,12,['ParamHairSide'],(x,y,v)=>
-            rotate(x,y,cx,472,v*4*Math.max(0,(y-450)/540)));
+        mesh(name,'HeadTurn',12,12,['ParamHairSide','ParamPeekAngle'],(x,y,v,a)=>{
+            const {bob,spread}=peek.gravity(a);
+            return rotate(x,y,cx,472,v*4*Math.max(0,(y-450)/540)+bob+(cx<627?spread:-spread));
+        });
     }
     mesh('Head','HeadTurn',14,14);
     mesh('Crown','HeadTurn',16,14,['ParamHairFront'],(x,y,v)=>
@@ -102,16 +116,18 @@ function geometry(parts) {
         const mood=(16-34*u*u-5*u)*happy+(29*u*u+12*u-19)*worried;
         return [612.6+(x-612.6)*width,shut+(y-shut)*gap+mood*(1-round)+round*13*u];
     });
-    mesh('Fringe','HeadTurn',10,16,['ParamHairFront'],(x,y,k)=>
-        rotate(x,y,624,431,k*3.4*Math.max(0,(y-415)/405)));
+    mesh('Fringe','HeadTurn',10,16,['ParamHairFront','ParamPeekAngle'],(x,y,k,a)=>{
+        const {bob,spread}=peek.gravity(a);
+        return rotate(x,y,624,431,k*3.4*Math.max(0,(y-415)/405)+.64*bob+.75*spread);
+    });
     mesh('Keep','HeadTurn',7,6);
-    mesh('Key','HeadTurn',6,9,['ParamHairBack','ParamAngleZ'],(x,y,k,z)=>
-        rotate(x,y,960,476,10*k-z*.18));
+    mesh('Key','HeadTurn',6,9,['ParamHairBack','ParamAngleZ','ParamPeekAngle'],(x,y,k,z,a)=>
+        rotate(x,y,960,476,10*k-z*.18+peek.gravity(a).key));
     for (const [part,dir] of [['North',0],['West',-1],['East',1]]) {
         mesh(part+'-pixels','HeadTurn',4,6,['ParamHairSide','ParamBreath'],
             (x,y,k,v)=>[x+14*k+dir*6*(2*v-1),y+9*(2*v-1)*(dir||1)]);
     }
-    mesh('Star','Chest',8,6,['ParamAngleZ'],(x,y,z)=>rotate(x,y,550,1062,z*.09));
+    mesh('Star','Shoulder',8,6,['ParamAngleZ'],(x,y,z)=>rotate(x,y,550,1062,z*.09));
     return {warps,meshes,parameters,canvas:[627,627,1254,1254]};
 }
 module.exports={geometry};

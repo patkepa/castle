@@ -62,6 +62,21 @@
       "GroupId": ""
     },
     {
+      "Id": "ParamPeekX",
+      "Name": "Window offset X",
+      "GroupId": ""
+    },
+    {
+      "Id": "ParamPeekY",
+      "Name": "Window offset Y",
+      "GroupId": ""
+    },
+    {
+      "Id": "ParamPeekAngle",
+      "Name": "Lean and inversion",
+      "GroupId": ""
+    },
+    {
       "Id": "ParamHairFront",
       "Name": "Lightning fringe",
       "GroupId": ""

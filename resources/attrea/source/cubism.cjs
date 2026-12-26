@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const {readFileSync,writeFileSync,mkdirSync} = require('node:fs');
 const {join,resolve} = require('node:path');
 const {geometry} = require('./rig.cjs');
+const peek = require('../peek');
 const root = join(__dirname,'..');
 const leaders = resolve(process.argv[2] || join(root,'../../../merwath'),'assets/leaders');
 const {compile} = require(join(leaders,'extritto/moc.cjs'));
@@ -53,6 +54,32 @@ async function pack() {
     return {parts,texture};
 }
 
+// Export the same choreography as 60 fps linear keys, folding constant holds.
+// Resting physics controls stay out of the motion curves.
+function peekMotion(edge) {
+    const {parameters}=require(join(leaders,'live/cubism'));
+    const fps=60, count=fps*peek.duration;
+    const poses=Array.from({length:count},(_,i)=>{
+        const pose=peek.sample(edge,i/fps);
+        return {...parameters(pose,'performance'),...peek.parameters(pose)};
+    });
+    poses.push(poses[0]);
+    let segments=0;
+    const curves=Object.keys(poses[0]).map(Id=>{
+        const values=poses.map(p=>+p[Id].toFixed(4));
+        const Segments=[0,values[0]];
+        for (let i=1;i<=count;i++) {
+            if (values[i-1]===values[i] && values[i]===values[i+1]) continue;
+            Segments.push(0,+(i/fps).toFixed(6),values[i]);
+            segments++;
+        }
+        return {Target:'Parameter',Id,Segments};
+    });
+    return {Version:3,Meta:{Duration:peek.duration,Fps:fps,Loop:true,AreBeziersRestricted:true,
+        CurveCount:curves.length,TotalSegmentCount:segments,TotalPointCount:segments+curves.length,
+        UserDataCount:0,TotalUserDataSize:0,FadeInTime:0,FadeOutTime:0},Curves:curves,UserData:[]};
+}
+
 async function build() {
     const {parts,texture}=await pack();
     const scene=geometry(parts);
@@ -82,6 +109,14 @@ async function build() {
     json(files.DisplayInfo,display);
     json('Attrea.model3.json',base);
     const take=performanceFiles(join(runtime,'Attrea.model3.json'),true);
+    const manifest=JSON.parse(take.files.get('Attrea.model3.json'));
+    for (const edge of peek.edges) {
+        const File='Attrea.peek-'+edge+'.motion3.json';
+        const group='Peek'+edge[0].toUpperCase()+edge.slice(1);
+        manifest.FileReferences.Motions[group]=[{File}];
+        save(File,JSON.stringify(peekMotion(edge))+'\n');
+    }
+    take.files.set('Attrea.model3.json',JSON.stringify(manifest,null,2)+'\n');
     for(const [file,data] of take.files) save(file,data);
     console.log(scene.meshes.length+' ArtMeshes, '+scene.warps.length+' warps, '+
         scene.parameters.length+' parameters, '+scene.meshes.reduce((n,m)=>n+m.triangles.length/3,0)+' triangles');

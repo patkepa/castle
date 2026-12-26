@@ -78,10 +78,8 @@
         </section>
 
         <section id="peek" aria-label="Window peek" hidden>
+            <div class="ceiling" aria-hidden="true"></div>
             <div class="note">
-                <div class="sill" aria-hidden="true">
-                    <img src="grip.svg" alt=""><img src="grip.svg" alt="">
-                </div>
                 <div class="bar">
                     <span></span><span></span><span></span>Castle
                     <svg viewBox="0 0 26 20"><path d="M13 4Q8 1 1 3v15q7-2 12 1 5-3 12-1V3Q18 1 13 4V19"/></svg>
@@ -92,9 +90,31 @@
                     <div class="rule"><svg><use href="#star"/></svg></div>
                 </article>
             </div>
-            <button type="button" id="again">
-                <svg viewBox="0 0 36 36"><circle cx="18" cy="18" r="17"/><path d="M17 11a7.5 7.5 0 1 1-6.4 8M20 7l-4 4 4 4"/></svg>Peek again
-            </button>
+            <div class="sill" aria-hidden="true">
+                <img src="grip.svg" alt=""><img src="grip.svg" alt="">
+            </div>
+            <div class="peek-controls">
+                <div class="edges" role="group" aria-label="Peek direction">
+                    <button type="button" data-edge="sill" aria-keyshortcuts="ArrowDown">
+                        <svg viewBox="0 0 24 24"><path d="M2 20H22M12 16V4M6 10l6-6 6 6"/></svg>Sill
+                    </button>
+                    <button type="button" data-edge="left" aria-keyshortcuts="ArrowLeft">
+                        <svg viewBox="0 0 24 24"><path d="M20 2V22M16 12H4M10 6l-6 6 6 6"/></svg>Left
+                    </button>
+                    <button type="button" data-edge="right" aria-keyshortcuts="ArrowRight">
+                        <svg viewBox="0 0 24 24"><path d="M4 2V22M8 12H20M14 6l6 6-6 6"/></svg>Right
+                    </button>
+                    <button type="button" data-edge="ceiling" aria-keyshortcuts="ArrowUp">
+                        <svg viewBox="0 0 24 24"><path d="M2 4H22M12 8V20M6 14l6 6 6-6"/></svg>Ceiling
+                    </button>
+                </div>
+                <div class="replay">
+                    <button type="button" id="again">
+                        <svg viewBox="0 0 36 36"><circle cx="18" cy="18" r="17"/><path d="M17 11a7.5 7.5 0 1 1-6.4 8M20 7l-4 4 4 4"/></svg>Peek again
+                    </button>
+                    <button type="button" id="cycle" aria-pressed="false"><span></span>Cycle all</button>
+                </div>
+            </div>
         </section>
 
         <section id="chat" aria-label="Chat preview" hidden>
@@ -116,6 +136,7 @@
         </section>
     </main>
     <script src="live/motion.js"></script>
+    <script src="peek.js"></script>
     <script src="model.js"></script>
     <script src="player.js"></script>
     <script src="stage.js"></script>

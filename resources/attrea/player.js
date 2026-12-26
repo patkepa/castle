@@ -94,7 +94,8 @@ function createPortrait(stage) {
     }
     function drawLive(pose,dt) {
         try {
-            if (renderer.draw(pose,dt,false)) stage.dataset.renderer='live2d';
+            const values={...CubismPose.parameters(pose,'performance'),...Peek.parameters(pose)};
+            if (renderer.drawParameters(values,dt,false)) stage.dataset.renderer='live2d';
         } catch (error) {
             fallback();
             console.warn('Using the vector portrait',error);
@@ -119,6 +120,9 @@ function createPortrait(stage) {
 
     return (pose,dt,amount) => {
         lastPose=pose;
+        const placement=Peek.transform(pose);
+        drawing.setAttribute('transform',placement);
+        echoes.setAttribute('transform',placement);
         model.draw(add,pose);
         if (renderer) drawLive(pose,dt);
         glitch(pose.clock,amount);
