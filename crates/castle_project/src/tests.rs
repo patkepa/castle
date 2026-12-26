@@ -337,6 +337,54 @@ fn a_busy_checkpoint_retries_only_the_checkpoint_after_an_edit() -> Result<()> {
 }
 
 #[test]
+fn scanned_source_edits_commit_once_and_keep_other_changes_detectable() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let project = temp.path().join("notes.castle");
+    Project::create(&project)?;
+    Project::open(&project)?.enable_sync("https://castle.example")?;
+    let mut library = Library::open(&project)?;
+    let before = library.project.header()?.1;
+    let note = library.root.join("notes/one.md");
+    let other = library.root.join("notes/other.md");
+    fs::write(&note, "First")?;
+    let scan = library.scan_live_files(|_, _| {})?;
+    library.commit_live_file(scan, Some(&note))?;
+    assert!(library.upload_requested);
+    assert_eq!(library.project.header()?.1, before + 1);
+    library.upload_requested = false;
+
+    let unchanged = library.scan_live_files(|_, _| {})?;
+    library.commit_live_file(unchanged, None)?;
+    assert!(!library.upload_requested);
+    assert_eq!(library.project.header()?.1, before + 1);
+
+    let scan = library.scan_live_files(|_, _| {})?;
+    fs::write(&note, "Second")?;
+    fs::write(&other, "Arrived while saving")?;
+    library.commit_live_file(scan, Some(&note))?;
+    assert!(library.upload_requested);
+    assert_eq!(library.project.header()?.1, before + 2);
+
+    // A preceding change in the working tree must join the next commit.
+    let scan = library.scan_live_files(|_, _| {})?;
+    fs::write(&note, "Third")?;
+    library.commit_live_file(scan, Some(&note))?;
+    library.commit()?;
+    assert_eq!(library.project.header()?.1, before + 3);
+    drop(library);
+    let reopened = Library::open(&project)?;
+    assert_eq!(
+        fs::read_to_string(reopened.root.join("notes/one.md"))?,
+        "Third"
+    );
+    assert_eq!(
+        fs::read_to_string(reopened.root.join("notes/other.md"))?,
+        "Arrived while saving"
+    );
+    Ok(())
+}
+
+#[test]
 fn failed_journal_write_rolls_back_content_and_can_be_retried() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("offline.castle");

@@ -60,6 +60,10 @@ struct Stamp {
 impl Stamp {
     fn read(path: &Path) -> Result<Self> {
         let metadata = path.symlink_metadata()?;
+        Self::from_metadata(path, &metadata)
+    }
+
+    fn from_metadata(path: &Path, metadata: &fs::Metadata) -> Result<Self> {
         ensure!(
             metadata.is_dir() || metadata.is_file(),
             "Unsupported file type: {}",
@@ -76,7 +80,7 @@ impl Stamp {
             }
         };
         Ok(Self {
-            identity: file_identity::read(path, &metadata)?,
+            identity: file_identity::read(path, metadata)?,
             directory: metadata.is_dir(),
             size: if metadata.is_dir() { 0 } else { metadata.len() },
             modified_ns,
@@ -85,22 +89,34 @@ impl Stamp {
 }
 
 fn scan(root: &Path) -> Result<BTreeMap<String, Stamp>> {
+    scan_with(root, |_, _| {})
+}
+
+fn project_path(root: &Path, file: &Path) -> Result<String> {
+    let relative = file
+        .strip_prefix(root)?
+        .to_str()
+        .context("Project filenames must be UTF-8")?;
+    let path = if std::path::MAIN_SEPARATOR == '/' {
+        relative.to_owned()
+    } else {
+        relative.replace(std::path::MAIN_SEPARATOR, "/")
+    };
+    validate_path(&path)?;
+    Ok(path)
+}
+
+fn scan_with(
+    root: &Path,
+    mut inspect: impl FnMut(&Path, &fs::Metadata),
+) -> Result<BTreeMap<String, Stamp>> {
     let mut list = BTreeMap::new();
     for item in WalkDir::new(root).min_depth(1) {
         let item = item?;
-        let path = item
-            .path()
-            .strip_prefix(root)?
-            .components()
-            .map(|c| {
-                c.as_os_str()
-                    .to_str()
-                    .context("Project filenames must be UTF-8")
-            })
-            .collect::<Result<Vec<_>>>()?
-            .join("/");
-        validate_path(&path)?;
-        list.insert(path, Stamp::read(item.path())?);
+        let path = project_path(root, item.path())?;
+        let metadata = item.path().symlink_metadata()?;
+        list.insert(path, Stamp::from_metadata(item.path(), &metadata)?);
+        inspect(item.path(), &metadata);
     }
     Ok(list)
 }
@@ -820,6 +836,12 @@ pub struct Library {
     moves: HashMap<String, String>,
 }
 
+/// A preflight scan of the private working tree, valid for one file edit.
+pub struct LiveFileScan {
+    root: PathBuf,
+    entries: BTreeMap<String, Stamp>,
+}
+
 struct PendingCheckpoint {
     warning: String,
     retry_at: Instant,
@@ -1002,6 +1024,51 @@ impl Library {
         Ok(())
     }
 
+    /// Let the editor check its published catalog during the project scan.
+    pub fn scan_live_files(
+        &self,
+        inspect: impl FnMut(&Path, &fs::Metadata),
+    ) -> Result<LiveFileScan> {
+        Ok(LiveFileScan {
+            root: self.root.clone(),
+            entries: scan_with(&self.root, inspect)?,
+        })
+    }
+
+    /// Only the command's file may have changed since preflight. If another
+    /// edit was already pending, rediscover the full transaction as usual.
+    pub fn commit_live_file(&mut self, mut scan: LiveFileScan, file: Option<&Path>) -> Result<()> {
+        ensure!(scan.root == self.root, "Scan belongs to another library");
+        let Some(file) = file else {
+            if !self.moves.is_empty() || scan.entries != self.known {
+                return self.commit_live_edit();
+            }
+            self.try_live_checkpoint(Duration::from_millis(100));
+            return Ok(());
+        };
+        let relative = project_path(&self.root, file)?;
+        // A newly created path is scanned after creation, a replacement
+        // before writing. Otherwise a command may also have made parents.
+        if !scan.entries.contains_key(&relative) {
+            return self.commit_live_edit();
+        }
+        if !self.known.contains_key(&relative) {
+            scan.entries.remove(&relative);
+        }
+        if !self.moves.is_empty() || scan.entries != self.known {
+            return self.commit_live_edit();
+        }
+        let stamp = Stamp::read(file)?;
+        ensure!(
+            !stamp.directory && file.canonicalize()? == file,
+            "Invalid project file"
+        );
+        scan.entries.insert(relative, stamp);
+        self.commit_scanned(scan.entries)?;
+        self.try_live_checkpoint(Duration::from_millis(100));
+        Ok(())
+    }
+
     pub fn checkpoint_warning(&self) -> Option<&str> {
         self.pending_checkpoint
             .as_ref()
@@ -1048,6 +1115,10 @@ impl Library {
     /// roll back working files must distinguish these two failure points.
     fn commit_changes(&mut self) -> Result<()> {
         let current = scan(&self.root)?;
+        self.commit_scanned(current)
+    }
+
+    fn commit_scanned(&mut self, current: BTreeMap<String, Stamp>) -> Result<()> {
         if self
             .project
             .apply(&self.root, &self.known, &current, &self.moves)?

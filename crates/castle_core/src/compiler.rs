@@ -188,7 +188,39 @@ pub fn compile_library(options: &CompileOptions) -> Result<CastleCompilation> {
         }
     }
 
-    compile_notes(library_root, repository_root, &sections, notes)
+    compile_notes(library_root, repository_root, &sections, notes, None)
+}
+
+/// The caller has verified that this is the only new working file. Revisit
+/// link resolution (including previously missing targets) using the existing
+/// parsed sources, in the same order as a fresh discovery.
+pub(crate) fn compile_added_source(
+    previous: &CastleCompilation,
+    path: &Path,
+) -> Result<CastleCompilation> {
+    let root = &previous.library_root;
+    let sections = source_sections(root)?;
+    let relative = path.strip_prefix(root)?;
+    let section = sections
+        .iter()
+        .find(|section| relative.starts_with(&section.id))
+        .context("Castle could not find the new note's collection.")?;
+    let note = read_note(
+        section,
+        &root.join(&section.id),
+        path,
+        root,
+        &BTreeMap::new(),
+    )?;
+    let mut sources = previous.source_notes.clone();
+    sources.push(Arc::new(note));
+    compile_notes(
+        root.clone(),
+        previous.repository_root.clone(),
+        &sections,
+        sources,
+        Some(previous),
+    )
 }
 
 pub(crate) fn compile_source_override(
@@ -239,14 +271,14 @@ pub fn compile_source_overrides(
         changed_indexes.insert(index);
     }
 
-    // These fields participate in Obsidian link resolution. When one changes,
-    // every note may resolve differently, so use the conservative full path.
+    // A changed identity can also change the text or target of existing links.
     if obsidian_identity_changed || previous.compiled_notes.len() != source_notes.len() {
         return compile_notes(
             previous.library_root.clone(),
             previous.repository_root.clone(),
             &sections,
             source_notes,
+            (previous.compiled_notes.len() == previous.source_notes.len()).then_some(previous),
         );
     }
 
@@ -279,7 +311,10 @@ pub fn compile_source_overrides(
         record_count,
         record_warnings,
         Arc::clone(&previous.note_links),
-        Some(previous),
+        Some(Reuse {
+            previous,
+            positions: None,
+        }),
     )?;
     log_compile_phase("compile_source_overrides_total", compile_started);
     Ok(compilation)
@@ -300,11 +335,43 @@ pub fn compile_changed_sources(
     compile_source_overrides(previous, &source_overrides)
 }
 
+/// Edits keep catalog positions stable. On insertion, find the previous
+/// position by filename, since an editor may also have supplied an explicit ID.
+struct Reuse<'a> {
+    previous: &'a CastleCompilation,
+    positions: Option<HashMap<&'a str, usize>>,
+}
+
+impl<'a> Reuse<'a> {
+    fn new(previous: &'a CastleCompilation, count: usize) -> Self {
+        let positions = (previous.source_notes.len() != count).then(|| {
+            previous
+                .source_notes
+                .iter()
+                .enumerate()
+                .map(|(i, note)| (note.source_file.as_str(), i))
+                .collect()
+        });
+        Self {
+            previous,
+            positions,
+        }
+    }
+
+    fn index(&self, index: usize, note: &SourceNote) -> Option<usize> {
+        match &self.positions {
+            Some(positions) => positions.get(note.source_file.as_str()).copied(),
+            None => Some(index),
+        }
+    }
+}
+
 fn compile_notes(
     library_root: PathBuf,
     repository_root: PathBuf,
     sections: &[SectionDefinition],
     mut source_notes: Vec<Arc<SourceNote>>,
+    previous: Option<&CastleCompilation>,
 ) -> Result<CastleCompilation> {
     let compile_started = Instant::now();
     let section_order = sections
@@ -313,42 +380,90 @@ fn compile_notes(
         .map(|(index, section)| (section.id.as_str(), index))
         .collect::<HashMap<_, _>>();
     source_notes.sort_by(|left, right| {
-        if left.section == "journal" && right.section == "journal" {
-            return locale_compare(&right.relative_path, &left.relative_path);
-        }
-        section_order
-            .get(left.section.as_str())
-            .cmp(&section_order.get(right.section.as_str()))
-            .then_with(|| locale_compare(&left.relative_path, &right.relative_path))
+        let order = if left.section == "journal" && right.section == "journal" {
+            locale_compare(&right.relative_path, &left.relative_path)
+        } else {
+            section_order
+                .get(left.section.as_str())
+                .cmp(&section_order.get(right.section.as_str()))
+                .then_with(|| locale_compare(&left.relative_path, &right.relative_path))
+        };
+        // WalkDir discovers equally collated paths in component order.
+        order.then_with(|| Path::new(&left.relative_path).cmp(Path::new(&right.relative_path)))
     });
     let records_started = Instant::now();
     let (record_count, record_warnings) = validate_records(&source_notes, &library_root)?;
-    let asset_files = list_asset_files(&library_root)?;
+    let asset_files = match previous {
+        Some(old) => old.asset_files.clone(),
+        None => list_asset_files(&library_root)?,
+    };
+    let reuse = previous.map(|old| Reuse::new(old, source_notes.len()));
     log_compile_phase("records_and_assets", records_started);
     let obsidian_started = Instant::now();
     let note_links = Arc::new(OnceLock::new());
     let links = || {
         note_links.get_or_init(|| {
-            NoteLinkIndex(create_obsidian_index(
+            let started = Instant::now();
+            let index = NoteLinkIndex(create_obsidian_index(
                 &source_notes,
                 &asset_files,
                 &library_root,
-            ))
+            ));
+            log_compile_phase("link_index", started);
+            index
         })
     };
     let mut notes = source_notes
         .par_iter()
         .with_min_len(128)
-        .map(|source| Arc::new(transform_note(source, links)))
+        .enumerate()
+        .map(|(i, source)| {
+            let prior = reuse.as_ref().and_then(|reuse| {
+                let old = reuse.previous;
+                let j = reuse.index(i, source)?;
+                Arc::ptr_eq(source, &old.source_notes[j]).then(|| &old.compiled_notes[j])
+            });
+            if let Some(old) = prior
+                && !source.content.contains("[[")
+            {
+                return Arc::clone(old);
+            }
+            let mut note = transform_note(source, links);
+            if let Some(old) = prior
+                && note.content == old.content
+                && note.obsidian_diagnostics == old.obsidian_diagnostics
+                && note.obsidian_replacement_count == old.obsidian_replacement_count
+            {
+                return Arc::clone(old);
+            }
+            derive_note_fields(&mut note);
+            Arc::new(note)
+        })
         .collect::<Vec<_>>();
-    update_note_connections(&source_notes, &mut notes, None);
-    log_compile_phase("obsidian_and_connections", obsidian_started);
-
-    let derived_started = Instant::now();
-    notes.par_iter_mut().with_min_len(128).for_each(|note| {
-        derive_note_fields(Arc::make_mut(note));
+    log_compile_phase("transform_and_derive", obsidian_started);
+    let connections_started = Instant::now();
+    // Titles and aliases can change the rendered links, but leave ordinary
+    // Markdown targets, IDs and the order used for suggestions intact.
+    let stable = previous.filter(|old| {
+        old.source_notes.len() == source_notes.len()
+            && old
+                .source_notes
+                .iter()
+                .zip(&source_notes)
+                .all(|(a, b)| a.id == b.id && a.source_file == b.source_file)
     });
-    log_compile_phase("note_derived_fields", derived_started);
+    if let Some(old) = stable {
+        let changed = notes
+            .iter()
+            .zip(&old.compiled_notes)
+            .enumerate()
+            .filter_map(|(i, (note, prior))| (!Arc::ptr_eq(note, prior)).then_some(i))
+            .collect();
+        update_note_connections(&source_notes, &mut notes, Some((old, &changed)));
+    } else {
+        update_note_connections(&source_notes, &mut notes, None);
+    }
+    log_compile_phase("connections", connections_started);
 
     let compilation = finalize_compilation(
         library_root,
@@ -360,7 +475,7 @@ fn compile_notes(
         record_count,
         record_warnings,
         note_links,
-        None,
+        reuse,
     )?;
     log_compile_phase("compile_notes_total", compile_started);
     Ok(compilation)
@@ -377,7 +492,7 @@ fn finalize_compilation(
     record_count: usize,
     record_warnings: Vec<String>,
     note_links: Arc<OnceLock<NoteLinkIndex>>,
-    previous: Option<&CastleCompilation>,
+    reuse: Option<Reuse<'_>>,
 ) -> Result<CastleCompilation> {
     let domains_started = Instant::now();
     let obsidian_diagnostics = notes
@@ -394,18 +509,27 @@ fn finalize_compilation(
         .map(AsRef::as_ref)
         .collect::<Vec<_>>();
     let configuration = load_castle_configuration(&repository_root)?;
-    // Incremental compilation preserves source positions and rebuilds from
-    // scratch when link resolution changes. Backlinks alone don't affect
-    // the domain models, so compare the inputs before backlink expansion.
-    let unchanged = |old: &CastleCompilation, section: &str| {
+    // Inserting or retitling another note can change rendered text and
+    // outgoing task links even when the Markdown itself has not changed.
+    // Backlinks and suggested notes do not feed the domain models.
+    let unchanged = |reuse: &Reuse, i: usize| {
+        let old = reuse.previous;
+        reuse.index(i, &source_notes[i]).is_some_and(|j| {
+            Arc::ptr_eq(&source_notes[i], &old.source_notes[j])
+                && (Arc::ptr_eq(&notes[i], &old.compiled_notes[j])
+                    || (notes[i].content == old.compiled_notes[j].content
+                        && notes[i].outgoing_note_ids == old.compiled_notes[j].outgoing_note_ids))
+        })
+    };
+    let same_section = |reuse: &Reuse, section: &str| {
         source_notes
             .iter()
-            .zip(&old.source_notes)
-            .all(|(note, prior)| note.section != section || Arc::ptr_eq(note, prior))
+            .enumerate()
+            .all(|(i, note)| note.section != section || unchanged(reuse, i))
     };
-    let same_people = previous.filter(|old| unchanged(old, "people"));
-    let tasks = if let Some(old) = same_people.filter(|old| unchanged(old, "tasks")) {
-        old.knowledge_base.tasks.clone()
+    let same_people = reuse.as_ref().filter(|old| same_section(old, "people"));
+    let tasks = if let Some(old) = same_people.filter(|old| same_section(old, "tasks")) {
+        old.previous.knowledge_base.tasks.clone()
     } else {
         build_tasks(
             &notes
@@ -416,8 +540,8 @@ fn finalize_compilation(
             &people,
         )?
     };
-    let calendar_events = if let Some(old) = same_people.filter(|old| unchanged(old, "events")) {
-        old.knowledge_base.calendar_events.clone()
+    let calendar_events = if let Some(old) = same_people.filter(|old| same_section(old, "events")) {
+        old.previous.knowledge_base.calendar_events.clone()
     } else {
         build_calendar_events(
             &notes
@@ -432,10 +556,19 @@ fn finalize_compilation(
         !configuration.owner_note_id.is_empty() && note.id == configuration.owner_note_id
     });
     let relationship_graph = if let Some(old) = same_people.filter(|old| {
-        old.configuration == configuration
-            && owner.is_none_or(|i| Arc::ptr_eq(&source_notes[i], &old.source_notes[i]))
+        old.previous.configuration == configuration
+            && match owner {
+                Some(i) => unchanged(old, i),
+                None => {
+                    configuration.owner_note_id.is_empty()
+                        || !old
+                            .previous
+                            .source_files_by_note_id
+                            .contains_key(&configuration.owner_note_id)
+                }
+            }
     }) {
-        Arc::clone(&old.relationship_graph)
+        Arc::clone(&old.previous.relationship_graph)
     } else {
         Arc::new(build_relationship_graph(
             &people,
@@ -454,10 +587,11 @@ fn finalize_compilation(
         .with_min_len(128)
         .enumerate()
         .map(|(index, note)| {
-            if let Some(old) = previous
-                && Arc::ptr_eq(note, &old.compiled_notes[index])
+            if let Some(reuse) = &reuse
+                && let Some(j) = reuse.index(index, note)
+                && Arc::ptr_eq(note, &reuse.previous.compiled_notes[j])
             {
-                return Ok(Arc::clone(&old.note_resources[index]));
+                return Ok(Arc::clone(&reuse.previous.note_resources[j]));
             }
             create_note_resource(note).map(Arc::new)
         })
@@ -1094,18 +1228,15 @@ fn update_note_connections(
     let occurrences_for = |index: usize, note: &SourceNote| {
         let source_dir = note_directory(note);
         let mut occurrences = Vec::new();
+        // Only reused compiled notes have occurrences here. Their rendered
+        // text is identical, but a formerly missing link may now resolve.
+        let mut cached = note.outgoing_link_occurrences.iter().peekable();
         let math = std::cell::LazyCell::new(|| crate::markdown_math::math_ranges(&note.content));
         for captures in MARKDOWN_LINK_PATTERN.captures_iter(&note.content) {
             let Some(link_match) = captures.get(0) else {
                 continue;
             };
             let at = link_match.start();
-            if math
-                .get(math.partition_point(|span| span.end <= at))
-                .is_some_and(|span| span.contains(&at))
-            {
-                continue;
-            }
             let href = captures[1].trim();
             if href.starts_with('#')
                 || href.starts_with("http:")
@@ -1130,8 +1261,25 @@ fn update_note_connections(
                 None
             };
             if let Some(target) = target.filter(|target| *target != index) {
+                while cached.next_if(|link| link.offset < at).is_some() {}
+                if let Some(previous) = cached.next_if(|link| link.offset == at) {
+                    occurrences.push(OutgoingLinkOccurrence {
+                        target,
+                        ..previous.clone()
+                    });
+                    continue;
+                }
+                // Looking for math can parse the entire document. Only
+                // newly resolved internal links need this check.
+                if math
+                    .get(math.partition_point(|span| span.end <= at))
+                    .is_some_and(|span| span.contains(&at))
+                {
+                    continue;
+                }
                 occurrences.push(OutgoingLinkOccurrence {
                     target,
+                    offset: at,
                     anchor_id: link_occurrence_anchor(&note.content, link_match.start()),
                     context: link_sentence_context(&note.content, link_match),
                 });
@@ -1168,7 +1316,10 @@ fn update_note_connections(
         }
     } else {
         for (index, note) in notes.iter_mut().enumerate() {
-            Arc::make_mut(note).outgoing_link_occurrences = occurrences_for(index, note);
+            let occurrences = occurrences_for(index, note);
+            if occurrences != note.outgoing_link_occurrences {
+                Arc::make_mut(note).outgoing_link_occurrences = occurrences;
+            }
         }
     }
 
@@ -1245,6 +1396,14 @@ fn update_note_connections(
             .into_iter()
             .map(|candidate| notes[candidate].id.clone())
             .collect();
+        let current = &notes[index];
+        if current.outgoing_note_ids == outgoing_note_ids
+            && current.backlink_note_ids == backlink_note_ids
+            && current.backlinks == groups
+            && current.related_note_ids == related_note_ids
+        {
+            continue;
+        }
         let note = Arc::make_mut(&mut notes[index]);
         note.outgoing_note_ids = outgoing_note_ids;
         note.backlink_note_ids = backlink_note_ids;
@@ -1804,6 +1963,70 @@ mod tests {
             previous = next;
         }
         assert_eq!(visible_compilation(&original), before);
+        Ok(())
+    }
+
+    #[test]
+    fn inserting_and_retitling_notes_rechecks_targets_and_shares_unaffected_content() -> Result<()>
+    {
+        let root = tempfile::tempdir()?;
+        let notes = root.path().join("notes");
+        fs::create_dir_all(&notes)?;
+        fs::create_dir(root.path().join("tasks"))?;
+        fs::create_dir(root.path().join("wiki"))?;
+        fs::write(
+            notes.join("before.md"),
+            "# Before\n\n[[Future]] and [after](z.md).",
+        )?;
+        fs::write(notes.join("z.md"), "# Last\n\n[New](middle.md)")?;
+        fs::write(root.path().join("wiki/other.md"), "# Other\n\nIndependent.")?;
+        fs::write(
+            root.path().join("tasks/check.md"),
+            "---\ntype: task\nschema_version: 1\nid: task_check\ntitle: Check\nstatus: todo\n---\n# Check\n\nSee [[notes/middle]].",
+        )?;
+        let mut options = CompileOptions::new(root.path(), root.path());
+        let original = compile_library(&options)?;
+        let old_view = visible_compilation(&original);
+        let path = notes.join("middle.md");
+        fs::write(&path, "# Future\n\nSee [[Last]].")?;
+        let path = path.canonicalize()?;
+        let inserted = compile_added_source(&original, &path)?;
+        assert_eq!(
+            visible_compilation(&inserted),
+            visible_compilation(&compile_library(&options)?)
+        );
+        assert!(
+            inserted.knowledge_base.tasks[0]
+                .description
+                .contains("Future")
+        );
+        let resource = |c: &CastleCompilation| {
+            Arc::clone(
+                c.note_resources
+                    .iter()
+                    .find(|r| r.content.id == "wiki/other")
+                    .unwrap(),
+            )
+        };
+        assert!(Arc::ptr_eq(&resource(&inserted), &resource(&original)));
+        let mut previous = inserted;
+        for markdown in [
+            "# Different\n\nNow see [[Before]].",
+            "---\naliases: [Future]\n---\n# Different",
+            "---\nid: another_id\n---\n# Last",
+        ] {
+            options
+                .source_overrides
+                .insert(path.clone(), markdown.to_owned());
+            let next = compile_source_override(&previous, &path, markdown.to_owned())?;
+            assert_eq!(
+                visible_compilation(&next),
+                visible_compilation(&compile_library(&options)?)
+            );
+            assert!(Arc::ptr_eq(&resource(&next), &resource(&original)));
+            previous = next;
+        }
+        assert_eq!(visible_compilation(&original), old_view);
         Ok(())
     }
 

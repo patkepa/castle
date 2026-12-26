@@ -35,9 +35,11 @@ pub struct BacklinkGroup {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OutgoingLinkOccurrence {
-    /// Incremental compilations retain source positions. A change to a link
-    /// identity always rebuilds occurrences from the original Markdown.
+    /// Catalog position of the target in this compilation.
     pub target: usize,
+    /// The anchor and sentence depend on the rendered Markdown at this
+    /// offset, even when inserting another note shifts the target index.
+    pub offset: usize,
     pub anchor_id: String,
     pub context: String,
 }

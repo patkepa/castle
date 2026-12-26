@@ -271,7 +271,13 @@ impl CastleService {
         validate_markdown(&input.markdown)?;
         validate_revision(&input.expected_revision)?;
         // An incremental save must include changes to other working files.
-        self.refresh_if_changed()?;
+        if self.writes.is_some() {
+            if self.scan_for_source_edit()? != self.fingerprint {
+                self.refresh()?;
+            }
+        } else {
+            self.refresh_if_changed()?;
+        }
         log_mutation_phase("refresh_if_changed", mutation_started);
         let (source_path, source_file) = self.resolve_source(&input.note_id)?;
         if input.source_file != source_file {
@@ -676,15 +682,24 @@ impl CastleService {
             return Err(reason);
         }
 
-        let validation = (|| -> Result<CastleCompilation> {
-            let compilation = compile_library(&self.compile_options())?;
+        let validation = (|| -> Result<()> {
+            let fingerprint = self.scan_for_source_edit()?;
+            let compilation = if source_file.ends_with(".md")
+                && fingerprint.only_added_file(&self.fingerprint, &source_path)
+            {
+                crate::compiler::compile_added_source(&self.compilation, &source_path)?
+            } else {
+                compile_library(&self.compile_options())?
+            };
             if compilation.source_files_by_note_id.get(&input.note_id) != Some(&source_file) {
                 bail!("Castle could not verify the newly created record.");
             }
-            Ok(compilation)
+            self.publish(compilation)?;
+            self.fingerprint = fingerprint;
+            Ok(())
         })();
         let revision = source_revision(&input.markdown);
-        if let Err(reason) = validation.and_then(|compilation| self.install(compilation)) {
+        if let Err(reason) = validation {
             (|| {
                 assert_revision(&fs::read_to_string(&source_path)?, &revision)?;
                 fs::remove_file(&source_path)?;
@@ -1611,6 +1626,54 @@ mod tests {
         })
         .unwrap();
         (root, service)
+    }
+
+    #[test]
+    fn committing_saved_sources_includes_external_changes_and_the_whole_command() -> Result<()> {
+        let (temp, mut service) = service_fixture();
+        let root = service.project_library.root().to_owned();
+        fs::write(root.join("notes/added.md"), "# Added elsewhere\n")?;
+        let created = service.commit_write(|s| {
+            s.create_source(CreateSourceInput {
+                note_id: "notes/new".into(),
+                source_file: "notes/new.md".into(),
+                markdown: "# New\n".into(),
+            })
+        })?;
+        assert_eq!(
+            service.read_source("notes/added")?.markdown,
+            "# Added elsewhere\n"
+        );
+        assert!(!service.library_changed_since_publication()?);
+        let hello = service.read_source("notes/hello")?;
+        service.commit_write(|s| {
+            s.save_source(SaveSourceInput {
+                note_id: created.note_id,
+                source_file: created.source_file,
+                expected_revision: created.revision,
+                markdown: "# New\n\nFirst edit".into(),
+            })?;
+            s.save_source(SaveSourceInput {
+                note_id: hello.note_id,
+                source_file: hello.source_file,
+                expected_revision: hello.revision,
+                markdown: "# Hello\n\nSecond edit".into(),
+            })
+        })?;
+        assert!(!service.library_changed_since_publication()?);
+        drop(service);
+        let reopened = castle_project::Library::open(&temp.path().join("Library.castle"))?;
+        for (file, expected) in [
+            ("added.md", "# Added elsewhere\n"),
+            ("new.md", "# New\n\nFirst edit"),
+            ("hello.md", "# Hello\n\nSecond edit"),
+        ] {
+            assert_eq!(
+                fs::read_to_string(reopened.root().join("notes").join(file))?,
+                expected
+            );
+        }
+        Ok(())
     }
 
     #[test]

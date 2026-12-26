@@ -8,6 +8,7 @@ use crate::source_storage::CreatedParents;
 pub(super) struct Writes {
     undo: Vec<Undo>,
     parents: Vec<CreatedParents>,
+    scan: Option<castle_project::LiveFileScan>,
 }
 
 enum Undo {
@@ -35,9 +36,15 @@ impl CastleService {
         assert!(self.writes.is_none());
         self.writes = Some(Writes::default());
         let result = edit(self);
-        let writes = self.writes.take().unwrap();
+        let mut writes = self.writes.take().unwrap();
         let result = result.and_then(|value| {
-            self.project_library.commit_live_edit()?;
+            match (writes.undo.as_slice(), writes.scan.take()) {
+                ([Undo::Source { path, .. }], Some(scan)) => {
+                    self.project_library.commit_live_file(scan, Some(path))?;
+                }
+                ([], Some(scan)) => self.project_library.commit_live_file(scan, None)?,
+                _ => self.project_library.commit_live_edit()?,
+            }
             Ok(value)
         });
         match result {
@@ -54,6 +61,19 @@ impl CastleService {
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// Share the file metadata walk with the project transaction. A second
+    /// source edit, ink, rename or folder change requires a fresh commit scan.
+    pub(super) fn scan_for_source_edit(&mut self) -> Result<LibraryFingerprint> {
+        if let Some(writes) = &mut self.writes
+            && writes.undo.is_empty()
+        {
+            let (fingerprint, scan) = LibraryFingerprint::scan_for_edit(&self.project_library)?;
+            writes.scan = Some(scan);
+            return Ok(fingerprint);
+        }
+        LibraryFingerprint::read(&self.library_root)
     }
 
     pub(crate) fn keep_parents(&mut self, parents: CreatedParents) {
