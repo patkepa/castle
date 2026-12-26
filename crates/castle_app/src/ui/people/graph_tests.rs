@@ -119,6 +119,57 @@ fn graph_camera_and_inspector_follow_pointer_controls(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn settled_edges_replay_until_geometry_style_or_camera_changes(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("library/people");
+    fs::create_dir_all(&folder).unwrap();
+    add_person(&folder, "ada", "Ada", "family", "");
+    let (app, cx, _session) = open(cx, dir.path());
+    cx.update(|window, cx| {
+        let id = "person:person_ada";
+        app.update(cx, |app, _| {
+            app.people.auto_fit = false;
+            app.people.zoom = 0.38;
+            app.people.graph_origin = point(px(80.), px(60.));
+        });
+        window.draw(cx).clear(cx);
+        let initial = presentation::EDGE_PAINTS.get();
+        window.draw(cx).clear(cx);
+        assert_eq!(presentation::EDGE_PAINTS.get(), initial);
+        app.update(cx, |app, _| {
+            let (x, y) = app.people.simulation.position(id).unwrap();
+            app.people.pins.insert(id.into(), (x + 25., y));
+        });
+        window.draw(cx).clear(cx);
+        assert_eq!(presentation::EDGE_PAINTS.get(), initial + 1);
+        app.update(cx, |app, _| app.people.hovered = Some(id.into()));
+        window.draw(cx).clear(cx);
+        assert_eq!(presentation::EDGE_PAINTS.get(), initial + 2);
+        app.update(cx, |app, _| app.people.graph_origin.x += px(10.));
+        window.draw(cx).clear(cx);
+        assert_eq!(presentation::EDGE_PAINTS.get(), initial + 3);
+        window.draw(cx).clear(cx);
+        assert_eq!(presentation::EDGE_PAINTS.get(), initial + 3);
+
+        // A live drag bypasses the stationary layer, even if a frame arrives
+        // before the pointer moves. Releasing it restores replay.
+        app.update(cx, |app, _| {
+            app.people.drag = Some(GraphDrag {
+                start: Point::default(),
+                target: DragTarget::Background(app.people.graph_origin),
+            });
+        });
+        window.draw(cx).clear(cx);
+        window.draw(cx).clear(cx);
+        assert_eq!(presentation::EDGE_PAINTS.get(), initial + 5);
+        app.update(cx, |app, _| app.people.drag = None);
+        window.draw(cx).clear(cx);
+        window.draw(cx).clear(cx);
+        assert_eq!(presentation::EDGE_PAINTS.get(), initial + 6);
+    });
+}
+
+#[gpui::test]
 fn zoomed_out_marker_keeps_its_larger_click_target(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("library/people");
@@ -304,17 +355,21 @@ fn measure_people_graph(cx: &mut TestAppContext) {
     cx.update(|window, cx| {
         let viewport = app.read(cx).people.graph_scroll.bounds().size;
         eprintln!("{PEOPLE} contacts, viewport {viewport:?}");
-        for (case, zoom, query, running) in [
-            ("overview pan", 0.38, "", false),
-            ("overview simulation", 0.38, "", true),
-            ("search pan", 0.38, "contact 001", false),
-            ("zoomed pan", 1.65, "", false),
-            ("zoomed simulation", 1.65, "", true),
+        for (case, zoom, query, running, pan, selected) in [
+            ("overview pan", 0.38, "", false, true, false),
+            ("overview simulation", 0.38, "", true, true, false),
+            ("search pan", 0.38, "contact 001", false, true, false),
+            ("zoomed pan", 1.65, "", false, true, false),
+            ("zoomed simulation", 1.65, "", true, true, false),
+            ("settled redraw", 0.38, "", false, false, false),
+            ("inspector redraw", 0.38, "", false, false, true),
+            ("inspector pan", 0.38, "", false, true, true),
         ] {
             app.update(cx, |app, cx| {
                 app.people.simulation_running = running;
                 app.people.auto_fit = false;
                 app.people.zoom = zoom;
+                app.people.selected = selected.then(|| "person:person_test0".into());
                 app.people
                     .search
                     .update(cx, |search, cx| search.set_text(query, cx));
@@ -322,14 +377,20 @@ fn measure_people_graph(cx: &mut TestAppContext) {
             let mut timings = Vec::new();
             for frame in 0..85 {
                 app.update(cx, |app, _| {
-                    let pan = ((frame % 20) as f32 - 10.) * 3.;
+                    let offset = if pan {
+                        ((frame % 20) as f32 - 10.) * 3.
+                    } else {
+                        0.
+                    };
                     app.people.graph_origin = point(
-                        viewport.width / 2. - px(780. * zoom) + px(pan),
+                        viewport.width / 2. - px(780. * zoom) + px(offset),
                         viewport.height / 2. - px(500. * zoom),
                     );
                 });
                 let start = Instant::now();
-                window.render_frame(cx);
+                // A normal draw lets GPUI replay unchanged child views.
+                // render_frame forces a full refresh, even on a settled graph.
+                window.draw(cx).clear(cx);
                 if frame >= 10 {
                     timings.push(start.elapsed());
                 }

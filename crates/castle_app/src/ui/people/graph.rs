@@ -16,6 +16,9 @@ pub(super) struct Graph {
 
 pub(super) struct Node {
     pub index: usize,
+    // Click, drag, hover, menus and accessibility all capture these on redraw.
+    pub id: SharedString,
+    pub label: SharedString,
     pub element_id: SharedString,
     pub matched: bool,
 }
@@ -36,6 +39,8 @@ impl Graph {
                 slots.insert(node.id.as_str(), nodes.len());
                 nodes.push(Node {
                     index,
+                    id: node.id.as_str().into(),
+                    label: node.label.as_str().into(),
                     element_id: format!("people-graph-node-{}", node.id).into(),
                     matched: false,
                 });

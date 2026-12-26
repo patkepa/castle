@@ -13,7 +13,7 @@ mod simulation;
 mod touch;
 pub(super) use editor::LeavePersonEditor;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -24,7 +24,7 @@ use castle_runtime::{
 use gpui::{
     AnyElement, Context, Div, Entity, FocusHandle, FontWeight, MouseButton, MouseDownEvent,
     MouseMoveEvent, Pixels, Point, ScrollEvent, ScrollHandle, ScrollSource, SharedString, Stateful,
-    Window, canvas, div, img, point, prelude::*, px, rgb,
+    Window, div, img, point, prelude::*, px, rgb,
 };
 use gpui_kit::component::{
     Sizable,
@@ -902,7 +902,7 @@ impl CastleApp {
             });
         let positions = simulation.positions(&self.people.pins).collect::<Vec<_>>();
         let mut neighbors = vec![false; data.nodes.len()];
-        let mut lines = BTreeMap::new();
+        let mut lines = presentation::Edges::default();
         for edge in &data.edges {
             let (source, target) = (edge.source, edge.target);
             // Neighbors and counts describe the whole filtered graph, even
@@ -925,37 +925,22 @@ impl CastleApp {
                 focus.is_some(),
                 data.nodes[source].matched || data.nodes[target].matched,
             );
-            lines.entry(style).or_insert_with(Vec::new).push(line);
+            lines.push(style, line);
         }
         let width = px(view.width * scale);
         let height = px(view.height * scale);
         let extent = (view.width, view.height);
         let mut touch_targets = Vec::with_capacity(data.nodes.len());
-        #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
-        let pinch_owner = cx.entity().downgrade();
-        let edge_canvas = canvas(
-            move |_, _window, _cx| {
-                #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
-                super::canvas::listen_magnify(pinch_owner.clone(), _window, _cx);
-            },
-            move |bounds, (), window, _| {
-                for (style, group) in lines {
-                    style.paint(&group, bounds.origin, window);
-                }
-            },
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .w(width)
-        .h(height);
+        let moving = (self.people.simulation_running && simulation.active())
+            || self.people.drag.is_some()
+            || self.people.centering.is_some();
         let graph = div()
             .absolute()
             .left(self.people.graph_origin.x)
             .top(self.people.graph_origin.y)
             .w(width)
             .h(height)
-            .child(edge_canvas)
+            .child(lines.layer(moving))
             .children(data.nodes.iter().enumerate().map(|(slot, entry)| {
                 let node = &view.nodes[entry.index];
                 let (x, y) = positions[slot];
@@ -964,7 +949,7 @@ impl CastleApp {
                 let reach = px(radius.max(8.));
                 touch_targets.push(touch::NodeTarget {
                     #[cfg(all(target_os = "ios", not(test)))]
-                    id: node.id.clone(),
+                    id: entry.id.clone(),
                     center: point(px(left), px(top)),
                     reach,
                 });
@@ -978,11 +963,11 @@ impl CastleApp {
                     || searched
                     || neighbor
                     || scale >= presentation::label_threshold(node.kind);
-                let id = node.id.clone();
+                let id = entry.id.clone();
                 let target = div()
                     .id(entry.element_id.clone())
                     .role(gpui::Role::Button)
-                    .aria_label(node.label.clone())
+                    .aria_label(entry.label.clone())
                     .track_focus(handle)
                     .absolute()
                     .left(px(left) - reach)
@@ -990,7 +975,7 @@ impl CastleApp {
                     .size(reach * 2.)
                     .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
                         if event.click_count() == 2 {
-                            this.people.pins.remove(&id);
+                            this.people.pins.remove(id.as_str());
                             this.people.simulation.reheat();
                         }
                         this.select_relationship(&id, cx);
@@ -1001,8 +986,8 @@ impl CastleApp {
                 if !active && !viewport.contains_node(left, top, radius, labeled) {
                     return target.into_any_element();
                 }
-                let hover_id = node.id.clone();
-                let drag_id = node.id.clone();
+                let hover_id = entry.id.clone();
+                let drag_id = entry.id.clone();
                 let target = target
                     .flex()
                     .items_center()
@@ -1011,8 +996,8 @@ impl CastleApp {
                     .focus(|mark| mark.border_1().border_color(rgb(ACCENT_HOVER)))
                     .on_hover(cx.listener(move |this, over, _, cx| {
                         if *over {
-                            this.people.hovered = Some(hover_id.clone());
-                        } else if this.people.hovered.as_ref() == Some(&hover_id) {
+                            this.people.hovered = Some(hover_id.to_string());
+                        } else if this.people.hovered.as_deref() == Some(hover_id.as_str()) {
                             this.people.hovered = None;
                         }
                         cx.notify();
@@ -1028,7 +1013,8 @@ impl CastleApp {
                     .when(labeled, |mark| {
                         mark.child(
                             presentation::label(
-                                node,
+                                node.kind,
+                                entry.label.clone(),
                                 radius,
                                 faded,
                                 active || searched || neighbor,
@@ -1047,14 +1033,14 @@ impl CastleApp {
                             this.people.drag = Some(GraphDrag {
                                 start: event.position,
                                 target: DragTarget::Node {
-                                    id: drag_id.clone(),
+                                    id: drag_id.to_string(),
                                     x,
                                     y,
                                 },
                             });
                         }),
                     );
-                self.relationship_item_menu(target, node, true, cx)
+                self.relationship_item_menu(target, entry.id.clone(), true, cx)
             }));
         div()
             .relative()
@@ -1346,7 +1332,7 @@ impl CastleApp {
                 .child(node.alignment_label.clone()),
         )
         .on_click(cx.listener(move |this, _, _, cx| this.select_relationship(&id, cx)));
-        self.relationship_item_menu(target, node, false, cx)
+        self.relationship_item_menu(target, node.id.as_str().into(), false, cx)
     }
 
     fn render_person_profile(

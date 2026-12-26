@@ -9,7 +9,7 @@ use super::*;
 #[cfg(all(target_os = "ios", not(test)))]
 use crate::ui::surface_touch::PanKind;
 use crate::ui::surface_touch::SurfaceTouch;
-use gpui::{Bounds, DispatchPhase, HitboxBehavior, TouchDragEvent, TouchPhase};
+use gpui::{Bounds, DispatchPhase, HitboxBehavior, TouchDragEvent, TouchPhase, canvas};
 use std::{
     rc::Rc,
     time::{Duration, Instant},
@@ -26,7 +26,7 @@ const DOUBLE_TAP_ZOOM: f32 = 2.;
 /// A node's center within the graph, and how close a touch must land to it.
 pub(super) struct NodeTarget {
     #[cfg(all(target_os = "ios", not(test)))]
-    pub(super) id: String,
+    pub(super) id: SharedString,
     pub(super) center: Point<Pixels>,
     pub(super) reach: Pixels,
 }
@@ -151,10 +151,14 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let owner = cx.entity().downgrade();
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
+        let pinch_owner = owner.clone();
         let nodes = Rc::new(nodes);
         let room = self.people.graph_scroll.bounds().size;
         canvas(
-            move |viewport, window, _| {
+            move |viewport, window, _cx| {
+                #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
+                super::super::canvas::listen_magnify(pinch_owner, window, _cx);
                 // Culling uses the last completed layout. Redraw if a resize
                 // exposed more of a paused or settled graph.
                 if viewport.size.width > room.width || viewport.size.height > room.height {
@@ -194,7 +198,7 @@ impl CastleApp {
                                             .map(|node| GraphDrag {
                                                 start,
                                                 target: DragTarget::Node {
-                                                    id: node.id.clone(),
+                                                    id: node.id.to_string(),
                                                     x: f32::from(node.center.x) / people.zoom,
                                                     y: f32::from(node.center.y) / people.zoom,
                                                 },

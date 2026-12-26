@@ -1,10 +1,13 @@
 //! Visual conventions shared with Electron's relationshipGraphPresentation.
 use super::{Edge, Kind, RelationshipEdge, RelationshipNode, parse_color};
 use gpui::{
-    AnyElement, Bounds, Div, FillOptions, FillRule, FontWeight, PathBuilder, PathStyle, Pixels,
-    Point, Window, canvas, div, fill, img, point, prelude::*, px, quad, rgb, rgba, size,
+    AnyElement, App, Bounds, Context, Div, Entity, FillOptions, FillRule, FontWeight, PathBuilder,
+    PathStyle, Pixels, Point, RenderImage, StyleRefinement, Window, canvas, div, fill, img, point,
+    prelude::*, px, quad, rgb, rgba, size,
 };
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 
 pub(super) const BACKGROUND: u32 = 0x171717;
 const LABEL_WIDTH: f32 = 240.;
@@ -83,23 +86,73 @@ impl Viewport {
     }
 }
 
+const GRID_STEP: f32 = 20.;
+const GRID_DOT: f32 = 1.3;
+const GRID_COLOR: u32 = 0x6b72804d;
+const STRIP_DOTS: u32 = 8;
+
+// Keep the dot rows thin so the GPU doesn't shade the empty space between
+// rows. An aligned strip maps exactly to device pixels at each Apple scale.
+fn grid_strip(left: Pixels, scale: f32) -> Option<&'static Arc<RenderImage>> {
+    static STRIPS: [OnceLock<Arc<RenderImage>>; 3] = [const { OnceLock::new() }; 3];
+    if !(1. ..=3.).contains(&scale)
+        || scale.fract() != 0.
+        || (f32::from(left) * scale).fract() != 0.
+    {
+        return None;
+    }
+    Some(STRIPS[scale as usize - 1].get_or_init(|| {
+        let pitch = (GRID_STEP * scale) as u32;
+        let ink = (GRID_DOT * scale).round() as u32;
+        let [r, g, b, a] = GRID_COLOR.to_be_bytes();
+        let pixels = image::RgbaImage::from_fn(STRIP_DOTS * pitch, 4, |x, _| {
+            // RenderImage stores BGRA pixels.
+            if x % pitch < ink {
+                image::Rgba([b, g, r, a])
+            } else {
+                image::Rgba([0; 4])
+            }
+        });
+        Arc::new(RenderImage::new([image::Frame::new(pixels)]))
+    }))
+}
+
 pub(super) fn grid() -> impl IntoElement {
     canvas(
         |_, _, _| (),
         |bounds, (), window, _| {
-            // The dots never overlap, so they can share one drawing order.
+            let strip = grid_strip(bounds.origin.x, window.scale_factor());
+            let strip_size = size(px(STRIP_DOTS as f32 * GRID_STEP), px(GRID_DOT));
             window.paint_layer(|window| {
                 let mut y = px(1.);
                 while y < bounds.size.height {
                     let mut x = px(1.);
                     while x < bounds.size.width {
-                        window.paint_quad(fill(
-                            Bounds::new(bounds.origin + point(x, y), size(px(1.3), px(1.3))),
-                            rgba(0x6b72804d),
-                        ));
-                        x += px(20.);
+                        let origin = bounds.origin + point(x, y);
+                        let row = Bounds::new(origin, strip_size);
+                        if let Some(strip) = strip
+                            && window
+                                .paint_image(
+                                    bounds.intersect(&row),
+                                    row,
+                                    Default::default(),
+                                    strip.clone(),
+                                    0,
+                                    false,
+                                )
+                                .is_ok()
+                        {
+                            x += strip_size.width;
+                        } else {
+                            // Let GPUI snap each dot on fractional displays.
+                            window.paint_quad(fill(
+                                Bounds::new(origin, size(px(GRID_DOT), px(GRID_DOT))),
+                                rgba(GRID_COLOR),
+                            ));
+                            x += px(GRID_STEP);
+                        }
                     }
-                    y += px(20.);
+                    y += px(GRID_STEP);
                 }
             });
         },
@@ -157,6 +210,7 @@ pub(super) fn edge_style(
     }
 }
 
+#[derive(PartialEq)]
 pub(super) struct ClippedEdge {
     start: Point<f32>,
     direction: Point<f32>,
@@ -185,8 +239,85 @@ impl ClippedEdge {
     }
 }
 
+#[derive(Default, PartialEq)]
+pub(super) struct Edges(BTreeMap<EdgeStyle, Vec<ClippedEdge>>);
+
+impl Edges {
+    pub fn push(&mut self, style: EdgeStyle, line: ClippedEdge) {
+        self.0.entry(style).or_default().push(line);
+    }
+
+    pub fn layer(self, moving: bool) -> AnyElement {
+        // A live simulation changes the paths on every frame. Avoid creating
+        // a new cached view just to replace it on the next step.
+        if moving {
+            return canvas(
+                |_, _, _| (),
+                move |bounds, (), window, _| self.paint(bounds.origin, window),
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .into_any_element();
+        }
+        CachedEdges(self).into_any_element()
+    }
+
+    fn paint(&self, origin: Point<Pixels>, window: &mut Window) {
+        #[cfg(test)]
+        EDGE_PAINTS.set(EDGE_PAINTS.get() + 1);
+        for (style, group) in &self.0 {
+            style.paint(group, origin, window);
+        }
+    }
+}
+
+#[derive(IntoElement)]
+struct CachedEdges(Edges);
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static EDGE_PAINTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl RenderOnce for CachedEdges {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Keep only the previous frame. Reusing the view lets GPUI replay
+        // its binned paths on unrelated redraws. A new view takes effect in
+        // this frame, including when a pin or highlight changes in place.
+        let layer = window.with_global_id("people-edges".into(), |id, window| {
+            window.with_element_state(id, |previous: Option<Entity<Edges>>, _| {
+                let layer = previous
+                    .filter(|layer| *layer.read(cx) == self.0)
+                    .unwrap_or_else(|| cx.new(|_| self.0));
+                (layer.clone(), layer)
+            })
+        });
+        // GPUI also invalidates the cached paint on bounds or clip changes.
+        layer.cached(
+            StyleRefinement::default()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+        )
+    }
+}
+
+impl Render for Edges {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let layer = cx.entity();
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, cx| layer.read(cx).paint(bounds.origin, window),
+        )
+        .size_full()
+    }
+}
+
 impl EdgeStyle {
-    pub fn paint(&self, edges: &[ClippedEdge], origin: Point<Pixels>, window: &mut Window) {
+    fn paint(&self, edges: &[ClippedEdge], origin: Point<Pixels>, window: &mut Window) {
         // Every segment is straight with flat caps. Emit its four corners
         // directly, avoiding a general stroke expansion for each dash. Use
         // nonzero winding so overlapping edges of the same style stay filled.
@@ -314,8 +445,14 @@ pub(super) fn marker(
         .into_any_element()
 }
 
-pub(super) fn label(node: &RelationshipNode, radius: f32, faded: bool, emphasized: bool) -> Div {
-    let font: f32 = match node.kind {
+pub(super) fn label(
+    kind: Kind,
+    label: gpui::SharedString,
+    radius: f32,
+    faded: bool,
+    emphasized: bool,
+) -> Div {
+    let font: f32 = match kind {
         Kind::Root => 14.,
         Kind::Category => 11.5,
         Kind::Company => 10.5,
@@ -333,12 +470,12 @@ pub(super) fn label(node: &RelationshipNode, radius: f32, faded: bool, emphasize
         .text_ellipsis()
         .text_size(px(font))
         .line_height(px(font + 3.))
-        .font_weight(if node.kind == Kind::Person {
+        .font_weight(if kind == Kind::Person {
             FontWeight::MEDIUM
         } else {
             FontWeight::SEMIBOLD
         })
-        .text_color(rgb(if node.kind == Kind::Root {
+        .text_color(rgb(if kind == Kind::Root {
             0xffffff
         } else {
             0xe7eaee
@@ -350,12 +487,32 @@ pub(super) fn label(node: &RelationshipNode, radius: f32, faded: bool, emphasize
         } else {
             0.72
         })
-        .child(node.label.clone())
+        .child(label)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grid_strips_keep_pixel_aligned_dots_and_fall_back_for_fractional_offsets() {
+        for (scale, pitch, ink) in [(1., 20, 1), (2., 40, 3), (3., 60, 4)] {
+            let strip = grid_strip(px(1.), scale).unwrap();
+            let bytes = strip.as_bytes(0).unwrap();
+            let row = &bytes[..strip.size(0).width.0 as usize * 4];
+            assert_eq!(row.len(), STRIP_DOTS as usize * pitch * 4);
+            for (x, &pixel) in row.as_chunks::<4>().0.iter().enumerate() {
+                if x % pitch < ink {
+                    assert_eq!(pixel, [0x80, 0x72, 0x6b, 0x4d]);
+                } else {
+                    assert_eq!(pixel[3], 0);
+                }
+            }
+        }
+        assert!(grid_strip(px(0.), 1.5).is_none());
+        assert!(grid_strip(px(0.5), 1.).is_none());
+        assert!(grid_strip(px(0.5), 2.).is_some());
+    }
 
     #[test]
     fn clipped_dashes_keep_their_phase_in_both_directions() {
