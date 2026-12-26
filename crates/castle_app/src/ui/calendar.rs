@@ -699,11 +699,8 @@ impl CastleApp {
         let week = days.len() == 7;
         let view = if week { View::Week } else { View::Day };
         let ink = |strip, date| self.calendar_ink.region(view, strip, date);
-        let preview = self
-            .calendar
-            .selection
-            .map(Selection::pointer)
-            .or(self.calendar.hovered_slot);
+        let selected_slot = self.calendar.selection.map(Selection::pointer);
+        let preview = selected_slot.or(self.calendar.hovered_slot);
         let (line, margin) = if week {
             (LINE_SOFT, CANVAS)
         } else {
@@ -851,9 +848,14 @@ impl CastleApp {
                                     .text_size(px(11.))
                                     .line_height(px(HOUR_HEIGHT / 4.))
                                     .text_color(gpui::transparent_black())
-                                    .focus(|row| row.bg(rgb(ACTIVE)).text_color(rgb(ACCENT_HOVER)))
-                                    .when(highlighted, |row| {
-                                        row.bg(rgb(ACTIVE)).text_color(rgb(ACCENT_HOVER))
+                                    .when(!highlighted, |row| {
+                                        row.focus(|row| {
+                                            row.bg(rgb(ACTIVE)).text_color(rgb(ACCENT_HOVER))
+                                        })
+                                    })
+                                    .when(highlighted, |row| row.bg(rgb(ACTIVE)))
+                                    .when(selected_slot == Some(spot), |row| {
+                                        row.text_color(rgb(ACCENT_HOVER))
                                     })
                                     .aria_label(label.clone())
                                     .child(label)
