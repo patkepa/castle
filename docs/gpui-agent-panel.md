@@ -208,6 +208,23 @@ Review any private material before sending. **Save note** asks
 before storing a response in the current library. **New task** opens an
 editable task form.
 
+### Local terminal
+
+The [terminal](../crates/castle_app/src/ui/coding/terminal.rs) opens on demand
+in the selected chat’s working folder. Click the terminal icon beside **Usage**
+or press **Control + backtick**. Drag its top edge to resize it. Select text
+and use ⌘C or ⌘V to copy or paste. Control-C interrupts a foreground command.
+
+Each checkout has one shell per window. Hiding the panel or switching chats
+keeps its processes and scrollback. Return to that checkout to resume. After
+`exit`, **Restart** opens a fresh shell. Closing the window, ending the
+terminal or removing its worktree closes the session.
+
+Commands run with your local shell’s permissions. The agent’s approval rules
+apply only to the agent. Castle keeps terminal output and keystrokes out of
+agent messages, saved drafts and library sync. Your shell can still save its
+own history, and agents working in the same folder can see file changes.
+
 ### Projects and worktrees
 
 **Default folder** in Agent settings is where your first chat starts.

@@ -11,6 +11,8 @@ mod projects;
 mod review;
 mod start;
 mod suggestions;
+#[cfg(all(unix, not(target_os = "ios")))]
+mod terminal;
 mod transcript;
 mod worktrees;
 

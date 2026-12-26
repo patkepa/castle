@@ -110,6 +110,10 @@ impl Coding {
         let worktree = self.threads[index].worktree.as_ref();
         let gone = worktree.is_some_and(|worktree| worktree.verify().is_err());
         if gone {
+            #[cfg(not(target_os = "ios"))]
+            if let Some(worktree) = worktree {
+                self.terminals.forget(worktree.checkout());
+            }
             self.renew_worktree(index);
         }
         gone
@@ -510,6 +514,8 @@ impl CastleApp {
                 app.coding.lock_checkout(&path, false);
                 match result {
                     Ok(true) => {
+                        #[cfg(not(target_os = "ios"))]
+                        app.coding.terminals.forget(&path);
                         app.leave_checkout(&path, window, cx);
                         for agent in Agent::ALL {
                             app.coding.backend_mut(agent).forget_folder(&path);
@@ -551,7 +557,7 @@ fn confirm_removal(
         detail += "Its latest commits are on no branch and will be lost too. ";
     }
     detail += &format!(
-        "This deletes {}, including files Git ignores.",
+        "This closes any terminal for this worktree and deletes {}, including files Git ignores.",
         worktree.path().display()
     );
     if status.branches.contains(&status.branch) {

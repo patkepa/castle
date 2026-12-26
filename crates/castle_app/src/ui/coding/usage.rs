@@ -206,14 +206,17 @@ impl Coding {
 impl CastleApp {
     pub(in crate::ui) fn code_usage_footer(&self, cx: &Context<Self>) -> Option<Div> {
         let coding = &self.coding;
-        if !coding.ready() {
-            return None;
-        }
         let app = cx.weak_entity();
-        Some(
-            div().border_t_1().border_color(rgb(LINE_SOFT)).p_2().child(
+        let footer = row()
+            .border_t_1()
+            .border_color(rgb(LINE_SOFT))
+            .p_2()
+            .gap_1();
+        let footer = footer.when(coding.ready(), |footer| {
+            footer.child(
                 row()
                     .id("code-usage")
+                    .flex_1()
                     .debug_selector(|| "code-usage".into())
                     .role(Role::Group)
                     .aria_label(format!(
@@ -226,8 +229,14 @@ impl CastleApp {
                     .p_2()
                     .hover(|style| style.bg(rgb(HOVER)))
                     .child(icon("timeline-line-chart", 15, MUTED))
-                    .child(div().flex_1().text_size(px(13.)).child("Usage"))
-                    .child(caption(coding.usage_remaining()))
+                    .child(div().flex_none().text_size(px(13.)).child("Usage"))
+                    .child(
+                        caption(coding.usage_remaining())
+                            .flex_1()
+                            .min_w_0()
+                            .text_right()
+                            .truncate(),
+                    )
                     .on_hover(cx.listener(|app, hovered, _, _| {
                         if *hovered {
                             app.coding.send(Action::Limits);
@@ -243,8 +252,18 @@ impl CastleApp {
                         .p_3()
                         .build(window, cx)
                     }),
-            ),
-        )
+            )
+        });
+        #[cfg(not(target_os = "ios"))]
+        if coding
+            .threads
+            .get(coding.selected)
+            .and_then(|t| t.place())
+            .is_some()
+        {
+            return Some(footer.justify_end().child(self.code_terminal_button(cx)));
+        }
+        coding.ready().then_some(footer)
     }
 }
 

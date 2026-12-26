@@ -57,7 +57,8 @@ gpui_kit::assets::icon_assets!(
         MoveUpRight,
         Eraser,
         Mic,
-        Archive
+        Archive,
+        SquareTerminal
     ]
 );
 

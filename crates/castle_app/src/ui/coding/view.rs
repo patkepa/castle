@@ -215,7 +215,7 @@ impl CastleApp {
                 body = body.child(self.code_composer(thread, width, window, cx));
             }
         }
-        column()
+        let conversation = column()
             .size_full()
             .gap_0()
             .debug_selector(|| "code-page".into())
@@ -257,7 +257,10 @@ impl CastleApp {
                                 .border_color(rgb(LINE_SOFT))
                         }),
                     )),
-            )
+            );
+        #[cfg(not(target_os = "ios"))]
+        let conversation = self.with_code_terminal(conversation, window, cx);
+        conversation
     }
 
     fn code_title(&self, title: impl Into<SharedString>) -> Div {

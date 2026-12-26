@@ -87,6 +87,8 @@ pub(crate) fn bind_keys(cx: &mut gpui::App) {
     text_input::bind_keys(cx);
     ai_chat::bind_composer_keys(cx);
     note_editor::bind_keys(cx);
+    #[cfg(not(target_os = "ios"))]
+    coding::terminal::bind_keys(cx);
 }
 
 #[cfg(test)]

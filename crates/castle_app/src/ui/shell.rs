@@ -85,6 +85,14 @@ impl Render for CastleApp {
         let fullscreen = self.prepare_playlist_fullscreen(window, cx);
         let shell = div()
             .key_context(self.playlist_key_context())
+            .when(
+                self.route == crate::route::Route::Code && self.can_navigate_from_shell(),
+                |shell| {
+                    #[cfg(not(target_os = "ios"))]
+                    let shell = shell.on_action(cx.listener(Self::toggle_code_terminal));
+                    shell.key_context("Castle CastleAgents")
+                },
+            )
             .track_focus(&self.shell_focus)
             .on_action(cx.listener(Self::toggle_dictation))
             .capture_key_down(cx.listener(Self::dictation_down))

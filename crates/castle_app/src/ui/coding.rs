@@ -16,6 +16,8 @@ mod settings;
 mod sidebar;
 mod steps;
 mod suggestions;
+#[cfg(not(target_os = "ios"))]
+pub(super) mod terminal;
 mod transcript;
 mod usage;
 mod view;
@@ -71,6 +73,8 @@ pub(super) struct Coding {
     /// A restored thread to open once its project is.
     reopen: Option<(Agent, recovery::SavedThread)>,
     projects: projects::Projects,
+    #[cfg(not(target_os = "ios"))]
+    terminals: terminal::Terminals,
     threads: Vec<Thread>,
     selected: usize,
     #[cfg(test)]

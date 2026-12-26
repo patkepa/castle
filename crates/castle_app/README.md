@@ -105,6 +105,12 @@ reset times.
 When Codex reports available resets, the same panel shows how many you
 have and when they expire. All times use your local time zone.
 
+Select the terminal icon beside **Usage** or press **Control + backtick** to
+open a shell below the conversation. Drag the divider to resize it. Hide the
+panel to leave commands running. The trash button ends the session.
+Chats in the same checkout share a shell within a window. Each worktree has
+its own. Castle keeps the input and output out of the chat.
+
 The sidebar lists your open chats by project. Click a project’s name to hide or
 show its chats. Other projects are in the composer’s project menu. Change the
 default folder under **Agent settings**.
