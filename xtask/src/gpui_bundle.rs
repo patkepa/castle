@@ -1,4 +1,7 @@
-use std::fs;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result, bail};
 use castle_core::load_castle_configuration;
@@ -19,7 +22,80 @@ pub(super) struct PackageArgs {
     _runtime_shaders: bool,
 }
 
+#[cfg(not(target_os = "macos"))]
+pub(super) fn install(_: &Xtask) -> Result<()> {
+    bail!(
+        "installation on {} is not supported yet (macOS only)",
+        std::env::consts::OS
+    )
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn install(xtask: &Xtask) -> Result<()> {
+    let app = build_bundle(xtask, "-")?;
+    install_bundle(xtask, &app, Path::new("/Applications"))
+}
+
+#[cfg(target_os = "macos")]
+fn install_bundle(xtask: &Xtask, app: &Path, applications: &Path) -> Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+
+    let name = app.file_name().context("missing app name")?;
+    let destination = applications.join(name);
+    let flags = if destination.try_exists()? {
+        if destination.is_symlink() || !destination.join("Contents/MacOS/castle-app").is_file() {
+            bail!(
+                "refusing to replace unrelated item at {}",
+                destination.display()
+            );
+        }
+        RenameFlags::EXCHANGE
+    } else {
+        RenameFlags::NOREPLACE
+    };
+
+    // Stage on the destination volume so an update is a single atomic swap.
+    let staging = tempfile::tempdir_in(applications)
+        .with_context(|| format!("cannot write to {}", applications.display()))?;
+    let staged = staging.path().join(name);
+    xtask.command("ditto", [app, &staged])?;
+    verify_bundle(xtask, &staged)?;
+    renameat_with(CWD, &staged, CWD, &destination, flags)
+        .with_context(|| format!("failed to install {}", destination.display()))?;
+    println!("Installed {}", destination.display());
+    Ok(())
+}
+
 pub(super) fn package(xtask: &Xtask, args: PackageArgs) -> Result<()> {
+    let app = build_bundle(xtask, &args.identity)?;
+    if args.make {
+        let name = app
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .context("missing app name")?;
+        let archive = app.with_file_name(format!("{name}-macOS.zip"));
+        if archive.exists() {
+            fs::remove_file(&archive)?;
+        }
+        xtask.command(
+            "ditto",
+            [
+                "-c".into(),
+                "-k".into(),
+                "--sequesterRsrc".into(),
+                "--keepParent".into(),
+                app.into_os_string(),
+                archive.as_os_str().to_owned(),
+            ],
+        )?;
+        println!("Created native desktop archive: {}", archive.display());
+    } else {
+        println!("Packaged native desktop app: {}", app.display());
+    }
+    Ok(())
+}
+
+fn build_bundle(xtask: &Xtask, identity: &str) -> Result<PathBuf> {
     let root = &xtask.root;
     if !cfg!(target_os = "macos") {
         bail!("native desktop packaging currently supports macOS only");
@@ -85,10 +161,15 @@ pub(super) fn package(xtask: &Xtask, args: PackageArgs) -> Result<()> {
             "--force".into(),
             "--deep".into(),
             "--sign".into(),
-            args.identity.into(),
+            identity.into(),
             app.as_os_str().to_owned(),
         ],
     )?;
+    verify_bundle(xtask, &app)?;
+    Ok(app)
+}
+
+fn verify_bundle(xtask: &Xtask, app: &Path) -> Result<()> {
     xtask.command(
         "codesign",
         [
@@ -96,30 +177,7 @@ pub(super) fn package(xtask: &Xtask, args: PackageArgs) -> Result<()> {
             "--deep".into(),
             app.as_os_str().to_owned(),
         ],
-    )?;
-
-    if args.make {
-        let archive_name = format!("{}-macOS.zip", configuration.application_name);
-        let archive = package_root.join(&archive_name);
-        if archive.exists() {
-            fs::remove_file(&archive)?;
-        }
-        xtask.command(
-            "ditto",
-            [
-                "-c".into(),
-                "-k".into(),
-                "--sequesterRsrc".into(),
-                "--keepParent".into(),
-                app.into_os_string(),
-                archive.as_os_str().to_owned(),
-            ],
-        )?;
-        println!("Created native desktop archive: {}", archive.display());
-    } else {
-        println!("Packaged native desktop app: {}", app.display());
-    }
-    Ok(())
+    )
 }
 
 fn validate_bundle_name(name: &str) -> Result<()> {
@@ -222,6 +280,38 @@ fn desktop_info_plist(name: &str, bundle_id: &str, version: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn installs_and_replaces_only_a_verified_castle_bundle() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let xtask = Xtask { root: root.into() };
+        let applications = root.join("Applications");
+        let app = root.join("Castle.app");
+        let installed = applications.join("Castle.app");
+        fs::create_dir(&applications)?;
+        fs::create_dir_all(app.join("Contents/MacOS"))?;
+        fs::copy("/usr/bin/true", app.join("Contents/MacOS/castle-app"))?;
+        fs::write(
+            app.join("Contents/Info.plist"),
+            desktop_info_plist("Castle", "app.castle.desktop", "1.0"),
+        )?;
+        xtask.command("codesign", ["--force", "--sign", "-", "Castle.app"])?;
+
+        fs::write(&installed, "unrelated")?;
+        assert!(install_bundle(&xtask, &app, &applications).is_err());
+        assert_eq!(fs::read_to_string(&installed)?, "unrelated");
+        fs::remove_file(&installed)?;
+
+        install_bundle(&xtask, &app, &applications)?;
+        fs::write(installed.join("obsolete"), "old")?;
+        install_bundle(&xtask, &app, &applications)?;
+        assert!(!installed.join("obsolete").exists());
+        fs::write(app.join("Contents/MacOS/castle-app"), "invalid")?;
+        assert!(install_bundle(&xtask, &app, &applications).is_err());
+        verify_bundle(&xtask, &installed)
+    }
 
     #[test]
     fn native_bundle_plist_has_stable_identity() {
