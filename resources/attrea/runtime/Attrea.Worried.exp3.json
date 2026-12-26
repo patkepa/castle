@@ -1,0 +1,22 @@
+{
+  "Type": "Live2D Expression",
+  "FadeInTime": 0.24,
+  "FadeOutTime": 0.32,
+  "Parameters": [
+    {
+      "Id": "ParamBrowLY",
+      "Value": 0.78,
+      "Blend": "Overwrite"
+    },
+    {
+      "Id": "ParamBrowRY",
+      "Value": 0.16,
+      "Blend": "Overwrite"
+    },
+    {
+      "Id": "ParamMouthForm",
+      "Value": -0.72,
+      "Blend": "Overwrite"
+    }
+  ]
+}

@@ -1,0 +1,449 @@
+:root {
+    color-scheme: dark;
+    --paper: #fbf9fc;
+    --silver: #d4d1d6;
+    --line: #ffffff8a;
+    --display: Didot, "Bodoni 72", "Times New Roman", serif;
+    --book: Baskerville, "Times New Roman", serif;
+    --sans: system-ui, sans-serif;
+    --unit: min(1dvh, .625vw);
+    --gutter: 3.75vw;
+    --size: min(87dvh, 56vw);
+    --peek-size: min(52dvh, 39vw);
+    --note-width: min(48vw, 85dvh);
+    --ledge: 40dvh;
+    --position: .135;
+    --rise: 0;
+    --thumb: clamp(44px, 9.5 * var(--unit), 124px);
+}
+* { box-sizing: border-box }
+body {
+    background: #0c0d11;
+    color: var(--paper);
+    margin: 0;
+    overflow: hidden;
+    font: 400 clamp(16px,2.4 * var(--unit),34px)/1.2 var(--book);
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+    -webkit-user-select: none;
+}
+[hidden] { display: none !important }
+button, input { font: inherit; color: inherit; margin: 0; border: 0; padding: 0; background: none }
+button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    transition: color .22s, opacity .22s, border-color .22s, background .22s;
+}
+button:focus-visible, input[type=range]:focus-visible, form:focus-within {
+    outline: 1.5px solid white;
+    outline-offset: 5px;
+}
+svg { display: block; width: 1.18em; height: 1.18em; stroke: currentColor; fill: none; stroke-width: 1.35 }
+.symbols { position: absolute; width: 0; height: 0 }
+header {
+    position: absolute;
+    top: env(safe-area-inset-top);
+    width: 100%;
+    padding: max(10px,1.05dvh) var(--gutter) 0;
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    z-index: 4;
+    pointer-events: none;
+}
+header > * { pointer-events: auto }
+.brand {
+    display: flex;
+    align-items: center;
+    width: max-content;
+    gap: .44em;
+    font: 400 clamp(24px, 3.85 * var(--unit), 52px)/1.12 var(--display);
+    letter-spacing: -.02em;
+    padding-top: .36em;
+}
+.brand img { width: .99em; margin-top: -.09em }
+nav, .transport { display: flex; align-items: center }
+nav { gap: clamp(12px,2.45vw,56px); font-size: 1.055em }
+nav button {
+    position: relative;
+    height: max(44px,5.1dvh);
+    color: var(--silver);
+    gap: .66em;
+    padding: 0 .45em;
+    text-shadow: 0 1px 5px #000;
+    white-space: nowrap;
+}
+nav button:last-child svg { width: 1.35em }
+nav button[aria-pressed=true], nav button:hover { color: white }
+nav button::before, nav button::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    transform: translate(-50%,50%);
+    bottom: 0;
+    background: currentColor;
+    width: 100%;
+    height: 1px;
+    transition: opacity .25s;
+    opacity: 0;
+}
+nav button::after {
+    width: .48em;
+    height: .64em;
+    clip-path: polygon(50% 0,68% 34%,100% 50%,68% 66%,50% 100%,32% 66%,0 50%,32% 34%);
+}
+nav button[aria-pressed=true]::before, nav button[aria-pressed=true]::after { opacity: 1 }
+.transport { justify-self: end; gap: max(12px,2.1vw); margin-right: -.45em }
+.transport button { width: max(42px,2em); height: max(44px,2em) }
+.transport button:hover { color: #bfbac6 }
+.transport svg { width: 1.15em; height: 1.15em }
+
+/* Keep the registration point at the eyes through each camera change. */
+main, .sky { position: absolute; inset: 0; height: 100dvh; overflow: hidden }
+.sky {
+    background: linear-gradient(0deg,#0b0b0f 0%,#10101340 29%, transparent 57%),
+        url("keep.png") center / 100% 100% no-repeat;
+    pointer-events: none;
+}
+.sky i { position: absolute; background: #fff; border-radius: 50%; box-shadow: 0 0 7px #fff9 }
+#performer {
+    position: absolute;
+    width: var(--size);
+    height: var(--size);
+    left: 50%;
+    top: calc(44dvh - var(--size)*.36);
+    transform: translateX(-50%);
+}
+#touch { width: 120%; left: -10%; height: 100%; position: relative; cursor: pointer; display: block }
+#touch:focus-visible { outline-offset: -10px; outline-color: #ffffff70 }
+#astrolabe, #stage, #cubism {
+    position: absolute;
+    pointer-events: none;
+    stroke: none;
+    overflow: visible;
+}
+#astrolabe { width: 92.5%; height: auto; left: 3.75%; top: -7.6%; color: #efeef3 }
+#stage, #cubism { width: auto; height: 100%; aspect-ratio: 1; inset: 0; margin-inline: auto }
+[data-renderer=live2d] #drawing { opacity: 0 }
+#touch { mask-image: linear-gradient(black 76%, #000e 84%, transparent 100%) }
+
+.signature { width: max-content; text-shadow: 0 2px 12px #08080b }
+#portrait .signature { position: absolute; left: 3.1vw; bottom: 18.8dvh; pointer-events: none; max-width: calc(46vw - var(--size)*.5) }
+.signature h1, .signature h2 {
+    display: flex;
+    position: relative;
+    font: 400 calc(var(--unit) * 9.35)/1.02 var(--display);
+    letter-spacing: -.023em;
+    margin: 0;
+    width: max-content;
+}
+.signature :is(h1,h2) svg {
+    position: absolute;
+    left: 100%;
+    top: -.035em;
+    width: .26em;
+    height: .34em;
+    filter: drop-shadow(0 0 7px #ffffff38);
+}
+.rule {
+    width: calc(26 * var(--unit));
+    height: .85em;
+    display: flex;
+    align-items: center;
+    margin: .33em 0 .46em;
+    color: #faf8fb;
+}
+.rule svg { width: .75em; height: 1em }
+.rule::before, .rule::after { content: ""; height: 1px; background: linear-gradient(90deg, #fff4, #fffe); flex: 1 }
+.rule::after { transform: scaleX(-1) }
+p { margin: 0 }
+.signature p, article p, #thread p { font: italic 400 calc(2.84 * var(--unit))/1.32 var(--book); color: #eeebf0 }
+.signature p { margin-left: -.25em; font-size: calc(3.08 * var(--unit)); letter-spacing: .01em; text-wrap: balance }
+.expressions {
+    position: absolute;
+    top: 14.8dvh;
+    right: 3.8vw;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: calc(var(--thumb)*.28);
+    font: 400 clamp(13px, 2.03 * var(--unit), 28px)/1 var(--sans);
+}
+.expressions button {
+    width: var(--thumb);
+    aspect-ratio: 1;
+    position: relative;
+    border-radius: 50%;
+    border: 1px solid #fff9;
+    background: #1c1c23;
+}
+.expressions img {
+    width: 100%;
+    height: 100%;
+    display: block;
+    border-radius: 50%;
+    transition: opacity .22s;
+    opacity: .92;
+    pointer-events: none;
+}
+.expressions button::before {
+    content: "";
+    position: absolute;
+    inset: -9%;
+    border-radius: 50%;
+    border: max(2px, .235dvh) solid;
+    box-shadow: 0 0 1em #fff5, inset 0 0 .6em #fff3;
+    opacity: 0;
+    transition: opacity .2s;
+}
+.expressions span {
+    display: flex;
+    position: absolute;
+    align-items: center;
+    right: 120%;
+    gap: .65em;
+    opacity: 0;
+    pointer-events: none;
+    text-shadow: 0 1px 5px black;
+    transition: opacity .22s;
+}
+.expressions span::after { content: ""; height: 1px; background: var(--silver); width: 1.1em }
+.expressions button:is(:hover, :focus-visible, [aria-pressed=true]) :is(span,img),
+.expressions button[aria-pressed=true]::before { opacity: 1 }
+.glitch {
+    display: block;
+    position: absolute;
+    bottom: 6.7dvh;
+    right: 3.1vw;
+    width: 19vw;
+    min-width: 150px;
+    font: 400 clamp(14px, 2 * var(--unit), 26px)/1.25 var(--sans);
+}
+.glitch span { display: flex; align-items: center; gap: .58em }
+.glitch svg { width: 1.52em }
+.glitch output { margin-left: auto; font: 400 1em/1.2 ui-monospace, monospace; letter-spacing: .04em }
+#level {
+    --value: 25%;
+    appearance: none;
+    width: 100%;
+    display: block;
+    height: max(32px,1.75em);
+    cursor: pointer;
+    background: linear-gradient(90deg, white var(--value),#ffffff69 var(--value)) center / 100% 2px no-repeat;
+}
+#level:focus-visible { outline-offset: -2px; border-radius: 2px }
+#level::-webkit-slider-thumb {
+    appearance: none;
+    width: .58em;
+    height: .58em;
+    background: white;
+    transform: rotate(45deg);
+    box-shadow: 0 0 6px #fff5;
+}
+#level::-moz-range-thumb { width: .58em; height: .58em; background: white; transform: rotate(45deg); border: none; border-radius: 0 }
+
+/* The actor and the nearer fingertips follow the same ledge. */
+[data-scene=peek] #performer {
+    left: calc(50% + var(--peek-x));
+    top: var(--ledge);
+    width: var(--peek-size);
+    height: var(--peek-size);
+    transform: translate(-50%, calc(-63% * var(--rise)));
+    clip-path: inset(-8% -10% calc(100% - 63% * var(--rise)));
+}
+[data-scene=peek] #astrolabe { display: none }
+#peek {
+    position: absolute;
+    top: var(--ledge);
+    left: 50%;
+    transform: translateX(-50%);
+    width: var(--note-width);
+    text-align: center;
+}
+.note {
+    border: 1px solid #fff9;
+    background: linear-gradient(140deg, #31303666, #10101480 40%, #22212950), #19191ef7;
+    border-radius: .72em;
+    box-shadow: 0 1.6em 4em #02020777, inset 0 4px 14px #fff1;
+}
+.sill { position: absolute; width: var(--peek-size); top: 0; left: calc(50% + var(--peek-x)); pointer-events: none }
+.sill img { position: absolute; width: 12%; left: -29%; transform: translateY(-42%); filter: drop-shadow(0 3px 1.5px #0008) }
+.sill img + img { left: 17%; transform: translateY(-42%) scaleX(-1) }
+.bar {
+    display: flex;
+    align-items: center;
+    border-bottom: 1px solid #ffffff47;
+    height: 2.15em;
+    padding: 0 .9em;
+    gap: .38em;
+}
+.bar span { display: block; width: .58em; height: .58em; border-radius: 50%; background: #97969c; box-shadow: inset 0 1px #fff6 }
+.bar span:last-of-type { margin-right: .83em }
+.bar svg { margin-left: auto }
+article { padding: 1.18em 0 1.58em }
+article h2 { font: 400 2.16em/1.1 var(--display); letter-spacing: -.03em; margin: 0 0 .4em }
+article p { font-size: 1.25em }
+article .rule { margin: 1em auto 0 }
+#again { margin: .64em auto 0; gap: .7em; min-height: 48px; padding: .35em 1em }
+#again svg { width: 1.76em; height: 1.76em }
+#again:hover { color: #d3cedb }
+
+[data-scene=chat] #performer { left: 26.5%; --size: min(50vw,86dvh) }
+#chat {
+    position: absolute;
+    left: 52.5%;
+    width: min(40vw,75dvh);
+    top: 53%;
+    transform: translateY(-50%);
+    max-height: 80dvh;
+    display: flex;
+    flex-direction: column;
+    text-shadow: 0 2px 6px black;
+}
+[data-scene=chat] .sky::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(ellipse 42% 60% at 69% 52%, #0c0c10da, transparent);
+}
+#chat .signature h2 { font-size: 3.75em }
+#chat .rule { width: 100%; margin-bottom: .28em }
+#thread {
+    display: flex;
+    gap: .75em;
+    flex-direction: column;
+    margin: .12em 0 1.65em;
+    padding: 0 .55em .25em 0;
+    max-height: 32dvh;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: #ffffff60 transparent;
+    user-select: text;
+    -webkit-user-select: text;
+    overflow-wrap: anywhere;
+}
+#thread p { font-size: 1.24em; flex: none }
+#thread.overflowing { mask-image: linear-gradient(transparent, black 1.4em); padding-top: 1em }
+#chat:has(#suggestions[hidden]) #thread { margin-bottom: .15em }
+#thread .sent {
+    font: 400 .82em/1.45 var(--sans);
+    padding: .6em 1em;
+    border-radius: 1.15em 1.15em .2em;
+    align-self: flex-end;
+    max-width: 90%;
+    background: #34343bec;
+}
+#suggestions { display: flex; gap: .9em }
+#suggestions button, form {
+    border: 1px solid #c9c7d0cf;
+    border-radius: 3em;
+    font-style: italic;
+    padding: .5em 1.5em;
+    background: #0c0c1366;
+    min-height: 43px;
+}
+#suggestions button:hover { background: #3a3840ad; border-color: white }
+form {
+    margin-top: 1.2em;
+    display: flex;
+    align-items: center;
+    background: #242328ce;
+    gap: .65em;
+    border-color: #ffffff80;
+    padding: .52em .7em .52em 1.3em;
+}
+form input { width: 0; flex: 1; outline: none; font: 400 .85em/1.4 var(--sans) }
+form input:placeholder-shown { font: italic 1em/1 var(--book) }
+form input::placeholder { color: #b6b3bc }
+form button { background: #fff; color: #000; border-radius: 50%; width: max(34px,1.8em); height: max(34px,1.8em) }
+form button:disabled { opacity: .7; cursor: default }
+form svg { width: 1em; stroke-width: 2 }
+
+@media (max-aspect-ratio: 6/5), (max-width: 735px) and (orientation: portrait) {
+    :root {
+        --gutter: 5.7vw;
+        --unit: min(1.65vw, .81dvh);
+        --size: min(100vw, 47.4dvh);
+        --thumb: min(15vw, 7.3dvh);
+        --note-width: min(88vw,68dvh);
+        --peek-size: min(79vw,47dvh);
+        --position: .087;
+        --ledge: 45dvh;
+    }
+    body { font-size: clamp(15px,4vw,25px) }
+    header { grid-template-columns: 1fr auto; padding-top: 1.3dvh; row-gap: 1dvh }
+    .brand { font-size: clamp(23px,6.6vw,36px); padding-top: .16em }
+    .transport { font-size: 1.12em; gap: 1.5vw; margin-right: -.52em }
+    nav { font-size: 1em; grid-row: 2; grid-column: 1/-1; justify-content: space-between; gap: 0 }
+    nav button { gap: .44em; padding: 0 .21em; height: max(38px, 4.7dvh) }
+    .sky { background-size: 100% 100%, auto 100%; background-position: center, 26% center }
+    #performer { top: max(19dvh, 118px + env(safe-area-inset-top)) }
+    #astrolabe { top: -9% }
+    [data-scene=portrait] #touch { mask-image: linear-gradient(black 68%, #0007 78%, transparent 87%) }
+    #portrait .signature { left: 50%; bottom: 27dvh; max-width: 98vw; transform: translateX(-50%); text-align: center }
+    .signature h1 { font-size: min(14.5vw,7.3dvh); margin: 0 auto }
+    .signature p { font-size: min(5.35vw,2.65dvh); white-space: nowrap; margin: 0 }
+    .rule { margin: .34em auto; width: min(54vw,29dvh); height: .72em }
+    .expressions {
+        top: auto;
+        bottom: 16.4dvh;
+        left: 50%;
+        width: min(87vw,49dvh);
+        transform: translateX(-50%);
+        flex-direction: row;
+        justify-content: space-between;
+        gap: 0;
+    }
+    .expressions span { right: 50%; transform: translateX(50%); top: 121%; font-size: .85em }
+    .expressions span::after { display: none }
+    .glitch { width: min(82vw,47dvh); left: 50%; transform: translateX(-50%); bottom: max(3.2dvh,env(safe-area-inset-bottom)) }
+    article h2 { font-size: 1.93em }
+    article p { font-size: 1.1em }
+    [data-scene=chat] #performer { --size: min(98vw,45dvh); left: 50% }
+    #chat {
+        top: auto; bottom: max(3.3dvh, env(safe-area-inset-bottom)); transform: translateX(-50%);
+        left: 50%; width: min(88vw, 54dvh); max-height: 46dvh;
+        background: linear-gradient(transparent, #090a0fe6 40%, #0b0c10);
+        box-shadow: 0 3em 3em #0b0c10;
+    }
+    [data-scene=chat] .sky::after { background: linear-gradient(transparent 46%, #0c0c10da 72%) }
+    [data-scene=chat] #touch { mask-image: linear-gradient(black 67%, transparent 95%) }
+    #chat .signature h2 { font-size: min(10vw,5dvh) }
+    #chat .rule { margin: .1em 0 }
+    #thread { max-height: 23dvh; margin-bottom: 1em; min-height: 2em }
+    #thread p { font-size: 1.17em }
+    #suggestions { gap: .45em }
+    #suggestions button { font-size: .95em; flex: 1; padding-inline: .5em }
+    form { margin-top: .75em }
+    form input { font-size: max(16px, .87em) }
+}
+@media (max-height: 570px) and (orientation: landscape) {
+    :root { --thumb: min(9.3dvh,8vw); --note-width: min(62vw,104dvh); --peek-size: 42dvh }
+    header { padding-top: 0 }
+    body { font-size: clamp(12px, 2.8dvh, 16px) }
+    .brand { font-size: 1.45em }
+    [data-scene=portrait] #performer { --size: min(56vw,80dvh); top: 20dvh }
+    [data-scene=chat] #performer { --size: min(48vw, 80dvh); top: 20dvh }
+    #astrolabe { top: -7% }
+    .transport { gap: 0 }
+    .glitch { min-width: 18vw; font-size: 12px; bottom: 3dvh }
+    .signature p { font-size: 3dvh }
+    #chat { font-size: clamp(13px, 3.15dvh, 16px); top: 56%; width: 44vw }
+    #chat .signature h2 { font-size: 2.65em }
+    #thread { margin-bottom: .5em }
+    form { margin-top: .5em; padding-block: .2em }
+    #suggestions button { min-height: 30px; padding: .4em 1em }
+    article { padding: .75em 0 }
+    article .rule { margin-top: .5em }
+    #again { margin-top: .1em; min-height: 35px }
+}
+[data-scene=transparent], [data-scene=transparent] main { background: transparent }
+[data-scene=transparent] :is(header,.sky,#astrolabe,section) { display:none }
+[data-scene=transparent] #performer { --size: min(91vw,91dvh); top: auto; bottom:0 }
+[data-scene=transparent] #touch { mask: none }
+@media (prefers-reduced-motion: reduce) {
+    * { transition: none !important }
+}

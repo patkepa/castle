@@ -1,0 +1,15 @@
+{
+    "id": "attrea",
+    "source": "source/attrea.png",
+    "sha256": "27e2153388444cb79ce00a2bd4dda04a411ac2bd0064ee0ac80e2e432b12791e",
+    "rights": "Original character for Castle. OpenAI image generation with two Merwath style references, then redrawn in independent vector layers. See README.md.",
+    "fidelity": "redraw",
+    "model": "model.js",
+    "psd": "attrea.psd",
+    "focus": [
+        206,
+        339,
+        786,
+        616
+    ]
+}

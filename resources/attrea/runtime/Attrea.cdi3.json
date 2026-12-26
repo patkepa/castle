@@ -1,0 +1,214 @@
+{
+  "Version": 3,
+  "Parameters": [
+    {
+      "Id": "ParamAngleX",
+      "Name": "Head turn",
+      "GroupId": ""
+    },
+    {
+      "Id": "ParamAngleY",
+      "Name": "Chin lift",
+      "GroupId": ""
+    },
+    {
+      "Id": "ParamAngleZ",
+      "Name": "Tilt",
+      "GroupId": ""
+    },
+    {
+      "Id": "ParamEyeBallX",
+      "Name": "Look across",
+      "GroupId": ""
+    },
+    {
+      "Id": "ParamEyeBallY",
+      "Name": "Look up",
+      "GroupId": ""
+    },
+    {
+      "Id": "ParamEyeLOpen",
+      "Name": "Left eyelid",
+      "GroupId": ""
+    },
+    {
+      "Id": "ParamEyeROpen",
+      "Name": "Right eyelid",
+      "GroupId": ""
+    },
+    {
+      "Id": "ParamBrowLY",
+      "Name": "Left brow",
+      "GroupId": ""
+    },
+    {
+      "Id": "ParamBrowRY",
+      "Name": "Right brow",
+      "GroupId": ""
+    },
+    {
+      "Id": "ParamMouthOpenY",
+      "Name": "Speech",
+      "GroupId": ""
+    },
+    {
+      "Id": "ParamMouthForm",
+      "Name": "Smile",
+      "GroupId": ""
+    },
+    {
+      "Id": "ParamBreath",
+      "Name": "Breathing",
+      "GroupId": ""
+    },
+    {
+      "Id": "ParamHairFront",
+      "Name": "Lightning fringe",
+      "GroupId": ""
+    },
+    {
+      "Id": "ParamHairSide",
+      "Name": "Bob and pixels",
+      "GroupId": ""
+    },
+    {
+      "Id": "ParamHairBack",
+      "Name": "Key chain",
+      "GroupId": ""
+    }
+  ],
+  "ParameterGroups": [],
+  "Parts": [],
+  "ArtMeshes": [
+    {
+      "Id": "Cape",
+      "Name": "Cape",
+      "GroupId": ""
+    },
+    {
+      "Id": "Collar",
+      "Name": "Collar",
+      "GroupId": ""
+    },
+    {
+      "Id": "Neck",
+      "Name": "Neck",
+      "GroupId": ""
+    },
+    {
+      "Id": "Left_trail",
+      "Name": "Left-trail",
+      "GroupId": ""
+    },
+    {
+      "Id": "Right_trail",
+      "Name": "Right-trail",
+      "GroupId": ""
+    },
+    {
+      "Id": "Head",
+      "Name": "Head",
+      "GroupId": ""
+    },
+    {
+      "Id": "Crown",
+      "Name": "Crown",
+      "GroupId": ""
+    },
+    {
+      "Id": "Near_sclera",
+      "Name": "Near-sclera",
+      "GroupId": ""
+    },
+    {
+      "Id": "Near_iris",
+      "Name": "Near-iris",
+      "GroupId": ""
+    },
+    {
+      "Id": "Near_lash",
+      "Name": "Near-lash",
+      "GroupId": ""
+    },
+    {
+      "Id": "Near_lash_Closed",
+      "Name": "Near-lash-Closed",
+      "GroupId": ""
+    },
+    {
+      "Id": "Near_brow",
+      "Name": "Near-brow",
+      "GroupId": ""
+    },
+    {
+      "Id": "Far_sclera",
+      "Name": "Far-sclera",
+      "GroupId": ""
+    },
+    {
+      "Id": "Far_iris",
+      "Name": "Far-iris",
+      "GroupId": ""
+    },
+    {
+      "Id": "Far_lash",
+      "Name": "Far-lash",
+      "GroupId": ""
+    },
+    {
+      "Id": "Far_lash_Closed",
+      "Name": "Far-lash-Closed",
+      "GroupId": ""
+    },
+    {
+      "Id": "Far_brow",
+      "Name": "Far-brow",
+      "GroupId": ""
+    },
+    {
+      "Id": "Freckles",
+      "Name": "Freckles",
+      "GroupId": ""
+    },
+    {
+      "Id": "Mouth_Open",
+      "Name": "Mouth-Open",
+      "GroupId": ""
+    },
+    {
+      "Id": "Fringe",
+      "Name": "Fringe",
+      "GroupId": ""
+    },
+    {
+      "Id": "Keep",
+      "Name": "Keep",
+      "GroupId": ""
+    },
+    {
+      "Id": "Key",
+      "Name": "Key",
+      "GroupId": ""
+    },
+    {
+      "Id": "North_pixels",
+      "Name": "North-pixels",
+      "GroupId": ""
+    },
+    {
+      "Id": "West_pixels",
+      "Name": "West-pixels",
+      "GroupId": ""
+    },
+    {
+      "Id": "East_pixels",
+      "Name": "East-pixels",
+      "GroupId": ""
+    },
+    {
+      "Id": "Star",
+      "Name": "Star",
+      "GroupId": ""
+    }
+  ]
+}

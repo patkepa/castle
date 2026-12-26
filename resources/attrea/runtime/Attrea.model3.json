@@ -1,0 +1,79 @@
+{
+  "Version": 3,
+  "FileReferences": {
+    "Moc": "Attrea.moc3",
+    "Textures": [
+      "Attrea.png"
+    ],
+    "DisplayInfo": "Attrea.cdi3.json",
+    "Physics": "Attrea.physics3.json",
+    "Motions": {
+      "Idle": [
+        {
+          "File": "Attrea.idle.motion3.json"
+        }
+      ],
+      "Showreel": [
+        {
+          "File": "Attrea.showreel.motion3.json"
+        }
+      ],
+      "Talk": [
+        {
+          "File": "Attrea.talk.motion3.json"
+        }
+      ],
+      "Angry": [
+        {
+          "File": "Attrea.mad.motion3.json"
+        }
+      ],
+      "Sad": [
+        {
+          "File": "Attrea.sad.motion3.json"
+        }
+      ],
+      "Smirk": [
+        {
+          "File": "Attrea.smirk.motion3.json"
+        }
+      ],
+      "Review": [
+        {
+          "File": "Attrea.review.motion3.json"
+        }
+      ]
+    },
+    "Expressions": [
+      {
+        "Name": "Pleased",
+        "File": "Attrea.Pleased.exp3.json"
+      },
+      {
+        "Name": "Stern",
+        "File": "Attrea.Stern.exp3.json"
+      },
+      {
+        "Name": "Worried",
+        "File": "Attrea.Worried.exp3.json"
+      }
+    ]
+  },
+  "Groups": [
+    {
+      "Target": "Parameter",
+      "Name": "EyeBlink",
+      "Ids": [
+        "ParamEyeLOpen",
+        "ParamEyeROpen"
+      ]
+    },
+    {
+      "Target": "Parameter",
+      "Name": "LipSync",
+      "Ids": [
+        "ParamMouthOpenY"
+      ]
+    }
+  ]
+}

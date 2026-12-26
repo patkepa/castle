@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#0c0c10">
+    <title>Attrea · Castle</title>
+    <link rel="icon" href="castle.svg">
+    <link rel="stylesheet" href="stage.css">
+</head>
+<body data-scene="portrait">
+    <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <symbol id="star" viewBox="0 0 32 40">
+            <path fill="currentColor" stroke="none" d="M16 0C17.6 17 18 18 32 20C18 22 17.6 23 16 40C14.4 23 14 22 0 20C14 18 14.4 17 16 0"/>
+        </symbol>
+        <symbol id="portrait-icon" viewBox="0 0 28 28">
+            <circle cx="14" cy="8.2" r="6.65"/><path d="M2 26c0-6.2 5.2-11 12-11s12 4.8 12 11"/>
+        </symbol>
+        <symbol id="window-icon" viewBox="0 0 28 28">
+            <path d="M2 27V13a12 12 0 1 1 24 0v14ZM14 1v26M2 14h24"/>
+        </symbol>
+        <symbol id="chat-icon" viewBox="0 0 32 28">
+            <path d="M15.5 2C7.2 2 1 6 1 11.6c0 3.9 3.2 7.1 8 8.8L7.8 25l6.5-3.6h1.2C24.1 21.4 31 17 31 11.6S24 2 15.5 2Z"/>
+        </symbol>
+        <symbol id="pause" viewBox="0 0 28 28">
+            <path stroke-width="3.1" d="M8 1V27M20 1V27"/>
+        </symbol>
+        <symbol id="play" viewBox="0 0 28 28">
+            <path fill="currentColor" d="M6 3L24 14L6 25Z"/>
+        </symbol>
+        <symbol id="expand" viewBox="0 0 28 28">
+            <path stroke-width="2.7" d="M2 10V2h8m8 0h8v8m0 8v8h-8m-8 0H2v-8"/>
+        </symbol>
+        <symbol id="collapse" viewBox="0 0 28 28">
+            <path stroke-width="2.7" d="M10 2v8H2m16-8v8h8M2 18h8v8m8 0v-8h8"/>
+        </symbol>
+        <symbol id="wave" viewBox="0 0 32 22">
+            <path stroke-width="1.5" d="M0 11h4l2-4 3.5 10 5-15 6 17 3.5-12 2.5 7 1-3H32"/>
+        </symbol>
+    </svg>
+
+    <header>
+        <div class="brand"><img src="castle.svg" alt="">Castle</div>
+        <nav aria-label="Scenes">
+            <button type="button" data-view="portrait" aria-pressed="true"><svg><use href="#portrait-icon"/></svg>Portrait</button>
+            <button type="button" data-view="peek" aria-pressed="false"><svg><use href="#window-icon"/></svg>Window peek</button>
+            <button type="button" data-view="chat" aria-pressed="false"><svg><use href="#chat-icon"/></svg>Chat</button>
+        </nav>
+        <div class="transport">
+            <button type="button" id="toggle" aria-label="Pause" title="Pause (Space)"><svg><use href="#pause"/></svg></button>
+            <button type="button" id="screen" aria-label="Full screen" title="Full screen (F)"><svg><use href="#expand"/></svg></button>
+        </div>
+    </header>
+
+    <main>
+        <div class="sky" aria-hidden="true"></div>
+        <div id="performer">
+            <svg id="astrolabe" viewBox="-400 -400 800 800" aria-hidden="true"></svg>
+            <button id="touch" type="button" aria-label="Greet Attrea">
+                <svg id="stage" viewBox="0 0 1254 1254" aria-hidden="true">
+                    <defs id="paints"></defs>
+                    <g id="drawing"></g>
+                    <g id="echoes"></g>
+                </svg>
+            </button>
+        </div>
+        <section id="portrait" aria-label="Portrait">
+            <div class="signature">
+                <h1>Attrea<svg aria-hidden="true"><use href="#star"/></svg></h1>
+                <div class="rule"><svg><use href="#star"/></svg></div>
+                <p id="quote">“I heard you turn the page.”</p>
+            </div>
+            <div class="expressions" role="group" aria-label="Expressions"></div>
+            <label class="glitch" for="level">
+                <span><svg><use href="#wave"/></svg>Glitch <output for="level">25%</output></span>
+                <input type="range" min="0" max="100" value="25" id="level">
+            </label>
+        </section>
+
+        <section id="peek" aria-label="Window peek" hidden>
+            <div class="note">
+                <div class="sill" aria-hidden="true">
+                    <img src="grip.svg" alt=""><img src="grip.svg" alt="">
+                </div>
+                <div class="bar">
+                    <span></span><span></span><span></span>Castle
+                    <svg viewBox="0 0 26 20"><path d="M13 4Q8 1 1 3v15q7-2 12 1 5-3 12-1V3Q18 1 13 4V19"/></svg>
+                </div>
+                <article>
+                    <h2>The west tower</h2>
+                    <p>There’s a light in the highest window.<br>It goes out whenever I look up.</p>
+                    <div class="rule"><svg><use href="#star"/></svg></div>
+                </article>
+            </div>
+            <button type="button" id="again">
+                <svg viewBox="0 0 36 36"><circle cx="18" cy="18" r="17"/><path d="M17 11a7.5 7.5 0 1 1-6.4 8M20 7l-4 4 4 4"/></svg>Peek again
+            </button>
+        </section>
+
+        <section id="chat" aria-label="Chat preview" hidden>
+            <div class="signature">
+                <h2>Attrea<svg aria-hidden="true"><use href="#star"/></svg></h2>
+                <div class="rule"><svg><use href="#star"/></svg></div>
+            </div>
+            <div id="thread" role="log" aria-label="Conversation" aria-live="polite">
+                <p>“I heard you turn the page.”</p>
+            </div>
+            <div id="suggestions">
+                <button type="button">Who are you?</button>
+                <button type="button">What’s the key for?</button>
+            </div>
+            <form>
+                <input type="text" name="message" maxlength="400" placeholder="Message Attrea…" aria-label="Message Attrea" autocomplete="off" required>
+                <button type="submit" aria-label="Send message" disabled><svg viewBox="0 0 24 24"><path d="M12 21V3M4 11l8-8 8 8"/></svg></button>
+            </form>
+        </section>
+    </main>
+    <script src="live/motion.js"></script>
+    <script src="model.js"></script>
+    <script src="player.js"></script>
+    <script src="stage.js"></script>
+</body>
+</html>
