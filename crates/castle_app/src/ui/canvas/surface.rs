@@ -355,7 +355,7 @@ impl CastleApp {
                     }),
             )
             .child(active.render_drawings())
-            .when(active.drawing.tool.is_some(), |stage| stage.child(self.drawing_input(cx)))
+            .when(active.drawing.tool.is_some(), |stage| stage.child(self.drawing_input(active, window, cx)))
             .children(active.drag_guides(&nodes))
             .children(self.render_resize_handles(active, cx))
             .children(self.render_port(active, cx))

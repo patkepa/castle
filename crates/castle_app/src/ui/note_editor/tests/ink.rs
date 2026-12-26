@@ -668,7 +668,7 @@ fn draw_at_once([from, to]: [Point<Pixels>; 2], library: &Library, cx: &mut Visu
     let editor = library.editor(cx);
     cx.update(|window, cx| {
         editor.update(cx, |editor, cx| {
-            for (pointer, at) in [(Pointer::Down, from), (Pointer::Up, to)] {
+            for (pointer, at) in [(Pointer::Down(None), from), (Pointer::Up, to)] {
                 editor.draw(pointer, at, window, cx);
             }
         });
@@ -706,4 +706,26 @@ fn switching_projects_keeps_the_last_stroke(cx: &mut TestAppContext) {
         assert!(app.switching_library);
     });
     assert_eq!(saved_strokes(&library), 1);
+}
+
+#[gpui::test]
+fn pencil_corrections_update_the_right_sample_before_one_undoable_save(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(&walk(), cx);
+    library.press("note-draw", cx);
+    let [from, to] = library.beneath("garden", cx);
+    let editor = library.editor(cx);
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            crate::ui::ink::pencil::test_stroke(from, to, Pointer::Up, |event, at| {
+                editor.draw(event, at, window, cx)
+            });
+        });
+    });
+    let strokes = library.strokes(cx);
+    assert_eq!(strokes.len(), 1);
+    assert_eq!(strokes[0]["nibs"], "a0002d00");
+    cx.simulate_keystrokes("cmd-z");
+    assert!(library.strokes(cx).is_empty());
+    cx.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(library.strokes(cx), strokes);
 }

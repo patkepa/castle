@@ -744,7 +744,7 @@ impl Render for NoteEditor {
             page.flex()
                 .flex_col()
                 .child(editor)
-                .children(self.ink_surface(cx))
+                .children(self.ink_surface(window, cx))
                 .into_any_element()
         };
         div()

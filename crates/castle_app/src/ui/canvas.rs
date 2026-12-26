@@ -1012,7 +1012,7 @@ impl CastleApp {
         if !active.step_history(redo) {
             return;
         }
-        let drawing_tool = active.drawing.tool;
+        let drawing_tool = active.drawing.tool.take();
         active.cancel_gesture();
         active.drawing.tool = drawing_tool;
         active.clear_selection();

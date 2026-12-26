@@ -1,4 +1,4 @@
-use super::{Kind, Mark, Position};
+use super::{Kind, Mark, Nib, Position};
 use crate::{theme::*, ui::controls::toolbar_button};
 use gpui::{App, Div, Pixels, SharedString, Size, Window, div, prelude::*, px, rgb, svg};
 use gpui_kit::{
@@ -77,6 +77,7 @@ struct Style {
 pub(in crate::ui) struct Tools {
     pub(in crate::ui) tool: Option<Tool>,
     pub(in crate::ui) styles_open: bool,
+    previous: Tool,
     pen: Style,
     highlighter: Style,
 }
@@ -86,6 +87,7 @@ impl Default for Tools {
         Self {
             tool: None,
             styles_open: false,
+            previous: Tool::Draw(Kind::Pen),
             pen: Style {
                 color: 0xff746b,
                 weight: 1,
@@ -109,19 +111,41 @@ pub(in crate::ui) enum Action {
 
 impl Tools {
     pub(in crate::ui) fn close(&mut self) {
-        self.tool = None;
+        if let Some(current) = self.tool.take() {
+            self.previous = current;
+        }
         self.styles_open = false;
     }
 
+    #[cfg(any(target_os = "ios", test))]
+    pub(super) fn switch(&self, eraser: bool) -> Option<Tool> {
+        let current = self.tool?;
+        Some(if eraser && current != Tool::Erase {
+            Tool::Erase
+        } else if current != self.previous {
+            self.previous
+        } else if current == Tool::Draw(Kind::Pen) {
+            Tool::Erase
+        } else {
+            Tool::Draw(Kind::Pen)
+        })
+    }
+
     /// Starts a stroke that looks `zoom` times larger on the screen.
-    pub(in crate::ui) fn mark(&self, kind: Kind, zoom: f64, start: Position) -> Mark {
+    pub(in crate::ui) fn mark(
+        &self,
+        kind: Kind,
+        zoom: f64,
+        start: Position,
+        nib: Option<Nib>,
+    ) -> Mark {
         let style = self.style();
         let widths = if kind == Kind::Highlighter {
             [10., 18., 32.]
         } else {
             [2., 4., 8.]
         };
-        Mark::new(kind, style.color, widths[style.weight] / zoom, start)
+        Mark::new(kind, style.color, widths[style.weight] / zoom, start).with_nib(nib)
     }
 
     fn style(&self) -> &Style {
@@ -144,12 +168,16 @@ impl Tools {
     pub(in crate::ui) fn apply(&mut self, action: Action) {
         match action {
             Action::Tool(tool) => {
-                self.tool = Some(tool);
+                if let Some(old) = self.tool.replace(tool)
+                    && old != tool
+                {
+                    self.previous = old;
+                }
                 self.styles_open = false;
             }
             Action::Palette => {
                 if !matches!(self.tool, Some(Tool::Draw(_))) {
-                    self.tool = Some(Tool::Draw(Kind::Pen));
+                    self.apply(Action::Tool(Tool::Draw(Kind::Pen)));
                 }
                 self.styles_open = !self.styles_open;
             }
@@ -418,4 +446,28 @@ fn draw_button_and_tools_have_artwork() {
         let (pixels, _) = image.as_bytes(0).unwrap().as_chunks::<4>();
         assert!(pixels.iter().any(|pixel| pixel[3] != 0), "blank {path}");
     }
+}
+
+#[test]
+fn pencil_switches_back_to_the_previous_tool_with_its_own_style() {
+    let mut tools = Tools::default();
+    let pen = Tool::Draw(Kind::Pen);
+    let highlighter = Tool::Draw(Kind::Highlighter);
+    assert!(tools.switch(true).is_none());
+    tools.apply(Action::Tool(pen));
+    tools.apply(Action::Tool(highlighter));
+    tools.apply(Action::Color(0x123456));
+    for (eraser, expected) in [
+        (false, pen),
+        (false, highlighter),
+        (true, Tool::Erase),
+        (true, highlighter),
+    ] {
+        let next = tools.switch(eraser).unwrap();
+        assert!(next == expected);
+        tools.apply(Action::Tool(next));
+    }
+    assert_eq!(tools.style().color, 0x123456);
+    tools.close();
+    assert!(tools.switch(false).is_none());
 }

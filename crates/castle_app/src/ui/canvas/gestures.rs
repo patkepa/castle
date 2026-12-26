@@ -140,10 +140,9 @@ impl CastleApp {
         if multiple_fingers {
             return Some(PanKind::Surface);
         }
-        // GPUI delivers unfiltered finger and stylus samples to the drawing
-        // layer. Leave two-finger pan and pinch to UIKit.
+        // A finger can pan the board while only Pencil draws.
         if active.drawing.tool.is_some() {
-            return None;
+            return crate::ui::ink::pencil::only().then_some(PanKind::Surface);
         }
 
         if let Some((id, corner)) = active.touched_corner(start) {
@@ -283,7 +282,7 @@ impl CastleApp {
             SurfaceGesture::Drawing(mut draft)
                 if event.pressed_button == Some(MouseButton::Left) =>
             {
-                draft.update(active, end, false);
+                draft.update(active, end, false, None);
                 Some(SurfaceGesture::Drawing(draft))
             }
             SurfaceGesture::Pan {

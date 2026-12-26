@@ -1,17 +1,19 @@
 //! Takes the pointer from a page while it is drawn on.
-use super::Tool;
+use super::{Action, Nib, Tool, Tools, pencil};
 use crate::ui::text_input::{Redo, Undo};
 use gpui::{
-    App, CursorStyle, Div, FocusHandle, HitboxBehavior, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Styled,
-    TouchDragEvent, TouchPhase, Window, canvas,
+    App, CursorStyle, Div, FocusHandle, HitboxBehavior, InteractiveElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
+    Styled, TouchDragEvent, TouchPhase, Window, canvas, div,
 };
 use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum Pointer {
-    Down,
-    Move,
+    Down(Option<Nib>),
+    Move(Option<Nib>),
+    #[cfg(any(target_os = "ios", test))]
+    Correct(Nib),
     /// Also reported when nothing is pressed.
     Up,
     /// The system took the touch away.
@@ -45,10 +47,24 @@ pub(in crate::ui) fn keys(
 /// Covers the page. Presses draw, and scrolling reaches the page beneath.
 /// `act` returns whether the page took the pointer.
 pub(in crate::ui) fn surface(
+    tools: &Tools,
+    focus: &FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
     act: impl Fn(Pointer, Point<Pixels>, &mut Window, &mut App) -> bool + 'static,
-) -> impl IntoElement {
+    choose: impl Fn(Action, &mut Window, &mut App) + 'static,
+) -> Div {
     let act = Rc::new(act);
-    canvas(
+    let draw = act.clone();
+    let pencil = pencil::overlay(
+        tools,
+        focus,
+        window,
+        cx,
+        move |pointer, at, window, cx| draw(pointer, at, window, cx),
+        choose,
+    );
+    let input = canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::BlockMouseExceptScroll),
         move |_, hitbox, window, _| {
             window.set_cursor_style(CursorStyle::Crosshair, &hitbox);
@@ -61,8 +77,13 @@ pub(in crate::ui) fn surface(
                 }
                 let (pointer, at) = match event.phase {
                     TouchPhase::Started if !page.should_handle_scroll(window) => return,
-                    TouchPhase::Started => (Pointer::Down, event.start_position),
-                    TouchPhase::Moved => (Pointer::Move, event.position),
+                    TouchPhase::Started if pencil::only() => {
+                        // Let GPUI scroll, without giving a drag to the editor.
+                        cx.stop_propagation();
+                        return;
+                    }
+                    TouchPhase::Started => (Pointer::Down(None), event.start_position),
+                    TouchPhase::Moved => (Pointer::Move(None), event.position),
                     TouchPhase::Ended => (Pointer::Up, event.position),
                     _ => (Pointer::Cancel, event.position),
                 };
@@ -75,7 +96,9 @@ pub(in crate::ui) fn surface(
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                 if phase.bubble() && event.button == MouseButton::Left && hitbox.is_hovered(window)
                 {
-                    press(Pointer::Down, event.position, window, cx);
+                    if !pencil::finger_tap(window) {
+                        press(Pointer::Down(None), event.position, window, cx);
+                    }
                     window.prevent_default();
                     cx.stop_propagation();
                 }
@@ -84,7 +107,7 @@ pub(in crate::ui) fn surface(
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                 if phase.capture() {
                     let pointer = if event.pressed_button == Some(MouseButton::Left) {
-                        Pointer::Move
+                        Pointer::Move(None)
                     } else {
                         Pointer::Up
                     };
@@ -100,5 +123,6 @@ pub(in crate::ui) fn surface(
     )
     .absolute()
     .inset_0()
-    .size_full()
+    .size_full();
+    div().absolute().inset_0().child(input).children(pencil)
 }
