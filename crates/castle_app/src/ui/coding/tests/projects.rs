@@ -109,7 +109,7 @@ fn worktrees_and_their_agents_share_one_project_that_collapses(cx: &mut gpui::Te
             coding.current().checkout(),
             Some(&*folder.join("repo-next"))
         );
-        let groups = coding.groups();
+        let groups = coding.groups().projects;
         let repo = groups
             .iter()
             .find(|group| group.path == folder.join("repo"))
@@ -146,6 +146,133 @@ fn worktrees_and_their_agents_share_one_project_that_collapses(cx: &mut gpui::Te
 }
 
 #[gpui::test]
+fn leaving_a_blank_thread_closes_it_and_keeps_the_selected_draft(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session) = open_example(cx, temp.path(), |_| {});
+    cx.simulate_input("Keep this draft");
+    let draft = app.update(cx, |app, _| app.coding.current().key());
+    cx.simulate_keystrokes("cmd-shift-n");
+    let blank = app.update(cx, |app, _| app.coding.current().key());
+    assert_ne!(blank, draft);
+    cx.simulate_keystrokes("shift-down");
+    cx.run_until_parked();
+    app.update(cx, |app, cx| {
+        let coding = &app.coding;
+        assert_eq!(coding.threads.len(), 1);
+        assert_eq!(coding.current().key(), draft);
+        assert_eq!(coding.current().draft.read(cx).value(), "Keep this draft");
+        assert!(
+            coding
+                .commands
+                .iter()
+                .any(|a| matches!(a, Action::Close(key) if *key == blank))
+        );
+    });
+    cx.simulate_keystrokes("cmd-shift-n cmd-shift-n");
+    cx.run_until_parked();
+    app.update(cx, |app, _| {
+        assert_eq!(app.coding.threads.len(), 2);
+        assert_eq!(app.coding.selected, 1);
+    });
+    click(cx, "code-thread-0");
+    app.update(cx, |app, _| assert_eq!(app.coding.threads.len(), 1));
+    session.shutdown();
+}
+
+#[gpui::test]
+fn shift_arrows_cycle_open_chats_in_sidebar_order(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session, folder) = open_work(cx, temp.path());
+    finish_turn(cx, &app, "pinned");
+    choose_menu_item(cx, "code-menu", "Pin");
+    open_chat(cx, &app, &folder.join("repo"));
+    cx.simulate_input("Keep this draft");
+    open_chat(cx, &app, &folder.join("other"));
+    cx.simulate_input("Another draft");
+    open_chat(cx, &app, &folder.join("repo-next"));
+
+    cx.simulate_input("Newest draft");
+
+    // Pinned (0), other (2), then repo with its newest chat first (3, 1).
+    let step = |cx: &mut VisualTestContext, keys: &str, expected: usize| {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let coding = &app.read(cx).coding;
+            assert_eq!(coding.selected, expected, "{keys}");
+            assert!(coding.current().draft.focus_handle(cx).is_focused(window));
+        });
+    };
+    step(cx, "shift-down", 1);
+    step(cx, "shift-right", 0);
+    step(cx, "shift-up", 1);
+    step(cx, "shift-up", 3);
+    step(cx, "f6 shift-up", 2);
+    step(cx, "shift-up", 0);
+    step(cx, "f6 shift-right", 2);
+    step(cx, "shift-down", 3);
+
+    click(cx, "code-project-other");
+    click(cx, "code-thread-0");
+    step(cx, "shift-down", 3);
+    step(cx, "shift-right", 1);
+    step(cx, "shift-up", 3);
+    step(cx, "shift-up", 0);
+    step(cx, "shift-up", 1);
+    // Shift+arrows still select text inside a draft.
+    step(cx, "left shift-right", 1);
+    app.update(cx, |app, cx| {
+        let draft = app.coding.current().draft.read(cx);
+        assert_eq!(draft.value(), "Keep this draft");
+        assert_eq!(draft.selected_range(), 14..15);
+    });
+    step(cx, "shift-down", 1);
+
+    // A selected project header takes the place of its hidden chat.
+    click(cx, "code-project-repo");
+    step(cx, "f6 shift-down", 0);
+    session.shutdown();
+}
+
+#[gpui::test]
+fn cycling_chats_reveals_the_selected_sidebar_row(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session) = open_example(cx, temp.path(), |_| {});
+    let scroll = cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            for _ in 0..30 {
+                app.coding
+                    .current_mut()
+                    .set_draft("Draft".into(), window, cx);
+                app.new_thread_here(window, cx);
+            }
+            app.coding
+                .current_mut()
+                .set_draft("Draft".into(), window, cx);
+            app.select_thread(1, window, cx);
+            app.focus_regions.sidebar_scroll.clone()
+        })
+    });
+    cx.run_until_parked();
+    assert!(scroll.max_offset().y > px(0.));
+    for (keys, row) in [
+        ("shift-down", "code-thread-0"),
+        ("shift-right", "code-thread-30"),
+        ("shift-up", "code-thread-0"),
+    ] {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds(row).unwrap();
+        assert!(bounds.top() >= scroll.bounds().top(), "{row}");
+        assert!(bounds.bottom() <= scroll.bounds().bottom(), "{row}");
+    }
+    session.shutdown();
+}
+
+#[gpui::test]
 fn the_sidebar_lists_only_chats(cx: &mut gpui::TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let cx = &mut native_text(cx);
@@ -153,7 +280,7 @@ fn the_sidebar_lists_only_chats(cx: &mut gpui::TestAppContext) {
     // Git knows two more projects and a worktree, but no chat is in them.
     app.update(cx, |app, _| {
         assert_eq!(app.coding.projects.list.len(), 3);
-        assert_eq!(app.coding.groups().len(), 1);
+        assert_eq!(app.coding.groups().projects.len(), 1);
     });
     assert!(cx.debug_bounds("code-project-Example").is_some());
     assert!(cx.debug_bounds("code-project-repo").is_none());
@@ -162,7 +289,7 @@ fn the_sidebar_lists_only_chats(cx: &mut gpui::TestAppContext) {
     finish_turn(cx, &app, "one");
     let shown = |app: &Entity<CastleApp>, cx: &mut VisualTestContext| {
         app.update(cx, |app, _| {
-            let groups = app.coding.groups();
+            let groups = app.coding.groups().projects;
             assert_eq!(groups.len(), 1);
             assert_eq!(groups[0].path, folder.join("repo"));
             assert_eq!(groups[0].threads, [0]);

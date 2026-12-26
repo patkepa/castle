@@ -80,6 +80,7 @@ impl CastleApp {
         let mut keys = section("Shortcuts");
         for (action, shortcut) in [
             ("New thread", "⌘⇧N"),
+            ("Next thread in sidebar", "⇧↓ or ⇧→"),
             ("Search threads and messages", "⌘F"),
             ("Steer a running turn", "⌘Return"),
             ("Stop a turn", "⌘."),

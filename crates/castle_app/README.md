@@ -147,6 +147,7 @@ case, ⌘Return sends an idle draft and **Queue** schedules a follow-up.
 | Return / Shift-Return | Send or queue by default / insert a line break |
 | ⌘Return / ⌘. | Steer the running turn / stop it |
 | ↑ / ↓ in an empty composer | Recall earlier prompts or return to an empty draft |
+| ⇧↑ / ⇧↓ or ⇧→ | Move to the previous (⇧↑) or next (⇧↓ or ⇧→) open chat in sidebar order, skipping collapsed projects. In the composer, place the cursor at the end of the draft. |
 | ↑ / ↓, then Return or Tab | Choose and attach an `@` file or `$` skill |
 | ⌘F / Escape | Search loaded messages and threads / close suggestions, a comment or the panel |
 | ⌘N or ⌘⇧N | Start a thread in the current project |

@@ -22,14 +22,23 @@ pub(super) struct Projects {
     pub list: Vec<git::Project>,
     pub error: Option<String>,
     pub show_archived: bool,
+    pub reveal_selected: std::cell::Cell<bool>,
     pub refresh: bool,
     pub loaded: bool,
     pub removing: HashSet<PathBuf>,
     scanning: bool,
 }
 
+#[derive(Default)]
+pub(super) struct ThreadGroups<'a> {
+    pub pinned: Vec<usize>,
+    pub loose: Vec<usize>,
+    pub projects: Vec<Group<'a>>,
+}
+
 pub(super) struct Group<'a> {
     pub path: &'a Path,
+    pub collapsed: bool,
     /// Where its threads are in the list of all threads.
     pub threads: Vec<usize>,
 }
@@ -75,23 +84,31 @@ impl Thread {
 }
 
 impl Coding {
-    /// The projects of open threads by name, each with its latest thread first.
-    pub(super) fn groups(&self) -> Vec<Group<'_>> {
-        let mut groups: Vec<Group> = vec![];
+    /// Open threads in sidebar order, newest first within each group.
+    pub(super) fn groups(&self) -> ThreadGroups<'_> {
+        let mut groups = ThreadGroups::default();
         for (index, thread) in self.threads.iter().enumerate().rev() {
-            let Some(folder) = thread.folder.as_ref().filter(|_| !self.pinned(thread)) else {
+            if self.pinned(thread) {
+                groups.pinned.push(index);
+                continue;
+            }
+            let Some(folder) = &thread.folder else {
+                groups.loose.push(index);
                 continue;
             };
             let path = folder.project();
-            match groups.iter_mut().find(|group| group.path == path) {
+            match groups.projects.iter_mut().find(|group| group.path == path) {
                 Some(group) => group.threads.push(index),
-                None => groups.push(Group {
+                None => groups.projects.push(Group {
                     path,
+                    collapsed: self.projects.saved.collapsed.contains(path),
                     threads: vec![index],
                 }),
             }
         }
-        groups.sort_by_key(|group| (name(group.path).to_lowercase(), group.path));
+        groups
+            .projects
+            .sort_by_key(|group| (name(group.path).to_lowercase(), group.path));
         groups
     }
 
@@ -464,7 +481,7 @@ impl CastleApp {
                 .iter()
                 .rposition(|t| t.folder.as_ref().map(Workspace::project) == project.as_deref())
                 .unwrap_or(threads.len() - 1);
-            self.select_thread(index, window, cx);
+            self.focus_thread(index, window, cx);
         }
     }
 

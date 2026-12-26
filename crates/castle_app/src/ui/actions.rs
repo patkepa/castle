@@ -5,10 +5,18 @@ use super::text_input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 
 const PLAYLIST_FULLSCREEN_CONTEXT: &str = "CastlePlaylistView && !CastleTextInput";
 const FOCUS_REGION_CONTEXT: &str = "Castle && !CastleTextInput";
+const AGENT_THREAD_CONTEXT: &str =
+    "(CastleAgents && !CastleTextInput && !Input) || (CastleAgentDraft > Input)";
 
 #[derive(Clone, PartialEq, gpui::Action)]
 #[action(namespace = castle, no_json)]
 pub(super) struct CanvasNudge(pub i64, pub i64);
+
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = castle, no_json)]
+pub(super) struct CycleAgentThread {
+    pub forward: bool,
+}
 
 actions!(
     castle,
@@ -85,6 +93,21 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("f6", FocusSidebar, Some("CastleAgentDraft")),
         KeyBinding::new("shift-left", FocusRegionLeft, Some(FOCUS_REGION_CONTEXT)),
         KeyBinding::new("shift-right", FocusRegionRight, Some(FOCUS_REGION_CONTEXT)),
+        KeyBinding::new(
+            "shift-up",
+            CycleAgentThread { forward: false },
+            Some(AGENT_THREAD_CONTEXT),
+        ),
+        KeyBinding::new(
+            "shift-down",
+            CycleAgentThread { forward: true },
+            Some(AGENT_THREAD_CONTEXT),
+        ),
+        KeyBinding::new(
+            "shift-right",
+            CycleAgentThread { forward: true },
+            Some(AGENT_THREAD_CONTEXT),
+        ),
         KeyBinding::new(
             "shift-cmd-left",
             PreviousDocument,

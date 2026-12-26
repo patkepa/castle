@@ -6,6 +6,7 @@ use super::*;
 use crate::{
     theme::*,
     ui::{
+        actions::CycleAgentThread,
         controls::{button, toolbar_button},
         icons::{icon, motion::disclosure},
         sidebar::sidebar_label,
@@ -48,6 +49,7 @@ fn remove_item(app: &WeakEntity<CastleApp>, path: &Path) -> PopupMenuItem {
 /// can share a name, so `id` has to come from something unique.
 fn with_menu(
     row: Stateful<Div>,
+    reveal: Option<ScrollHandle>,
     id: impl Into<SharedString>,
     selector: String,
     label: &str,
@@ -58,6 +60,23 @@ fn with_menu(
     let hover = id.clone();
     let context = build.clone();
     div()
+        .when_some(reveal, |wrapper, scroll| {
+            // Measure the newly selected row, keeping the list still if it fits.
+            wrapper.on_children_prepainted(move |children, window, cx| {
+                let row = children[0];
+                let view = scroll.bounds();
+                let mut offset = scroll.offset();
+                if row.top() < view.top() {
+                    offset.y += view.top() - row.top();
+                } else if row.bottom() > view.bottom() {
+                    offset.y += view.bottom() - row.bottom();
+                } else {
+                    return;
+                }
+                scroll.set_offset(offset);
+                window.defer(cx, |window, _| window.refresh());
+            })
+        })
         .id(SharedString::from(format!("{id}-row")))
         .group(id.clone())
         .relative()
@@ -96,28 +115,70 @@ fn with_menu(
         .into_any_element()
 }
 
+impl Coding {
+    fn adjacent_sidebar_thread(&self, forward: bool) -> Option<usize> {
+        let groups = self.groups();
+        let mut order = groups.pinned;
+        order.extend(groups.loose);
+        for group in groups.projects {
+            if !group.collapsed {
+                order.extend(group.threads);
+            } else if group.threads.contains(&self.selected) {
+                // The selected chat is represented by its collapsed project header.
+                order.push(self.selected);
+            }
+        }
+        let current = order.iter().position(|&i| i == self.selected)?;
+        let next = if forward {
+            order[(current + 1) % order.len()]
+        } else {
+            order[current.checked_sub(1).unwrap_or(order.len() - 1)]
+        };
+        (next != self.selected).then_some(next)
+    }
+}
+
 impl CastleApp {
+    pub(in crate::ui) fn cycle_agent_thread(
+        &mut self,
+        action: &CycleAgentThread,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Reserve chat shortcuts for a caret at the end of the draft.
+        if let Some(thread) = self.coding.threads.get(self.coding.selected)
+            && thread.draft.focus_handle(cx).is_focused(window)
+        {
+            let draft = thread.draft.read(cx);
+            let end = draft.text().len();
+            if draft.selected_range() != (end..end) {
+                cx.propagate();
+                return;
+            }
+        }
+        let Some(next) = self.coding.adjacent_sidebar_thread(action.forward) else {
+            cx.propagate();
+            return;
+        };
+        self.select_thread(next, window, cx);
+        self.coding
+            .projects
+            .reveal_selected
+            .set(self.sidebar_visible());
+    }
+
     pub(in crate::ui) fn code_sidebar(&self, cx: &mut Context<Self>) -> Div {
-        let coding = &self.coding;
+        let groups = self.coding.groups();
         let mut list = column().gap_0();
-        let threads = || coding.threads.iter().enumerate().rev();
-        let mut pinned = threads().filter(|(_, t)| coding.pinned(t)).peekable();
-        if pinned.peek().is_some() {
-            list = list.child(sidebar_label("Pinned"));
+        for (label, threads) in [("Pinned", groups.pinned), ("Threads", groups.loose)] {
+            if !threads.is_empty() {
+                list = list.child(sidebar_label(label));
+            }
+            for index in threads {
+                list = list.child(self.code_thread_row(index, cx));
+            }
         }
-        for (index, _) in pinned {
-            list = list.child(self.code_thread_row(index, cx));
-        }
-        let mut loose = threads()
-            .filter(|(_, t)| t.folder.is_none() && !coding.pinned(t))
-            .peekable();
-        if loose.peek().is_some() {
-            list = list.child(sidebar_label("Threads"));
-        }
-        for (index, _) in loose {
-            list = list.child(self.code_thread_row(index, cx));
-        }
-        for group in coding.groups() {
+        for group in groups.projects {
             list = list.child(self.code_project_group(group, cx));
         }
         list.child(self.code_recent(cx))
@@ -126,7 +187,7 @@ impl CastleApp {
 
     fn code_project_group(&self, group: Group<'_>, cx: &mut Context<Self>) -> Div {
         let coding = &self.coding;
-        let collapsed = coding.projects.saved.collapsed.contains(group.path);
+        let collapsed = group.collapsed;
         let title = name(group.path);
         let count = group.threads.len();
         let threads = || {
@@ -138,7 +199,7 @@ impl CastleApp {
             .filter(|(_, t)| collapsed && (t.waiting() || t.busy() || t.unread))
             .min_by_key(|(_, t)| (!t.waiting(), !t.busy()))
             .map_or(("", MUTED), |(_, t)| t.status(cx));
-        let selected = collapsed && threads().any(|(index, _)| index == coding.selected);
+        let contains_selected = group.threads.contains(&coding.selected);
         let path = group.path.to_owned();
         let selector = format!("code-project-{title}");
         let header = div()
@@ -164,7 +225,7 @@ impl CastleApp {
             .text_color(rgb(TEXT_SECONDARY))
             .hover(|header| header.bg(rgb(HOVER)))
             .focus(|header| header.bg(rgb(LINE)))
-            .when(selected, |header| {
+            .when(collapsed && contains_selected, |header| {
                 header
                     .bg(rgb(ACTIVE))
                     .track_focus(&self.focus_regions.sidebar_selected)
@@ -179,7 +240,12 @@ impl CastleApp {
                     .debug_selector(|| "code-project-status".into())
                     .text_color(rgb(color))
             })
-            .on_click(cx.listener(move |app, _, _, cx| app.toggle_code_project(&path, cx)));
+            .on_click(cx.listener(move |app, _, window, cx| {
+                app.toggle_code_project(&path, cx);
+                if contains_selected {
+                    app.focus_regions.sidebar_selected.focus(window, cx);
+                }
+            }));
         let mut view = column().gap_0().child(header);
         if !collapsed {
             for index in group.threads {
@@ -288,8 +354,10 @@ impl CastleApp {
                 }
             }));
         let app = cx.weak_entity();
+        let reveal = index == coding.selected && coding.projects.reveal_selected.take();
         with_menu(
             Self::tab_drag_source(row, Document::AgentChat(key), label.clone(), cx),
+            reveal.then(|| self.focus_regions.sidebar_scroll.clone()),
             format!("code-thread-menu-{key}"),
             format!("code-thread-menu-{index}"),
             &label,

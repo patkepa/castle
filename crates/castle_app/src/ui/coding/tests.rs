@@ -829,6 +829,7 @@ fn separates_thread_options_from_defaults_and_keeps_drafts_when_switching(
         assert_eq!(t.options.model.as_deref(), Some("model-a"));
         assert_eq!(t.options.effort.as_deref(), Some("xhigh"));
     });
+    cx.simulate_input("Second draft");
     // A narrow window hides the sidebar but still has a way back to a draft.
     choose_menu_item(cx, "code-menu", "Projects…");
     click(cx, "code-active-0");

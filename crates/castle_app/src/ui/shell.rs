@@ -90,7 +90,9 @@ impl Render for CastleApp {
                 |shell| {
                     #[cfg(not(target_os = "ios"))]
                     let shell = shell.on_action(cx.listener(Self::toggle_code_terminal));
-                    shell.key_context("Castle CastleAgents")
+                    shell
+                        .key_context("Castle CastleAgents")
+                        .on_action(cx.listener(Self::cycle_agent_thread))
                 },
             )
             .track_focus(&self.shell_focus)

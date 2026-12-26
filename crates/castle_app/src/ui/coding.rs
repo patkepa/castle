@@ -32,7 +32,7 @@ use castle_runtime::coding::{
     AccountUsage, Action, Agent, Approval, Attachment, Client, Content, Event, Item, Key, Model,
     Options, Question, Recent, Turn, Update, Workspace,
 };
-use gpui::{Context, Entity, Focusable, PathPromptOptions, Window, prelude::*, px};
+use gpui::{Context, Entity, Focusable, PathPromptOptions, ScrollHandle, Window, prelude::*, px};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 
 use super::{CastleApp, document_tabs::Document};
@@ -1240,6 +1240,39 @@ impl CastleApp {
     }
 
     pub(super) fn activate_thread(&mut self, index: usize, cx: &mut Context<Self>) {
+        let previous = self.coding.selected;
+        let thread = self.coding.current();
+        let index = if previous != index
+            && thread.unsent()
+            && !thread.has_draft(cx)
+            && !thread.waiting()
+            && self
+                .document_tabs
+                .index(&Document::AgentChat(thread.key()))
+                .is_none()
+        {
+            self.remove_current_thread();
+            index - usize::from(previous < index)
+        } else {
+            index
+        };
+        self.mark_thread_active(index, cx);
+    }
+
+    fn remove_current_thread(&mut self) {
+        self.coding.send(Action::Close(self.coding.current().key()));
+        self.coding.threads.remove(self.coding.selected);
+        self.coding.dirty = true;
+        self.coding.projects.refresh = true;
+    }
+
+    /// The caller has already handled the previous thread.
+    fn focus_thread(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.mark_thread_active(index, cx);
+        self.focus_thread_draft(window, cx);
+    }
+
+    fn mark_thread_active(&mut self, index: usize, cx: &mut Context<Self>) {
         self.coding.selected = index;
         self.coding.current_mut().unread = false;
         self.coding.current_mut().panel = Panel::None;
@@ -1286,12 +1319,8 @@ impl CastleApp {
         if thread.busy() || thread.repo.action || thread.has_draft(cx) {
             return;
         }
-        let key = thread.key();
         let (agent, folder) = (thread.agent, thread.folder.clone());
-        self.coding.send(Action::Close(key));
-        self.coding.threads.remove(self.coding.selected);
-        self.coding.dirty = true;
-        self.coding.projects.refresh = true;
+        self.remove_current_thread();
         if self.coding.threads.is_empty() {
             let thread = self.coding.new_chat(agent, folder.clone(), window, cx);
             self.coding.threads.push(thread);
@@ -1299,7 +1328,7 @@ impl CastleApp {
         if let Some(folder) = folder {
             self.coding.list_threads(&folder);
         }
-        self.select_thread(self.coding.threads.len() - 1, window, cx);
+        self.focus_thread(self.coding.threads.len() - 1, window, cx);
     }
 
     /// Picks who works on a thread. Its draft stays, and so do open settings.
