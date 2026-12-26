@@ -50,7 +50,15 @@ fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
 
 gpui_kit::assets::icon_assets!(
     DrawingIcons,
-    [PencilLine, Pencil, Highlighter, MoveUpRight, Eraser, Mic]
+    [
+        PencilLine,
+        Pencil,
+        Highlighter,
+        MoveUpRight,
+        Eraser,
+        Mic,
+        Archive
+    ]
 );
 
 pub(crate) struct IconAssets;

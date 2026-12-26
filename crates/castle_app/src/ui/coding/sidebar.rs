@@ -17,7 +17,7 @@ use gpui::{
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use std::path::Path;
 
-/// Room at the end of a row for its menu button.
+/// Width of each hover action at the end of a row.
 const MENU_ROOM: f32 = 28.;
 
 // A menu can outlive its row, so every action looks its target up again.
@@ -51,6 +51,7 @@ fn with_menu(
     id: impl Into<SharedString>,
     selector: String,
     label: &str,
+    archive: Option<AnyElement>,
     build: impl Fn(PopupMenu, &App) -> PopupMenu + Clone + 'static,
 ) -> AnyElement {
     let id = id.into();
@@ -61,6 +62,17 @@ fn with_menu(
         .group(id.clone())
         .relative()
         .child(row)
+        .when_some(archive, |wrapper, button| {
+            wrapper.child(
+                div()
+                    .absolute()
+                    .top(px(1.))
+                    .right(px(MENU_ROOM))
+                    .opacity(0.)
+                    .group_hover(hover.clone(), |action| action.opacity(1.))
+                    .child(button),
+            )
+        })
         .child(
             div().absolute().top(px(1.)).right_0().child(
                 toolbar_button(id)
@@ -202,6 +214,32 @@ impl CastleApp {
             (true, true) => thread.agent.name().into(),
             (true, false) => format!("{} · {branch}", thread.agent.name()),
         };
+        let key = thread.key();
+        let archive = (status == "Done" && thread.can_archive(cx)).then(|| {
+            toolbar_button(SharedString::from(format!("code-thread-archive-{key}")))
+                .debug_selector(move || format!("code-thread-archive-{index}"))
+                .size(px(MENU_ROOM))
+                .p_0()
+                .tab_stop(false)
+                .accessibility_label(format!("Archive thread {label}"))
+                .tooltip("Archive thread")
+                .child(
+                    gpui::svg()
+                        .path(gpui_kit::assets::IconName::Archive.path())
+                        .size(px(14.))
+                        .text_color(rgb(MUTED)),
+                )
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    cx.stop_propagation();
+                    app.archive_thread(key, cx);
+                }))
+                .into_any_element()
+        });
+        let action_width = if archive.is_some() {
+            2. * MENU_ROOM
+        } else {
+            MENU_ROOM
+        };
         let row = div()
             .id(("code-thread", index))
             .debug_selector(move || format!("code-thread-{index}"))
@@ -223,7 +261,7 @@ impl CastleApp {
             })
             .child(
                 div()
-                    .pr(px(MENU_ROOM - 8.))
+                    .pr(px(action_width - 8.))
                     .truncate()
                     .text_size(px(13.))
                     .child(label.clone()),
@@ -250,12 +288,12 @@ impl CastleApp {
                 }
             }));
         let app = cx.weak_entity();
-        let key = thread.key();
         with_menu(
             row,
             format!("code-thread-menu-{key}"),
             format!("code-thread-menu-{index}"),
             &label,
+            archive,
             move |menu, cx| {
                 let Some(view) = app.upgrade() else {
                     return menu;

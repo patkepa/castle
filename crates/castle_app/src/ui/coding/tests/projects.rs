@@ -349,6 +349,33 @@ fn only_linked_worktrees_offer_removal(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+fn hover_archive_targets_the_done_thread_without_selecting_it(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session, folder) = open_work(cx, temp.path());
+    choose_menu_item(cx, "code-project-menu", "repo");
+    let key = finish_turn(cx, &app, "one");
+    // Read the result even when the test window is inactive.
+    click(cx, "code-thread-0");
+    app.update(cx, |app, cx| {
+        assert_eq!(app.coding.current().status(cx).0, "Done")
+    });
+    open_chat(cx, &app, &folder.join("repo-next"));
+    app.update(cx, |app, _| assert_eq!(app.coding.selected, 1));
+    assert!(cx.debug_bounds("code-thread-archive-1").is_none());
+    let row = cx.debug_bounds("code-thread-0").unwrap();
+    cx.simulate_mouse_move(row.center(), None, Modifiers::default());
+    click(cx, "code-thread-archive-0");
+    app.update(cx, |app, _| {
+        assert_eq!(app.coding.selected, 1);
+        assert!(matches!(app.coding.commands.pop(), Some(Action::Archive(k)) if k == key));
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("code-thread-archive-0").is_none());
+    session.shutdown();
+}
+
+#[gpui::test]
 fn an_archived_thread_can_be_restored_and_opens_again(cx: &mut gpui::TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let cx = &mut native_text(cx);
