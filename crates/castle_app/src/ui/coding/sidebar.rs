@@ -289,7 +289,7 @@ impl CastleApp {
             }));
         let app = cx.weak_entity();
         with_menu(
-            row,
+            Self::tab_drag_source(row, Document::AgentChat(key), label.clone(), cx),
             format!("code-thread-menu-{key}"),
             format!("code-thread-menu-{index}"),
             &label,

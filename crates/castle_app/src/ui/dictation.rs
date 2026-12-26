@@ -70,7 +70,7 @@ impl Session {
             && !app.switching_library
             && self.route == app.route
             && self.epoch == app.library_state.active_epoch()
-            && self.thread == app.coding.dictation_thread()
+            && self.thread == app.coding.selected_thread_key()
     }
 }
 
@@ -198,7 +198,7 @@ impl CastleApp {
             focus,
             route: self.route.clone(),
             epoch: self.library_state.active_epoch(),
-            thread: self.coding.dictation_thread(),
+            thread: self.coding.selected_thread_key(),
             commit,
             agent,
             mic,

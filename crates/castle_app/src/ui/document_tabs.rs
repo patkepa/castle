@@ -17,6 +17,7 @@ use crate::{route::Route, theme::*};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Document {
+    AgentChat(castle_runtime::coding::Key),
     Note(String),
     Person(String),
     Canvas(Board),
@@ -27,6 +28,7 @@ pub(super) enum Document {
 impl Document {
     fn route(&self) -> Route {
         match self {
+            Self::AgentChat(_) => Route::Code,
             Self::Note(id) => Route::Note(id.clone()),
             Self::Person(_) => Route::RelationshipGraph,
             Self::Canvas(_) => Route::Canvas,
@@ -90,8 +92,9 @@ impl Document {
         None
     }
 
-    pub(super) fn label(&self, app: &CastleApp) -> (&'static str, String) {
+    pub(super) fn label(&self, app: &CastleApp, cx: &gpui::App) -> (&'static str, String) {
         match self {
+            Self::AgentChat(key) => ("diagram-tree", app.coding.chat_title(*key, cx)),
             Self::Note(id) | Self::Person(id) => {
                 let icon = if matches!(self, Self::Person(_)) {
                     "person"
@@ -146,7 +149,13 @@ pub(super) struct DocumentTabs {
 }
 
 impl DocumentTabs {
-    fn index(&self, item: &Document) -> Option<usize> {
+    pub(super) fn retain_chats(&mut self, coding: &super::coding::Coding) {
+        self.items.retain(
+            |item| !matches!(item, Document::AgentChat(key) if coding.chat_index(*key).is_none()),
+        );
+    }
+
+    pub(super) fn index(&self, item: &Document) -> Option<usize> {
         self.items.iter().position(|tab| tab == item)
     }
 
@@ -216,6 +225,7 @@ impl CastleApp {
 
     fn document_for_route(&self, route: &Route) -> Option<Document> {
         match route {
+            Route::Code => self.coding.selected_thread_key().map(Document::AgentChat),
             Route::Note(id) => Some(Document::Note(id.clone())),
             Route::RelationshipGraph => self
                 .selected_person()
@@ -277,6 +287,11 @@ impl CastleApp {
     ) {
         if let Some(TabChange { target, close, .. }) = change {
             match target {
+                Some(Document::AgentChat(key)) => {
+                    if let Some(index) = self.coding.chat_index(key) {
+                        self.activate_thread(index, cx);
+                    }
+                }
                 Some(Document::Calendar(period)) => {
                     let in_tab = self
                         .document_tabs
@@ -339,7 +354,11 @@ impl CastleApp {
             close,
         }));
         if self.navigate_with_history(navigation, cx) {
-            self.focus_shell(window, cx);
+            if self.route == Route::Code {
+                self.focus_thread_draft(window, cx);
+            } else {
+                self.focus_shell(window, cx);
+            }
         }
     }
 
@@ -416,7 +435,16 @@ impl CastleApp {
         let Some(item) = self.current_document() else {
             return bar;
         };
-        let (_, title) = item.label(self);
+        let (_, title) = item.label(self, cx);
+        Self::tab_drag_source(bar, item, title, cx)
+    }
+
+    pub(super) fn tab_drag_source(
+        bar: gpui::Stateful<Div>,
+        item: Document,
+        title: String,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<Div> {
         let app = cx.entity();
         bar.cursor(gpui::CursorStyle::OpenHand)
             .on_drag(item, move |_, _, _, cx| {
@@ -503,7 +531,7 @@ impl CastleApp {
         active: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
-        let (glyph, name) = item.label(self);
+        let (glyph, name) = item.label(self, cx);
         let target = item.clone();
         let close = item.clone();
         let middle = item.clone();
@@ -527,7 +555,10 @@ impl CastleApp {
             )
             .on_drag(item.clone(), move |item, _, _, cx| {
                 let preview = cx.new(|_| TabPreview(preview.clone()));
-                if !matches!(item, Document::Canvas(Board::Local(_))) {
+                if !matches!(
+                    item,
+                    Document::Canvas(Board::Local(_)) | Document::AgentChat(_)
+                ) {
                     let _ = app.update(cx, |app, _| {
                         app.document_tabs.drag = Some((DragOrigin::Tab, preview.downgrade()));
                     });

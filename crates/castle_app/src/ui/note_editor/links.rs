@@ -103,7 +103,7 @@ impl NoteEditor {
         let target = note.and_then(|note| self.note_link_target(note));
         let link = note
             .map(|note| (note.title.clone(), note.route.clone()))
-            .or_else(|| Some((item.label(app.read(cx)).1, item.address()?)));
+            .or_else(|| Some((item.label(app.read(cx), cx).1, item.address()?)));
         let Some((label, address)) = link else { return };
         window.focus(&self.focus, cx);
         self.menu = None;

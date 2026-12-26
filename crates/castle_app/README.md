@@ -27,6 +27,10 @@ sheet to **Drop to add tab** between the app buttons and search. You can
 also drag the selected app button. Opening other items leaves your tabs
 in place. Switching projects clears them.
 
+In **Agents**, drag a chat from the sidebar or drag the header above the
+conversation to open it in a tab. Closing the tab keeps the chat and its draft
+in Agents.
+
 In **Calendar**, drag the date heading to keep a day, week, month or year
 in a tab. Each tab returns to that period and view. Click **Calendar** to
 return to the date you were browsing before opening a tab.

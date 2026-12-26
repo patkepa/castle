@@ -92,14 +92,14 @@ fn double_clicking_the_board_title_renames_its_file(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("canvas-title-editor").is_none());
     assert_eq!(open_path(&app, cx), new);
     assert_eq!(paths(&client), [new]);
-    app.read_with(cx, |app, _| {
+    app.read_with(cx, |app, cx| {
         assert!(app.canvas.error.is_none(), "{:?}", app.canvas.error);
         assert_eq!(app.canvas.files.len(), 1);
         assert_eq!(app.canvas.files[0].relative_path, new);
         assert!(app.canvas.active.as_ref().unwrap().tool.is_none());
         assert_eq!(app.selected_document_tab(), Some(0));
         let tab = Document::Canvas(app.current_board().unwrap());
-        assert_eq!(tab.label(app).1, "Q3 OKRs vtk");
+        assert_eq!(tab.label(app, cx).1, "Q3 OKRs vtk");
     });
     let remembered = loop {
         let event = events.recv_timeout(Duration::from_secs(30)).unwrap();

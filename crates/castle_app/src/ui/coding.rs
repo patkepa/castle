@@ -34,7 +34,7 @@ use gpui::{
 };
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 
-use super::CastleApp;
+use super::{CastleApp, document_tabs::Document};
 use crate::route::Route;
 
 /// One CLI's connection, and what belongs to the account it is signed in to.
@@ -635,7 +635,17 @@ impl Thread {
 }
 
 impl Coding {
-    pub(super) fn dictation_thread(&self) -> Option<Key> {
+    pub(super) fn chat_index(&self, key: Key) -> Option<usize> {
+        self.threads.iter().position(|t| t.key() == key)
+    }
+
+    pub(super) fn chat_title(&self, key: Key, cx: &gpui::App) -> String {
+        self.chat_index(key)
+            .map(|i| self.threads[i].list_title(cx))
+            .unwrap_or_default()
+    }
+
+    pub(super) fn selected_thread_key(&self) -> Option<Key> {
         self.threads.get(self.selected).map(Thread::key)
     }
 
@@ -1134,11 +1144,11 @@ impl CastleApp {
                 }
             }
         }
-        if self.coding.threads.is_empty() {
-            return;
+        if !self.coding.threads.is_empty() {
+            self.sync_code(window, cx);
+            self.scan_code_projects(cx);
         }
-        self.sync_code(window, cx);
-        self.scan_code_projects(cx);
+        self.document_tabs.retain_chats(&self.coding);
     }
 
     fn connect_code(&mut self, agent: Agent, cx: &mut Context<Self>) {
@@ -1216,12 +1226,21 @@ impl CastleApp {
     }
 
     fn select_thread(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.activate_thread(index, cx);
+        self.focus_thread_draft(window, cx);
+    }
+
+    pub(super) fn activate_thread(&mut self, index: usize, cx: &mut Context<Self>) {
         self.coding.selected = index;
         self.coding.current_mut().unread = false;
         self.coding.current_mut().panel = Panel::None;
-        window.focus(&self.coding.current().draft.focus_handle(cx), cx);
+        self.track_current_document();
         self.close_sidebar_overlay(cx);
         cx.notify();
+    }
+
+    pub(super) fn focus_thread_draft(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.coding.current().draft.focus_handle(cx), cx);
     }
 
     /// Start in the selected chat's original folder, even if its agent has

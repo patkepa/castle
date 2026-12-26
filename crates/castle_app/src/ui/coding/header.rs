@@ -28,7 +28,11 @@ impl Thread {
 }
 
 impl CastleApp {
-    pub(super) fn code_header(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn code_header(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
         let coding = &self.coding;
         let thread = coding.current();
         let width = self.page_width(window);
@@ -111,7 +115,13 @@ impl CastleApp {
             );
         }
         let closable = !thread.turns.is_empty() || coding.threads.len() > 1;
+        let header = header
+            .id("code-header")
+            .debug_selector(|| "code-header".into());
         header
+            .when(thread.renaming.is_none(), |bar| {
+                self.document_drag_source(bar, cx)
+            })
             .when(open || closable, |bar| {
                 bar.child(self.code_menu(thread, closable, cx))
             })

@@ -35,7 +35,7 @@ impl CastleApp {
             return;
         };
         let key = self.coding.current().key();
-        let title = doc.label(self).1;
+        let title = doc.label(self, cx).1;
         let epoch = client.epoch();
         let document = doc.clone();
         let selection = self.code_canvas_selection();
