@@ -28,6 +28,9 @@ fn main() {
         Ok("macos") => {}
         _ => return,
     }
+    // Rust's default macOS deployment target can leave Swift Concurrency
+    // linked as @rpath/libswift_Concurrency.dylib for the dictation bridge.
+    println!("cargo:rustc-link-arg-bin=castle-app=-Wl,-rpath,/usr/lib/swift");
     // Also supply the usage description to unbundled `cargo xtask dev` builds.
     println!("cargo:rerun-if-changed=platform/macos/dictation.plist");
     println!(

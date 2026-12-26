@@ -13,6 +13,8 @@ pub(in crate::ui) enum Tool {
     Erase,
 }
 
+const DRAW_ICON: IconName = IconName::PencilLine;
+
 const TOOLS: &[ToolSpec] = &[
     (
         Tool::Draw(Kind::Pen),
@@ -276,7 +278,7 @@ pub(in crate::ui) fn draw_button(id: &'static str, on: bool, size: Pixels) -> Bu
     let label = if on { "Stop drawing" } else { "Draw" };
     button(id, label, size, on).child(
         svg()
-            .path(IconName::PencilLine.path())
+            .path(DRAW_ICON.path())
             .size(px(17.))
             .text_color(rgb(if on { ACCENT_HOVER } else { TEXT_SECONDARY })),
     )
@@ -396,4 +398,21 @@ where
                     }),
             ),
         )
+}
+
+#[test]
+fn draw_button_and_tools_have_artwork() {
+    use crate::ui::icons::IconAssets;
+    use gpui::{AssetSource, SvgRenderer};
+    use std::sync::Arc;
+
+    let renderer = SvgRenderer::new(Arc::new(IconAssets));
+    let tools = TOOLS.iter().map(|(.., icon, _)| *icon);
+    for icon in std::iter::once(DRAW_ICON).chain(tools) {
+        let path = icon.path();
+        let svg = IconAssets.load(&path).unwrap().unwrap();
+        let image = renderer.render_single_frame(&svg, 1.).unwrap();
+        let (pixels, _) = image.as_bytes(0).unwrap().as_chunks::<4>();
+        assert!(pixels.iter().any(|pixel| pixel[3] != 0), "blank {path}");
+    }
 }
