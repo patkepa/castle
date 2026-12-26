@@ -85,6 +85,7 @@ impl Render for CastleApp {
         let fullscreen = self.prepare_playlist_fullscreen(window, cx);
         let shell = div()
             .key_context(self.playlist_key_context())
+            .map(|shell| self.task_browse_keys(shell, cx))
             .when(
                 self.route == crate::route::Route::Code && self.can_navigate_from_shell(),
                 |shell| {

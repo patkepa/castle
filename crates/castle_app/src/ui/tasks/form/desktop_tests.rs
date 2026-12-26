@@ -536,6 +536,7 @@ fn narrow_list_waits_for_selection_and_inline_edit_only_changes_its_field(
     assert_eq!(task.subtasks.len(), 2);
 }
 
+mod browsing;
 mod drag;
 
 #[gpui::test]

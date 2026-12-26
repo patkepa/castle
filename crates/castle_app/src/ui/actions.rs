@@ -5,6 +5,7 @@ use super::text_input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 
 const PLAYLIST_FULLSCREEN_CONTEXT: &str = "CastlePlaylistView && !CastleTextInput";
 const FOCUS_REGION_CONTEXT: &str = "Castle && !CastleTextInput";
+const TASK_BROWSE_CONTEXT: &str = "CastleTasks && !CastleTextInput && !Input && !PopupMenu";
 const AGENT_THREAD_CONTEXT: &str =
     "(CastleAgents && !CastleTextInput && !Input) || (CastleAgentDraft > Input)";
 
@@ -52,6 +53,8 @@ actions!(
         OpenLibraryContext,
         TaskListFirst,
         TaskListLast,
+        PreviousTask,
+        NextTask,
         ReorderTaskUp,
         ReorderTaskDown,
         ReorderTaskLeft,
@@ -236,6 +239,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("end", PlaylistQueueLast, Some("CastlePlaylistQueue")),
         KeyBinding::new("home", TaskListFirst, Some("CastleTaskList")),
         KeyBinding::new("end", TaskListLast, Some("CastleTaskList")),
+        KeyBinding::new("shift-up", PreviousTask, Some(TASK_BROWSE_CONTEXT)),
+        KeyBinding::new("shift-down", NextTask, Some(TASK_BROWSE_CONTEXT)),
         KeyBinding::new("alt-up", ReorderTaskUp, Some("CastleTaskBrowser")),
         KeyBinding::new("alt-down", ReorderTaskDown, Some("CastleTaskBrowser")),
         KeyBinding::new("alt-left", ReorderTaskLeft, Some("CastleTaskBrowser")),

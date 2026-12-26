@@ -22,6 +22,7 @@ impl CastleApp {
         &self,
         tasks: &[&Task],
         today: NaiveDate,
+        reveal: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let has_selected = self
@@ -43,32 +44,52 @@ impl CastleApp {
             .gap_3()
             .px_4()
             .py_3()
+            .track_scroll(&self.tasks.board_horizontal_scroll)
             .overflow_x_scroll();
-        // Keep every status available as a drop target while moving a card.
-        let show_empty = self.library_state.preferences().show_empty_task_columns
-            || self.tasks.card_drag.is_some();
         let board = self.task_order_keys(board, cx);
-        if !show_empty && tasks.is_empty() {
+        let mut columns = self.task_board_columns(tasks).peekable();
+        if columns.peek().is_none() {
             return board.child(self.empty_tasks(cx).w_full());
         }
         board.children(
-            TASK_STATUSES
-                .into_iter()
-                .zip(&self.tasks.board_scroll)
-                .filter(|(status, _)| self.tasks.filter.is_none_or(|filter| filter == *status))
-                .filter_map(|(status, scroll)| {
-                    let mut column = tasks
-                        .iter()
-                        .copied()
-                        .filter(|task| task.status == status)
-                        .collect::<Vec<_>>();
-                    if let Some(drag) = &self.tasks.card_drag {
-                        drag.project(status, &mut column);
+            columns
+                .enumerate()
+                .map(|(index, (status, scroll, column))| {
+                    if reveal
+                        && let Some(row) =
+                            column.iter().position(|task| self.task_selected(&task.id))
+                    {
+                        self.tasks.board_horizontal_scroll.scroll_to_item(index);
+                        scroll.scroll_to_item(row);
                     }
-                    (show_empty || !column.is_empty())
-                        .then(|| self.task_column(status, scroll, &column, today, cx))
+                    self.task_column(status, scroll, &column, today, cx)
                 }),
         )
+    }
+
+    /// Rendering and keyboard browsing need the same column order and scroll handles.
+    pub(super) fn task_board_columns<'a>(
+        &'a self,
+        tasks: &'a [&'a Task],
+    ) -> impl Iterator<Item = (TaskStatus, &'a ScrollHandle, Vec<&'a Task>)> {
+        // Keep every status available as a drop target while moving a card.
+        let show_empty = self.library_state.preferences().show_empty_task_columns
+            || self.tasks.card_drag.is_some();
+        TASK_STATUSES
+            .into_iter()
+            .zip(&self.tasks.board_scroll)
+            .filter(|(status, _)| self.tasks.filter.is_none_or(|filter| filter == *status))
+            .filter_map(move |(status, scroll)| {
+                let mut column = tasks
+                    .iter()
+                    .copied()
+                    .filter(|task| task.status == status)
+                    .collect::<Vec<_>>();
+                if let Some(drag) = &self.tasks.card_drag {
+                    drag.project(status, &mut column);
+                }
+                (show_empty || !column.is_empty()).then_some((status, scroll, column))
+            })
     }
 
     fn task_column(
