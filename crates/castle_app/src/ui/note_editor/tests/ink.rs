@@ -115,6 +115,107 @@ fn drag([from, to]: [Point<Pixels>; 2], cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
+fn alt_drag_docks_the_pencil_and_open_tools_without_drawing(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(&walk(), cx);
+    let page = cx.debug_bounds("note-ink-area").unwrap();
+    let pencil = cx.debug_bounds("note-ink").unwrap();
+    assert_eq!(pencil.right(), page.right() - px(14.));
+    assert_eq!(pencil.center().y, page.center().y);
+    let alt = Modifiers {
+        alt: true,
+        ..Default::default()
+    };
+    let center = page.center();
+    let targets = [
+        point(center.x, page.bottom()),
+        point(page.left(), center.y),
+        point(center.x, page.top()),
+        point(page.right(), center.y),
+    ];
+    for (i, target) in targets.into_iter().enumerate() {
+        if i == 1 {
+            library.press("note-draw", cx);
+        }
+        let button = if i == 2 {
+            "note-ink-eraser"
+        } else {
+            "note-draw"
+        };
+        let start = cx.debug_bounds(button).unwrap().center();
+        cx.simulate_mouse_down(start, MouseButton::Left, alt);
+        cx.simulate_mouse_move(target, MouseButton::Left, alt);
+        library.settle(cx);
+        let preview = cx.debug_bounds("note-ink").unwrap();
+        assert!(
+            (preview.center() - target).magnitude() < 45.,
+            "{i} {preview:?}"
+        );
+        cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
+        assert!(library.strokes(cx).is_empty());
+        library.settle(cx);
+        assert_eq!(cx.debug_bounds("note-ink"), Some(preview));
+        assert_eq!(cx.debug_bounds("note-ink-pen").is_some(), i != 0);
+        if i != 0 {
+            library.press("note-ink-ink", cx);
+            let red = cx.debug_bounds("Red").unwrap();
+            assert!(page.contains(&red.center()) && !red.intersects(&preview));
+            assert_eq!(cx.debug_bounds("note-ink"), Some(preview));
+            library.press("note-ink-ink", cx);
+        }
+    }
+    library.underline("garden", cx);
+    assert_eq!(library.strokes(cx).len(), 1);
+}
+
+#[gpui::test]
+fn note_tools_fit_a_short_window_without_resizing_the_page(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(&walk(), cx);
+    for height in [350., 278.] {
+        cx.simulate_resize(size(px(650.), px(height)));
+        library.settle(cx);
+        let before = cx.debug_bounds("note-editor").unwrap();
+        library.press("note-draw", cx);
+        assert_eq!(cx.debug_bounds("note-editor"), Some(before));
+        let tools = cx.debug_bounds("note-ink").unwrap();
+        assert!(
+            tools.top() >= before.top() && tools.bottom() <= before.bottom(),
+            "{tools:?} {before:?}"
+        );
+        library.press("note-ink-ink", cx);
+        for id in ["Red", "Thick", "note-ink-eraser", "note-draw"] {
+            let button = cx.debug_bounds(id).unwrap();
+            assert!(before.contains(&button.center()), "{id} {button:?}");
+        }
+        library.press("note-draw", cx);
+    }
+}
+
+#[gpui::test]
+fn hiding_the_note_pencil_stops_drawing_and_keeps_strokes(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(&walk(), cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    library.press("note-draw", cx);
+    library.underline("garden", cx);
+    let before = library.strokes(cx);
+    assert_eq!(before.len(), 1);
+    for show in [false, true] {
+        library.press("note-actions", cx);
+        library.press("toggle-drawing-tools", cx);
+        assert_eq!(library.strokes(cx), before);
+        library.settle(cx);
+        assert_eq!(cx.debug_bounds("note-draw").is_some(), show);
+        assert!(cx.debug_bounds("note-ink-pen").is_none());
+        assert!(
+            library
+                .editor(cx)
+                .read_with(cx, |editor, _| editor.has_ink())
+        );
+    }
+    library.press("note-draw", cx);
+    assert!(library.erases_beneath("garden", cx));
+}
+
+#[gpui::test]
 fn an_underline_follows_its_word_when_the_page_gets_narrower(cx: &mut TestAppContext) {
     let (library, cx) = open_in_app(&walk(), cx);
     library.press("note-draw", cx);

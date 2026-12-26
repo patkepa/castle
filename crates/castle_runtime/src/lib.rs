@@ -82,8 +82,8 @@ pub use relationship_views::{
 pub use search::KnowledgeInsights;
 pub use task_order::{TaskDropEdge, TaskMoveTarget, compare_task_order};
 pub use view_preferences::{
-    LibraryViewMode, SIDEBAR_APPS, SidebarNoteView, TaskViewMode, UpdateViewPreference,
-    ViewPreferences,
+    DrawingEdge, LibraryViewMode, SIDEBAR_APPS, SidebarNoteView, TaskViewMode,
+    UpdateViewPreference, ViewPreferences,
 };
 
 const COMMAND_CAPACITY: usize = 64;

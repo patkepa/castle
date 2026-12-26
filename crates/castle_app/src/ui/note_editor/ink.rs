@@ -8,9 +8,9 @@ use castle_runtime::{
 };
 use gpui::{
     Bounds, Context, Div, FocusHandle, Pixels, Point, SharedString, Window, div, point, prelude::*,
-    px, rgb,
+    px,
 };
-use gpui_kit::{base::text::editor_host::CaretAffinity, component::button::Button};
+use gpui_kit::base::text::editor_host::CaretAffinity;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
@@ -18,7 +18,6 @@ use unicode_segmentation::UnicodeSegmentation;
 use super::{HEADER_ROWS, NoteEditor, NoteEvent, PAGE_WIDTH, blocks::is_hidden};
 use crate::{
     route::Route,
-    theme::*,
     ui::{
         CastleApp,
         ink::{self, Action, Frame, Kind, Layer, Pointer, Tool, Tools},
@@ -497,7 +496,8 @@ impl CastleApp {
 
     /// Puts the pen away when the note is left.
     pub(in crate::ui) fn ensure_note_ink(&mut self, cx: &mut Context<Self>) {
-        if self.note_to_draw_on().is_none()
+        if (self.note_to_draw_on().is_none()
+            || !self.library_state.preferences().show_note_drawing_tools)
             && let Some(editor) = self.open_note.as_ref().and_then(|open| open.editor())
             && editor.read(cx).ink.on()
         {
@@ -505,34 +505,24 @@ impl CastleApp {
         }
     }
 
-    pub(in crate::ui) fn note_draw_button(
+    pub(in crate::ui) fn note_ink_tools(
         &self,
-        size: Pixels,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<Button> {
-        let on = self.note_to_draw_on()?.read(cx).ink.on();
-        let toggle = cx.listener(|this, _, window, cx| this.toggle_note_drawing(window, cx));
-        Some(ink::draw_button("note-draw", on, size).on_click(toggle))
-    }
-
-    /// The tools, while the note is drawn on.
-    pub(in crate::ui) fn note_ink_tools(&self, cx: &mut Context<Self>) -> Option<Div> {
+    ) -> Option<Div> {
         let editor = self.note_to_draw_on()?;
         let view = editor.downgrade();
-        let ink = &editor.read(cx).ink;
-        let size = self.metrics().canvas_action;
-        ink.on().then(|| {
-            ink::row(&ink.tools, "note-ink", size, move |action, window, cx| {
+        let tools = editor.read(cx).ink.tools.clone();
+        self.floating_ink_tools(
+            ink::Page::Note,
+            &tools,
+            window,
+            cx,
+            cx.listener(|this, _, window, cx| this.toggle_note_drawing(window, cx)),
+            move |action, window, cx| {
                 let _ = view.update(cx, |view, cx| view.use_ink_tools(action, window, cx));
-            })
-        })
-    }
-
-    /// The tools in a row of their own, for a narrow page.
-    pub(in crate::ui) fn note_ink_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let tools = self.note_ink_tools(cx)?;
-        let bar = div().flex_none().flex().justify_end().px_3().py_1();
-        Some(bar.border_b_1().border_color(rgb(LINE_SOFT)).child(tools))
+            },
+        )
     }
 
     fn toggle_note_drawing(&mut self, window: &mut Window, cx: &mut Context<Self>) {

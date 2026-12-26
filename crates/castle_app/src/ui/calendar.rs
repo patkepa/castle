@@ -620,7 +620,6 @@ impl CastleApp {
                     ),
             )
             .child(div().flex_1())
-            .children(self.calendar_ink_tools(cx))
             .child(
                 div()
                     .flex()
@@ -643,6 +642,13 @@ impl CastleApp {
                     ))
                     .child(div().ml_1().child(self.calendar_create_button(cx))),
             )
+            .when(view != View::Year, |bar| {
+                bar.child(
+                    icon_button("calendar-actions", "more", "Calendar actions", false).on_click(
+                        cx.listener(|this, _, window, cx| this.show_page_actions(window, cx)),
+                    ),
+                )
+            })
     }
 
     fn step_calendar(&mut self, forward: bool, cx: &mut Context<Self>) {

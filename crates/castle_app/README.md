@@ -323,11 +323,17 @@ for this library session. Export or discard changes to a standalone
 
 ## Drawing on the calendar and notes
 
-Click **Draw**, the pencil at the top of a note or of the calendar's Day, Week
-or Month view. The pen, highlighter, arrow and eraser work as they do on
+Click **Draw**, the pencil on the right edge of a note or the calendar's Day,
+Week or Month view. The pen, highlighter, arrow and eraser work as they do on
 Canvas. While drawing, dragging selects no text and creates no events, and
 scrolling still moves the page. **⌘Z** and **⇧⌘Z** step through strokes. Press
-**Esc** or click the pencil again to stop. Ink then ignores the pointer.
+**Esc** or click **×** to stop.
+
+Hold **Alt** (**Option** on Mac) and drag the pencil or the open toolbar to
+any edge. Alt-click to cycle through right, bottom, left and top. The **…**
+menu also lets you move the tools, hide them or show them again. Hiding them
+stops drawing and leaves existing ink visible. Each project remembers these
+choices separately for Notes and Calendar.
 
 Ink stays where you put it until you erase it:
 

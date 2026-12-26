@@ -185,9 +185,17 @@ impl Page<'_> {
 
     /// Hands the app the change that the library reports next.
     fn receive_change(&mut self) {
+        self.receive_until(|event| matches!(event, RuntimeEvent::ContentChanged { .. }));
+    }
+
+    fn receive_preferences(&mut self) {
+        self.receive_until(|event| matches!(event, RuntimeEvent::ViewPreferencesChanged { .. }));
+    }
+
+    fn receive_until(&mut self, received: impl Fn(&RuntimeEvent) -> bool) {
         loop {
             let event = self.events.recv_timeout(Duration::from_secs(30)).unwrap();
-            let changed = matches!(event, RuntimeEvent::ContentChanged { .. });
+            let changed = received(&event);
             self.app
                 .update(self.cx, |app, cx| app.apply_runtime_event(event, cx));
             self.cx.run_until_parked();
@@ -196,6 +204,77 @@ impl Page<'_> {
             }
         }
     }
+}
+
+#[gpui::test]
+fn calendar_pencil_cycles_with_alt_click_and_reopens_on_the_chosen_edge(cx: &mut TestAppContext) {
+    let project = Project::new();
+    project.open(cx, FormFactor::Desktop, 1240., 800., |page| {
+        let area = page.cx.debug_bounds("calendar-ink-area").unwrap();
+        let pencil = page.cx.debug_bounds("calendar-draw").unwrap();
+        assert_eq!(pencil.right(), area.right() - px(18.));
+        assert_eq!(pencil.center().y, area.center().y);
+        page.cx.simulate_click(
+            pencil.center(),
+            Modifiers {
+                alt: true,
+                ..Default::default()
+            },
+        );
+        page.receive_preferences();
+        let moved = page.cx.debug_bounds("calendar-ink").unwrap();
+        assert_eq!(moved.bottom(), area.bottom() - px(14.));
+        assert_eq!(moved.center().x, area.center().x);
+        assert!(!page.shows("calendar-ink-pen"));
+        assert!(!page.shows("calendar-date"));
+        page.click("calendar-draw");
+        page.click("calendar-ink-ink");
+        let red = page.cx.debug_bounds("Red").unwrap();
+        assert!(red.bottom() < page.cx.debug_bounds("calendar-ink").unwrap().top());
+        page.click("calendar-actions");
+        page.click("toggle-drawing-tools");
+        page.receive_preferences();
+        assert!(!page.shows("calendar-draw"));
+        assert!(!page.shows("Red"));
+        page.click("calendar-slot-2026-12-22-540");
+        assert!(page.shows("calendar-date"));
+    });
+    project.open(cx, FormFactor::Desktop, 980., 750., |page| {
+        assert!(!page.shows("calendar-draw"));
+        page.click("calendar-actions");
+        page.click("toggle-drawing-tools");
+        page.receive_preferences();
+        let area = page.cx.debug_bounds("calendar-ink-area").unwrap();
+        assert_eq!(
+            page.cx.debug_bounds("calendar-ink").unwrap().bottom(),
+            area.bottom() - px(14.)
+        );
+        assert!(!page.shows("calendar-ink-pen"));
+        page.choose(View::Year);
+        assert!(!page.shows("calendar-draw"));
+    });
+}
+
+#[gpui::test]
+fn phone_calendar_can_move_the_open_tools_above_the_tabs_from_more(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    Project::new().open(cx, FormFactor::Phone, 390., 844., |page| {
+        page.click("calendar-draw");
+        page.click("phone-calendar-actions");
+        page.click("move-drawing-tools");
+        page.receive_preferences();
+        let tools = page.cx.debug_bounds("calendar-ink").unwrap();
+        assert!(tools.size.width > tools.size.height);
+        assert!(tools.bottom() < px(844.) - crate::ui::phone::tab_bar_clearance());
+        let add = page
+            .cx
+            .update(|window, _| window.find("phone-new-event").bounds());
+        assert!(!tools.intersects(&add), "{tools:?} overlaps {add:?}");
+        page.click("calendar-draw");
+        assert!(!page.shows("calendar-ink-pen"));
+        assert!(page.shows("calendar-draw"));
+        assert!(!page.shows("calendar-date"));
+    });
 }
 
 #[gpui::test]

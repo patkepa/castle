@@ -66,12 +66,14 @@ impl Tool {
     }
 }
 
+#[derive(Clone)]
 struct Style {
     color: u32,
     weight: usize,
 }
 
 /// The chosen tool, and how the pen and the highlighter are set.
+#[derive(Clone)]
 pub(in crate::ui) struct Tools {
     pub(in crate::ui) tool: Option<Tool>,
     pub(in crate::ui) styles_open: bool,
@@ -273,97 +275,98 @@ fn palette(tools: &Tools, name: &str, size: Pixels) -> Button {
     .child(swatch(tools.style().color))
 }
 
-/// Turns drawing on and off.
-pub(in crate::ui) fn draw_button(id: &'static str, on: bool, size: Pixels) -> Button {
+/// The pencil expands into the same tools as Canvas. A close button
+/// takes its place so it is distinct from the pen in the open toolbar.
+pub(super) fn draw_button(id: &'static str, on: bool, size: Pixels) -> Button {
     let label = if on { "Stop drawing" } else { "Draw" };
-    button(id, label, size, on).child(
+    let glyph = if on {
+        crate::ui::icons::icon("cross", 16, TEXT_SECONDARY)
+    } else {
         svg()
             .path(DRAW_ICON.path())
-            .size(px(17.))
-            .text_color(rgb(if on { ACCENT_HOVER } else { TEXT_SECONDARY })),
-    )
-}
-
-/// The tools in one line, for a page that has a toolbar of its own. The
-/// Canvas rail would lie over a page that cannot be panned from under it.
-pub(in crate::ui) fn row(
-    tools: &Tools,
-    name: &str,
-    action: Pixels,
-    act: impl Fn(Action, &mut Window, &mut App) + 'static,
-) -> Div {
-    let act: Act = Rc::new(act);
-    let on_click = |action: Action| {
-        let act = act.clone();
-        move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| act(action, window, cx)
+            .size(px(19.))
+            .text_color(rgb(TEXT_SECONDARY))
     };
-    div()
-        .flex()
-        .items_center()
-        .children(TOOLS.iter().map(|spec| {
-            tool_button(tools, name, spec, action).on_click(on_click(Action::Tool(spec.0)))
-        }))
-        .child(
-            div()
-                .relative()
-                .child(palette(tools, name, action).on_click(on_click(Action::Palette)))
-                .when(tools.styles_open, |palette| {
-                    palette.child(
-                        div().absolute().top_full().right_0().child(gpui::deferred(
-                            gpui::anchored()
-                                .snap_to_window_with_margin(px(8.))
-                                .child(styles(tools.style(), action, on_click)),
-                        )),
-                    )
-                }),
-        )
+    let modifier = if cfg!(target_os = "macos") {
+        "Option"
+    } else {
+        "Alt"
+    };
+    button(id, label, size, false)
+        .toggled(on)
+        .aria_expanded(on)
+        .tooltip(format!("{label} · {modifier}-drag to move"))
+        .child(glyph)
 }
 
-/// The rail at the right edge of the page. `name` starts its buttons' IDs.
+/// The Canvas rail, with space below it for the board controls.
 pub(in crate::ui) fn toolbar(
     tools: &Tools,
     name: &str,
     layout: ToolbarLayout,
     act: impl Fn(Action, &mut Window, &mut App) + 'static,
 ) -> Div {
+    let (rail, palette) = panels(tools, name, layout.action, layout.columns, false, None, act);
+    div()
+        .absolute()
+        .right(px(14.))
+        .top(layout.top)
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .children(palette)
+        .child(rail.w(layout.width))
+}
+
+/// Canvas always shows the tools. Calendar and Notes add a toggle and
+/// turn the rail sideways when attached to a horizontal edge.
+pub(super) fn panels(
+    tools: &Tools,
+    name: &str,
+    action: Pixels,
+    columns: usize,
+    horizontal: bool,
+    toggle: Option<Button>,
+    act: impl Fn(Action, &mut Window, &mut App) + 'static,
+) -> (Div, Option<Div>) {
+    let rail = panel()
+        .flex_none()
+        .items_center()
+        .when(horizontal, |rail| rail.flex_row());
+    if tools.tool.is_none() && toggle.is_some() {
+        return (rail.children(toggle), None);
+    }
     let act: Act = Rc::new(act);
-    let ToolbarLayout {
-        action,
-        columns,
-        top,
-        width,
-    } = layout;
     let size = action + px(8.);
     let on_click = |action: Action| {
         let act = act.clone();
         move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| act(action, window, cx)
     };
-    let rail = panel()
-        .w(width)
-        .flex_none()
+    let divider = || {
+        let line = div().bg(rgb(LINE));
+        if horizontal {
+            line.mx(px(3.)).w(px(1.)).h(size - px(10.))
+        } else {
+            line.my(px(3.)).h(px(1.)).w(size * columns as f32 - px(10.))
+        }
+    };
+    let buttons = div()
+        .flex()
+        .flex_col()
         .children(TOOLS.chunks(columns).map(|row| {
             div().flex().children(row.iter().map(|spec| {
                 tool_button(tools, name, spec, size).on_click(on_click(Action::Tool(spec.0)))
             }))
-        }))
-        .child(div().mx(px(5.)).my(px(3.)).h(px(1.)).bg(rgb(LINE)))
-        .child(
-            div()
-                .flex()
-                .justify_center()
-                .child(palette(tools, name, size).on_click(on_click(Action::Palette))),
-        );
-    div()
-        .absolute()
-        .right(px(14.))
-        .top(top)
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .when(tools.styles_open, |bar| {
-            bar.child(styles(tools.style(), action, on_click))
-        })
-        .child(rail)
+        }));
+    let rail = rail
+        .child(buttons)
+        .child(divider())
+        .child(palette(tools, name, size).on_click(on_click(Action::Palette)))
+        .when_some(toggle, |rail, toggle| rail.child(divider()).child(toggle));
+    let styles = tools
+        .styles_open
+        .then(|| styles(tools.style(), action, on_click));
+    (rail, styles)
 }
 
 fn styles<F>(style: &Style, size: Pixels, on_click: impl Fn(Action) -> F) -> Div

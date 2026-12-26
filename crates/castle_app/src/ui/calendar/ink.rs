@@ -184,6 +184,9 @@ impl CastleApp {
     /// Reads the ink of the days in view, and puts the pen away when the
     /// calendar is left.
     pub(in crate::ui) fn ensure_calendar_ink(&mut self, cx: &mut Context<Self>) {
+        if self.calendar_ink.on() && !self.library_state.preferences().show_calendar_drawing_tools {
+            self.calendar_ink.stop();
+        }
         let period = matches!(self.route, Route::Calendar { .. }).then(|| self.calendar.period());
         if self.calendar_ink.shown != period {
             self.calendar_ink.shown = period;
@@ -285,30 +288,27 @@ impl CastleApp {
         true
     }
 
-    /// The pencil button, with the tools beside it while drawing.
-    pub(super) fn calendar_ink_tools(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn calendar_ink_tools(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         if self.calendar.view == View::Year {
             return None;
         }
-        let on = self.calendar_ink.on();
         let app = cx.weak_entity();
-        let tools = on.then(|| {
-            ink::row(
-                &self.calendar_ink.tools,
-                "calendar-ink",
-                self.metrics().canvas_action,
-                move |action, window, cx| {
-                    let _ = app.update(cx, |this, cx| {
-                        this.use_calendar_ink_tools(action, window, cx);
-                    });
-                },
-            )
-        });
-        Some(div().flex().items_center().gap_1().children(tools).child(
-            ink::draw_button("calendar-draw", on, self.metrics().canvas_action).on_click(
-                cx.listener(|this, _, window, cx| this.toggle_calendar_drawing(window, cx)),
-            ),
-        ))
+        self.floating_ink_tools(
+            ink::Page::Calendar,
+            &self.calendar_ink.tools,
+            window,
+            cx,
+            cx.listener(|this, _, window, cx| this.toggle_calendar_drawing(window, cx)),
+            move |action, window, cx| {
+                let _ = app.update(cx, |this, cx| {
+                    this.use_calendar_ink_tools(action, window, cx);
+                });
+            },
+        )
     }
 
     fn use_calendar_ink_tools(

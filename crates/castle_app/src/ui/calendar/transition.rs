@@ -62,5 +62,6 @@ impl CastleApp {
         stage
             .child(page.child(self.calendar_body(library, view, anchor, cx)))
             .children(self.calendar_ink_surface(cx))
+            .children(self.calendar_ink_tools(window, cx))
     }
 }

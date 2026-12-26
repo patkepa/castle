@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use castle_runtime::UpdateViewPreference;
+use castle_runtime::{DrawingEdge, UpdateViewPreference};
 use gpui::{
     App, ClipboardItem, Context, Div, Entity, FocusHandle, FontWeight, MouseButton, Pixels, Point,
     SharedString, Window, anchored, div, point, prelude::*, px, rgb,
@@ -13,6 +13,7 @@ use super::{
         FocusNext, FocusPrevious, LibraryDown, LibraryLeft, LibraryRight, LibraryUp,
         OpenLibraryContext, OpenSelected,
     },
+    ink,
     library::title_case,
     library_creation::EntryKind,
     note_placement::PlacementKind,
@@ -41,6 +42,8 @@ enum MenuCommand {
     Copy(String, &'static str),
     Place(PlacementKind, String),
     Pin(String),
+    ToggleDrawingTools(ink::Page),
+    MoveDrawingTools(ink::Page, DrawingEdge),
     Create(EntryKind, Route),
     Remove(Route),
 }
@@ -119,7 +122,7 @@ impl CastleApp {
         self.open_library_context(destination, contents, position, window, cx);
     }
 
-    pub(super) fn show_note_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_page_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let position = point(
             window.viewport_size().width - px(240.),
             window.insets().safe_area.top + px(56.),
@@ -173,6 +176,31 @@ impl CastleApp {
         }
     }
 
+    /// Also offer a way to move the pencil without a hardware keyboard.
+    fn drawing_menu_items(&self, page: ink::Page) -> Vec<MenuItem> {
+        let (visible, edge) = page.settings(self.library_state.preferences());
+        let label = if visible {
+            "Hide drawing tools"
+        } else {
+            "Show drawing tools"
+        };
+        let mut items = vec![MenuItem::new(label, MenuCommand::ToggleDrawingTools(page))];
+        if visible {
+            let next = ink::next_edge(edge);
+            let label = match next {
+                DrawingEdge::Bottom => "Move tools to bottom",
+                DrawingEdge::Left => "Move tools to left",
+                DrawingEdge::Top => "Move tools to top",
+                DrawingEdge::Right => "Move tools to right",
+            };
+            items.push(MenuItem::new(
+                label,
+                MenuCommand::MoveDrawingTools(page, next),
+            ));
+        }
+        items
+    }
+
     fn library_context_items(
         &self,
         destination: &Route,
@@ -197,6 +225,10 @@ impl CastleApp {
             return Some((subject, creation_items().collect()));
         }
         match destination {
+            Route::Calendar { .. } if self.client.is_some() => Some((
+                "Calendar".into(),
+                self.drawing_menu_items(ink::Page::Calendar),
+            )),
             Route::Note(id) => {
                 let note = library.note_by_id(id)?;
                 let mut items = vec![
@@ -215,6 +247,11 @@ impl CastleApp {
                     MenuItem::new("Copy record ID", Copy(note.id.clone(), "Record ID copied")),
                 ];
                 if self.client.is_some() {
+                    if destination == &self.route
+                        && super::note_editor::session::editable_in_place(note)
+                    {
+                        items.extend(self.drawing_menu_items(ink::Page::Note));
+                    }
                     items.extend([
                         MenuItem::new("Move to…", Place(PlacementKind::Move, id.clone())),
                         MenuItem::new("Rename", Place(PlacementKind::Rename, id.clone())),
@@ -290,6 +327,14 @@ impl CastleApp {
             MenuCommand::Place(kind, note) => self.begin_note_placement(kind, note, window, cx),
             MenuCommand::Pin(path) => {
                 self.update_preference(UpdateViewPreference::ToggleFolderPin(path), cx);
+            }
+            MenuCommand::ToggleDrawingTools(page) => {
+                if self.update_preference(page.toggle(), cx) {
+                    self.focus_shell(window, cx);
+                }
+            }
+            MenuCommand::MoveDrawingTools(page, edge) => {
+                self.update_preference(page.move_to(edge), cx);
             }
             MenuCommand::Create(kind, route) => {
                 self.open_library_creation_at(kind, &route, window, cx)
@@ -367,6 +412,14 @@ impl CastleApp {
             .children(menu.items.iter().enumerate().map(|(index, item)| {
                 div()
                     .id(("library-context-option", index))
+                    .when(
+                        matches!(item.command, MenuCommand::ToggleDrawingTools(_)),
+                        |row| row.debug_selector(|| "toggle-drawing-tools".into()),
+                    )
+                    .when(
+                        matches!(item.command, MenuCommand::MoveDrawingTools(..)),
+                        |row| row.debug_selector(|| "move-drawing-tools".into()),
+                    )
                     .cursor_pointer()
                     .px_2()
                     .py_1()

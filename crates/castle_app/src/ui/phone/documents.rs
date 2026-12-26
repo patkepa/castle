@@ -44,9 +44,6 @@ impl CastleApp {
                     )
                 },
             )
-            .when_some(self.note_draw_button(px(44.), cx), |bar, button| {
-                bar.action(button.rounded_full())
-            })
             .when(self.route.is_note() && self.editor.is_none(), |bar| {
                 if self.showing_bundled_help() {
                     bar.action(text_action("phone-customize-help", "Customize").on_click(
@@ -54,9 +51,11 @@ impl CastleApp {
                     ))
                 } else {
                     bar.action(
-                        icon_action("phone-note-actions", "more", "Note actions").on_click(
-                            cx.listener(|this, _, window, cx| this.show_note_actions(window, cx)),
-                        ),
+                        icon_action("phone-note-actions", "more", "Note actions")
+                            .debug_selector(|| "phone-note-actions".into())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.show_page_actions(window, cx)
+                            })),
                     )
                 }
             });
@@ -66,7 +65,6 @@ impl CastleApp {
             .flex()
             .flex_col()
             .child(bar)
-            .children(self.note_ink_bar(cx))
             .children(self.library_entry_form(cx))
             .child(self.render_content(heading, window, cx))
     }
