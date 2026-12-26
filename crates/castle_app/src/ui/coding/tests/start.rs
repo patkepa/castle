@@ -151,6 +151,23 @@ fn an_early_message_returns_when_the_agent_cannot_run(cx: &mut gpui::TestAppCont
 }
 
 #[gpui::test]
+fn command_n_opens_a_new_chat_in_agents(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let (app, cx, session, _) = open_projects(cx, temp.path());
+    cx.update(|_, cx| crate::ui::app_menu::install(cx));
+    cx.simulate_input("Unsent draft");
+    let first = app.read_with(cx, |app, _| app.coding.current().key());
+    cx.simulate_keystrokes("cmd-n");
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| {
+        assert!(app.library_creation.is_none());
+        assert_eq!(app.coding.threads.len(), 2);
+        assert_ne!(app.coding.current().key(), first);
+    });
+    session.shutdown();
+}
+
+#[gpui::test]
 fn new_threads_start_in_the_default_folder(cx: &mut gpui::TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let cx = &mut native_text(cx);

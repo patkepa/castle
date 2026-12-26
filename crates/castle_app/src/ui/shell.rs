@@ -10,8 +10,8 @@ use super::{
         ToggleSidebar,
     },
     app_menu::{
-        MarkdownHelp, Minimize, NewNote, NewProject, OpenFile, OpenSettings, SaveProjectCopy,
-        SwitchLibrary, Zoom,
+        MarkdownHelp, Minimize, NewItem, NewNote, NewProject, OpenFile, OpenSettings,
+        SaveProjectCopy, SwitchLibrary, Zoom,
     },
     file_dialog::ProjectSave,
     library_creation::EntryKind,
@@ -89,6 +89,15 @@ impl Render for CastleApp {
             .on_action(cx.listener(Self::toggle_dictation))
             .capture_key_down(cx.listener(Self::dictation_down))
             .capture_key_up(cx.listener(Self::dictation_up))
+            .on_action(cx.listener(|this, _: &NewItem, window, cx| {
+                if this.route == crate::route::Route::Code {
+                    if this.can_navigate_from_shell() {
+                        this.new_thread(window, cx);
+                    }
+                } else {
+                    window.dispatch_action(Box::new(NewNote), cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &NewNote, window, cx| {
                 if this.can_create_library_entry(EntryKind::Note)
                     && this.search_palette.is_none()

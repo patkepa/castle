@@ -1225,8 +1225,10 @@ impl CastleApp {
     }
 
     /// A new thread in the default folder.
-    fn new_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.coding.current();
+    pub(super) fn new_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(current) = self.coding.threads.get(self.coding.selected) else {
+            return;
+        };
         let (agent, folder) = (current.agent, current.folder.clone());
         let before = folder.as_ref().map(|folder| folder.path().to_owned());
         let thread = self.coding.new_chat(agent, folder, window, cx);

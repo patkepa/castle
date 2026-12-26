@@ -15,6 +15,7 @@ use crate::route::{MARKDOWN_HELP_ID, Route};
 actions!(
     castle_menu,
     [
+        NewItem,
         NewNote,
         NewProject,
         SaveProjectCopy,
@@ -31,7 +32,7 @@ actions!(
 
 pub(crate) fn install(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("cmd-n", NewNote, None),
+        KeyBinding::new("cmd-n", NewItem, None),
         KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-o", OpenFile, None),
         KeyBinding::new("cmd-shift-o", SwitchLibrary, None),
