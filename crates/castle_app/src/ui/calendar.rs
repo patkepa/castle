@@ -35,7 +35,7 @@ use super::{
 };
 use crate::{route::Route, theme::*};
 use ink::Strip;
-use model::{DAY_END, Item, ItemKind, View, minutes_label, place, scheduled_items, week_days};
+use model::{DAY_END, Item, ItemKind, View, minutes_label, place, schedule, week_days};
 use selection::{Selection, Spot};
 
 const HOUR_HEIGHT: f32 = 56.0;
@@ -368,24 +368,14 @@ impl CastleApp {
             View::Year => Vec::new(),
         };
         let draft = self.calendar_draft(cx);
-        let days = dates
-            .into_iter()
-            .map(|date| CalendarDay {
-                date,
-                items: scheduled_items(
-                    library
-                        .calendar_events
-                        .iter()
-                        .map(|event| match &self.calendar.event_drag {
-                            Some(drag) if drag.original.note_id == event.note_id => &drag.preview,
-                            _ => event,
-                        }),
-                    &library.tasks,
-                    draft.as_ref(),
-                    date,
-                ),
-            })
-            .collect::<Vec<_>>();
+        let events = library
+            .calendar_events
+            .iter()
+            .map(|event| match &self.calendar.event_drag {
+                Some(drag) if drag.original.note_id == event.note_id => &drag.preview,
+                _ => event,
+            });
+        let days = schedule(events, &library.tasks, draft.as_ref(), dates);
         match view {
             View::Day | View::Week => {
                 // The fading grid must not change the live scroll bounds.
@@ -820,17 +810,17 @@ impl CastleApp {
             .children(days.into_iter().map(|day| {
                 let is_today = day.date == today;
                 let date = day.date;
+                let weekday = date.format("%a").to_string();
                 let mut timeline = self
                     .event_track(date, cx)
                     .id(SharedString::from(format!("calendar-track-{date}")))
                     .relative()
                     .h(px(HOUR_HEIGHT * 24.0))
                     .children(Spot::slots(date).map(|(time, spot)| {
-                        let id = SharedString::from(format!("calendar-slot-{date}-{time}"));
                         let highlighted = preview == Some(spot);
                         let slot = div()
-                            .id(id.clone())
-                            .debug_selector(move || id.to_string())
+                            .id(("calendar-slot", time as usize))
+                            .debug_selector(move || format!("calendar-slot-{date}-{time}"))
                             .h(px(HOUR_HEIGHT / 4.0))
                             .when(time % 60 == 0, |row| {
                                 row.tab_index(0).border_t_1().border_color(rgb(line))
@@ -848,8 +838,7 @@ impl CastleApp {
                                 }))
                             })
                             .when(highlighted || time % 60 == 0, |row| {
-                                let label =
-                                    format!("{} {}", date.format("%a"), minutes_label(time));
+                                let label = format!("{weekday} {:02}:{:02}", time / 60, time % 60);
                                 row.px_1()
                                     .text_size(px(11.))
                                     .line_height(px(HOUR_HEIGHT / 4.))
