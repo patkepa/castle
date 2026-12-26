@@ -298,6 +298,40 @@ fn zoom_preserves_wrapped_markdown_layout(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn structured_rows_reflow_after_resize_and_text_edits(cx: &mut TestAppContext) {
+    let (app, cx, _fixture) = canvas_window(cx);
+    let mut measure = |width, text: &str| {
+        app.update(cx, |this, cx| {
+            let active = this.canvas.active.as_mut().unwrap();
+            active.initial_fit = false;
+            active.viewport = CanvasViewport {
+                x: 0.,
+                y: 0.,
+                zoom: 1.,
+            };
+            active.document.data.nodes.truncate(1);
+            active.document.data.edges.clear();
+            let card = &mut active.document.data.nodes[0];
+            card.width = width;
+            card.height = 500;
+            card.set_text("text", text);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let block = cx.debug_bounds("canvas-markdown-block-0").unwrap();
+        let row = cx.debug_bounds("canvas-structured-row-0").unwrap();
+        (block.size.height, row.size.height)
+    };
+    let text = "- **A list** with enough words to wrap across several lines in the narrow card.";
+    let wide = measure(600, text);
+    let narrow = measure(140, text);
+    assert!(narrow.0 > wide.0 && narrow.1 > wide.1);
+    let short = measure(140, "- **Short**");
+    assert!(short.0 < narrow.0 && short.1 < narrow.1);
+    assert_eq!(measure(140, text), narrow);
+}
+
+#[gpui::test]
 fn fractional_zoom_preserves_each_wrap_and_glyph_position(cx: &mut TestAppContext) {
     let (_, cx, _fixture) = canvas_window(cx);
     let text = "What helps someone feel invited to participate in a neighborhood?";

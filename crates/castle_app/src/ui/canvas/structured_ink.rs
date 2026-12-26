@@ -34,7 +34,9 @@ pub(super) fn render(group: &BoardRows, window: &mut Window, cx: &mut App) -> Op
     for row in &group.rows {
         row.len().hash(&mut hash);
         for cell in row {
-            cell.measure.as_ref()?;
+            if cell.measuring() {
+                return None;
+            }
             let (text, align) = cell.plain.as_ref()?;
             text.hash(&mut hash);
             (*align as u8).hash(&mut hash);

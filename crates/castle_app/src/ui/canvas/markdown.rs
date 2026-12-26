@@ -1,5 +1,9 @@
+mod heights;
+
 use castle_runtime::AppSnapshot;
 use gpui::{AnyElement, Context, Div, FontWeight, Stateful, div, prelude::*, px, rgb};
+pub(super) use heights::BlockHeights;
+use heights::CardHeights;
 use std::{collections::HashMap, rc::Rc};
 
 use super::{
@@ -90,6 +94,7 @@ impl CastleApp {
         // Long notes can extend many screens below a card. Keep footnote
         // navigation on the scroll container that owns its anchor locations.
         if blocks.len() >= 12 && footnotes.is_none() {
+            let heights = CardHeights::for_card(&blocks, width, window, cx);
             let state = window.use_keyed_state("canvas-block-list", cx, |_, _| {
                 // GPUI clamps scrolling to measured rows. Keep a few more
                 // measured so Option-wheel can advance past the first screen.
@@ -114,6 +119,7 @@ impl CastleApp {
                             width,
                             measuring: false,
                             text: window.text_system(),
+                            heights: heights.block(index),
                         },
                         None,
                         cx,
@@ -134,34 +140,43 @@ impl CastleApp {
                 .child(gpui::list(state, render).flex_1().min_h_0().w_full())
                 .into_any_element();
         }
+        let structured = blocks
+            .iter()
+            .any(|block| matches!(block, Block::List { .. } | Block::Table { .. }));
+        let heights = structured.then(|| CardHeights::for_card(&blocks, width, window, cx));
         let layout = MarkdownLayout {
             zoom,
             width,
             measuring: false,
             text: window.text_system(),
+            heights: None,
         };
         let content =
-            if blocks
-                .iter()
-                .any(|block| matches!(block, Block::List { .. } | Block::Table { .. }))
-            {
+            if let Some(heights) = heights {
                 let rows = blocks
                     .iter()
                     .enumerate()
                     .map(|(index, block)| {
-                        vec![Cell::new(layout, px(0.), |cell| {
-                            self.render_canvas_markdown_block(
-                                block,
-                                source_id,
-                                library,
-                                cell,
-                                footnotes.as_ref(),
-                                cx,
-                            )
-                            .when_some(ink.as_ref().filter(|_| !cell.measuring), |row, ink| {
-                                ink.track(row, index)
-                            })
-                        })]
+                        let heights = heights.block(index);
+                        let layout = MarkdownLayout { heights, ..layout };
+                        vec![Cell::new(
+                            layout,
+                            px(0.),
+                            heights.map(|h| &h.note),
+                            |cell| {
+                                self.render_canvas_markdown_block(
+                                    block,
+                                    source_id,
+                                    library,
+                                    cell,
+                                    footnotes.as_ref(),
+                                    cx,
+                                )
+                                .when_some(ink.as_ref().filter(|_| !cell.measuring), |row, ink| {
+                                    ink.track(row, index)
+                                })
+                            },
+                        )]
                     })
                     .collect();
                 content.child(BoardRows {
@@ -202,6 +217,12 @@ impl CastleApp {
         footnotes: Option<&FootnoteNavigation>,
         cx: &mut Context<Self>,
     ) -> Vec<Stateful<Div>> {
+        // Nested grids have their own row indices. Their total height is
+        // covered by the enclosing cell.
+        let layout = MarkdownLayout {
+            heights: None,
+            ..layout
+        };
         blocks
             .iter()
             .enumerate()
@@ -280,23 +301,29 @@ impl CastleApp {
                                     ..layout
                                 },
                                 px(8.),
+                                layout.heights.map(|h| &h.cells[index][0]),
                                 |cell| {
                                     div().child(super::CanvasText::new(marker.clone(), cell.zoom))
                                 },
                             )
                             .plain(Some(&marker), gpui::TextAlign::Left),
-                            Cell::new(layout.inset(body_left), body_left, |cell| {
-                                div().min_w_0().flex().flex_col().children(
-                                    self.canvas_markdown_children(
-                                        &item.blocks,
-                                        source_id,
-                                        library,
-                                        cell,
-                                        footnotes,
-                                        cx,
-                                    ),
-                                )
-                            })
+                            Cell::new(
+                                layout.inset(body_left),
+                                body_left,
+                                layout.heights.map(|h| &h.cells[index][1]),
+                                |cell| {
+                                    div().min_w_0().flex().flex_col().children(
+                                        self.canvas_markdown_children(
+                                            &item.blocks,
+                                            source_id,
+                                            library,
+                                            cell,
+                                            footnotes,
+                                            cx,
+                                        ),
+                                    )
+                                },
+                            )
                             .plain(body, gpui::TextAlign::Left),
                         ]
                     })
@@ -327,21 +354,26 @@ impl CastleApp {
                             .iter()
                             .enumerate()
                             .map(|(column, parts)| {
-                                Cell::new(content, width * column as f32 + px(4.), |cell| {
-                                    div()
-                                        .when(row == 0, |cell| {
-                                            cell.font_weight(FontWeight::SEMIBOLD)
-                                        })
-                                        .child(alignments[column].layout_cell(
-                                            self.canvas_inline_row(
-                                                parts.clone(),
-                                                source_id,
-                                                footnotes,
-                                                cell.zoom,
-                                                cx,
-                                            ),
-                                        ))
-                                })
+                                Cell::new(
+                                    content,
+                                    width * column as f32 + px(4.),
+                                    layout.heights.map(|h| &h.cells[row][column]),
+                                    |cell| {
+                                        div()
+                                            .when(row == 0, |cell| {
+                                                cell.font_weight(FontWeight::SEMIBOLD)
+                                            })
+                                            .child(alignments[column].layout_cell(
+                                                self.canvas_inline_row(
+                                                    parts.clone(),
+                                                    source_id,
+                                                    footnotes,
+                                                    cell.zoom,
+                                                    cx,
+                                                ),
+                                            ))
+                                    },
+                                )
                                 .plain(
                                     plain_text(parts),
                                     match alignments[column] {
