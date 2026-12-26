@@ -29,7 +29,18 @@ pub struct Status {
     /// The commit that `changes` compare the files with.
     pub base: String,
     pub branches: Vec<String>,
+    /// Remote-tracking branches already available locally, excluding aliases like origin/HEAD.
+    pub remote_branches: Vec<String>,
     pub changes: Vec<Change>,
+}
+
+impl Status {
+    pub fn review_bases(&self) -> impl Iterator<Item = &str> {
+        self.branches
+            .iter()
+            .chain(&self.remote_branches)
+            .map(String::as_str)
+    }
 }
 
 fn command(folder: &Workspace) -> Result<Command> {
@@ -106,13 +117,26 @@ pub fn status(folder: &Workspace) -> Result<Option<Status>> {
         .unwrap_or_default()
         .trim()
         .to_owned();
-    let branches = git(
+    let refs = git(
         folder,
-        &["for-each-ref", "--format=%(refname:short)", "refs/heads/"],
-    )?
-    .lines()
-    .map(String::from)
-    .collect();
+        &[
+            "for-each-ref",
+            "--format=%(refname) %(symref)",
+            "refs/heads/",
+            "refs/remotes/",
+        ],
+    )?;
+    let mut branches = Vec::new();
+    let mut remote_branches = Vec::new();
+    for (reference, target) in refs.lines().filter_map(|s| s.split_once(' ')) {
+        if let Some(name) = reference.strip_prefix("refs/heads/") {
+            branches.push(name.to_owned());
+        } else if target.is_empty()
+            && let Some(name) = reference.strip_prefix("refs/remotes/")
+        {
+            remote_branches.push(name.to_owned());
+        }
+    }
     let porcelain = git(
         folder,
         &[
@@ -155,6 +179,7 @@ pub fn status(folder: &Workspace) -> Result<Option<Status>> {
         base: head.clone(),
         head,
         branches,
+        remote_branches,
         changes,
     }))
 }
@@ -548,6 +573,19 @@ mod tests {
             ],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn remote_review_bases_exclude_symbolic_refs_and_stay_out_of_local_branches() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, _) = project_with_worktree(dir.path());
+        let remote = "refs/remotes/origin/release/next";
+        git(&repo, &["update-ref", remote, "HEAD"]).unwrap();
+        git(&repo, &["symbolic-ref", "refs/remotes/origin/HEAD", remote]).unwrap();
+        let status = status(&repo).unwrap().unwrap();
+        assert_eq!(status.remote_branches, ["origin/release/next"]);
+        assert!(status.review_bases().any(|b| b == "main"));
+        assert!(!status.branches.iter().any(|b| b.starts_with("origin/")));
     }
 
     #[test]

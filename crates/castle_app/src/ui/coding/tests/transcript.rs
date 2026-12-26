@@ -108,6 +108,7 @@ fn a_follow_up_shows_at_once_and_stopping_keeps_the_draft_in_reach(cx: &mut gpui
         thread.recovered = Some(Message {
             prompt: "And then?".into(),
             options: Options::default(),
+            command: None,
         });
         cx.notify();
     });

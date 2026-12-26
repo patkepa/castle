@@ -104,6 +104,49 @@ fn starts(root: &Path) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn reviews_the_requested_base_in_the_active_checkout() {
+    let temp = tempfile::tempdir().unwrap();
+    let (folder, checkout) = crate::coding::git::project_with_worktree(temp.path());
+    let child = cli(
+        temp.path(),
+        r#"
+ready
+expect 'merge base of HEAD'
+printf '%s' "$line" > ../review-request
+init; say a Done; finish
+cat >/dev/null
+"#,
+    );
+    host(child, |event, send| {
+        match event {
+            Event::Ready { .. } => send
+                .send(Action::Review {
+                    key: 7,
+                    folder: folder.clone(),
+                    id: None,
+                    target: crate::coding::BranchReview {
+                        branch: "main".into(),
+                        checkout: checkout.clone(),
+                    },
+                    options: Options::default(),
+                })
+                .unwrap(),
+            Event::Thread(7, Update::Finished(error)) => {
+                assert_eq!(error, None);
+                return true;
+            }
+            _ => {}
+        }
+        false
+    })
+    .await;
+    let request = fs::read_to_string(temp.path().join("review-request")).unwrap();
+    assert!(request.contains(checkout.path().to_str().unwrap()));
+    assert!(request.contains("main"));
+    assert!(request.contains("Do not modify"));
+}
+
+#[tokio::test]
 async fn drives_a_turn_with_an_approval_and_a_follow_up_in_one_process() {
     let temp = tempfile::tempdir().unwrap();
     let folder = project(temp.path());

@@ -3,6 +3,7 @@
 //! conversation history.
 mod actions;
 mod changes;
+mod commands;
 mod header;
 mod library;
 mod panels;
@@ -96,6 +97,10 @@ enum Connection {
 struct Message {
     prompt: String,
     options: Options,
+    /// Only an explicit submission can start a Git command. Restored drafts
+    /// contain its editable text and must be submitted again.
+    #[serde(skip)]
+    command: Option<commands::GitCommand>,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]

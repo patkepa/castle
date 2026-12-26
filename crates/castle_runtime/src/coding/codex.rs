@@ -14,7 +14,14 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
-use super::{Action, Event, Key, Options, Recent, Turn, Update, Workspace, place::Place};
+use super::{
+    Action, BranchReview, Event, Key, Options, Recent, Turn, Update, Workspace, place::Place,
+};
+
+enum Input {
+    Prompt(String),
+    Review(BranchReview),
+}
 
 enum Pending {
     Initialize,
@@ -46,8 +53,8 @@ struct Run {
     place: Place,
     thread: Option<String>,
     turn: Option<String>,
-    // None means a history-only resume until turn/start is dispatched.
-    prompt: Option<String>,
+    // None for a history-only resume, or once the turn has started.
+    input: Option<Input>,
     options: Options,
     resuming: bool,
     compacting: bool,
@@ -163,7 +170,14 @@ impl<'a> Server<'a> {
                 id,
                 prompt,
                 options,
-            } => self.open(key, folder, id, Some(prompt), options, None),
+            } => self.open(key, folder, id, Some(Input::Prompt(prompt)), options, None),
+            Action::Review {
+                key,
+                folder,
+                id,
+                target,
+                options,
+            } => self.open(key, folder, id, Some(Input::Review(target)), options, None),
             Action::Stop(key) => self.stop(key),
             Action::Decide {
                 key,
@@ -199,7 +213,7 @@ impl<'a> Server<'a> {
         key: Key,
         folder: Workspace,
         id: Option<String>,
-        prompt: Option<String>,
+        input: Option<Input>,
         options: Options,
         fork: Option<(String, Option<String>)>,
     ) {
@@ -240,10 +254,10 @@ impl<'a> Server<'a> {
             params["excludeTurns"] = json!(true);
         }
         let mut place = Place::new(folder.clone());
-        if prompt.is_some() {
+        if input.is_some() {
             place.begin_turn();
         }
-        let loaded = prompt.is_some() && id.is_some() && self.loaded.get(&key) == id.as_ref();
+        let loaded = input.is_some() && id.is_some() && self.loaded.get(&key) == id.as_ref();
         let resuming = id.is_some() || fork.is_some();
         self.runs.insert(
             key,
@@ -252,7 +266,7 @@ impl<'a> Server<'a> {
                 folder,
                 thread: id,
                 turn: None,
-                prompt,
+                input,
                 options,
                 resuming,
                 compacting: false,
@@ -275,12 +289,15 @@ impl<'a> Server<'a> {
             self.finish(key, Some("Stopped before sending.".into()));
         } else if let Err(error) = run.folder.verify() {
             self.finish(key, Some(error.to_string()));
-        } else if let Some(prompt) = run.prompt.take() {
-            let params = match requests::turn(run, &prompt) {
-                Ok(params) => params,
-                Err(error) => return self.finish(key, Some(error.to_string())),
+        } else if let Some(input) = run.input.take() {
+            let (method, params) = match input {
+                Input::Prompt(prompt) => ("turn/start", requests::turn(run, &prompt)),
+                Input::Review(review) => ("review/start", requests::review(run, &review)),
             };
-            self.call(Pending::Start(key), "turn/start", params);
+            match params {
+                Ok(params) => self.call(Pending::Start(key), method, params),
+                Err(error) => self.finish(key, Some(error.to_string())),
+            }
         } else {
             self.runs.remove(&key);
         }
@@ -499,7 +516,7 @@ impl<'a> Server<'a> {
         older: Option<String>,
     ) {
         let run = &self.runs[&key];
-        let sending = run.prompt.is_some();
+        let sending = run.input.is_some();
         if older.is_some() {
             self.update(key, Update::OlderCursor(older));
         }

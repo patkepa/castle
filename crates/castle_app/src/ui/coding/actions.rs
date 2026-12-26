@@ -39,7 +39,11 @@ impl Thread {
         self.set_draft(String::new(), window, cx);
         let options = self.options.clone();
         self.options.attachments.clear();
-        Some(Message { prompt, options })
+        Some(Message {
+            prompt,
+            options,
+            command: None,
+        })
     }
 
     pub(super) fn restore_message(
@@ -94,6 +98,12 @@ impl CastleApp {
         let Some(folder) = t.folder.clone() else {
             return;
         };
+        // Slash suggestions are local, including while the CLI connects.
+        t.suggestions.reset();
+        let draft = input.read(cx).value();
+        if commands::branch_query(&draft) == Some("") {
+            t.repo.refresh = true;
+        }
         // Asking now would lose the question. The next key asks again.
         let backend = match t.agent {
             Agent::Codex => &self.coding.codex,
@@ -103,8 +113,12 @@ impl CastleApp {
             return;
         }
         let (_, term) = suggestions::term(input.read(cx));
-        t.suggestions.open = true;
-        t.suggestions.selected = 0;
+        // A branch can begin with @ or $ too.
+        if commands::branch_query(&draft).is_some() {
+            t.query = None;
+            t.files.clear();
+            return;
+        }
         let query = term.strip_prefix('@').map(str::to_string);
         let key = t.key();
         let skills = term.starts_with('$') && t.skills.is_empty();
@@ -196,7 +210,13 @@ impl CastleApp {
             }
             _ => {}
         }
-        let Some(msg) = self.coding.current_mut().take_message(window, cx) else {
+        let t = self.coding.current_mut();
+        let message = if t.git_command(draft.trim()) {
+            t.take_git_command(draft.trim(), window, cx)
+        } else {
+            t.take_message(window, cx)
+        };
+        let Some(msg) = message else {
             return;
         };
         window.focus(&self.coding.current().draft.focus_handle(cx), cx);
@@ -215,7 +235,7 @@ impl CastleApp {
         }
         let key = t.key();
         let text = t.draft.read(cx).value();
-        if matches!(text.trim(), "/compact" | "/diff" | "/model") {
+        if t.git_command(text.trim()) || matches!(text.trim(), "/compact" | "/diff" | "/model") {
             t.notice = Some("Wait for this turn to finish before running a slash command.".into());
             cx.notify();
             return;
@@ -356,12 +376,17 @@ impl CastleApp {
                 options.effort = choice.effort.clone();
             }
         }
-        let action = Action::Send {
-            key,
-            folder: t.folder.clone().unwrap(),
-            id: t.id.clone(),
-            prompt: msg.prompt.clone(),
-            options: msg.options.clone(),
+        let action = match msg.action(t, baseline.as_ref()) {
+            Ok(action) => action,
+            Err(reason) => {
+                t.activity = Activity::Idle;
+                t.notice = Some(reason.into());
+                t.repo.refresh = true;
+                t.restore_message(msg, window, cx);
+                self.coding.dirty = true;
+                cx.notify();
+                return;
+            }
         };
         let sent = self.coding.backend(agent).ready() && self.coding.send_to(agent, action);
         let thread = &mut self.coding.threads[i];

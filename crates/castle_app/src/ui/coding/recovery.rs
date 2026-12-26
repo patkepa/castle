@@ -129,6 +129,7 @@ impl Coding {
             let current = Message {
                 prompt: thread.message_text(cx),
                 options: thread.options.clone(),
+                command: None,
             };
             for message in std::iter::once(&current)
                 .chain(thread.recovered.iter())

@@ -403,6 +403,25 @@ impl<'a> Host<'a> {
                     self.read_history(key, folder, id, Read::Older(before));
                 }
             }
+            Action::Review {
+                key,
+                folder,
+                id,
+                target,
+                options,
+            } => {
+                if let Err(error) = target.checkout.verify() {
+                    self.update(key, Update::Finished(Some(error.to_string())));
+                    return;
+                }
+                self.action(Action::Send {
+                    key,
+                    folder,
+                    id,
+                    prompt: target.instructions(),
+                    options,
+                });
+            }
             Action::Send {
                 key,
                 folder,

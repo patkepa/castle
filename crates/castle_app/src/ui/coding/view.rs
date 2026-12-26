@@ -453,12 +453,15 @@ impl CastleApp {
                 }
             }))
             .capture_action(cx.listener(|app, action: &Enter, window, cx| {
-                if !action.secondary && !action.shift && app.accept_suggestion(None, window, cx) {
+                if !action.secondary
+                    && !action.shift
+                    && app.accept_suggestion(None, true, window, cx)
+                {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|app, _: &input::IndentInline, window, cx| {
-                if app.accept_suggestion(None, window, cx) {
+                if app.accept_suggestion(None, false, window, cx) {
                     cx.stop_propagation();
                 }
             }))

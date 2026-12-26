@@ -59,6 +59,18 @@ pub(super) fn turn(run: &Run, prompt: &str) -> Result<Value> {
     Ok(params)
 }
 
+pub(super) fn review(run: &Run, review: &super::BranchReview) -> Result<Value> {
+    review.checkout.verify()?;
+    // baseBranch always uses the thread's original cwd. A followed worktree
+    // needs an explicit path in the review instructions.
+    let target = if review.checkout.path() == run.folder.path() {
+        json!({"type":"baseBranch", "branch":review.branch})
+    } else {
+        json!({"type":"custom", "instructions":review.instructions()})
+    };
+    Ok(json!({"threadId":run.thread, "delivery":"inline", "target":target}))
+}
+
 pub(super) fn page(id: &str, cursor: Option<&str>) -> Value {
     json!({"threadId":id,"limit":30,"sortDirection":"desc","itemsView":"full","cursor":cursor.filter(|c|!c.is_empty())})
 }
@@ -212,7 +224,7 @@ impl Server<'_> {
                             folder,
                             thread: Some(id.clone()),
                             turn: None,
-                            prompt: None,
+                            input: None,
                             options: Default::default(),
                             resuming: false,
                             compacting: true,

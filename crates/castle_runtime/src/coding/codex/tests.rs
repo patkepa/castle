@@ -260,6 +260,63 @@ fn allows_browser_login_after_an_initial_account_error_but_never_sends_a_turn() 
 }
 
 #[test]
+fn branch_reviews_start_inline_and_deliver_findings_to_the_originating_thread() {
+    let temp = tempfile::tempdir().unwrap();
+    let (folder, linked) = crate::coding::git::project_with_worktree(temp.path());
+    let events = RefCell::new(Vec::new());
+    let emit = |e| events.borrow_mut().push(e);
+    let mut server = connected(&emit, json!({"type":"chatgpt"}));
+    for (i, checkout) in [&folder, &linked].into_iter().enumerate() {
+        server.action(Action::Review {
+            key: 7,
+            folder: folder.clone(),
+            id: (i > 0).then(|| "thread".into()),
+            target: BranchReview {
+                branch: "main".into(),
+                checkout: checkout.clone(),
+            },
+            options: Default::default(),
+        });
+        if i == 0 {
+            reply(&mut server, "thread/start", opened(&folder, "thread"));
+        }
+        let params = reply(&mut server, "review/start", json!({"turn":{"id":"review"}}));
+        assert_eq!(params["threadId"], "thread");
+        assert_eq!(params["delivery"], "inline");
+        if i == 0 {
+            assert_eq!(
+                params["target"],
+                json!({"type":"baseBranch", "branch":"main"})
+            );
+        } else {
+            assert_eq!(params["target"]["type"], "custom");
+            let instructions = params["target"]["instructions"].as_str().unwrap();
+            assert!(instructions.contains(linked.path().to_str().unwrap()));
+            assert!(instructions.contains("main"));
+        }
+        server
+            .message(json!({"method":"item/completed","params":{
+                "threadId":"thread","turnId":"review",
+                "item":{"type":"exitedReviewMode","id":"r","review":"Check the edge case."}
+            }}))
+            .unwrap();
+        assert!(matches!(events.borrow_mut().pop(),
+            Some(Event::Thread(7, Update::Item(Item { content: Content::Message(text), .. })))
+            if text == "Check the edge case."
+        ));
+        server
+            .message(json!({"method":"turn/completed","params":{
+                "threadId":"thread","turn":{"id":"review","status":"completed"}
+            }}))
+            .unwrap();
+        assert!(matches!(
+            events.borrow_mut().pop(),
+            Some(Event::Thread(7, Update::Finished(None)))
+        ));
+    }
+}
+
+#[test]
 fn sends_prompts_verbatim_with_the_same_workspace_permissions_on_followups() {
     let temp = tempfile::tempdir().unwrap();
     let folder = Workspace::open(temp.path()).unwrap();

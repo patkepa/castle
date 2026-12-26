@@ -136,6 +136,22 @@ forms are declined. Unsupported callbacks return an error.
   a line with Return and send with **⌘Return** while idle. During a
   turn, **Queue** schedules a follow-up and **⌘Return** steers the
   current turn with either setting.
+- Type `/` at the start of the message to see **/review** and **/commit**.
+  Type to filter, use ↑ or ↓ to choose, **Tab** to complete, and **Escape**
+  to close the list. Tab never sends a request.
+  - **/review** opens the base branch picker. Filter by name and press
+    **Return** or click a branch to start the review in this chat. The list
+    includes local and remote-tracking branches already on disk. Codex uses
+    its inline reviewer. If the chat followed an agent into another checkout,
+    Castle gives the reviewer the worktree path and base explicitly. Claude
+    receives the same comparison as a read-only review request.
+  - Send **/commit** to ask the agent to create one local commit. It is
+    instructed to commit staged changes first or, if nothing is staged,
+    stage only the task’s changes. It should ask if the scope is unclear
+    and leave unrelated edits alone. The instructions exclude pushing and
+    amending. **Draft commit** in Changes still only asks for a message.
+  - Both commands wait for an explicit send or selection while the agent
+    is idle. Attachments and unsent diff comments stay in the composer.
 - While an agent works, the end of the conversation names the current step and
   counts the time. Finished steps fold into one line, such as “Edited 3 files,
   ran 2 commands”. Select it to see each step and its output. The agent’s

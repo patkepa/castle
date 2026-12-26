@@ -85,6 +85,10 @@ impl CastleApp {
             ("Stop a turn", "⌘."),
             ("Files and skills", "@ and $"),
             (
+                "Review a branch or commit changes",
+                "/review   /commit   ·   Tab to complete",
+            ),
+            (
                 "Changes, settings and compaction",
                 "/diff   /model   /compact",
             ),
