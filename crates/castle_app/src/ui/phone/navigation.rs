@@ -35,6 +35,7 @@ impl PhoneTab {
             Route::Tasks => Self::Todo,
             Route::Calendar { .. } => Self::Calendar,
             Route::AgentsChat => Self::Chat,
+            Route::Code => Self::Documents,
             Route::RelationshipGraph => Self::People,
             Route::Canvas => Self::Canvas,
             Route::Library { .. }
@@ -51,7 +52,7 @@ impl PhoneTab {
             Self::Todo => "Todo",
             Self::Calendar => "Calendar",
             Self::Documents => "Documents",
-            Self::Chat => "Agents Chat",
+            Self::Chat => "Castle chat",
             Self::People => "People",
             Self::Canvas => "Canvas",
             Self::Search => "Search",

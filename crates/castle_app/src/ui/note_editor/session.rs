@@ -7,8 +7,8 @@ use std::{
 };
 
 use castle_runtime::{
-    AppSnapshot, CatalogNote, LibraryClient, NoteDocument, NoteForm, SaveSourceInput, SessionEpoch,
-    SourceConflict, SourceDocument,
+    AppSnapshot, CatalogNote, DrawingChange, DrawingFile, DrawingPage, LibraryClient, NoteDocument,
+    NoteForm, SaveSourceInput, SessionEpoch, SourceConflict, SourceDocument,
 };
 use gpui::{
     AnyElement, App, Context, Entity, EntityId, Subscription, Task, Window, div, prelude::*, rgb,
@@ -60,6 +60,11 @@ struct Ready {
     problem: Option<String>,
     /// A copy of the note is on its way.
     is_copying: bool,
+    /// The note has to be saved when no ink is on its way any more, so that
+    /// the ink which its text moves is not overtaken.
+    saves_after_ink: bool,
+    /// The ink in the file has not been looked at since it may have changed.
+    ink_unseen: bool,
     _events: Subscription,
 }
 
@@ -68,15 +73,25 @@ struct Ready {
 struct Write {
     ticket: Ticket,
     document: NoteDocument,
-    result: OnceLock<Result<String, SaveError>>,
+    /// Ink that the text has moved, or that was drawn since it was saved.
+    ink: DrawingChange,
+    result: OnceLock<Written>,
 }
 
 impl Write {
-    fn finish(&self, client: &LibraryClient, id: String) -> Result<String, SaveError> {
+    fn finish(&self, client: &LibraryClient, id: String) -> Written {
         self.result
-            .get_or_init(|| write_note(client, id, &self.ticket, &self.document))
+            .get_or_init(|| write_note(client, id, &self.ticket, &self.document, &self.ink))
             .clone()
     }
+}
+
+#[derive(Clone)]
+pub(super) struct Written {
+    /// The new revision.
+    pub(super) text: Result<String, SaveError>,
+    /// Why the ink could not be saved with the text.
+    pub(super) ink_problem: Option<String>,
 }
 
 impl Ready {
@@ -84,6 +99,12 @@ impl Ready {
         self.editor.update(cx, |editor, cx| {
             editor.take_in(&version.markdown, cx);
         });
+    }
+
+    fn ink_written(&self, ink: &DrawingChange, written: &Written, cx: &mut Context<CastleApp>) {
+        if written.text.is_ok() && written.ink_problem.is_none() {
+            self.editor.update(cx, |editor, _| editor.ink_filed(ink));
+        }
     }
 
     fn use_theirs(&mut self, cx: &mut Context<CastleApp>) {
@@ -110,6 +131,10 @@ impl OpenNote {
         Some(self.editor()?.read(cx).list.logical_scroll_top())
     }
 
+    pub(super) fn is_note(&self, note_id: &str) -> bool {
+        self.note_id == note_id
+    }
+
     fn ready(&mut self) -> Option<&mut Ready> {
         match &mut self.state {
             State::Ready(ready) => Some(ready),
@@ -134,17 +159,23 @@ pub(in crate::ui) fn editable_in_place(note: &CatalogNote) -> bool {
     note.content_path != markdown_help::CONTENT_PATH && note.source_file.ends_with(".md")
 }
 
-/// Writes a note, off the main thread. Returns the new revision.
+/// Writes a note and its ink in one step, off the main thread.
 pub(super) fn write_note(
     client: &LibraryClient,
     note_id: String,
     ticket: &Ticket,
     document: &NoteDocument,
-) -> Result<String, SaveError> {
+    ink: &DrawingChange,
+) -> Written {
     let markdown = match document.try_write() {
         Ok(markdown) => markdown,
         Err(markdown) if ticket.is_forced => markdown,
-        Err(_) => return Err(SaveError::Unfaithful),
+        Err(_) => {
+            return Written {
+                text: Err(SaveError::Unfaithful),
+                ink_problem: None,
+            };
+        }
     };
     let input = SaveSourceInput {
         note_id,
@@ -152,11 +183,23 @@ pub(super) fn write_note(
         markdown,
         expected_revision: ticket.revision.clone(),
     };
-    match client.save_source(input) {
+    let mut saved = client.save_note(input.clone(), ink.clone());
+    let mut ink_problem = None;
+    if let Err(reason) = &saved
+        && !ink.is_empty()
+        && !reason.is::<SourceConflict>()
+    {
+        // The text is not lost because of ink that cannot be saved.
+        let reason = format!("{reason:#}");
+        saved = client.save_source(input);
+        ink_problem = saved.is_ok().then_some(reason);
+    }
+    let text = match saved {
         Ok(saved) => Ok(saved.revision),
         Err(reason) if reason.is::<SourceConflict>() => Err(SaveError::Conflict),
         Err(reason) => Err(SaveError::Failed(format!("{reason:#}"))),
-    }
+    };
+    Written { text, ink_problem }
 }
 
 impl CastleApp {
@@ -312,7 +355,10 @@ impl CastleApp {
                 ready.saving.keep_mine();
                 self.save_open_note(cx);
             }
-            Choice::UseTheirs => ready.use_theirs(cx),
+            Choice::UseTheirs => {
+                ready.use_theirs(cx);
+                self.check_open_note(cx);
+            }
             Choice::KeepBoth | Choice::SaveAsNew => self.copy_open_note(choice, cx),
             Choice::Discard => {
                 self.open_note = None;
@@ -364,6 +410,7 @@ impl CastleApp {
                     }
                     Ok(copy) if choice == Choice::KeepBoth => {
                         ready.use_theirs(cx);
+                        this.check_open_note(cx);
                         let message = format!("Your version is saved as {}.", copy.source_file);
                         this.show_context_feedback(message, cx);
                     }
@@ -416,7 +463,10 @@ impl CastleApp {
         cx.spawn(async move |this, cx| {
             let id = note_id.clone();
             let source = background
-                .spawn(async move { client.read_source(id) })
+                .spawn(async move {
+                    let source = client.read_source(id.clone())?;
+                    anyhow::Ok((source, client.drawings(DrawingPage::Note(id))))
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 let is_waiting = this.open_note.as_ref().is_some_and(|open| {
@@ -426,7 +476,13 @@ impl CastleApp {
                 });
                 if is_waiting {
                     let state = match source {
-                        Ok(source) => this.show_note(&source, created, cx),
+                        Ok((source, ink)) => {
+                            let ink = ink.unwrap_or_else(|reason| {
+                                this.show_context_feedback(format!("{reason:#}"), cx);
+                                DrawingFile::default()
+                            });
+                            this.show_note(&source, &ink, created, cx)
+                        }
                         Err(reason) => State::Unreadable(format!("{reason:#}")),
                     };
                     this.open_note = Some(OpenNote {
@@ -444,6 +500,7 @@ impl CastleApp {
     fn show_note(
         &mut self,
         source: &SourceDocument,
+        ink: &DrawingFile,
         created: bool,
         cx: &mut Context<Self>,
     ) -> State {
@@ -455,6 +512,7 @@ impl CastleApp {
         );
         let editor = cx.new(|cx| {
             let mut editor = NoteEditor::new(&source.markdown, host, cx);
+            editor.show_ink(ink, cx);
             editor.focus_new_body = created;
             // Rendering consumes pending_heading before the async read
             // finishes. The committed destination still has the anchor.
@@ -487,6 +545,7 @@ impl CastleApp {
                     this.schedule_save(cx);
                 }
             }
+            NoteEvent::Drew => this.save_note_ink(cx),
             NoteEvent::Left => this.save_open_note(cx),
             // Nothing says when another program writes the file.
             NoteEvent::Returned => this.check_open_note(cx),
@@ -500,6 +559,8 @@ impl CastleApp {
             then: None,
             problem: None,
             is_copying: false,
+            saves_after_ink: false,
+            ink_unseen: false,
             _events: events,
         }))
     }
@@ -550,6 +611,10 @@ impl CastleApp {
         let Some(ready) = open.ready().filter(|_| client.epoch() == epoch) else {
             return;
         };
+        if self.ink_saves.pending() {
+            ready.saves_after_ink = true;
+            return;
+        }
         let Some(ticket) = ready.saving.begin(now) else {
             return;
         };
@@ -558,6 +623,7 @@ impl CastleApp {
         let write = Arc::new(Write {
             ticket,
             document: ready.editor.read(cx).document().clone(),
+            ink: ready.editor.read(cx).ink_change(),
             result: OnceLock::new(),
         });
         ready.writing = Some(write.clone());
@@ -578,12 +644,7 @@ impl CastleApp {
         .detach();
     }
 
-    fn note_saved(
-        &mut self,
-        editor: EntityId,
-        result: Result<String, SaveError>,
-        cx: &mut Context<Self>,
-    ) {
+    fn note_saved(&mut self, editor: EntityId, written: Written, cx: &mut Context<Self>) {
         let ready = self.open_note.as_mut().and_then(OpenNote::ready);
         let Some(ready) = ready.filter(|ready| ready.editor.entity_id() == editor) else {
             return;
@@ -591,22 +652,54 @@ impl CastleApp {
         let Some(write) = ready.writing.take() else {
             return;
         };
+        ready.ink_written(&write.ink, &written, cx);
+        let result = written.text;
         // A read already in flight may have observed the previous revision.
         // Cancel its callback and ask again after the write.
-        let check_again =
-            ready.checking.take().is_some() || matches!(result, Err(SaveError::Failed(_)));
+        let check_again = ready.checking.take().is_some()
+            || std::mem::take(&mut ready.ink_unseen)
+            || matches!(result, Err(SaveError::Failed(_)));
+
         let revision = result.as_ref().ok().cloned();
         let seen = ready.saving.finish(write.ticket.clone(), result);
         if let (Some(revision), Some(open)) = (revision, &self.open_note) {
             let note_id = open.note_id.clone();
             self.update_note_placement(&note_id, &revision);
         }
+        if let (Some(reason), Some(open)) = (written.ink_problem, &self.open_note) {
+            let note_id = open.note_id.clone();
+            let message = format!("Castle could not save the drawing. {reason}");
+            self.reload_note_ink(&note_id, message, cx);
+        }
         if check_again || seen == Seen::Look {
             self.check_open_note(cx);
         }
+        // Drawn while the text was being saved.
+        self.save_note_ink(cx);
         self.go_on(cx);
         self.schedule_save(cx);
         cx.notify();
+    }
+
+    /// Whether the open note has to be saved, and whether its file has to be
+    /// read, now that no ink is on its way.
+    pub(super) fn take_waiting_for_ink(&mut self) -> (bool, bool) {
+        let ready = self.open_note.as_mut().and_then(OpenNote::ready);
+        ready.map_or((false, false), |ready| {
+            let check = !ready.saving.is_unsaved() && std::mem::take(&mut ready.ink_unseen);
+            (std::mem::take(&mut ready.saves_after_ink), check)
+        })
+    }
+
+    /// The open note, if its file has the text that is on the screen.
+    pub(super) fn saved_note(&self) -> Option<(String, Entity<NoteEditor>)> {
+        let open = self.open_note.as_ref()?;
+        let State::Ready(ready) = &open.state else {
+            return None;
+        };
+        let is_current = self.client.as_ref()?.epoch() == open.epoch;
+        let is_saved = !ready.saving.is_unsaved() && ready.writing.is_none();
+        (is_current && is_saved).then(|| (open.note_id.clone(), ready.editor.clone()))
     }
 
     pub(super) fn open_note_form(
@@ -759,6 +852,7 @@ impl CastleApp {
 
     /// The last chance. Quitting does not wait for other threads.
     pub(in crate::ui) fn save_before_quitting(&mut self, cx: &mut Context<Self>) {
+        self.ink_saves.finish();
         if self.allow_close {
             return;
         }
@@ -774,14 +868,53 @@ impl CastleApp {
             return;
         };
         if let Some(write) = ready.writing.take() {
-            let result = write.finish(&client, note_id.clone());
-            ready.saving.finish(write.ticket.clone(), result);
+            let written = write.finish(&client, note_id.clone());
+            ready.ink_written(&write.ink, &written, cx);
+            ready.saving.finish(write.ticket.clone(), written.text);
         }
         if let Some(ticket) = ready.saving.begin(now) {
-            let document = ready.editor.read(cx).document().clone();
-            let result = write_note(&client, note_id, &ticket, &document);
-            ready.saving.finish(ticket, result);
+            let editor = ready.editor.read(cx);
+            let ink = editor.ink_change();
+            let written = write_note(&client, note_id.clone(), &ticket, editor.document(), &ink);
+            ready.ink_written(&ink, &written, cx);
+            ready.saving.finish(ticket, written.text);
         }
+        // Drawn while the text was being saved.
+        let ink = ready.editor.read(cx).ink_change();
+        if !ready.saving.is_unsaved() && !ink.is_empty() {
+            let _ = client.edit_drawings(DrawingPage::Note(note_id), ink);
+        }
+    }
+
+    /// Takes in ink that was read with the text of `revision`. Its blocks can
+    /// be told by their number only while that is the text on the screen.
+    fn see_ink(
+        &mut self,
+        ink: anyhow::Result<DrawingFile>,
+        revision: Option<String>,
+        ink_version: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        let ready = self.open_note.as_mut().and_then(OpenNote::ready);
+        let (Some(ready), Ok(ink)) = (ready, ink) else {
+            return;
+        };
+        let is_same_text = !ready.saving.is_unsaved()
+            && ready.writing.is_none()
+            && revision.as_deref() == Some(ready.saving.revision());
+        if !is_same_text || self.ink_saves.pending() {
+            ready.ink_unseen = true;
+            return;
+        }
+        if ink_version != Some(self.ink_saves.version()) {
+            // Something was drawn and saved since.
+            return self.check_open_note(cx);
+        }
+        ready
+            .editor
+            .update(cx, |editor, cx| editor.merge_ink(&ink, cx));
+        // An outside change of the text can have moved ink.
+        self.save_note_ink(cx);
     }
 
     /// Reads the open note's file again, as something may have changed it.
@@ -798,17 +931,21 @@ impl CastleApp {
             .library_state
             .snapshot()
             .map(|library| library.library_root().join(ready.saving.source_file()));
+        // What is read while ink is being saved may be older than that ink.
+        let ink_version = (!self.ink_saves.pending()).then(|| self.ink_saves.version());
+        ready.ink_unseen = false;
         let background = cx.background_executor().clone();
         // Replacing the task cancels the previous callback. Older reads must
         // never roll the page back, even if they complete out of order.
         ready.checking = Some(cx.spawn(async move |this, cx| {
             let id = note_id.clone();
-            let (found, missing) = background
+            let (found, missing, ink) = background
                 .spawn(async move {
-                    let found = client.read_source(id);
+                    let found = client.read_source(id.clone());
+                    let ink = client.drawings(DrawingPage::Note(id));
                     let missing = found.is_err()
                         && path.is_some_and(|path| matches!(path.try_exists(), Ok(false)));
-                    (found, missing)
+                    (found, missing, ink)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -819,6 +956,7 @@ impl CastleApp {
                     return;
                 };
                 ready.checking = None;
+                let revision = found.as_ref().ok().map(|found| found.revision.clone());
                 let seen = match found {
                     Ok(found) => ready.saving.seen(Some(found)),
                     Err(_) if !is_there || missing => ready.saving.seen(None),
@@ -832,6 +970,7 @@ impl CastleApp {
                     Seen::Look => this.check_open_note(cx),
                     Seen::Nothing | Seen::Asks => {}
                 }
+                this.see_ink(ink, revision, ink_version, cx);
                 this.go_on(cx);
                 this.schedule_save(cx);
                 cx.notify();

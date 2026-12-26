@@ -1,11 +1,14 @@
-# Castle chat and the embedded Rig agent
+# Castle chat and Agents
 
-Castle links Rig into the Rust app on macOS, iPad and iPhone. End users
+Castle chat uses Rig on macOS, iPad and iPhone. Chat users
 need no command-line tools, plug-ins or local model installation. Local
 retrieval works offline. For model answers, select a connection under
 [AI settings](../crates/castle_app/src/ui/ai_chat/settings.rs).
 
-## Account and consent
+[Agents](#agents) connects separately to the local Codex and Claude CLIs on
+desktop.
+
+## Castle chat account and consent
 
 | Connection | Model | Usage |
 | --- | --- | --- |
@@ -56,7 +59,295 @@ shows how to search the web while keeping library access off.
 | --- | --- |
 | <img src="phone-settings.png" width="275" alt="Choose a ChatGPT plan or an API key in Castle chat"> | <img src="phone-review.png" width="275" alt="Approve web search with no attachments and library search disabled"> |
 
-## Runtime boundaries
+## Agents
+
+The [Agents tab](../crates/castle_app/src/ui/coding.rs) is a native client of
+[Codex App Server](https://developers.openai.com/codex/app-server/) and of
+the [Claude CLI](#claude). Either works without the other. Opening the tab
+connects to both over stdio. The first time, it only asks for the
+[default folder](#projects-and-worktrees). After that it shows a chat at
+once. A message sent before
+that finishes goes out when its agent is ready. If the agent can’t run, the
+message returns to the composer. A new thread’s model menu lists both agents’
+models, and the choice also picks the agent. An agent that isn’t ready
+shows its next setup step there instead. After the first message the agent
+stays with the thread. There is no Castle coding daemon or model proxy.
+iPhone and iPad cannot run a local CLI, so they retain Castle chat and
+omit Agents.
+
+The sections below describe Codex. [Claude](#claude) lists what differs.
+
+### Why use a coding runtime?
+
+The original prototype ran a second Rig agent through Castle chat. Even
+with ChatGPT selected, Castle chose a model, rewrote Responses requests,
+replayed up to eight exchanges and supplied its own editing and check
+tools. Its fixed command list excluded Castle’s own `cargo xtask` workflow.
+It also lost tool context between messages.
+
+[OpenCode](https://opencode.ai/docs/providers/#chatgpt) illustrates the
+sign-in experience. [T3 Code’s Codex provider](https://github.com/pingdotgg/t3code/blob/main/apps/server/src/provider/CodexProvider.ts)
+uses the app-server protocol. Castle follows that integration approach.
+Codex owns tool execution, context management and stored history.
+Castle requests the chosen model, effort and sandbox policy for each turn.
+Ask for a plan, a review or an implementation in the same conversation.
+
+### Account and permissions
+
+The [launcher](../crates/castle_runtime/src/coding/process.rs) looks for
+`codex` on PATH and in common standalone and Homebrew locations. Use a
+recent CLI supporting `app-server --forced-login-method chatgpt` and the v2
+protocol (developed against 0.180.0). The [adapter](../crates/castle_runtime/src/coding/codex.rs)
+initializes the client and calls `account/read`. It accepts a ChatGPT
+account only. Browser sign-in uses `account/login/start` and a matching
+completion notification, then checks the account again. Codex stores and
+refreshes credentials. Signing in affects the shared CLI account.
+[ChatGPT plan usage](https://developers.openai.com/codex/auth/) is subject
+to the account’s limits. Castle chat settings do not control Agents.
+
+An agent working in the default folder can edit every project in it.
+Use trusted folders. Castle requests workspace
+writes, restricted command network access and on-request approvals for
+every turn. It checks the permissions returned when opening a thread.
+Codex can edit files and run ordinary commands without a prompt. Asking
+for a plan or review leaves these permissions unchanged.
+
+The sandbox can allow reads outside the project. Local CLI configuration,
+project instructions, tools, hooks and command rules can affect execution.
+Files in the checkout, including any `.castle` files, may be accessible
+to Codex.
+
+Castle shows one-time command and network decisions and file approvals with
+a known patch. It also supports non-secret questions with suggested or
+typed answers. Persistent write grants, extra permission profiles and MCP
+forms are declined. Unsupported callbacks return an error.
+
+### Running and reviewing work
+
+- **Agent settings** is in the **…** menu after sign-in. **New Codex threads** sets
+  this account’s defaults on this device. Until you choose one, Castle uses
+  the model from `config.toml`, or else the one Codex marks as its default.
+  Select a model to see the reasoning efforts it offers.
+  **This thread** and the composer menus change only the selected thread.
+  Existing queued messages retain their original options. **Refresh**
+  requests available models and usage again.
+- By default, **Return** sends a new turn or queues a follow-up.
+  **Shift-Return** adds a line. Turn off **Send with Return** to add
+  a line with Return and send with **⌘Return** while idle. During a
+  turn, **Queue** schedules a follow-up and **⌘Return** steers the
+  current turn with either setting.
+- Type `/` at the start of the message to see **/review** and **/commit**.
+  Type to filter, use ↑ or ↓ to choose, **Tab** to complete, and **Escape**
+  to close the list. Tab never sends a request.
+  - **/review** opens the base branch picker. Filter by name and press
+    **Return** or click a branch to start the review in this chat. The list
+    includes local and remote-tracking branches already on disk. Codex uses
+    its inline reviewer. If the chat followed an agent into another checkout,
+    Castle gives the reviewer the worktree path and base explicitly. Claude
+    receives the same comparison as a read-only review request.
+  - Send **/commit** to ask the agent to create one local commit. It is
+    instructed to commit staged changes first or, if nothing is staged,
+    stage only the task’s changes. It should ask if the scope is unclear
+    and leave unrelated edits alone. The instructions exclude pushing and
+    amending. **Draft commit** in Changes still only asks for a message.
+  - Both commands wait for an explicit send or selection while the agent
+    is idle. Attachments and unsent diff comments stay in the composer.
+- While an agent works, the end of the conversation names the current step and
+  counts the time. Finished steps fold into one line, such as “Edited 3 files,
+  ran 2 commands”. Select it to see each step and its output. The agent’s
+  answer stays in view, and a failed step is counted on the folded line.
+- Point at an answer for its actions: copy, edit the prompt again, save a
+  note or create a task. The latest answer always shows them.
+- **Stop** interrupts the turn and leaves applied edits in place. After
+  interruption or failure, review the paused queue before choosing
+  **Send next**. Pending requests stay with the originating thread.
+- **Changes** shows Git status for the project, including changes present
+  before the latest turn. In a worktree it also includes commits made since the
+  worktree branched off. It opens beside the conversation when the window
+  has room, with every file in one scroll. The arrow beside a file’s name folds it.
+  Files with more than 500 changed lines start folded. The diff updates as
+  Codex finishes each edit. A clock marks a file that was edited before the
+  latest turn.
+  **Draft commit** and **Draft PR** prepare prompts for review.
+  Neither action commits, pushes or publishes.
+- To comment, point at a line and press **+**, or use the comment button on a
+  file. Type and press **Return**. If the line changes later, the comment moves
+  to the top of its file. Comments from any number of files collect in the
+  composer. The next message sends
+  them as text below your note, each with its path and line numbers.
+  A comment still being typed goes too. Unsent comments are saved with the
+  text draft and return as text after a restart.
+- Threads can run at the same time in the same folder or checkout. They
+  share files, so one agent can overwrite another’s edits.
+  To keep edits separate, choose **New worktree from** in the **…** menu.
+  Git creates a sibling checkout and a local branch named `castle-…` from
+  HEAD or the chosen branch. Uncommitted edits stay in the original checkout.
+  Closing the thread leaves the worktree and branch in place.
+- A file’s own **…** menu opens the file or undoes the latest turn’s edits to
+  it. Undo requires a repository opened at its root, a clean file before
+  the latest turn, unchanged HEAD and branch, and an unstaged patch
+  matching the turn. In a worktree, the file also can’t have commits since it
+  branched off, and Undo starts with the first turn that begins there. Castle
+  checks the preview again before reversing it.
+  For other changes, review the diff and use Git directly.
+
+### Threads, projects and context
+
+A new thread starts on first send. The sidebar groups open threads by
+project and shows waiting, working and unread states. Click **Agents** in
+the top bar to jump to a thread needing input or an unread result.
+In a new thread, the composer’s project menu changes the project and keeps the
+draft. Files attached from the previous project are removed. After the first
+message, the folder menu in the header opens other projects. Select the
+thread’s title to rename it. The **…** menu offers rename, pin, fork, compact,
+archive, worktrees, search and recent projects. Search uses loaded messages
+and thread titles. Load earlier turns or older threads to extend the
+results. Closing a thread releases it without deleting Codex history.
+On a reconnect, Castle reads the stored turns before sending a follow-up.
+
+Castle keeps agent settings, thread model choices, pinned items, project
+context, text drafts and queued messages in a local JSON cache for each
+CLI account, outside Castle libraries and sync. The cache may contain
+source or note excerpts.
+Restore drafts from **Recent projects** and review them before sending.
+Clipboard images expire on close. Optional notifications in the packaged
+Mac app report a status without including project or conversation text.
+
+Castle supplies no library search tool to agents. **Implement with an agent…**
+on a task fills a draft. Dropping a note or Canvas tab inserts a bounded
+excerpt, using selected Canvas nodes when available. **Save draft as
+context** in Agent settings stores text for that project. Use **Insert
+context** or the composer’s **+** menu to add it to a draft.
+Review any private material before sending. **Save note** asks
+before storing a response in the current library. **New task** opens an
+editable task form.
+
+### Local terminal
+
+The [terminal](../crates/castle_app/src/ui/coding/terminal.rs) opens on demand
+in the selected chat’s working folder. Click the terminal icon beside **Usage**
+or press **Control + backtick**. Drag its top edge to resize it. Select text
+and use ⌘C or ⌘V to copy or paste. Control-C interrupts a foreground command.
+
+Each checkout has one shell per window. Hiding the panel or switching chats
+keeps its processes and scrollback. Return to that checkout to resume. After
+`exit`, **Restart** opens a fresh shell. Closing the window, ending the
+terminal or removing its worktree closes the session.
+
+Commands run with your local shell’s permissions. The agent’s approval rules
+apply only to the agent. Castle keeps terminal output and keystrokes out of
+agent messages, saved drafts and library sync. Your shell can still save its
+own history, and agents working in the same folder can see file changes.
+
+### Projects and worktrees
+
+**Default folder** in Agent settings is where your first chat starts.
+**New thread** uses the folder where the selected chat began, even if its
+agent has since moved to a worktree. You can pick another project in the
+composer before sending.
+
+Castle looks for Git repositories directly inside the default folder, without
+searching deeper. [Git’s own list](../crates/castle_runtime/src/coding/git/worktrees.rs)
+says which worktrees belong to a repository, so they can be anywhere on disk
+and made by any tool. Castle checks again when the window becomes active and
+when a turn ends.
+
+The sidebar shows a project while it has an open thread, and lists only
+threads. A hidden project still shows when one of its agents works or needs
+input. Archiving a thread uses Codex’s own archive, and for Claude only changes
+Castle’s list. Castle can restore the threads it archived since this list was
+added.
+
+A thread starts in its project’s folder and [follows its agent](../crates/castle_runtime/src/coding/place.rs)
+to another checkout of the same project:
+
+- An edit moves the thread to the checkout that holds the file, and so does
+  Claude’s own worktree tool. A command that ran `git worktree add` moves it to
+  the worktree of that name that Git lists since. A Codex command moves it into the worktree it
+  ran in, but never back. Reading a file moves nothing. Neither CLI reports a
+  `cd` inside a command, so work done only that way in an older worktree
+  doesn’t move the thread.
+- What an agent reports only suggests a folder. The thread moves when Git lists
+  that folder for the project. A file in another repository moves nothing.
+- Git status, Changes, Undo and links to files use the worktree. The CLI still
+  gets the folder the thread started in, as it finds the conversation by it.
+- Changes compares the worktree with the last commit it shares with the one
+  checked out in the project’s folder. Without a shared commit it shows
+  uncommitted edits.
+- Reopening a thread or forking all of it keeps the worktree. A fork from an
+  earlier message starts in the project’s folder, as the agent can have moved
+  later. If the worktree is gone, the thread is back in its project’s folder.
+  Castle checks this when you return to it, before each message and with every
+  Git refresh.
+
+**Remove worktree…** runs `git worktree remove`, never for the original
+checkout. It is unavailable while an agent works there or a message is
+unsent. Castle first shows how many uncommitted changes would go, and says
+when commits are on no branch. If the worktree changes before you answer, or
+contains another worktree, nothing is removed. Files Git ignores are deleted
+without being counted. A thread that moved there stays open and returns to its
+project’s folder. One that started there closes. The CLIs keep those
+conversations, but Castle can’t reopen them without the folder.
+Worktrees that no thread uses are left to Git.
+
+The default folder and hidden projects are saved on
+this device in `code/projects.json`, apart from any agent account.
+
+The [runtime interface](../crates/castle_runtime/src/coding.rs) separates
+GPUI actions and events from transport details. Keep provider-specific
+requests out of the composer and library chat.
+
+### Claude
+
+The [adapter](../crates/castle_runtime/src/coding/claude.rs) runs the
+installed, unmodified `claude` CLI and exchanges JSON lines with it. The
+messages follow the types published with the Claude Agent SDK. They were
+checked against CLI 2.1.358. A later CLI can change them.
+
+> [!IMPORTANT]
+> Anthropic [does not let third-party apps](https://code.claude.com/docs/en/legal-and-compliance)
+> offer Claude.ai login or route requests through users’ plan credentials.
+> People may sign in to Claude Code themselves. The documentation does not
+> say how this applies to an app that drives the user’s own CLI. Ask
+> Anthropic before distributing Castle with this feature.
+
+**Account.** Castle has no Claude sign-in and never reads credentials. It
+asks a short-lived `claude` process for the account, models and usage. Only
+a Claude subscription is accepted. Castle removes API keys and provider
+settings from the environment it passes on, and refuses an account that
+reports either. The check repeats when a thread’s process starts, before
+the first message is sent. After an account change, Castle closes that
+account’s threads.
+
+**Processes.** Each open thread has its own process, started by the first
+message or by typing `@` or `$`. Changing the model or effort restarts it
+and resumes the conversation. Quitting Castle interrupts running turns. If
+Castle crashes or is forced to quit, Claude can still finish its current
+turn. Background tasks and scheduled wake-ups are off, so no work starts
+after a turn ends.
+
+**Permissions.** Castle requests the CLI’s `acceptEdits` mode and its
+sandbox, and stops the turn if the CLI doesn’t confirm both. Claude edits
+project files and runs sandboxed commands without a prompt. Network access,
+commands outside the sandbox and files outside the project ask each time.
+**Allow once** never saves a rule. Your `CLAUDE.md`, settings, permission
+rules, hooks, plugins and MCP servers apply as in Terminal, so a rule of
+your own can allow more.
+
+**History.** The CLI stores conversations in `~/.claude/projects` in an
+[undocumented format](../crates/castle_runtime/src/coding/claude/history.rs).
+Castle reads it to reopen or fork a thread and skips what it doesn’t
+recognize. The sidebar lists only Claude threads started in Castle.
+Archiving one removes it from that list and leaves Claude’s copy. The CLI
+[deletes old conversations](https://code.claude.com/docs/en/settings) by
+itself, after 30 days by default.
+
+**Settings.** Models, defaults, pins and drafts belong to each agent’s
+account. Without a saved default, Castle uses the model from Claude Code’s own
+settings. **Send with Return**, notifications, recent projects and project
+context apply to both. Claude and Codex can [share a checkout](#running-and-reviewing-work).
+
+## Castle chat runtime boundaries
 
 The [agent](../crates/castle_runtime/src/chat/agent.rs) uses Rig's streaming
 tool loop. Each question has its own agent, a two-minute inference timeout,
@@ -95,3 +386,14 @@ separate public web query. Open each citation. Switch accounts, sign out,
 then reconnect to the saved registration. Repeat with each API key and
 confirm that forgetting the active key returns to local retrieval even
 when another key remains saved.
+
+To check Agents without spending credits, run `cargo xtask check-gpui`. A
+scripted child process for each agent exercises JSON lines over real pipes. Protocol tests
+cover sign-in, billing isolation, concurrent turns, history and cancellation.
+A GPUI test uses a temporary library and simulated coding events.
+
+For a live check, launch `cargo xtask dev -- --library /path/to/Copy.castle`,
+open Agents and select a disposable checkout. Ask Codex to add a small test
+and run it. Compare the displayed changes with the working tree, interrupt
+a follow-up, then reopen the folder and resume the thread. Repeat with
+Claude. This uses the signed-in ChatGPT and Claude accounts.

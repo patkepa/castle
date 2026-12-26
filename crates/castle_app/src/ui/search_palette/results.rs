@@ -6,7 +6,7 @@ use castle_runtime::{
 
 use gpui::SharedString;
 
-use super::super::library::{recent_notes, title_case};
+use super::super::library::title_case;
 use super::commands::PaletteAction;
 use super::diagnostics::SearchComparison;
 use crate::route::{Route, folder_path};
@@ -14,7 +14,7 @@ use crate::route::{Route, folder_path};
 const CONTENT_LIMIT: usize = 12;
 
 /// Label, description, aliases, path and icon.
-const PAGES: [(&str, &str, &str, &str, &str); 6] = [
+const PAGES: [(&str, &str, &str, &str, &str); 7] = [
     (
         "Library",
         "Browse collections, notes and folders",
@@ -56,6 +56,13 @@ const PAGES: [(&str, &str, &str, &str, &str); 6] = [
         "whiteboard mind map obsidian json canvas",
         "/canvas",
         "grid-view",
+    ),
+    (
+        "Agents",
+        "Work on a local project with Codex or Claude",
+        "code agent ai coding codex claude developer threads chat worktree",
+        "/code",
+        "diagram-tree",
     ),
 ];
 
@@ -131,7 +138,8 @@ pub(super) fn find(client: &LibraryClient, library: &AppSnapshot, query: &str) -
         let rows = folders
             .into_iter()
             .chain(
-                recent_notes(library, 6)
+                library
+                    .recent_notes(6)
                     .into_iter()
                     .map(|note| ResultRow::note(library, note, &note.excerpt)),
             )
@@ -148,6 +156,7 @@ pub(super) fn find(client: &LibraryClient, library: &AppSnapshot, query: &str) -
     }
     let mut pages = PAGES
         .into_iter()
+        .filter(|page| page.3 != "/code" || castle_runtime::coding::SUPPORTED)
         .filter_map(|(label, description, aliases, path, icon)| {
             let searchable = normalize_search_text(&format!("{label} {description} {aliases}"));
             matches(&searchable, &tokens).then(|| {

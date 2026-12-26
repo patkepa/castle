@@ -1,7 +1,7 @@
 use super::*;
 use crate::ui::{
     controls::outlined_button,
-    phone::{PhoneTab, TopBar},
+    phone::{PhoneTab, TopBar, icon_action},
 };
 
 impl CalendarState {
@@ -55,7 +55,13 @@ impl CastleApp {
             )
         } else {
             let date = self.calendar.anchor;
-            let bar = TopBar::new();
+            let bar = TopBar::new().action(
+                icon_action("phone-calendar-actions", "more", "Calendar actions")
+                    .debug_selector(|| "phone-calendar-actions".into())
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.show_page_actions(window, cx)),
+                    ),
+            );
             let page = page
                 .child(
                     calendar_toolbar()
@@ -72,7 +78,7 @@ impl CastleApp {
                 .child(self.calendar_transition(library, window, cx));
             (bar, page)
         };
-        div()
+        self.draws_on_calendar(div(), cx)
             .flex_1()
             .min_h_0()
             .flex()

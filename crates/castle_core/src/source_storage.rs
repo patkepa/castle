@@ -432,11 +432,30 @@ impl EntryStamp {
 
 /// A single-source edit updates just its own entry. An unrelated change
 /// during compilation must still be detected on the next refresh.
+#[derive(PartialEq, Eq)]
 pub(crate) struct LibraryFingerprint {
     entries: HashMap<PathBuf, EntryStamp>,
 }
 
 impl LibraryFingerprint {
+    pub(crate) fn scan_for_edit(
+        library: &castle_project::Library,
+    ) -> Result<(Self, castle_project::LiveFileScan)> {
+        let mut entries = HashMap::new();
+        let scan = library.scan_live_files(|path, metadata| {
+            let relative = path.strip_prefix(library.root()).unwrap();
+            if visible(relative, metadata.is_file()) {
+                let stamp = if metadata.is_dir() {
+                    EntryStamp::Directory
+                } else {
+                    EntryStamp::file(metadata)
+                };
+                entries.insert(path.to_owned(), stamp);
+            }
+        })?;
+        Ok((Self { entries }, scan))
+    }
+
     pub(crate) fn read(root: &Path) -> Result<Self> {
         Ok(Self {
             entries: visible_entries(root).collect::<Result<_>>()?,
@@ -444,10 +463,24 @@ impl LibraryFingerprint {
     }
 
     pub(crate) fn changed(&self, root: &Path) -> Result<bool> {
+        self.changed_except(root, None)
+    }
+
+    pub(crate) fn only_added_file(&self, previous: &Self, path: &Path) -> bool {
+        self.entries.len() == previous.entries.len() + 1
+            && !previous.entries.contains_key(path)
+            && matches!(self.entries.get(path), Some(EntryStamp::File(..)))
+            && previous
+                .entries
+                .iter()
+                .all(|(path, stamp)| self.entries.get(path) == Some(stamp))
+    }
+
+    pub(crate) fn changed_except(&self, root: &Path, replaced: Option<&Path>) -> Result<bool> {
         let mut count = 0;
         for entry in visible_entries(root) {
             let (path, stamp) = entry?;
-            if self.entries.get(&path) != Some(&stamp) {
+            if replaced != Some(path.as_path()) && self.entries.get(&path) != Some(&stamp) {
                 return Ok(true);
             }
             count += 1;
@@ -460,16 +493,29 @@ impl LibraryFingerprint {
     }
 }
 
+fn visible(relative: &Path, is_file: bool) -> bool {
+    // Nothing in the library is compiled from drawings. A collection
+    // marker in a visible top-level directory is the only hidden input.
+    !relative.starts_with(crate::drawings::FOLDER)
+        && relative.iter().enumerate().all(|(i, name)| {
+            !name.to_string_lossy().starts_with('.')
+                || (i == 1
+                    && is_file
+                    && name == crate::library_creation::COLLECTION_MARKER
+                    && relative.iter().count() == 2)
+        })
+}
+
 fn visible_entries(root: &Path) -> impl Iterator<Item = Result<(PathBuf, EntryStamp)>> {
     WalkDir::new(root)
         .follow_links(false)
         .min_depth(1)
         .into_iter()
-        .filter_entry(|entry| {
-            !entry.file_name().to_string_lossy().starts_with('.')
-                || (entry.depth() == 2
-                    && entry.file_type().is_file()
-                    && entry.file_name() == crate::library_creation::COLLECTION_MARKER)
+        .filter_entry(move |entry| {
+            visible(
+                entry.path().strip_prefix(root).unwrap(),
+                entry.file_type().is_file(),
+            )
         })
         .filter(
             |entry| !matches!(entry, Ok(e) if !e.file_type().is_file() && !e.file_type().is_dir()),

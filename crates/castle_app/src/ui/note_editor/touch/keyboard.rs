@@ -246,6 +246,18 @@ impl NoteEditor {
                     .child(strip),
             )
             .child(div().w_px().h_5().bg(rgb(LINE)))
+            .when(crate::ui::dictation::available(), |bar| {
+                bar.child(
+                    crate::ui::dictation::microphone("note-dictate")
+                        .size(target)
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(
+                                Box::new(crate::ui::dictation::ToggleDictation),
+                                cx,
+                            );
+                        }),
+                )
+            })
             .child(self.keyboard_button(Hide, target, cx))
     }
 }

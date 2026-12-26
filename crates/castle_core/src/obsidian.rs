@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
-    sync::LazyLock,
+    sync::{Arc, LazyLock},
 };
 
 use regex::Regex;
@@ -38,7 +38,7 @@ pub(crate) struct TransformResult {
 }
 
 pub(crate) fn create_index(
-    notes: &[SourceNote],
+    notes: &[Arc<SourceNote>],
     asset_files: &[std::path::PathBuf],
     library_root: &Path,
 ) -> ObsidianIndex {
@@ -60,22 +60,18 @@ pub(crate) fn create_index(
         });
         let source = without_extension(&note.source_file);
         let relative = without_extension(&note.relative_path);
-        let canonical = vec![
-            note.id.clone(),
-            source,
-            relative.clone(),
-            format!("{}/{}", note.section, relative),
-        ];
-        let mut aliases = vec![
-            note.title.clone(),
-            relative.rsplit('/').next().unwrap_or(&relative).to_owned(),
-        ];
-        aliases.extend(note.aliases.iter().cloned());
-        for target in canonical {
-            add(&mut index.canonical, normalize_note(&target), note_index);
+        // The source is already section/relative, and usually also the ID.
+        add(&mut index.canonical, normalize_note(source), note_index);
+        add(&mut index.canonical, normalize_note(relative), note_index);
+        if note.id != source {
+            add(&mut index.canonical, normalize_note(&note.id), note_index);
         }
-        for alias in aliases {
-            add(&mut index.aliases, normalize_note(&alias), note_index);
+        let basename = relative.rsplit('/').next().unwrap_or(relative);
+        for alias in [note.title.as_str(), basename]
+            .into_iter()
+            .chain(note.aliases.iter().map(String::as_str))
+        {
+            add(&mut index.aliases, normalize_note(alias), note_index);
         }
     }
 
@@ -462,12 +458,20 @@ fn escape_label(value: &str) -> String {
 }
 
 pub(crate) fn normalize_note(value: &str) -> String {
-    let value = normalize_common(value);
-    let value = without_extension(&value);
-    value.strip_suffix("/index").unwrap_or(&value).to_owned()
+    let mut normalized = normalize_common(value);
+    let base = without_extension(&normalized);
+    normalized.truncate(base.strip_suffix("/index").unwrap_or(base).len());
+    normalized
 }
 
 fn normalize_common(value: &str) -> String {
+    if value.is_ascii() && !value.contains('\\') {
+        return value
+            .trim_start_matches("./")
+            .trim_start_matches('/')
+            .trim()
+            .to_ascii_lowercase();
+    }
     value
         .nfkd()
         .filter(|character| !is_combining_mark(*character))
@@ -494,12 +498,11 @@ fn normalize_path(value: &str) -> String {
     parts.join("/")
 }
 
-fn without_extension(value: &str) -> String {
+fn without_extension(value: &str) -> &str {
     value
         .strip_suffix(".mdx")
         .or_else(|| value.strip_suffix(".md"))
         .unwrap_or(value)
-        .to_owned()
 }
 
 fn add(map: &mut HashMap<String, Vec<usize>>, key: String, value: usize) {

@@ -1,12 +1,12 @@
 use castle_runtime::CanvasNode;
 use gpui::CursorStyle;
 
-pub(super) fn display(value: f64) -> f32 {
+pub(in crate::ui) fn display(value: f64) -> f32 {
     value.clamp(-2_000_000., 2_000_000.) as f32
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct Rect {
+pub(in crate::ui) struct Rect {
     pub x: i64,
     pub y: i64,
     pub width: i64,
@@ -24,7 +24,7 @@ impl From<&CanvasNode> for Rect {
     }
 }
 
-pub(super) const SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+pub(in crate::ui) const SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
 pub(super) fn canvas_coordinate(value: f64) -> i64 {
     (value.round() as i64).clamp(-SAFE_INTEGER, SAFE_INTEGER)
@@ -131,7 +131,7 @@ impl Rect {
         }
     }
 
-    pub fn resized(self, handle: Handle, dx: i64, dy: i64, preserve_ratio: bool) -> Self {
+    pub(super) fn resized(self, handle: Handle, dx: i64, dy: i64, preserve_ratio: bool) -> Self {
         fn size(origin: i64, length: i64, delta: i64, direction: i64, min: i64) -> i64 {
             match direction {
                 -1 => (origin + length - snap_toward(origin, delta)).max(min),

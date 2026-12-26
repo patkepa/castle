@@ -21,7 +21,7 @@ use super::{
 };
 use crate::{
     theme::*,
-    ui::actions::{LibraryDown, LibraryUp, TaskListFirst, TaskListLast},
+    ui::actions::{LibraryDown, LibraryUp, NextTask, PreviousTask, TaskListFirst, TaskListLast},
     ui::controls::{completion_checkbox, completion_indicator},
 };
 
@@ -249,17 +249,20 @@ impl CastleApp {
         &self,
         tasks: Vec<&Task>,
         today: NaiveDate,
+        reveal: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let rows = list_rows(tasks, today, &self.tasks);
-        let has_selected = self.tasks.selected.as_ref().is_some_and(|selection| {
-            rows.iter()
-                .any(|row| matches!(row, ListRow::Task(task) if task.id == selection.id))
-        });
+        let selected = rows
+            .iter()
+            .position(|row| matches!(row, ListRow::Task(task) if self.task_selected(&task.id)));
+        if reveal && let Some(index) = selected {
+            self.tasks.list_scroll.scroll_to_item(index);
+        }
         let list = div()
             .id("task-date-list")
             .key_context("CastleTaskList CastleTaskBrowser")
-            .when(!has_selected, |list| {
+            .when(selected.is_none(), |list| {
                 list.track_focus(&self.task_list_focus)
             })
             .tab_index(0)
@@ -273,16 +276,16 @@ impl CastleApp {
             .bg(rgb(CANVAS))
             .pb_4()
             .on_action(cx.listener(|this, _: &LibraryUp, window, cx| {
-                this.move_task_list_selection(ListMove::Step(-1), window, cx)
+                this.move_task_selection(TaskMove::Step(-1), window, cx)
             }))
             .on_action(cx.listener(|this, _: &LibraryDown, window, cx| {
-                this.move_task_list_selection(ListMove::Step(1), window, cx)
+                this.move_task_selection(TaskMove::Step(1), window, cx)
             }))
             .on_action(cx.listener(|this, _: &TaskListFirst, window, cx| {
-                this.move_task_list_selection(ListMove::First, window, cx)
+                this.move_task_selection(TaskMove::First, window, cx)
             }))
             .on_action(cx.listener(|this, _: &TaskListLast, window, cx| {
-                this.move_task_list_selection(ListMove::Last, window, cx)
+                this.move_task_selection(TaskMove::Last, window, cx)
             }));
         self.task_order_keys(list, cx)
             .when(rows.is_empty(), |list| list.child(self.empty_tasks(cx)))
@@ -411,9 +414,32 @@ impl CastleApp {
             })
     }
 
-    fn move_task_list_selection(
+    /// Browsing also works before the first row is focused, e.g. after changing groups.
+    pub(in crate::ui) fn task_browse_keys(&self, shell: Div, cx: &mut Context<Self>) -> Div {
+        if !self.route.is_tasks()
+            || self.on_phone()
+            || !self.can_navigate_from_shell()
+            || self.tasks.form.is_some()
+            || self.tasks.group_draft.is_some()
+            || self.tasks.relation_picker.is_some()
+            || self.tasks.card_drag.is_some()
+            || cx.has_active_drag()
+        {
+            return shell;
+        }
+        shell
+            .key_context("Castle CastleTasks")
+            .on_action(cx.listener(|this, _: &PreviousTask, window, cx| {
+                this.move_task_selection(TaskMove::Previous, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NextTask, window, cx| {
+                this.move_task_selection(TaskMove::Next, window, cx)
+            }))
+    }
+
+    fn move_task_selection(
         &mut self,
-        movement: ListMove,
+        movement: TaskMove,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -422,14 +448,20 @@ impl CastleApp {
             return;
         };
         let today = Local::now().date_naive();
-        let tasks = list_rows(self.visible_tasks(library, today, cx), today, &self.tasks)
-            .into_iter()
-            .enumerate()
-            .filter_map(|(index, row)| match row {
-                ListRow::Task(task) => Some((index, task.id.as_str())),
-                ListRow::Header(..) => None,
-            })
-            .collect::<Vec<_>>();
+        let visible = self.visible_tasks(library, today, cx);
+        let tasks: Vec<_> = match self.library_state.preferences().task_view_mode {
+            TaskViewMode::List => list_rows(visible, today, &self.tasks)
+                .into_iter()
+                .filter_map(|row| match row {
+                    ListRow::Task(task) => Some(task),
+                    ListRow::Header(..) => None,
+                })
+                .collect(),
+            TaskViewMode::Kanban => self
+                .task_board_columns(&visible)
+                .flat_map(|(_, _, cards)| cards)
+                .collect(),
+        };
         if tasks.is_empty() {
             return;
         }
@@ -437,27 +469,31 @@ impl CastleApp {
             .tasks
             .selected
             .as_ref()
-            .and_then(|selection| tasks.iter().position(|(_, id)| *id == selection.id));
+            .and_then(|selection| tasks.iter().position(|task| task.id == selection.id));
+        let last = tasks.len() - 1;
         let index = match movement {
-            ListMove::First => 0,
-            ListMove::Last => tasks.len() - 1,
-            ListMove::Step(step) => current.map_or(0, |row| {
-                row.saturating_add_signed(step).min(tasks.len() - 1)
-            }),
+            TaskMove::First => 0,
+            TaskMove::Last => last,
+            TaskMove::Step(step) => {
+                current.map_or(0, |row| row.saturating_add_signed(step).min(last))
+            }
+            TaskMove::Previous => current.and_then(|row| row.checked_sub(1)).unwrap_or(last),
+            TaskMove::Next => current.map_or(0, |row| (row + 1) % tasks.len()),
         };
-        let (scroll_index, id) = tasks[index];
-        let id = id.to_owned();
+        let id = tasks[index].id.clone();
         if self.select_task(&id, window, cx) {
             self.task_list_focus.focus(window, cx);
-            self.tasks.list_scroll.scroll_to_item(scroll_index);
+            self.tasks.reveal_selection.set(true);
         }
     }
 }
 
-enum ListMove {
+enum TaskMove {
     First,
     Last,
     Step(isize),
+    Previous,
+    Next,
 }
 
 pub(in crate::ui) fn due_color(task: &Task, today: NaiveDate) -> u32 {

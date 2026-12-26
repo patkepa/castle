@@ -22,12 +22,22 @@ castle_app (GPUI) ──► castle_runtime ──► castle_core
   adapters provide Canvas previews and embedded video playback.
 - `crates/castle_runtime` serializes edits in a live session. The app reads
   immutable snapshots in memory and rejects updates from retired sessions.
-  Body edits can share the previous snapshot's lookup tables when every
-  indexed key and position still matches. Content and links stay specific
-  to each snapshot. In-process replies preserve typed errors so both editors
+  Body edits can share lookup tables and title order when indexed keys,
+  titles and positions still match. Each snapshot keeps its own recent
+  note order. In-process replies preserve typed errors so both editors
   can recognize a stale revision without parsing its message.
+  The desktop [Agents tab](docs/gpui-agent-panel.md#agents) uses a separate
+  window-scoped runtime that talks to the local Codex app server and the
+  Claude CLI over stdio. Each has its own adapter behind one interface.
+  Source edits and coding transcripts stay outside the library session.
 - `crates/castle_core` parses Markdown, normalizes links, validates records,
   applies mutations and generates local snapshots. It owns the record schemas.
+  When opening a library, the compiler parses batches of notes in parallel
+  and reports errors in file order. Incremental compilation shares unchanged
+  notes, resources and the People graph. Changes to a person also refresh
+  tasks and events that can reference people. Changes to link targets,
+  anchors or surrounding text refresh the affected backlinks.
+  Changes to note identities, titles or aliases rebuild link resolution.
 - `crates/castle_contracts` owns Rust transport and domain types. Run
   `cargo xtask generate contracts` after changing them. A Rust test compares
   the checked-in JSON schema with the exported definitions.
@@ -37,6 +47,13 @@ castle_app (GPUI) ──► castle_runtime ──► castle_core
   inspection, local snapshots and a daemon. The daemon publishes a catalog
   under its cache directory and sends changes to clients over stdout.
   `crates/castle_mcp` exposes local knowledge tools.
+
+`crates/castle_app/src/ui/ink` holds the pens, strokes and undo that Canvas, the
+calendar and notes share. A calendar or note stroke is pinned to a place, and
+the page tells where that place is on the screen. `castle-drawings/` in the
+project has one JSON file for each month of the calendar and each note. A note
+and the ink that its edits have moved are saved in one transaction.
+`castle_sync` merges these files stroke by stroke.
 
 The [Canvas elements guide](docs/canvas-elements-plan.md) explains how to
 register a widget, route input and store portable state in a JSON Canvas file.
@@ -63,8 +80,15 @@ Search indexes and machine-local preferences can be recreated.
 To measure opening a project and saving a single note, run
 `cargo test --locked -p castle-runtime --test library_save -- --ignored --nocapture`.
 The benchmark creates temporary projects with 1,000, 10,000 and 50,000 notes.
+It also edits a backlink's context in 10,000 linked notes across 200 folders.
 It reports the median of three body edits from submission through snapshot
 delivery. Compare runs with the same build profile and disk.
+
+To measure Library redraws, run
+`cargo test --locked -p castle-app --bin castle-app large_library_draw_times -- --ignored --nocapture`.
+The GPUI test opens a temporary folder with 5,000 notes and measures the
+folder and an open note separately. It skips five warm-up frames and reports
+the median of the next 50 redraws for each view.
 
 ## Optional synchronization
 
@@ -74,6 +98,13 @@ the same database transaction. A device advances its cursor when it applies a
 server page. `crates/castle_server` authorizes operations, orders revisions,
 stores chunks and provides authenticated exports. It runs as a headless service.
 See [hosting and recovery](docs/cloud-sync.md) for upgrade instructions.
+
+The project owner reconciles all ready changes, including deferred revisions,
+before updating the editor's working directory. Matching acknowledgements
+leave files alone. A single replacement at the same path swaps just that file.
+The app can then recompile the affected note if the rest of the library
+is unchanged. Structural changes and multi-file updates still swap a complete
+staged directory. Both swaps can be reversed if the transaction fails.
 
 ## Development
 

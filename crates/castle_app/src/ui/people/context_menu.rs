@@ -1,5 +1,4 @@
-use castle_runtime::RelationshipNode;
-use gpui::{AnyElement, Context, Div, Stateful, point, prelude::*, px};
+use gpui::{AnyElement, Context, Div, SharedString, Stateful, point, prelude::*, px};
 use gpui_kit::component::menu::ContextMenuExt;
 
 use super::{CastleApp, Kind};
@@ -12,12 +11,11 @@ impl CastleApp {
     pub(super) fn relationship_item_menu(
         &self,
         target: Stateful<Div>,
-        node: &RelationshipNode,
+        id: SharedString,
         graph: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
         let app = cx.weak_entity();
-        let id = node.id.clone();
         target
             .key_context("CastlePeopleItem")
             .context_menu(move |menu, _, cx| {
@@ -34,7 +32,7 @@ impl CastleApp {
                 let Some(node) = library
                     .relationship_views()
                     .and_then(|graph| graph.views.get(view.people.grouping))
-                    .and_then(|view| view.nodes.iter().find(|node| node.id == id))
+                    .and_then(|view| view.nodes.iter().find(|node| node.id == id.as_str()))
                 else {
                     return menu;
                 };
@@ -74,7 +72,7 @@ impl CastleApp {
                         &app,
                         cx,
                         "Copy record ID",
-                        id.clone(),
+                        id.to_string(),
                         "Person ID copied",
                     ));
                 } else {
@@ -82,7 +80,7 @@ impl CastleApp {
                         &app,
                         cx,
                         "Copy node ID",
-                        id.clone(),
+                        id.to_string(),
                         "Node ID copied",
                     ));
                 }

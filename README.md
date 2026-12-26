@@ -21,6 +21,7 @@ default in `CONFIGURATION.local.md` following the [configuration guide](CONFIGUR
 | Command | Purpose |
 | --- | --- |
 | `cargo xtask build` | Build Castle without launching it |
+| `cargo xtask install` | Build and ad-hoc sign the current release, then install or update `/Applications/Castle.app` (macOS only) |
 | `cargo xtask check` | Check formatting, lint, test the workspace and build the app |
 | `cargo xtask test` | Run all Rust tests, including GPUI |
 | `cargo xtask validate-library` | Check cached coordinates offline and validate the configured project |

@@ -1,3 +1,4 @@
+mod drawings;
 mod trash;
 mod writes;
 pub use trash::TrashItem;
@@ -24,6 +25,7 @@ pub use castle_contracts::{
 };
 use chrono::Local;
 
+use crate::canvas::{CanvasDocument, CanvasLibrary, canvas_address, replace_canvas_address};
 use crate::compiler::compile_source_override;
 use crate::frontmatter::parse_markdown;
 use crate::library_creation;
@@ -223,6 +225,37 @@ impl CastleService {
         Ok(true)
     }
 
+    /// Sync knows which file it exchanged even if the new version has
+    /// exactly the same timestamp and length as the previous one.
+    pub fn refresh_after_sync(&mut self, update: castle_project::SyncUpdate) -> Result<bool> {
+        use castle_project::SyncUpdate;
+        if update == SyncUpdate::Unchanged {
+            return Ok(false);
+        }
+        if let SyncUpdate::ReplacedFile(file) = &update
+            && self
+                .compilation
+                .source_notes
+                .iter()
+                .any(|note| &note.source_file == file)
+        {
+            let path = self.library_root.join(file);
+            if !self
+                .fingerprint
+                .changed_except(&self.library_root, Some(&path))?
+            {
+                let metadata = path.metadata()?;
+                let compilation =
+                    crate::compile_changed_sources(&self.compilation, std::slice::from_ref(file))?;
+                self.publish(compilation)?;
+                self.fingerprint.record(path, &metadata);
+                return Ok(true);
+            }
+        }
+        self.refresh()?;
+        Ok(true)
+    }
+
     pub fn read_source(&self, note_id: &str) -> Result<SourceDocument> {
         validate_note_id(note_id)?;
         let (source_path, source_file) = self.resolve_source(note_id)?;
@@ -238,7 +271,13 @@ impl CastleService {
         validate_markdown(&input.markdown)?;
         validate_revision(&input.expected_revision)?;
         // An incremental save must include changes to other working files.
-        self.refresh_if_changed()?;
+        if self.writes.is_some() {
+            if self.scan_for_source_edit()? != self.fingerprint {
+                self.refresh()?;
+            }
+        } else {
+            self.refresh_if_changed()?;
+        }
         log_mutation_phase("refresh_if_changed", mutation_started);
         let (source_path, source_file) = self.resolve_source(&input.note_id)?;
         if input.source_file != source_file {
@@ -433,6 +472,60 @@ impl CastleService {
         })
     }
 
+    /// Renames a canvas within its folder. Links carry the path of the canvas
+    /// they open, so the notes and boards that link to it are updated too.
+    pub fn rename_canvas(&mut self, relative: &str, title: &str) -> Result<CanvasDocument> {
+        self.refresh_if_changed()?;
+        let library_root = self.library_root.clone();
+        let library = CanvasLibrary::new(&library_root);
+        let (from, to, renamed) = library.rename_paths(relative, title)?;
+        if renamed == relative {
+            return library.read(relative);
+        }
+        if let Err(error) = rename_source(&from, &to) {
+            let taken = error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::AlreadyExists);
+            if taken {
+                bail!("A canvas named {renamed} already exists.");
+            }
+            return Err(error).context("Could not rename the canvas.");
+        }
+        self.record_rename(&from, &to);
+
+        let (old, new) = (canvas_address(relative), canvas_address(&renamed));
+        let boards = library.list()?.into_iter();
+        let boards = boards.map(|file| library_root.join("canvas").join(file.relative_path));
+        for path in boards {
+            self.replace_canvas_links(path, &old, &new)?;
+        }
+        let mut notes_changed = false;
+        for file in self.source_files_by_note_id.clone().into_values() {
+            notes_changed |= self.replace_canvas_links(library_root.join(file), &old, &new)?;
+        }
+        if notes_changed {
+            self.refresh()?;
+        }
+        library.read(&renamed)
+    }
+
+    fn replace_canvas_links(&mut self, path: PathBuf, old: &str, new: &str) -> Result<bool> {
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            // A damaged board has no link to update, and must not block this.
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => return Ok(false),
+            Err(error) => {
+                return Err(error).with_context(|| format!("could not read {}", path.display()));
+            }
+        };
+        let Some(changed) = replace_canvas_address(&text, old, new) else {
+            return Ok(false);
+        };
+        atomic_replace(&path, changed.as_bytes())?;
+        self.record_source(path, Some(text), source_revision(&changed));
+        Ok(true)
+    }
+
     pub fn read_calendar_event(
         &mut self,
         note_id: &str,
@@ -589,15 +682,24 @@ impl CastleService {
             return Err(reason);
         }
 
-        let validation = (|| -> Result<CastleCompilation> {
-            let compilation = compile_library(&self.compile_options())?;
+        let validation = (|| -> Result<()> {
+            let fingerprint = self.scan_for_source_edit()?;
+            let compilation = if source_file.ends_with(".md")
+                && fingerprint.only_added_file(&self.fingerprint, &source_path)
+            {
+                crate::compiler::compile_added_source(&self.compilation, &source_path)?
+            } else {
+                compile_library(&self.compile_options())?
+            };
             if compilation.source_files_by_note_id.get(&input.note_id) != Some(&source_file) {
                 bail!("Castle could not verify the newly created record.");
             }
-            Ok(compilation)
+            self.publish(compilation)?;
+            self.fingerprint = fingerprint;
+            Ok(())
         })();
         let revision = source_revision(&input.markdown);
-        if let Err(reason) = validation.and_then(|compilation| self.install(compilation)) {
+        if let Err(reason) = validation {
             (|| {
                 assert_revision(&fs::read_to_string(&source_path)?, &revision)?;
                 fs::remove_file(&source_path)?;
@@ -787,6 +889,7 @@ impl CastleService {
             return Err(reason);
         }
         self.record_rename(&source_path, &trash_path);
+        self.trash_drawings(std::slice::from_ref(&input.note_id), &trash_id)?;
         Ok(DeleteSourceResult {
             note_id: input.note_id,
             source_file,
@@ -812,6 +915,7 @@ impl CastleService {
         sync_directory(trash_path.parent().unwrap_or(&self.library_root));
         self.source_files_by_note_id.remove(&input.note_id);
         self.record_rename(&source_path, &trash_path);
+        self.trash_drawings(std::slice::from_ref(&input.note_id), &trash_id)?;
         Ok(DeleteSourceResult {
             note_id: input.note_id,
             source_file,
@@ -849,6 +953,7 @@ impl CastleService {
         if entry_count > 0 && !input.recursive {
             bail!("Castle will not remove a folder containing content without confirmation.");
         }
+        let notes = self.notes_within(&source_directory);
         let (trash_path, trash_id) =
             storage_folder_trash_destination(&self.library_root, &source_directory)?;
         rename_source(&folder_path, &trash_path)?;
@@ -857,6 +962,7 @@ impl CastleService {
             return Err(reason);
         }
         self.record_rename(&folder_path, &trash_path);
+        self.trash_drawings(&notes, &trash_id)?;
         Ok(DeleteFolderResult {
             source_directory,
             entry_count,
@@ -905,6 +1011,7 @@ impl CastleService {
             return Err(reason);
         }
         self.record_rename(&trash_path, &source_path);
+        self.restore_drawings(&input.trash_id)?;
         prune_empty_trash_directories(trash_path.parent().unwrap_or(&trash_root), &trash_root);
         Ok(SaveSourceResult {
             note_id: input.note_id,
@@ -935,6 +1042,7 @@ impl CastleService {
         self.source_files_by_note_id
             .insert(input.note_id.clone(), source_file.clone());
         self.record_rename(&trash_path, &source_path);
+        self.restore_drawings(&input.trash_id)?;
         prune_empty_trash_directories(trash_path.parent().unwrap_or(&trash_root), &trash_root);
         Ok(SaveSourceResult {
             note_id: input.note_id,
@@ -1224,6 +1332,7 @@ impl CastleService {
                 .source_notes
                 .iter()
                 .filter(|note| note.section == "tasks")
+                .map(AsRef::as_ref)
                 .collect::<Vec<_>>();
             let references = TaskReferences::new(&task_notes);
             let names_other = |reference: &String| references.resolve(reference) == Some(&other_id);
@@ -1517,6 +1626,54 @@ mod tests {
         })
         .unwrap();
         (root, service)
+    }
+
+    #[test]
+    fn committing_saved_sources_includes_external_changes_and_the_whole_command() -> Result<()> {
+        let (temp, mut service) = service_fixture();
+        let root = service.project_library.root().to_owned();
+        fs::write(root.join("notes/added.md"), "# Added elsewhere\n")?;
+        let created = service.commit_write(|s| {
+            s.create_source(CreateSourceInput {
+                note_id: "notes/new".into(),
+                source_file: "notes/new.md".into(),
+                markdown: "# New\n".into(),
+            })
+        })?;
+        assert_eq!(
+            service.read_source("notes/added")?.markdown,
+            "# Added elsewhere\n"
+        );
+        assert!(!service.library_changed_since_publication()?);
+        let hello = service.read_source("notes/hello")?;
+        service.commit_write(|s| {
+            s.save_source(SaveSourceInput {
+                note_id: created.note_id,
+                source_file: created.source_file,
+                expected_revision: created.revision,
+                markdown: "# New\n\nFirst edit".into(),
+            })?;
+            s.save_source(SaveSourceInput {
+                note_id: hello.note_id,
+                source_file: hello.source_file,
+                expected_revision: hello.revision,
+                markdown: "# Hello\n\nSecond edit".into(),
+            })
+        })?;
+        assert!(!service.library_changed_since_publication()?);
+        drop(service);
+        let reopened = castle_project::Library::open(&temp.path().join("Library.castle"))?;
+        for (file, expected) in [
+            ("added.md", "# Added elsewhere\n"),
+            ("new.md", "# New\n\nFirst edit"),
+            ("hello.md", "# Hello\n\nSecond edit"),
+        ] {
+            assert_eq!(
+                fs::read_to_string(reopened.root().join("notes").join(file))?,
+                expected
+            );
+        }
+        Ok(())
     }
 
     #[test]
@@ -2292,6 +2449,42 @@ mod tests {
     }
 
     #[test]
+    fn saving_refreshes_folder_membership_and_counts_hidden_entries() -> Result<()> {
+        let (_root, mut service) = service_fixture();
+        let nested = service.project_library.root().join("notes/group/empty");
+        fs::create_dir_all(&nested)?;
+        fs::write(nested.parent().unwrap().join("other.md"), "# Other\n")?;
+        for i in 0..3 {
+            if i == 1 {
+                fs::write(nested.join(".hidden"), "hidden")?;
+                assert!(!service.library_changed_since_publication()?);
+            } else if i == 2 {
+                fs::remove_dir_all(&nested)?;
+            }
+            let original = service.read_source("notes/hello")?;
+            service.save_source(SaveSourceInput {
+                note_id: original.note_id,
+                source_file: original.source_file,
+                markdown: format!("# Hello\n\nEdit {i}.\n"),
+                expected_revision: original.revision,
+            })?;
+            let full = compile_library(&CompileOptions::for_library(
+                &service.project_library,
+                &service.repository_root,
+            ))?;
+            assert_eq!(
+                service.compilation.knowledge_base.folders,
+                full.knowledge_base.folders
+            );
+            assert_eq!(
+                service.compilation.knowledge_base.sections,
+                full.knowledge_base.sections
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn saving_one_note_keeps_external_creation_and_deletion_detectable() -> Result<()> {
         let (_root, mut service) = service_fixture();
         let original = service.read_source("notes/hello")?;
@@ -2308,6 +2501,39 @@ mod tests {
         fs::remove_file(path)?;
         assert!(service.refresh_if_changed()?);
         assert!(!service.refresh_if_changed()?);
+        Ok(())
+    }
+
+    #[test]
+    fn sync_recompiles_the_replaced_note_and_detects_other_working_tree_changes() -> Result<()> {
+        use castle_project::SyncUpdate;
+        let (_root, mut service) = service_fixture();
+        let before = service.publication_compilation();
+        let root = service.project_library.root().to_owned();
+        let file = "notes/hello.md";
+        let path = root.join(file);
+        let original_time = path.metadata()?.modified()?;
+        fs::write(&path, "# Hello\n\nReplaced.\n")?;
+        fs::File::open(&path)?.set_modified(original_time)?;
+        assert!(!service.library_changed_since_publication()?);
+        assert!(service.refresh_after_sync(SyncUpdate::ReplacedFile(file.into()))?);
+        assert!(Arc::ptr_eq(
+            &before.relationship_graph,
+            &service.compilation.relationship_graph
+        ));
+        assert!(
+            service
+                .compilation
+                .note_resources
+                .iter()
+                .any(|note| note.content.content.contains("Replaced."))
+        );
+        assert!(!service.refresh_after_sync(SyncUpdate::Unchanged)?);
+        fs::write(root.join("notes/added.md"), "# Added\n")?;
+        fs::write(&path, "# Hello\n\nAnother edit.\n")?;
+        service.refresh_after_sync(SyncUpdate::ReplacedFile(file.into()))?;
+        assert_eq!(service.read_source("notes/added")?.markdown, "# Added\n");
+        assert!(!service.library_changed_since_publication()?);
         Ok(())
     }
 

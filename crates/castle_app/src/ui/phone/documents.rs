@@ -1,6 +1,8 @@
 //! The iPhone Documents tab: the library as full-screen lists, one screen per
 //! section or folder, named in the top bar.
 
+use std::sync::Arc;
+
 use super::{PhoneNavigation, PhoneTab, TopBar, icon_action, text_action};
 use crate::{
     route::Route,
@@ -49,9 +51,11 @@ impl CastleApp {
                     ))
                 } else {
                     bar.action(
-                        icon_action("phone-note-actions", "more", "Note actions").on_click(
-                            cx.listener(|this, _, window, cx| this.show_note_actions(window, cx)),
-                        ),
+                        icon_action("phone-note-actions", "more", "Note actions")
+                            .debug_selector(|| "phone-note-actions".into())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.show_page_actions(window, cx)
+                            })),
                     )
                 }
             });
@@ -70,7 +74,7 @@ impl CastleApp {
     /// such as a note that linked here, show only their top bar.
     pub(super) fn render_phone_documents_beneath(
         &self,
-        library: &AppSnapshot,
+        library: &Arc<AppSnapshot>,
         phone: &PhoneNavigation,
         window: &Window,
         cx: &mut Context<Self>,

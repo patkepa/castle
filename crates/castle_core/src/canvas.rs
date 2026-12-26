@@ -346,6 +346,57 @@ pub fn canvas_file_name(name: &str) -> String {
     format!("{stem}.canvas")
 }
 
+/// The filename for a title someone typed over a board. Unlike a new board's
+/// filename it keeps their capitals, accents and spaces, so the title reads
+/// back as they wrote it.
+pub fn canvas_title_file_name(title: &str) -> Result<String> {
+    let title = title.trim().nfc().collect::<String>();
+    let stem = title
+        .len()
+        .checked_sub(".canvas".len())
+        .and_then(|at| title.split_at_checked(at))
+        .filter(|(_, extension)| extension.eq_ignore_ascii_case(".canvas"))
+        .map_or(title.as_str(), |(stem, _)| stem.trim_end());
+    ensure!(!stem.is_empty(), "Enter a name for this canvas.");
+    ensure!(
+        !stem.starts_with('.'),
+        "A canvas name cannot start with a period."
+    );
+    ensure!(
+        !stem.contains(['/', '\\', ':']) && !stem.chars().any(char::is_control),
+        "A canvas name cannot contain /, \\ or :."
+    );
+    ensure!(stem.len() <= 240, "This canvas name is too long.");
+    Ok(format!("{stem}.canvas"))
+}
+
+/// Where a link inside the project points to open the canvas at `relative`.
+pub fn canvas_address(relative: &str) -> String {
+    use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+    const PART: &AsciiSet = &NON_ALPHANUMERIC.remove(b'.').remove(b'-').remove(b'_');
+    format!("/canvas?file={}", utf8_percent_encode(relative, PART))
+}
+
+/// Points the links to `old` in `text` at `new`. Web addresses that end alike
+/// and longer filenames that start alike are left as they are.
+pub(crate) fn replace_canvas_address(text: &str, old: &str, new: &str) -> Option<String> {
+    let mut changed = String::new();
+    let mut copied = 0;
+    for (at, _) in text.match_indices(old) {
+        let end = at + old.len();
+        let continues = |ch: char| ch.is_alphanumeric() || matches!(ch, '%' | '-' | '_');
+        if text[..at].ends_with(continues)
+            || text[end..].trim_start_matches('.').starts_with(continues)
+        {
+            continue;
+        }
+        changed.push_str(&text[copied..at]);
+        changed.push_str(new);
+        copied = end;
+    }
+    (copied > 0).then(|| changed + &text[copied..])
+}
+
 pub struct CanvasLibrary<'a> {
     library_root: &'a Path,
 }
@@ -428,6 +479,23 @@ impl<'a> CanvasLibrary<'a> {
             revision: source_revision(&source),
             data,
         })
+    }
+
+    /// The current path of a canvas, and its path under a new title in the
+    /// same folder with the name the library would list it by.
+    pub(crate) fn rename_paths(
+        &self,
+        relative: &str,
+        title: &str,
+    ) -> Result<(PathBuf, PathBuf, String)> {
+        let from = self.resolve(relative)?;
+        let name = canvas_title_file_name(title)?;
+        let to = from.with_file_name(&name);
+        let renamed = match relative.rsplit_once('/') {
+            Some((folder, _)) => format!("{folder}/{name}"),
+            None => name,
+        };
+        Ok((from, to, renamed))
     }
 
     fn root(&self, create: bool) -> Result<Option<PathBuf>> {
@@ -560,6 +628,40 @@ mod tests {
         assert!(library.save(&filename, &saved.revision, document).is_err());
         assert_eq!(fs::read(&file).unwrap(), external);
         assert!(library.read("../outside.canvas").is_err());
+    }
+
+    #[test]
+    fn a_typed_title_becomes_a_filename_as_written() {
+        for (title, name) in [
+            ("  Q3 OKRs ", "Q3 OKRs.canvas"),
+            ("Résumé: no", ""),
+            ("Re\u{301}sume\u{301}", "Résumé.canvas"),
+            ("Pre-launch (v2)", "Pre-launch (v2).canvas"),
+            ("Roadmap.Canvas", "Roadmap.canvas"),
+            ("プラン", "プラン.canvas"),
+            ("a/b", ""),
+            ("a\\b", ""),
+            ("two\nlines", ""),
+            (".hidden", ""),
+            (".canvas", ""),
+            (" ", ""),
+            (&"é".repeat(121), ""),
+        ] {
+            let result = canvas_title_file_name(title);
+            assert_eq!(result.unwrap_or_default(), name, "{title:?}");
+        }
+    }
+
+    #[test]
+    fn only_links_to_the_renamed_canvas_change() {
+        let old = canvas_address("plans/road map.canvas");
+        assert_eq!(old, "/canvas?file=plans%2Froad%20map.canvas");
+        let text = format!("[a]({old}), {old}. https://x.test{old} {old}.canvas {old}-2");
+        assert_eq!(
+            replace_canvas_address(&text, &old, "/new").unwrap(),
+            format!("[a](/new), /new. https://x.test{old} {old}.canvas {old}-2")
+        );
+        assert!(replace_canvas_address("[a](/canvas?file=b.canvas)", &old, "/new").is_none());
     }
 
     #[test]

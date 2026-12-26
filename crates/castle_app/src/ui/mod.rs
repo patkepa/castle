@@ -6,7 +6,9 @@ mod calendar;
 mod canvas;
 pub(crate) use canvas::CanvasTextRaster;
 mod cloud;
+mod coding;
 mod controls;
+mod dictation;
 mod document_tabs;
 mod editor;
 mod elastic;
@@ -16,6 +18,7 @@ mod folder_removal;
 mod form_factor;
 mod haptics;
 pub(crate) mod icons;
+mod ink;
 mod knowledge_insights;
 mod library;
 mod library_context;
@@ -79,10 +82,13 @@ use route_history::{Navigation, RouteHistory};
 use text_input::{TextInput, TextInputKind};
 
 pub(crate) fn bind_keys(cx: &mut gpui::App) {
+    dictation::install(cx);
     actions::bind_keys(cx);
     text_input::bind_keys(cx);
     ai_chat::bind_composer_keys(cx);
     note_editor::bind_keys(cx);
+    #[cfg(not(target_os = "ios"))]
+    coding::terminal::bind_keys(cx);
 }
 
 #[cfg(test)]
@@ -133,6 +139,8 @@ pub struct CastleApp {
     search_diagnostics: search_palette::diagnostics::SearchDiagnostics,
     view_settings: view_settings::ViewSettings,
     ai_chat: ai_chat::AiChat,
+    coding: coding::Coding,
+    dictation: dictation::Dictation,
     knowledge_insights: knowledge_insights::InsightsState,
     search_index_update: Option<Task<()>>,
     editor: Option<editor::NoteEditor>,
@@ -149,6 +157,8 @@ pub struct CastleApp {
     task_list_focus: FocusHandle,
     tasks: tasks::TasksState,
     calendar: calendar::CalendarState,
+    calendar_ink: calendar::ink::CalendarInk,
+    ink_saves: ink::Saves,
     canvas: canvas::CanvasState,
     sheets: sheets::SheetsState,
     playlists: playlists::PlaylistsState,
@@ -223,10 +233,12 @@ impl CastleApp {
         .detach();
 
         cx.on_app_quit(|this, cx| {
+            this.flush_code(cx);
+            let stopping = this.coding.close();
             this.journal_task_form(cx);
             this.save_before_quitting(cx);
             this.stop_playback(cx);
-            async {}
+            stopping
         })
         .detach();
 
@@ -248,6 +260,7 @@ impl CastleApp {
             .route
             .clone();
         Self {
+            dictation: dictation::Dictation::new(launcher.cache_root()),
             launcher,
             session,
             client,
@@ -287,6 +300,7 @@ impl CastleApp {
             search_diagnostics: search_palette::diagnostics::SearchDiagnostics::default(),
             view_settings: view_settings::ViewSettings::new(cx),
             ai_chat: ai_chat::AiChat::new(policy, cx),
+            coding: coding::Coding::default(),
             knowledge_insights: knowledge_insights::InsightsState::default(),
             search_index_update: None,
             editor: None,
@@ -303,6 +317,8 @@ impl CastleApp {
             task_list_focus: cx.focus_handle(),
             tasks: tasks::TasksState::new(policy),
             calendar,
+            calendar_ink: calendar::ink::CalendarInk::new(cx),
+            ink_saves: ink::Saves::default(),
             canvas: canvas::CanvasState::new(cx),
             sheets: sheets::SheetsState::default(),
             playlists: playlists::PlaylistsState::default(),
@@ -357,6 +373,7 @@ impl CastleApp {
                 self.remember_library(library_root, cx);
             }
             if content_changed {
+                self.read_calendar_ink_again();
                 self.check_open_note(cx);
                 self.select_created_folder(cx);
                 self.refresh_palette_search(cx);
@@ -529,6 +546,8 @@ impl CastleApp {
         if !self.save_then(Leave::Library(path.clone()), cx) {
             return;
         }
+        // The project may be closed before a background thread gets to it.
+        self.ink_saves.finish();
         self.editor = None;
         self.open_note = None;
         self.switching_library = true;
@@ -547,6 +566,8 @@ impl CastleApp {
         self.phone_search = self.phone.as_ref().map(|_| phone::PhoneSearch::new(cx));
         self.route = self.history().current().route.clone();
         self.calendar = calendar::CalendarState::for_layout(self.policy());
+        self.calendar_ink = calendar::ink::CalendarInk::new(cx);
+        self.ink_saves.invalidate();
         self.canvas.reset(cx);
         self.sheets = sheets::SheetsState::default();
         self.stop_playback(cx);
@@ -830,6 +851,8 @@ impl CastleApp {
             window.focus(&find_input.focus_handle(cx), cx);
         } else if self.first_note_home(cx) {
             self.toggle_search_palette(&actions::ToggleSearchPalette, window, cx);
+        } else if self.route == Route::Code {
+            self.search_code(window, cx);
         } else if self.route == Route::Canvas {
             self.open_canvas_find(window, cx);
         } else if self.route == Route::RelationshipGraph {
@@ -1045,7 +1068,7 @@ impl CastleApp {
             .when(!editing && !bundled_help, |toolbar| {
                 toolbar.child(
                     icon_button("note-actions", "more", "Note actions", false).on_click(
-                        cx.listener(|this, _, window, cx| this.show_note_actions(window, cx)),
+                        cx.listener(|this, _, window, cx| this.show_page_actions(window, cx)),
                     ),
                 )
             })
@@ -1342,9 +1365,24 @@ impl CastleApp {
             Route::Library { .. } => self
                 .render_library(library, &self.route, &self.library_scroll, window, cx)
                 .into_any_element(),
-            Route::Note(note_id) => self.render_note(library, note_id, heading, window, cx),
+            Route::Note(note_id) => {
+                let note = self.render_note(library, note_id, heading, window, cx);
+                let Some(tools) = self.note_ink_tools(window, cx) else {
+                    return note;
+                };
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(note)
+                    .child(tools)
+                    .into_any_element()
+            }
+            Route::Code => self.render_code(window, cx).into_any_element(),
             Route::AgentsChat => self
-                .render_chat_content("Agents Chat", cx)
+                .render_chat_content("Castle chat", cx)
                 .into_any_element(),
             Route::Tasks => self.render_tasks(window, cx),
             Route::Canvas => self.render_canvas(library, window, cx).into_any_element(),

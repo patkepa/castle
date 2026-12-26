@@ -10,8 +10,8 @@ use super::{
         ToggleSidebar,
     },
     app_menu::{
-        MarkdownHelp, Minimize, NewNote, NewProject, OpenFile, OpenSettings, SaveProjectCopy,
-        SwitchLibrary, Zoom,
+        MarkdownHelp, Minimize, NewItem, NewNote, NewProject, OpenFile, OpenSettings,
+        SaveProjectCopy, SwitchLibrary, Zoom,
     },
     file_dialog::ProjectSave,
     library_creation::EntryKind,
@@ -39,12 +39,16 @@ impl Render for CastleApp {
         self.observe_task_activation(window, cx);
         self.refresh_phone_task_text(window, cx);
         self.open_pending_request(window, cx);
+        self.check_dictation(window);
         let heading = self.pending_heading.take();
         self.open_linked_calendar_event(window, cx);
+        self.ensure_calendar_ink(cx);
+        self.ensure_note_ink(cx);
         self.animate_people_graph(window, cx);
         self.animate_canvas(window, cx);
         self.ensure_canvas_catalog(cx);
         self.ensure_sheets(cx);
+        self.ensure_code(window, cx);
         self.ensure_knowledge_insights(cx);
         self.reconcile_playlist_note_panel();
         self.sync_view_settings(window);
@@ -81,7 +85,30 @@ impl Render for CastleApp {
         let fullscreen = self.prepare_playlist_fullscreen(window, cx);
         let shell = div()
             .key_context(self.playlist_key_context())
+            .map(|shell| self.task_browse_keys(shell, cx))
+            .when(
+                self.route == crate::route::Route::Code && self.can_navigate_from_shell(),
+                |shell| {
+                    #[cfg(not(target_os = "ios"))]
+                    let shell = shell.on_action(cx.listener(Self::toggle_code_terminal));
+                    shell
+                        .key_context("Castle CastleAgents")
+                        .on_action(cx.listener(Self::cycle_agent_thread))
+                },
+            )
             .track_focus(&self.shell_focus)
+            .on_action(cx.listener(Self::toggle_dictation))
+            .capture_key_down(cx.listener(Self::dictation_down))
+            .capture_key_up(cx.listener(Self::dictation_up))
+            .on_action(cx.listener(|this, _: &NewItem, window, cx| {
+                if this.route == crate::route::Route::Code {
+                    if this.can_navigate_from_shell() {
+                        this.new_thread(window, cx);
+                    }
+                } else {
+                    window.dispatch_action(Box::new(NewNote), cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &NewNote, window, cx| {
                 if this.can_create_library_entry(EntryKind::Note)
                     && this.search_palette.is_none()
@@ -303,5 +330,9 @@ impl Render for CastleApp {
         .when(!self.on_phone(), |shell| {
             shell.children(self.render_ai_chat(window, cx).map(deferred))
         })
+        .children(
+            self.dictation_overlay(window, cx)
+                .map(|view| deferred(view).with_priority(100)),
+        )
     }
 }

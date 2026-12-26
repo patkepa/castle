@@ -132,7 +132,7 @@ impl NoteEditor {
     }
 
     /// The text nearest to a point.
-    fn leaf_near(&self, at: Point<Pixels>) -> Option<(Position, &LeafGeometry)> {
+    pub(super) fn leaf_near(&self, at: Point<Pixels>) -> Option<(Position, &LeafGeometry)> {
         let (key, geometry) = self
             .geometry
             .iter()

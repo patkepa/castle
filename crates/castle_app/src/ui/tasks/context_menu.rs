@@ -17,6 +17,7 @@ use crate::{
 #[derive(Clone)]
 enum TaskMenuAction {
     Open,
+    Code,
     ToggleDone,
     /// Moves the task to a day, named for the toast, or leaves it undated.
     SetDate(Option<NaiveDate>, &'static str),
@@ -112,11 +113,20 @@ impl CastleApp {
                 .item(item("Copy Castle link", TaskMenuAction::CopyCastleLink))
                 .item(item("Copy Obsidian link", TaskMenuAction::CopyObsidianLink))
                 .item(item("Copy record ID", TaskMenuAction::CopyId));
+            let code = |menu: PopupMenu| {
+                if castle_runtime::coding::SUPPORTED {
+                    menu.separator()
+                        .item(item("Implement with an agent…", TaskMenuAction::Code))
+                } else {
+                    menu
+                }
+            };
             if !can_edit {
-                return menu;
+                return code(menu);
             }
             let status_item = item.clone();
-            menu.separator()
+            let menu = menu
+                .separator()
                 .item(item("Edit task", TaskMenuAction::Edit))
                 .submenu("Set status", window, cx, move |menu, _, _| {
                     TASK_STATUSES.into_iter().fold(menu, |menu, next| {
@@ -126,7 +136,8 @@ impl CastleApp {
                         )
                     })
                 })
-                .item(item("Change due date…", TaskMenuAction::Edit))
+                .item(item("Change due date…", TaskMenuAction::Edit));
+            code(menu)
                 .separator()
                 .item(item(delete_label, TaskMenuAction::Delete).danger())
         })
@@ -146,6 +157,11 @@ impl CastleApp {
             return;
         };
         let (value, message) = match action {
+            TaskMenuAction::Code => {
+                let task = task.clone();
+                self.code_from_task(&task, cx);
+                return;
+            }
             TaskMenuAction::Open => {
                 self.follow_reader_route(Route::Note(task.note_id.clone()), None, window, cx);
                 return;

@@ -1,0 +1,607 @@
+use gpui::{Context, Div, Focusable, FontWeight, SharedString, Window, div, prelude::*, px, rgb};
+use gpui_kit::component::{
+    Disableable, Icon, Selectable, Sizable,
+    button::Button,
+    input::{self, Enter, Textarea},
+    menu::{DropdownMenu, PopupMenuItem},
+};
+
+use super::{
+    Action, Activity, Agent, Approval, CastleApp, Connection, Panel, Thread, patch,
+    transcript::{code, sending},
+};
+use crate::{
+    theme::*,
+    ui::{
+        controls::{button, icon_button, primary_action, toolbar_button},
+        icons::icon,
+        motion,
+    },
+};
+
+/// Castle never signs in to Claude itself. The CLI does, in the user's shell.
+const LOGIN: &str = "claude auth login";
+
+/// Product marks from Lobe Icons. See assets/lobe-icons-LICENSE.
+pub(super) fn agent_icon(agent: Agent) -> Icon {
+    let (svg, color): (&[u8], _) = match agent {
+        Agent::Codex => (include_bytes!("../../../assets/codex.svg"), TEXT),
+        Agent::Claude => (include_bytes!("../../../assets/claude.svg"), 0xd97757),
+    };
+    Icon::empty()
+        .data(svg)
+        .with_size(px(14.))
+        .text_color(rgb(color))
+}
+
+// Menus can outlive the thread or CLI login they were opened on.
+pub(super) fn thread_item(
+    app: &gpui::WeakEntity<CastleApp>,
+    key: super::Key,
+    label: impl Into<SharedString>,
+    action: impl Fn(&mut CastleApp, &mut Window, &mut Context<CastleApp>) + 'static,
+) -> PopupMenuItem {
+    let app = app.clone();
+    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+        let _ = app.update(cx, |app, cx| {
+            let coding = &app.coding;
+            if app.route == crate::route::Route::Code
+                && coding.open()
+                && coding
+                    .threads
+                    .get(coding.selected)
+                    .is_some_and(|t| t.key() == key)
+            {
+                action(app, window, cx);
+            }
+        });
+    })
+}
+
+pub(super) fn chat_text<T: Styled>(element: T) -> T {
+    element.text_base().line_height(px(25.))
+}
+
+pub(super) fn caption(text: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(13.))
+        .text_color(rgb(MUTED))
+        .child(text.into())
+}
+
+/// Says that a chat works in a worktree. It never gives way to a long branch.
+pub(super) fn worktree_mark(selector: String) -> Div {
+    caption("worktree")
+        .debug_selector(move || selector.clone())
+        .flex_none()
+}
+
+pub(super) fn row() -> Div {
+    div().flex().min_w_0().items_center().gap_2()
+}
+
+pub(super) fn column() -> Div {
+    div().flex().flex_col().min_w_0().gap_2()
+}
+
+impl Thread {
+    pub(super) fn status(&self, cx: &gpui::App) -> (&'static str, u32) {
+        if !self.questions.is_empty() {
+            ("Answer", WAITING)
+        } else if !self.approvals.is_empty() {
+            ("Approve", WAITING)
+        } else if self.busy() {
+            ("Working", ACCENT_HOVER)
+        } else if self.unread {
+            ("Unread", ACCENT_HOVER)
+        } else if self.has_draft(cx) {
+            ("Draft", MUTED)
+        } else {
+            (self.last_result.unwrap_or(""), MUTED)
+        }
+    }
+
+    pub(super) fn list_title(&self, cx: &gpui::App) -> String {
+        if self.turns.is_empty()
+            && self.title.is_none()
+            && let Some(line) = self.draft.read(cx).value().trim().lines().next()
+        {
+            return line.chars().take(80).collect();
+        }
+        self.title()
+    }
+}
+
+impl CastleApp {
+    /// How wide Changes is when it fits beside the conversation. In a smaller
+    /// window it takes the conversation's place.
+    pub(super) fn code_review_width(&self, window: &Window) -> Option<f32> {
+        match self.page_width(window) {
+            ..860. => None,
+            ..1100. => Some(440.),
+            ..1400. => Some(560.),
+            _ => Some(700.),
+        }
+    }
+
+    pub(in crate::ui) fn render_code(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let coding = &self.coding;
+        let thread = coding.current();
+        let empty = thread.turns.is_empty();
+        let first = thread.needs_folder(&coding.projects);
+        let ready = coding.ready();
+        let open = coding.open();
+        let blocked =
+            thread.waiting() || matches!(thread.activity, Activity::Resuming | Activity::Archiving);
+        let review = self.code_review_width(window).filter(|_| {
+            open && thread.folder.is_some()
+                && thread.panel == Panel::Changes
+                && !matches!(thread.activity, Activity::Resuming | Activity::Archiving)
+        });
+        let width = self.page_width(window) - review.unwrap_or_default();
+        let mut body = column()
+            .size_full()
+            .max_w(px(848.))
+            .gap_3()
+            .px(self.metrics().reader_inset_x)
+            .when(width < 580., |body| body.px_4())
+            .py_4();
+        if let Some(message) = coding.active().notice.as_ref().or(thread.notice.as_ref()) {
+            body = body.child(
+                row()
+                    .child(
+                        caption(message.clone())
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .text_color(rgb(WAITING)),
+                    )
+                    .child(
+                        icon_button("code-dismiss", "small-cross", "Dismiss notice", false)
+                            .tooltip(message.clone())
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                app.coding.active_mut().notice = None;
+                                app.coding.current_mut().notice = None;
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        let mut visible_approval = None;
+        if ready && thread.panel == Panel::Settings && !blocked {
+            body = body.child(self.code_panel(thread, cx));
+        } else if !open {
+            body = body.child(self.code_setup(cx));
+        } else if matches!(thread.activity, Activity::Resuming | Activity::Archiving) {
+            body = body.child(caption(if thread.activity == Activity::Archiving {
+                "Archiving thread…"
+            } else {
+                "Opening thread…"
+            }));
+        } else {
+            if thread.panel != Panel::None && review.is_none() && !thread.waiting() {
+                body = body.child(self.code_panel(thread, cx));
+            } else if let Some(message) = thread.recovered.as_ref().filter(|_| empty) {
+                body = body.child(sending(thread, message.prompt.clone()));
+            } else if empty {
+                body = body
+                    .justify_center()
+                    .child(self.code_title(if first {
+                        "Where are your projects?"
+                    } else {
+                        "What should we build?"
+                    }))
+                    .when(thread.folder.is_none(), |body| {
+                        body.child(self.code_first_folder(cx))
+                    });
+            } else {
+                body = body.child(self.code_transcript(thread, cx));
+                if thread.transcript.distance_to_end() > px(100.) {
+                    body = body.child(
+                        button("code-latest", "Jump to latest ↓")
+                            .debug_selector(|| "code-latest".into())
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                app.coding.current().transcript.follow();
+                                cx.notify();
+                            })),
+                    );
+                }
+            }
+            let stopping = thread.activity == Activity::Stopping;
+            if let Some(approval) = thread.approvals.front().filter(|_| !stopping) {
+                visible_approval = Some((thread.key(), approval.request));
+                body = body.child(self.code_approval(thread, approval, cx));
+            } else if !thread.questions.is_empty() && !stopping {
+                body = body.child(self.code_questions(thread, cx));
+            } else if !first {
+                body = body.child(self.code_composer(thread, width, window, cx));
+            }
+        }
+        let conversation = column()
+            .size_full()
+            .gap_0()
+            .debug_selector(|| "code-page".into())
+            .track_focus(&thread.page_focus)
+            .when(visible_approval.is_some(), |page| {
+                page.key_context("CastleAgentApproval")
+            })
+            .capture_key_down(cx.listener(move |app, event, window, cx| {
+                app.code_key(event, visible_approval, window, cx);
+            }))
+            .capture_action(cx.listener(|app, _: &input::Search, window, cx| {
+                cx.stop_propagation();
+                app.search_code(window, cx);
+            }))
+            .capture_action(cx.listener(|app, _: &input::Escape, window, cx| {
+                if app.escape_code(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .child(self.code_header(window, cx))
+            .child(
+                div()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(div().flex_1().min_w_0().flex().justify_center().child(body))
+                    .child(motion::inspector(
+                        "code-review",
+                        review.unwrap_or_default(),
+                        CANVAS,
+                        review.map(|width| {
+                            self.code_panel(thread, cx)
+                                .flex_none()
+                                .w(px(width))
+                                .h_full()
+                                .p_4()
+                                .border_l_1()
+                                .border_color(rgb(LINE_SOFT))
+                        }),
+                    )),
+            );
+        #[cfg(not(target_os = "ios"))]
+        let conversation = self.with_code_terminal(conversation, window, cx);
+        conversation
+    }
+
+    fn code_title(&self, title: impl Into<SharedString>) -> Div {
+        div()
+            .text_size(self.metrics().library_heading)
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(title.into())
+    }
+
+    /// Which agent to set up. Once one is ready, the model menu covers both.
+    fn code_agent_choice(&self, cx: &Context<Self>) -> Div {
+        let mut choice = row().gap_1();
+        for (agent, id) in Agent::ALL
+            .into_iter()
+            .zip(["code-use-codex", "code-use-claude"])
+        {
+            let selected = self.coding.agent() == agent;
+            choice = choice.child(
+                toolbar_button(id)
+                    .debug_selector(move || id.into())
+                    .accessibility_label(agent.name())
+                    .child(agent_icon(agent))
+                    .child(agent.name())
+                    .selected(selected)
+                    .when(selected, |b| b.bg(rgb(ACTIVE)))
+                    .on_click(
+                        cx.listener(move |app, _, window, cx| app.choose_agent(agent, window, cx)),
+                    ),
+            );
+        }
+        choice
+    }
+
+    fn code_setup(&self, cx: &mut Context<Self>) -> Div {
+        let agent = self.coding.agent();
+        let name = agent.name();
+        let setup = column().flex_1().justify_center().gap_3().when(
+            self.coding.current().unsent() && !self.coding.ready(),
+            |setup| setup.child(self.code_agent_choice(cx)),
+        );
+        let retry = |label| {
+            button("code-retry", label)
+                .on_click(cx.listener(move |this, _, _, cx| this.connect_code(agent, cx)))
+        };
+        match (&self.coding.active().connection, agent) {
+            // The chat is already there.
+            (Connection::Checking | Connection::Ready(_), _) => setup,
+            (Connection::Missing, _) => {
+                let url = match agent {
+                    Agent::Codex => "https://developers.openai.com/codex/cli/",
+                    Agent::Claude => "https://code.claude.com/docs/en/setup",
+                };
+                let guide = primary_action("code-install", "Installation guide", cx)
+                    .on_click(cx.listener(move |_, _, _, cx| cx.open_url(url)));
+                setup
+                    .child(self.code_title(format!("Install {name} CLI")))
+                    .child(caption(format!(
+                        "Castle uses the {name} CLI on this computer. Install it, then try again."
+                    )))
+                    .child(row().child(guide).child(retry("Try again")))
+            }
+            (Connection::Failed, _) => setup
+                .child(self.code_title(format!("{name} disconnected")))
+                .child(row().child(retry("Reconnect"))),
+            (Connection::SignedOut, Agent::Claude) => {
+                let copy = primary_action("code-copy-login", "Copy command", cx).on_click(
+                    cx.listener(|_, _, _, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(LOGIN.into()));
+                    }),
+                );
+                setup
+                    .child(self.code_title("Sign in to Claude"))
+                    .child(caption(format!(
+                        "Run {LOGIN} in Terminal and use your Claude subscription. Then check again."
+                    )))
+                    .child(row().child(copy).child(retry("Check again")))
+            }
+            (Connection::SignedOut, Agent::Codex) => {
+                let login = primary_action("code-sign-in", "Sign in with ChatGPT", cx).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        if this.coding.send(Action::SignIn) {
+                            let backend = this.coding.active_mut();
+                            backend.notice = None;
+                            backend.connection = Connection::SigningIn;
+                            cx.notify();
+                        }
+                    }),
+                );
+                setup
+                    .child(self.code_title("Code with Codex"))
+                    .child(caption(
+                        "Use your ChatGPT plan. This also signs you in to the Codex CLI.",
+                    ))
+                    .child(row().child(login).child(retry("Check again")))
+            }
+            (Connection::SigningIn, _) => setup
+                .child(caption("Finish signing in in your browser."))
+                .child(row().child(retry("Cancel"))),
+        }
+    }
+
+    fn code_composer(
+        &self,
+        thread: &Thread,
+        width: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let focused = thread.draft.focus_handle(cx).is_focused(window);
+        let empty = thread.message_text(cx).is_empty();
+        let action = if thread.busy() {
+            self.code_stop(thread, cx)
+        } else if empty || thread.folder.is_none() || self.chooser_open || thread.repo.action {
+            button("code-send", "Send").disabled(true).bg(rgb(ACTIVE))
+        } else {
+            primary_action("code-send", "Send", cx)
+                .tooltip(if self.coding.newline_on_enter() {
+                    "Send (⌘Return)"
+                } else {
+                    "Send (Return)"
+                })
+                .on_click(cx.listener(|this, _, window, cx| this.send_code(window, cx)))
+        };
+        let status = thread.usage.clone();
+        let compact = width < 630.;
+        let tools = row()
+            .gap_1()
+            .child(self.code_attachments_menu(thread, cx))
+            .when(thread.unsent(), |tools| {
+                tools.child(self.code_project_picker(thread, cx))
+            })
+            .child(self.code_model_picker(super::settings::Scope::Composer, cx));
+        let actions = row()
+            .gap_1()
+            .justify_end()
+            .when(thread.activity == Activity::Working, |r| {
+                r.child(
+                    button("code-queue", "Queue")
+                        .tooltip("Send after this turn")
+                        .disabled(empty)
+                        .on_click(
+                            cx.listener(|app, _, window, cx| app.code_followup(false, window, cx)),
+                        ),
+                )
+                .child(
+                    button("code-steer", "Steer")
+                        .tooltip("Send a correction now (⌘Return)")
+                        .disabled(empty || thread.steering.is_some())
+                        .on_click(
+                            cx.listener(|app, _, window, cx| app.code_followup(true, window, cx)),
+                        ),
+                )
+            })
+            .children(self.dictation_button("code-dictate", thread.draft.focus_handle(cx), cx))
+            .child(action);
+        let footer = row()
+            .gap_1()
+            .flex_wrap()
+            .child(tools)
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .justify_end()
+                    .when(!status.is_empty() && (!compact || !thread.busy()), |info| {
+                        info.child(caption(status).truncate().px_2())
+                    }),
+            )
+            .child(actions);
+        column()
+            .flex_none()
+            .gap_1()
+            .on_drop(cx.listener(Self::drop_code_paths))
+            .on_drop(cx.listener(Self::drop_code_document))
+            .key_context("CastleTextInput CastleAgentDraft")
+            .debug_selector(|| "code-composer".into())
+            .capture_action(cx.listener(|app, _: &input::MoveUp, window, cx| {
+                if app.move_suggestion(-1, cx) {
+                    cx.stop_propagation();
+                } else {
+                    app.recall_code(true, window, cx);
+                }
+            }))
+            .capture_action(cx.listener(|app, _: &input::MoveDown, window, cx| {
+                if app.move_suggestion(1, cx) {
+                    cx.stop_propagation();
+                } else {
+                    app.recall_code(false, window, cx);
+                }
+            }))
+            .capture_action(cx.listener(|app, action: &Enter, window, cx| {
+                if !action.secondary
+                    && !action.shift
+                    && app.accept_suggestion(None, true, window, cx)
+                {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|app, _: &input::IndentInline, window, cx| {
+                if app.accept_suggestion(None, false, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|app, _: &input::Paste, _, cx| {
+                if app.paste_code_image(cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .on_action(cx.listener(|this, action: &Enter, window, cx| {
+                cx.stop_propagation();
+                if action.secondary && this.coding.current().busy() {
+                    this.code_followup(true, window, cx);
+                } else {
+                    this.send_code(window, cx);
+                }
+            }))
+            .p_3()
+            .rounded(px(14.))
+            .border_1()
+            .border_color(rgb(if focused { ACCENT } else { LINE }))
+            .bg(rgb(PANEL))
+            .child(self.code_extras(thread, cx))
+            .child(
+                Textarea::new(&thread.draft)
+                    .aria_label(format!("Message {}", thread.agent.name()))
+                    .accessibility_id("code-draft")
+                    .appearance(false)
+                    .bordered(false)
+                    .w_full()
+                    .map(chat_text),
+            )
+            .child(footer)
+    }
+
+    fn code_attachments_menu(&self, t: &Thread, cx: &Context<Self>) -> impl IntoElement {
+        let app = cx.weak_entity();
+        let key = t.key();
+        icon_button("code-attach", "plus", "Attach files or context", false)
+            .dropdown_menu_with_anchor(gpui::Anchor::BottomLeft, move |menu, _, cx| {
+                let Some(view) = app.upgrade() else {
+                    return menu;
+                };
+                let menu = menu
+                    .min_w(px(195.))
+                    .item(thread_item(
+                        &app,
+                        key,
+                        "Files or images…",
+                        |app, window, cx| {
+                            app.pick_code_paths(false, window, cx);
+                        },
+                    ))
+                    .item(thread_item(
+                        &app,
+                        key,
+                        "Project folder…",
+                        |app, window, cx| {
+                            app.pick_code_paths(true, window, cx);
+                        },
+                    ))
+                    .item(thread_item(&app, key, "Paste image", |app, _, cx| {
+                        if !app.paste_code_image(cx) {
+                            app.coding.current_mut().notice = Some("Copy an image first.".into());
+                            cx.notify();
+                        }
+                    }));
+                let coding = &view.read(cx).coding;
+                if coding
+                    .current()
+                    .folder
+                    .as_ref()
+                    .is_some_and(|f| coding.project_context(f.path()).is_some())
+                {
+                    menu.separator().item(thread_item(
+                        &app,
+                        key,
+                        "Insert project context",
+                        CastleApp::insert_code_context,
+                    ))
+                } else {
+                    menu
+                }
+            })
+    }
+
+    pub(super) fn code_stop(&self, thread: &Thread, cx: &Context<Self>) -> Button {
+        let key = thread.key();
+        button("code-stop", "Stop")
+            .child(icon("square", 12, DANGER))
+            .disabled(thread.activity == Activity::Stopping)
+            .on_click(cx.listener(move |app, _, window, cx| app.stop_code(key, window, cx)))
+    }
+
+    fn code_approval(&self, thread: &Thread, approval: &Approval, cx: &mut Context<Self>) -> Div {
+        let key = thread.key();
+        let request = approval.request;
+        let decide = |allow| {
+            cx.listener(move |this, _, _, _| {
+                this.decide_code(key, request, allow);
+            })
+        };
+        // As tall as the request, up to a point. The conversation keeps the rest.
+        column()
+            .flex_none()
+            .max_h(gpui::relative(0.6))
+            .p_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(rgb(LINE))
+            .bg(rgb(PANEL))
+            .child(
+                row().child(icon("warning-sign", 15, WAITING)).child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(approval.title),
+                ),
+            )
+            .child(caption(
+                "This may allow access outside the workspace sandbox.",
+            ))
+            .child(
+                div()
+                    .id(("code-approval", request))
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(if approval.diff {
+                        patch::view("approval-patch", &approval.detail, true)
+                    } else {
+                        code(&approval.detail)
+                    }),
+            )
+            .child(
+                row()
+                    .child(self.code_stop(thread, cx))
+                    .child(div().flex_1())
+                    .child(button("code-decline", "Decline").on_click(decide(false)))
+                    .child(primary_action("code-allow", "Allow once", cx).on_click(decide(true))),
+            )
+    }
+}

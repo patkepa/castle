@@ -35,6 +35,7 @@ pub(super) use field::FieldInput;
 mod find;
 mod header;
 mod images;
+mod ink;
 mod input;
 mod links;
 mod menus;
@@ -150,6 +151,8 @@ pub(super) enum NoteEvent {
     Edited,
     Undo,
     Redo,
+    /// Ink was added or erased.
+    Drew,
     /// Another window or app has the keyboard now.
     Left,
     Returned,
@@ -158,6 +161,7 @@ pub(super) enum NoteEvent {
 pub(super) struct NoteEditor {
     focus: FocusHandle,
     state: EditorState,
+    edit_generation: u64,
     host: Host,
     field: Option<field::Field>,
     header: Option<header::Header>,
@@ -173,6 +177,7 @@ pub(super) struct NoteEditor {
     anchor: Option<gpui::Bounds<Pixels>>,
     dismissed: Option<castle_runtime::Selection>,
     images: images::Images,
+    ink: ink::Ink,
     numbering: Numbering,
     /// What each block's texts are drawn from, until the block changes.
     rows: Vec<Option<Rc<[BlockNode]>>>,
@@ -210,6 +215,7 @@ impl NoteEditor {
         let count = blocks.len();
         Self {
             focus: cx.focus_handle().tab_stop(true),
+            edit_generation: 0,
             field: None,
             header: None,
             focus_new_body: false,
@@ -224,6 +230,7 @@ impl NoteEditor {
             anchor: None,
             dismissed: None,
             images: images::Images::default(),
+            ink: ink::Ink::new(blocks, cx),
             numbering: Numbering::of(blocks),
             rows: vec![None; count],
             context: blocks::render_context(&host, cx),
@@ -322,6 +329,7 @@ impl NoteEditor {
         if changes.is_empty() {
             return false;
         }
+        self.edit_generation += 1;
         if let Some(field) = &mut self.field {
             field.markdown.take();
         }
@@ -335,6 +343,7 @@ impl NoteEditor {
         for (range, count) in changes {
             self.replace_rows(range, count);
         }
+        self.follow_ink();
         let numbering = Numbering::of(self.state.document().blocks());
         if !numbering.has_same_footnotes(&self.numbering) {
             self.rows.fill(None);
@@ -553,6 +562,28 @@ impl NoteEditor {
 
 impl EventEmitter<NoteEvent> for NoteEditor {}
 
+impl super::dictation::Field for NoteEditor {
+    type Anchor = (u64, castle_runtime::Selection);
+
+    fn anchor(&self) -> Option<Self::Anchor> {
+        Some((self.edit_generation, self.state.selection()))
+    }
+
+    fn insert_dictation(&mut self, text: &str, _: &mut Window, cx: &mut Context<Self>) {
+        self.edit(cx, |state| {
+            let selection = state.selection();
+            if selection.is_caret() {
+                let (before, after) = state
+                    .text_of(selection.head)
+                    .split_at(selection.head.offset);
+                state.paste_literal(&super::dictation::at_caret(text, before, after));
+            } else {
+                state.paste_literal(text);
+            }
+        });
+    }
+}
+
 impl Focusable for NoteEditor {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -706,6 +737,16 @@ impl Render for NoteEditor {
                 view,
                 child: rows.into_any_element(),
             });
+        let editor = if embedded {
+            editor.into_any_element()
+        } else {
+            let page = div().relative().w_full().flex_1().min_h_0();
+            page.flex()
+                .flex_col()
+                .child(editor)
+                .children(self.ink_surface(cx))
+                .into_any_element()
+        };
         div()
             .when_some(self.field.as_ref(), |el, field| {
                 el.track_focus(&field.scope)

@@ -1,6 +1,6 @@
 pub(super) use castle_runtime::LibraryViewMode as ViewMode;
 pub(super) use castle_runtime::folder_label as title_case;
-use castle_runtime::{AppSnapshot, CatalogNote, LibraryFolder, is_library_section};
+use castle_runtime::{CatalogNote, LibraryFolder};
 use gpui::{Context, ScrollStrategy, Window};
 
 use super::{
@@ -16,12 +16,6 @@ mod motion;
 pub(super) use motion::LibraryMotion;
 mod sidebar;
 mod view;
-
-#[derive(Clone)]
-pub(super) enum LibraryEntry {
-    Folder(LibraryFolder),
-    Note(Box<CatalogNote>),
-}
 
 impl CastleApp {
     /// A brand-new project only has the empty Notes collection. Keep the
@@ -158,17 +152,6 @@ impl CastleApp {
             .get(self.library_selection.min(routes.len().saturating_sub(1)))
             .cloned()
     }
-}
-
-pub(super) fn recent_notes(library: &AppSnapshot, limit: usize) -> Vec<&CatalogNote> {
-    let mut notes = library
-        .notes
-        .iter()
-        .filter(|note| is_library_section(&note.section))
-        .collect::<Vec<_>>();
-    notes.sort_by(|left, right| right.modified_at.cmp(&left.modified_at));
-    notes.truncate(limit);
-    notes
 }
 
 fn folder_matches(folder: &LibraryFolder, query: &str) -> bool {

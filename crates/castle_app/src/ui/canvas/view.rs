@@ -15,9 +15,12 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants},
 };
 
+/// Castle names a new board's file in lowercase, with underscores for spaces.
+/// Any other name was written by a person and is shown as it is.
 pub(in crate::ui) fn board_title(file: &str) -> String {
     let stem = file.strip_suffix(".canvas").unwrap_or(file);
-    if stem.contains(['_', '-']) {
+    let written = |ch: char| ch.is_whitespace() || ch.is_uppercase();
+    if stem.contains(['_', '-']) && !stem.contains(written) {
         crate::ui::library::title_case(stem)
     } else {
         stem.to_owned()
@@ -393,23 +396,7 @@ impl CastleApp {
             .min_w_0()
             .child(
                 self.document_drag_source(toolbar, cx)
-                    .child(
-                        div()
-                            .id("canvas-board-title")
-                            .ml_2()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .tooltip({
-                                let filename = active.document.file.name.clone();
-                                move |_, cx| {
-                                    cx.new(|_| CanvasTooltip(filename.clone().into())).into()
-                                }
-                            })
-                            .child(board_title(&active.document.file.name)),
-                    )
+                    .child(self.render_board_title(active, cx))
                     .when(status != "Saved", |bar| {
                         bar.child(div().text_xs().text_color(rgb(MUTED)).child(status))
                     })

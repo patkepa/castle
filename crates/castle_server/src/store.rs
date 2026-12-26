@@ -88,7 +88,15 @@ async fn push(db: &Connection, p: &str, author: &str, c: Change) -> Result<Value
     } else {
         None
     };
-    ensure!(latest.is_none() == base.is_none(), "Invalid entry ancestry");
+    // Several devices can each start the same drawing file.
+    let starts_drawing = base.is_none()
+        && c.entry.as_ref().is_some_and(|entry| {
+            castle_sync::drawing_identity(&entry.path).as_ref() == Some(&c.identity)
+        });
+    ensure!(
+        latest.is_none() == base.is_none() || starts_drawing,
+        "Invalid entry ancestry"
+    );
     if let Some(Entry {
         content:
             Content::Binary {

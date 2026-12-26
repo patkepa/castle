@@ -20,11 +20,11 @@ use crate::{route::Route, theme::*};
 
 pub(crate) const TOP_BAR_HEIGHT: f32 = 48.;
 /// Below this width app names give way to icons, as in iPad Split View.
-const NAMES_MIN_WIDTH: f32 = 640.;
+const NAMES_MIN_WIDTH: f32 = 720.;
 /// Below this width the buttons sit closer, as in the narrowest iPad window.
 const ROOMY_MIN_WIDTH: f32 = 360.;
 /// Keep the section buttons visible even with a long project name.
-const PROJECT_NAME_MIN_WIDTH: f32 = 840.;
+const PROJECT_NAME_MIN_WIDTH: f32 = 920.;
 /// Room for the macOS window buttons.
 const WINDOW_BUTTONS_WIDTH: f32 = 82.;
 
@@ -75,11 +75,14 @@ impl CastleApp {
                         let apps = self.app_tabs(names, roomy, document.is_none(), cx);
                         // Let the app icons scroll in a narrow split view so
                         // the drop target and search stay on screen.
-                        if tabs && width < 520. {
+                        if (tabs && width < 560.) || width < top_bar_inset(window) + 375. {
                             div()
                                 .id("scrollable-apps")
                                 .flex_none()
-                                .max_w(px((width - top_bar_inset(window) - 260.).max(40.)))
+                                .max_w(px((width
+                                    - top_bar_inset(window)
+                                    - if tabs { 260. } else { 170. })
+                                .max(40.)))
                                 .overflow_x_scroll()
                                 .child(apps)
                                 .into_any_element()
@@ -137,7 +140,9 @@ impl CastleApp {
             return None;
         }
         let current = SidebarApp::for_route(&self.route)?;
-        SidebarApp::ALL.iter().position(|app| *app == current)
+        SidebarApp::available()
+            .iter()
+            .position(|app| *app == current)
     }
 
     fn app_tabs(
@@ -151,21 +156,24 @@ impl CastleApp {
         // Only one button in the whole bar owns the selection highlight.
         let current = self.current_app_index();
         let selected = current.filter(|_| highlight_app);
-        let buttons = div()
-            .flex()
-            .gap_1()
-            .children(SidebarApp::ALL.into_iter().enumerate().map(|(index, app)| {
-                let button = self
-                    .app_button(app, names, selected == Some(index), cx)
-                    .when(!roomy, |button| button.px(px(6.)));
-                div()
-                    .id(("app-source", index))
-                    .flex()
-                    .child(button)
-                    .when(current == Some(index), |bar| {
-                        self.document_drag_source(bar, cx)
-                    })
-            }));
+        let buttons =
+            div()
+                .flex()
+                .gap_1()
+                .children(SidebarApp::available().iter().copied().enumerate().map(
+                    |(index, app)| {
+                        let button = self
+                            .app_button(app, names, selected == Some(index), cx)
+                            .when(!roomy, |button| button.px(px(6.)));
+                        div()
+                            .id(("app-source", index))
+                            .flex()
+                            .child(button)
+                            .when(current == Some(index), |bar| {
+                                self.document_drag_source(bar, cx)
+                            })
+                    },
+                ));
         super::motion::selection("top-bar-selection", buttons, selected)
     }
 
@@ -205,7 +213,22 @@ impl CastleApp {
                     .tooltip(app.label())
                     .child(icon(app.icon(), 16, color))
             })
-            .on_click(cx.listener(move |this, _, window, cx| this.open_app(app, window, cx)))
+            .when_some(
+                (app == SidebarApp::Code)
+                    .then(|| self.code_activity())
+                    .flatten(),
+                |button, (status, color)| {
+                    button
+                        .tooltip(format!("Agents · {status}"))
+                        .child(div().size(px(6.)).rounded_full().bg(rgb(color)))
+                },
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_app(app, window, cx);
+                if app == SidebarApp::Code {
+                    this.focus_code_activity(window, cx);
+                }
+            }))
     }
 
     pub(super) fn step_app_tab(
@@ -223,7 +246,7 @@ impl CastleApp {
         let Some(current) = self.current_app_index() else {
             return;
         };
-        let tabs = SidebarApp::ALL;
+        let tabs = SidebarApp::available();
         let next = (current as isize + step).rem_euclid(tabs.len() as isize) as usize;
         self.open_app(tabs[next], window, cx);
     }
@@ -735,7 +758,7 @@ pub(super) mod tests {
         cx.simulate_mouse_move(outside, MouseButton::Left, Default::default());
         cx.run_until_parked();
         let target = cx.debug_bounds("tab-drop-ready").unwrap();
-        assert!(target.left() >= cx.debug_bounds("app-canvas").unwrap().right());
+        assert!(target.left() >= cx.debug_bounds("app-code").unwrap().right());
         assert!(target.right() <= cx.debug_bounds("top-bar-search").unwrap().left());
         cx.simulate_mouse_up(outside, MouseButton::Left, Default::default());
         cx.run_until_parked();
@@ -1109,7 +1132,9 @@ pub(super) mod tests {
         cx.run_until_parked();
 
         for (keys, expected) in [
+            ("alt-cmd-left", Route::Code),
             ("alt-cmd-left", Route::Canvas),
+            ("alt-cmd-right", Route::Code),
             ("alt-cmd-right", note.clone()),
             ("alt-cmd-right", Route::RelationshipGraph),
             ("alt-cmd-right", Route::Tasks),
@@ -1173,6 +1198,7 @@ pub(super) mod tests {
                 ("app-tasks", SidebarApp::Tasks),
                 ("app-calendar", SidebarApp::Calendar),
                 ("app-canvas", SidebarApp::Canvas),
+                ("app-code", SidebarApp::Code),
                 ("app-library", SidebarApp::Library),
             ] {
                 click(cx, selector);
@@ -1280,7 +1306,13 @@ pub(super) mod tests {
     #[gpui::test]
     fn f6_moves_into_each_sidebar_and_shift_right_leaves_it(cx: &mut TestAppContext) {
         let (app, cx, fixture) = open(cx);
-        for selector in ["app-library", "app-tasks", "app-calendar", "app-canvas"] {
+        for selector in [
+            "app-library",
+            "app-tasks",
+            "app-calendar",
+            "app-canvas",
+            "app-code",
+        ] {
             click(cx, selector);
             cx.simulate_keystrokes("f6");
             cx.run_until_parked();
@@ -1510,7 +1542,7 @@ pub(super) mod tests {
         ] {
             let button = cx.debug_bounds(selector).unwrap();
             assert!(
-                button.center().x > cx.debug_bounds("app-canvas").unwrap().right(),
+                button.center().x > cx.debug_bounds("app-code").unwrap().right(),
                 "{selector} hidden at {button:?}"
             );
             click(cx, selector);

@@ -20,9 +20,10 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant, UNIX_EPOCH},
 };
-pub use sync::{CloudPoller, Transfer};
+pub use sync::{CloudPoller, SyncUpdate, Transfer};
 
 use anyhow::{Context, Result, bail, ensure};
+use castle_sync::is_drawing;
 use sha2::{Digest, Sha256};
 use tokio::runtime::Runtime;
 use turso::{Builder, Connection, params};
@@ -56,38 +57,66 @@ struct Stamp {
     modified_ns: i64,
 }
 
+impl Stamp {
+    fn read(path: &Path) -> Result<Self> {
+        let metadata = path.symlink_metadata()?;
+        Self::from_metadata(path, &metadata)
+    }
+
+    fn from_metadata(path: &Path, metadata: &fs::Metadata) -> Result<Self> {
+        ensure!(
+            metadata.is_dir() || metadata.is_file(),
+            "Unsupported file type: {}",
+            path.display()
+        );
+        // A directory's timestamp changes on every atomic child replacement.
+        // Directories have no timestamp on the wire and are restored by name.
+        let modified_ns = if metadata.is_dir() {
+            0
+        } else {
+            match metadata.modified()?.duration_since(UNIX_EPOCH) {
+                Ok(d) => i64::try_from(d.as_nanos())?,
+                Err(e) => -i64::try_from(e.duration().as_nanos())?,
+            }
+        };
+        Ok(Self {
+            identity: file_identity::read(path, metadata)?,
+            directory: metadata.is_dir(),
+            size: if metadata.is_dir() { 0 } else { metadata.len() },
+            modified_ns,
+        })
+    }
+}
+
 fn scan(root: &Path) -> Result<BTreeMap<String, Stamp>> {
+    scan_with(root, |_, _| {})
+}
+
+fn project_path(root: &Path, file: &Path) -> Result<String> {
+    let relative = file
+        .strip_prefix(root)?
+        .to_str()
+        .context("Project filenames must be UTF-8")?;
+    let path = if std::path::MAIN_SEPARATOR == '/' {
+        relative.to_owned()
+    } else {
+        relative.replace(std::path::MAIN_SEPARATOR, "/")
+    };
+    validate_path(&path)?;
+    Ok(path)
+}
+
+fn scan_with(
+    root: &Path,
+    mut inspect: impl FnMut(&Path, &fs::Metadata),
+) -> Result<BTreeMap<String, Stamp>> {
     let mut list = BTreeMap::new();
     for item in WalkDir::new(root).min_depth(1) {
         let item = item?;
-        let path = item
-            .path()
-            .strip_prefix(root)?
-            .components()
-            .map(|c| {
-                c.as_os_str()
-                    .to_str()
-                    .context("Project filenames must be UTF-8")
-            })
-            .collect::<Result<Vec<_>>>()?
-            .join("/");
-        validate_path(&path)?;
-        let ty = item.file_type();
-        ensure!(ty.is_dir() || ty.is_file(), "Unsupported file type: {path}");
-        let m = item.metadata()?;
-        let ns = match m.modified()?.duration_since(UNIX_EPOCH) {
-            Ok(d) => i64::try_from(d.as_nanos())?,
-            Err(e) => -i64::try_from(e.duration().as_nanos())?,
-        };
-        list.insert(
-            path,
-            Stamp {
-                identity: file_identity::read(item.path(), &m)?,
-                directory: ty.is_dir(),
-                size: if ty.is_dir() { 0 } else { m.len() },
-                modified_ns: ns,
-            },
-        );
+        let path = project_path(root, item.path())?;
+        let metadata = item.path().symlink_metadata()?;
+        list.insert(path, Stamp::from_metadata(item.path(), &metadata)?);
+        inspect(item.path(), &metadata);
     }
     Ok(list)
 }
@@ -409,13 +438,7 @@ impl Project {
         }
         self.rt.block_on(async {
             // Immutable chunks can be staged in bounded batches before publishing the entry tree.
-            let payload_change = new
-                .iter()
-                .any(|(name, st)| !st.directory && old.get(name) != Some(st))
-                || old.keys().any(|key| !new.contains_key(key));
-            if payload_change {
-                self.db.execute("UPDATE cleanup SET pending=1", ()).await?;
-            }
+            let mut cleanup_pending = false;
             let mut updates = Vec::new();
             for (name, stamp) in new {
                 if old.get(name) == Some(stamp) {
@@ -458,6 +481,12 @@ impl Project {
                             digest = Some(hash.to_owned());
                             stored_size = size;
                         } else {
+                            if !cleanup_pending {
+                                self.db
+                                    .execute("UPDATE cleanup SET pending=1 WHERE pending=0", ())
+                                    .await?;
+                                cleanup_pending = true;
+                            }
                             digest = Some(self.stage_payload(&path, stamp.size).await?);
                         }
                         "binary"
@@ -470,7 +499,8 @@ impl Project {
                 let mut renames = HashMap::<&String, &String>::new();
                 if self.sync_enabled {
                     for (to, from) in moves {
-                        if old.contains_key(from)
+                        if !is_drawing(from)
+                            && old.contains_key(from)
                             && !new.contains_key(from)
                             && new.contains_key(to)
                             && !old.contains_key(to)
@@ -483,6 +513,8 @@ impl Project {
                     for (name, stamp) in old
                         .iter()
                         .filter(|(name, _)| !new.contains_key(*name) && !explicit.contains(*name))
+                        // A drawing's path is its identity, so it is never moved.
+                        .filter(|(name, _)| !is_drawing(name))
                     {
                         if let Some(identity) = stamp.identity {
                             removed
@@ -510,6 +542,12 @@ impl Project {
                 }
                 let moved: HashSet<_> = renames.values().copied().collect();
                 for name in old.keys().filter(|n| !new.contains_key(*n)) {
+                    if !cleanup_pending {
+                        self.db
+                            .execute("UPDATE cleanup SET pending=1 WHERE pending=0", ())
+                            .await?;
+                        cleanup_pending = true;
+                    }
                     if !moved.contains(name) {
                         self.journal(name, name, true).await?;
                     }
@@ -518,6 +556,17 @@ impl Project {
                         .await?;
                 }
                 for (name, st, kind, digest, stored_size) in updates {
+                    // A text file can replace binary content at the same path.
+                    // Ordinary text edits need no attachment sweep on reopen.
+                    if !cleanup_pending && old.get(name).is_some_and(|stamp| !stamp.directory) {
+                        self.db
+                            .execute(
+                                "UPDATE cleanup SET pending=1 WHERE pending=0 AND EXISTS
+                             (SELECT 1 FROM entry WHERE path=? AND kind='binary')",
+                                [name.as_str()],
+                            )
+                            .await?;
+                    }
                     let source = if kind == "text" {
                         let source = fs::read_to_string(root.join(name))?;
                         ensure!(
@@ -643,25 +692,41 @@ impl Project {
     }
 
     fn extract(&self, root: &Path, live: bool) -> Result<()> {
-        self.rt.block_on(self.extract_entries(root, live))
+        self.rt.block_on(self.extract_entries(root, live, None))
     }
-    async fn extract_entries(&self, root: &Path, live: bool) -> Result<()> {
-        let mut rows = self
-            .db
-            .query(
-                "SELECT path,kind,size,modified_ns,digest,source FROM entry ORDER BY path",
-                (),
-            )
-            .await?;
+    async fn extract_entries(&self, root: &Path, live: bool, only: Option<&str>) -> Result<()> {
+        let mut rows =
+            match only {
+                Some(path) => self
+                    .db
+                    .query(
+                        "SELECT path,kind,size,modified_ns,digest,source FROM entry WHERE path=?",
+                        [path],
+                    )
+                    .await?,
+                None => self
+                    .db
+                    .query(
+                        "SELECT path,kind,size,modified_ns,digest,source FROM entry ORDER BY path",
+                        (),
+                    )
+                    .await?,
+            };
+        let mut last_parent = root.to_owned();
         while let Some(row) = rows.next().await? {
             let name = row.get::<String>(0)?;
             validate_path(&name)?;
             let dest = root.join(name);
             let kind = row.get::<String>(1)?;
-            fs::create_dir_all(dest.parent().context("Missing entry parent")?)?;
             if kind == "directory" {
                 fs::create_dir_all(&dest)?;
+                last_parent = dest;
                 continue;
+            }
+            let parent = dest.parent().context("Missing entry parent")?;
+            if parent != last_parent {
+                fs::create_dir_all(parent)?;
+                last_parent = parent.to_owned();
             }
             let mut f = File::create_new(&dest)?;
             let size = u64::try_from(row.get::<i64>(2)?)?;
@@ -769,6 +834,12 @@ pub struct Library {
     _directory: tempfile::TempDir,
     known: BTreeMap<String, Stamp>,
     moves: HashMap<String, String>,
+}
+
+/// A preflight scan of the private working tree, valid for one file edit.
+pub struct LiveFileScan {
+    root: PathBuf,
+    entries: BTreeMap<String, Stamp>,
 }
 
 struct PendingCheckpoint {
@@ -953,6 +1024,51 @@ impl Library {
         Ok(())
     }
 
+    /// Let the editor check its published catalog during the project scan.
+    pub fn scan_live_files(
+        &self,
+        inspect: impl FnMut(&Path, &fs::Metadata),
+    ) -> Result<LiveFileScan> {
+        Ok(LiveFileScan {
+            root: self.root.clone(),
+            entries: scan_with(&self.root, inspect)?,
+        })
+    }
+
+    /// Only the command's file may have changed since preflight. If another
+    /// edit was already pending, rediscover the full transaction as usual.
+    pub fn commit_live_file(&mut self, mut scan: LiveFileScan, file: Option<&Path>) -> Result<()> {
+        ensure!(scan.root == self.root, "Scan belongs to another library");
+        let Some(file) = file else {
+            if !self.moves.is_empty() || scan.entries != self.known {
+                return self.commit_live_edit();
+            }
+            self.try_live_checkpoint(Duration::from_millis(100));
+            return Ok(());
+        };
+        let relative = project_path(&self.root, file)?;
+        // A newly created path is scanned after creation, a replacement
+        // before writing. Otherwise a command may also have made parents.
+        if !scan.entries.contains_key(&relative) {
+            return self.commit_live_edit();
+        }
+        if !self.known.contains_key(&relative) {
+            scan.entries.remove(&relative);
+        }
+        if !self.moves.is_empty() || scan.entries != self.known {
+            return self.commit_live_edit();
+        }
+        let stamp = Stamp::read(file)?;
+        ensure!(
+            !stamp.directory && file.canonicalize()? == file,
+            "Invalid project file"
+        );
+        scan.entries.insert(relative, stamp);
+        self.commit_scanned(scan.entries)?;
+        self.try_live_checkpoint(Duration::from_millis(100));
+        Ok(())
+    }
+
     pub fn checkpoint_warning(&self) -> Option<&str> {
         self.pending_checkpoint
             .as_ref()
@@ -999,6 +1115,10 @@ impl Library {
     /// roll back working files must distinguish these two failure points.
     fn commit_changes(&mut self) -> Result<()> {
         let current = scan(&self.root)?;
+        self.commit_scanned(current)
+    }
+
+    fn commit_scanned(&mut self, current: BTreeMap<String, Stamp>) -> Result<()> {
         if self
             .project
             .apply(&self.root, &self.known, &current, &self.moves)?

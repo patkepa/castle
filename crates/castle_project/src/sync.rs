@@ -33,6 +33,16 @@ impl Project {
                 self.db.execute_batch(include_str!("sync.sql")).await?;
                 self.db.execute("INSERT INTO sync_state(singleton,endpoint) VALUES(1,?)", [endpoint]).await?;
                 self.db.execute("INSERT INTO sync_entry SELECT path,lower(hex(randomblob(16))),lower(hex(randomblob(16))) FROM entry", ()).await?;
+                let mut rows = self.db.query("SELECT path FROM entry", ()).await?;
+                let mut drawings = Vec::new();
+                while let Some(row) = rows.next().await? {
+                    let path = row.get::<String>(0)?;
+                    drawings.extend(drawing_identity(&path).map(|identity| (identity, path)));
+                }
+                drop(rows);
+                for (identity, path) in drawings {
+                    self.db.execute("UPDATE sync_entry SET identity=? WHERE path=?", params![identity, path]).await?;
+                }
                 self.db.execute("INSERT INTO sync_change(operation,identity,path,kind,size,digest,source)
                     SELECT s.head,s.identity,e.path,e.kind,e.size,e.digest,e.source FROM entry e JOIN sync_entry s ON s.path=e.path ORDER BY e.path", ()).await?;
                 self.db.execute("UPDATE project SET version=2", ()).await?;
@@ -70,7 +80,7 @@ impl Project {
                 Some(row.get::<String>(1)?),
                 row.get::<i64>(2)?,
             ),
-            None => (None, None, 0),
+            None => (drawing_identity(path), None, 0),
         };
         let row = self
             .db
@@ -108,11 +118,21 @@ impl Project {
 }
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use castle_sync::{Change, Client, Content, Entry, Request, Revision, validate_change};
+use castle_sync::{
+    Change, Client, Content, Entry, Request, Revision, drawing_identity, validate_change,
+};
+
+/// Visible effect after reconciling local writes and deferred server heads.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SyncUpdate {
+    Unchanged,
+    ReplacedFile(String),
+    Rebuilt,
+}
 
 impl Project {
     pub fn project_id(&self) -> Result<String> {
-        Ok(self.header()?.0)
+        self.rt.block_on(self.header_id())
     }
 
     /// Initialize an empty replica in staging so failed downloads never expose a partial file.
@@ -255,8 +275,8 @@ impl Project {
         &self,
         page: &[Revision],
         worktree: Option<(&Path, &Path)>,
-    ) -> Result<bool> {
-        let mut swapped = false;
+    ) -> Result<SyncUpdate> {
+        let mut swapped = None;
         self.db.execute("BEGIN IMMEDIATE", ()).await?;
         let result = async {
             for revision in page {
@@ -295,7 +315,7 @@ impl Project {
                     )
                     .await?;
             }
-            let changed = self.materialize_confirmed().await?;
+            let update = self.materialize_confirmed().await?;
             self.db
                 .execute(
                     "UPDATE sync_state SET cursor=?",
@@ -304,38 +324,59 @@ impl Project {
                 .await?;
             // Acknowledgements can release chunks retained by the outbox.
             self.db.execute("UPDATE cleanup SET pending=1", ()).await?;
-            if changed {
+            if update != SyncUpdate::Unchanged {
                 self.db
                     .execute("UPDATE project SET revision=revision+1", ())
                     .await?;
-            }
-            if changed && let Some((current, staging)) = worktree {
-                self.extract_entries(staging, self.marker.is_some()).await?;
-                reconcile_worktree::exchange(current, staging)?;
-                swapped = true;
+                if let Some((current, staging)) = worktree {
+                    // A single replacement can use exactly the same atomic
+                    // exchange and rollback as a complete tree, at file scope.
+                    let only = match &update {
+                        SyncUpdate::ReplacedFile(path) => Some(path.as_str()),
+                        _ => None,
+                    };
+                    self.extract_entries(staging, self.marker.is_some(), only)
+                        .await?;
+                    let paths = match only {
+                        Some(path) => (current.join(path), staging.join(path)),
+                        None => (current.to_owned(), staging.to_owned()),
+                    };
+                    reconcile_worktree::exchange(&paths.0, &paths.1)?;
+                    swapped = Some(paths);
+                }
             }
             self.db.execute("COMMIT", ()).await?;
-            Ok::<_, anyhow::Error>(changed)
+            Ok::<_, anyhow::Error>(update)
         }
         .await;
         if result.is_err() {
-            if swapped && let Some((current, staging)) = worktree {
-                reconcile_worktree::exchange(current, staging)?;
-            }
             let _ = self.db.execute("ROLLBACK", ()).await;
+            if let Some((current, staging)) = swapped {
+                reconcile_worktree::exchange(&current, &staging)?;
+            }
         }
         result
     }
-    async fn materialize_confirmed(&self) -> Result<bool> {
+    async fn materialize_confirmed(&self) -> Result<SyncUpdate> {
         // A remote rename can arrive while a different local entry still owns
         // its destination. Keep the remote head until that local write settles.
-        let mut rows=self.db.query("SELECT revision FROM sync_deferred d WHERE NOT EXISTS(SELECT 1 FROM sync_change c WHERE c.identity=d.identity) ORDER BY cursor",()).await?;
+        let mut rows = self
+            .db
+            .query(
+                "SELECT revision FROM sync_deferred WHERE identity NOT IN
+                 (SELECT identity FROM sync_change) ORDER BY cursor",
+                (),
+            )
+            .await?;
         let mut ready = Vec::new();
         while let Some(row) = rows.next().await? {
             let revision: Revision = serde_json::from_str(&row.get::<String>(0)?)?;
             ready.push(revision);
         }
         drop(rows);
+        if ready.is_empty() {
+            return Ok(SyncUpdate::Unchanged);
+        }
 
         // A blocked rename leaves its old path occupied too. Start with local
         // writes and propagate only from those roots so swaps remain possible.
@@ -426,7 +467,20 @@ impl Project {
             }
             changed.push(revision);
         }
-        let visible_change = !changed.is_empty();
+        // Count actual changes, including heads released from earlier pages.
+        // Renames, directory changes and batches must remain atomic as a tree.
+        let update = match changed.as_slice() {
+            [] => SyncUpdate::Unchanged,
+            [revision]
+                if let Some(entry) = &revision.result
+                    && !matches!(entry.content, Content::Directory)
+                    && let Some((old_path, false)) = occupied.get(&revision.change.identity)
+                    && *old_path == entry.path =>
+            {
+                SyncUpdate::ReplacedFile(entry.path.clone())
+            }
+            _ => SyncUpdate::Rebuilt,
+        };
         for revision in changed {
             if let Some(entry) = &revision.result {
                 let (kind, size, hash, source) = match &entry.content {
@@ -478,7 +532,7 @@ impl Project {
                     .await?;
             }
         }
-        Ok(visible_change)
+        Ok(update)
     }
 }
 
@@ -538,6 +592,33 @@ fn allow_read_only(upload: Result<()>) -> Result<()> {
     }
 }
 
+async fn forget_identity(db: &Connection, identity: &str) -> Result<()> {
+    let row = db
+        .query("SELECT lower(hex(randomblob(16)))", ())
+        .await?
+        .next()
+        .await?
+        .context("Missing identity")?;
+    let fresh = row.get::<String>(0)?;
+    db.execute("BEGIN IMMEDIATE", ()).await?;
+    let result = async {
+        for statement in [
+            "UPDATE sync_change SET identity=? WHERE identity=?",
+            "UPDATE sync_entry SET identity=? WHERE identity=?",
+        ] {
+            db.execute(statement, params![fresh.as_str(), identity])
+                .await?;
+        }
+        db.execute("COMMIT", ()).await?;
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    if result.is_err() {
+        let _ = db.execute("ROLLBACK", ()).await;
+    }
+    result
+}
+
 fn upload(
     rt: &Runtime,
     db: &Connection,
@@ -592,10 +673,23 @@ fn upload(
                 }
             }
         }
-        let accepted: Revision = client.call(&Request::Push {
+        let started = change.entry.as_ref().filter(|_| change.parent.is_none());
+        let shared = started
+            .and_then(|entry| drawing_identity(&entry.path))
+            .filter(|identity| *identity == change.identity);
+        let push = Request::Push {
             project: id.to_owned(),
             change,
-        })?;
+        };
+        let accepted: Revision = match (client.call(&push), shared) {
+            // A server from before drawings takes this for a broken history.
+            // As an ordinary new file it can at worst be a conflict to review.
+            (Err(error), Some(identity)) if castle_sync::is_rejected(&error) => {
+                rt.block_on(forget_identity(db, &identity))?;
+                continue;
+            }
+            (accepted, _) => accepted?,
+        };
         *last = Some(accepted.change.operation);
         sequence = next;
     }
@@ -731,30 +825,35 @@ impl Library {
     }
     pub fn transfer(&self) -> Result<Option<Transfer>> {
         let p = &self.project;
-        let Some(endpoint) = p.sync_endpoint()? else {
+        if !p.sync_enabled {
             return Ok(None);
-        };
-        let cursor = p.rt.block_on(async {
-            Ok::<_, anyhow::Error>(
-                p.db.query("SELECT cursor FROM sync_state", ())
-                    .await?
-                    .next()
-                    .await?
-                    .context("Missing sync state")?
-                    .get::<i64>(0)?,
-            )
-        })?;
-        Ok(Some(Transfer {
-            uploaded: p.uploaded.clone(),
-            database: p.database.clone(),
-            endpoint,
-            project: p.project_id()?,
-            cursor,
-        }))
+        }
+        p.rt.block_on(async {
+            let row =
+                p.db.query(
+                    "SELECT endpoint,uuid,cursor FROM sync_state,project WHERE singleton=1",
+                    (),
+                )
+                .await?
+                .next()
+                .await?
+                .context("Missing sync state")?;
+            Ok(Some(Transfer {
+                uploaded: p.uploaded.clone(),
+                database: p.database.clone(),
+                endpoint: row.get(0)?,
+                project: row.get(1)?,
+                cursor: row.get(2)?,
+            }))
+        })
     }
     pub fn accept_page(&mut self, page: &[Revision]) -> Result<bool> {
+        Ok(self.accept_page_update(page)? != SyncUpdate::Unchanged)
+    }
+
+    pub fn accept_page_update(&mut self, page: &[Revision]) -> Result<SyncUpdate> {
         if page.is_empty() {
-            return Ok(false);
+            return Ok(SyncUpdate::Unchanged);
         }
         self.commit()?;
         let p = &mut self.project;
@@ -763,13 +862,18 @@ impl Library {
                 .parent()
                 .context("Missing private worktree parent")?,
         )?;
-        let changed =
+        let update =
             p.rt.block_on(p.apply_page(page, Some((&self.root, staging.path()))))?;
-        if changed {
-            self.known = scan(&self.root)?;
+        match &update {
+            SyncUpdate::Unchanged => {}
+            SyncUpdate::ReplacedFile(path) => {
+                self.known
+                    .insert(path.clone(), Stamp::read(&self.root.join(path))?);
+            }
+            SyncUpdate::Rebuilt => self.known = scan(&self.root)?,
         }
         p.checkpoint()?;
-        Ok(changed)
+        Ok(update)
     }
 }
 
@@ -843,6 +947,10 @@ impl CloudPoller {
     }
 
     pub fn tick(&mut self, library: &mut Library) -> Result<bool> {
+        Ok(self.tick_update(library)? != SyncUpdate::Unchanged)
+    }
+
+    pub fn tick_update(&mut self, library: &mut Library) -> Result<SyncUpdate> {
         let now = std::time::Instant::now();
         if let Some(result) = completed(&mut self.watch) {
             if result.is_err() {
@@ -859,7 +967,7 @@ impl CloudPoller {
                     library.cloud_error = None;
                     self.next = now;
                     if !page.is_empty() {
-                        return library.accept_page(&page);
+                        return library.accept_page_update(&page);
                     }
                     if self.watch.is_none()
                         && now >= self.watch_retry
@@ -898,7 +1006,7 @@ impl CloudPoller {
                 library.upload_requested = false;
             }
         }
-        Ok(false)
+        Ok(SyncUpdate::Unchanged)
     }
 }
 

@@ -11,7 +11,7 @@ use crate::frontmatter::parse_markdown;
 const CONFIGURATION_FILE: &str = "CONFIGURATION.md";
 const LOCAL_CONFIGURATION_FILE: &str = "CONFIGURATION.local.md";
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CastleConfiguration {
     pub application_name: String,
     pub application_bundle_id: String,

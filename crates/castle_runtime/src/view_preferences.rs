@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The apps that have a sidebar, as saved in `sidebar_hidden_apps`.
-pub const SIDEBAR_APPS: [&str; 5] = ["library", "people", "tasks", "calendar", "canvas"];
+pub const SIDEBAR_APPS: [&str; 6] = ["library", "people", "tasks", "calendar", "canvas", "code"];
 
 const DEFAULT_SETTINGS: &str = r#"# Castle interface preferences. This file is local to this library.
 schema_version = 1
@@ -25,6 +25,10 @@ task_view_mode = "list"
 show_empty_task_columns = true
 reading_progress = true
 table_of_contents = true
+show_note_drawing_tools = true
+show_calendar_drawing_tools = true
+note_drawing_edge = "right"
+calendar_drawing_edge = "right"
 
 [task_groups]
 "#;
@@ -51,6 +55,16 @@ pub enum SidebarNoteView {
     #[default]
     Recent,
     Pinned,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DrawingEdge {
+    #[default]
+    Right,
+    Bottom,
+    Left,
+    Top,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -80,6 +94,14 @@ pub struct ViewPreferences {
     pub reading_progress: bool,
     #[serde(default = "enabled_by_default")]
     pub table_of_contents: bool,
+    #[serde(default = "enabled_by_default")]
+    pub show_note_drawing_tools: bool,
+    #[serde(default = "enabled_by_default")]
+    pub show_calendar_drawing_tools: bool,
+    #[serde(default)]
+    pub note_drawing_edge: DrawingEdge,
+    #[serde(default)]
+    pub calendar_drawing_edge: DrawingEdge,
 }
 
 fn enabled_by_default() -> bool {
@@ -102,6 +124,10 @@ impl Default for ViewPreferences {
             pinned_folder_routes: Vec::new(),
             reading_progress: enabled_by_default(),
             table_of_contents: enabled_by_default(),
+            show_note_drawing_tools: enabled_by_default(),
+            show_calendar_drawing_tools: enabled_by_default(),
+            note_drawing_edge: DrawingEdge::default(),
+            calendar_drawing_edge: DrawingEdge::default(),
         }
     }
 }
@@ -114,6 +140,10 @@ pub enum UpdateViewPreference {
     ToggleAutoHideSidebar,
     ToggleReadingProgress,
     ToggleTableOfContents,
+    ToggleNoteDrawingTools,
+    ToggleCalendarDrawingTools,
+    NoteDrawingEdge(DrawingEdge),
+    CalendarDrawingEdge(DrawingEdge),
     LibraryMode(LibraryViewMode),
     TaskMode(TaskViewMode),
     ToggleEmptyTaskColumns,
@@ -190,6 +220,20 @@ fn top_level_update(
             "table_of_contents",
             serde_json::to_string(&!current.table_of_contents)?,
         ),
+        UpdateViewPreference::ToggleNoteDrawingTools => (
+            "show_note_drawing_tools",
+            serde_json::to_string(&!current.show_note_drawing_tools)?,
+        ),
+        UpdateViewPreference::ToggleCalendarDrawingTools => (
+            "show_calendar_drawing_tools",
+            serde_json::to_string(&!current.show_calendar_drawing_tools)?,
+        ),
+        UpdateViewPreference::NoteDrawingEdge(edge) => {
+            ("note_drawing_edge", serde_json::to_string(&edge)?)
+        }
+        UpdateViewPreference::CalendarDrawingEdge(edge) => {
+            ("calendar_drawing_edge", serde_json::to_string(&edge)?)
+        }
         UpdateViewPreference::LibraryMode(mode) => {
             ("library_view_mode", serde_json::to_string(&mode)?)
         }
@@ -375,6 +419,10 @@ fn parse(source: &str) -> Result<ViewPreferences> {
                 | "pinned_folder_routes"
                 | "reading_progress"
                 | "table_of_contents"
+                | "show_note_drawing_tools"
+                | "show_calendar_drawing_tools"
+                | "note_drawing_edge"
+                | "calendar_drawing_edge"
         ) {
             let value =
                 serde_json::from_str(value).with_context(|| format!("invalid {key} setting"))?;
@@ -429,6 +477,45 @@ fn assignment(line: &str) -> Option<(Cow<'_, str>, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drawing_tools_default_to_the_right_and_remember_each_views_edge_while_hidden() {
+        use DrawingEdge::*;
+        use UpdateViewPreference::*;
+        let project = tempfile::tempdir().unwrap();
+        let path = project.path();
+        let settings = path.join(".castle/settings.toml");
+        fs::create_dir(settings.parent().unwrap()).unwrap();
+        let older = DEFAULT_SETTINGS
+            .lines()
+            .filter(|line| !line.contains("drawing"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(&settings, older).unwrap();
+        let prefs = read(path).unwrap();
+        assert!(prefs.show_note_drawing_tools && prefs.show_calendar_drawing_tools);
+        assert_eq!(
+            (prefs.note_drawing_edge, prefs.calendar_drawing_edge),
+            (Right, Right)
+        );
+        update(path, NoteDrawingEdge(Left)).unwrap();
+        update(path, ToggleNoteDrawingTools).unwrap();
+        update(path, CalendarDrawingEdge(Bottom)).unwrap();
+        let prefs = read(path).unwrap();
+        assert!(!prefs.show_note_drawing_tools && prefs.show_calendar_drawing_tools);
+        assert_eq!(
+            (prefs.note_drawing_edge, prefs.calendar_drawing_edge),
+            (Left, Bottom)
+        );
+        update(path, ToggleCalendarDrawingTools).unwrap();
+        update(path, ToggleNoteDrawingTools).unwrap();
+        let prefs = read(path).unwrap();
+        assert!(prefs.show_note_drawing_tools && !prefs.show_calendar_drawing_tools);
+        assert_eq!(
+            (prefs.note_drawing_edge, prefs.calendar_drawing_edge),
+            (Left, Bottom)
+        );
+    }
 
     #[test]
     fn project_icon_is_optional_and_saved_per_library() {
@@ -645,7 +732,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             preferences.sidebar_hidden_apps,
-            ["people", "tasks", "calendar", "canvas"]
+            ["people", "tasks", "calendar", "canvas", "code"]
         );
         assert_eq!(read(library.path()).unwrap(), preferences);
 

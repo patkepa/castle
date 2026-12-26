@@ -15,6 +15,7 @@ use crate::route::{MARKDOWN_HELP_ID, Route};
 actions!(
     castle_menu,
     [
+        NewItem,
         NewNote,
         NewProject,
         SaveProjectCopy,
@@ -31,7 +32,7 @@ actions!(
 
 pub(crate) fn install(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("cmd-n", NewNote, None),
+        KeyBinding::new("cmd-n", NewItem, None),
         KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-o", OpenFile, None),
         KeyBinding::new("cmd-shift-o", SwitchLibrary, None),
@@ -41,6 +42,23 @@ pub(crate) fn install(cx: &mut App) {
     ]);
     cx.on_action(|_: &CloseWindow, cx| cx.defer(|cx| close_active_window(cx, false)));
     cx.on_action(|_: &Quit, cx| cx.defer(|cx| close_active_window(cx, true)));
+    let mut edit = Menu::new("Edit").items([
+        MenuItem::os_action("Undo", Undo, OsAction::Undo),
+        MenuItem::os_action("Redo", Redo, OsAction::Redo),
+        MenuItem::separator(),
+        MenuItem::os_action("Cut", Cut, OsAction::Cut),
+        MenuItem::os_action("Copy", Copy, OsAction::Copy),
+        MenuItem::os_action("Paste", Paste, OsAction::Paste),
+        MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+        MenuItem::separator(),
+        MenuItem::action("Find", FocusSearch),
+    ]);
+    if super::dictation::available() {
+        edit.items.push(MenuItem::action(
+            "Toggle Dictation",
+            super::dictation::ToggleDictation,
+        ));
+    }
     cx.set_menus([
         Menu::new("Castle").items([
             MenuItem::action("Settings…", OpenSettings),
@@ -55,19 +73,9 @@ pub(crate) fn install(cx: &mut App) {
             MenuItem::action("Save", SaveNote),
             MenuItem::action("Save a Copy…", SaveProjectCopy),
             MenuItem::separator(),
-            MenuItem::action("Close Tab or Window", CloseWindow),
+            MenuItem::action("Close Tab or Window / Archive Thread", CloseWindow),
         ]),
-        Menu::new("Edit").items([
-            MenuItem::os_action("Undo", Undo, OsAction::Undo),
-            MenuItem::os_action("Redo", Redo, OsAction::Redo),
-            MenuItem::separator(),
-            MenuItem::os_action("Cut", Cut, OsAction::Cut),
-            MenuItem::os_action("Copy", Copy, OsAction::Copy),
-            MenuItem::os_action("Paste", Paste, OsAction::Paste),
-            MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
-            MenuItem::separator(),
-            MenuItem::action("Find", FocusSearch),
-        ]),
+        edit,
         Menu::new("View").items([
             MenuItem::action("Search Castle", ToggleSearchPalette),
             MenuItem::action("Toggle Sidebar", ToggleSidebar),
@@ -106,8 +114,12 @@ impl CastleApp {
         if self.close_prompt_open || self.calendar.saving {
             return false;
         }
+        if !self.confirm_code_close(quit, window, cx) {
+            return false;
+        }
         if self.may_close(cx) {
             self.stop_playback(cx);
+            self.ink_saves.finish();
             return true;
         }
         if self.save_then(Leave::Close { quit }, cx) {
@@ -168,8 +180,13 @@ fn close_active_window(cx: &mut App, quit: bool) {
     let _ = window.update(cx, |root, window, cx| {
         if let Some(view) = view_in_root(root, cx)
             && view.update(cx, |view, cx| {
-                if !quit && view.close_current_document(window, cx) {
-                    return false;
+                if !quit {
+                    if view.route == Route::Code && view.archive_selected_thread(cx) {
+                        return false;
+                    }
+                    if view.close_current_document(window, cx) {
+                        return false;
+                    }
                 }
                 view.prepare_window_close(quit, window, cx)
             })

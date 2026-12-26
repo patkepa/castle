@@ -5,10 +5,19 @@ use super::text_input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 
 const PLAYLIST_FULLSCREEN_CONTEXT: &str = "CastlePlaylistView && !CastleTextInput";
 const FOCUS_REGION_CONTEXT: &str = "Castle && !CastleTextInput";
+const TASK_BROWSE_CONTEXT: &str = "CastleTasks && !CastleTextInput && !Input && !PopupMenu";
+const AGENT_THREAD_CONTEXT: &str =
+    "(CastleAgents && !CastleTextInput && !Input) || (CastleAgentDraft > Input)";
 
 #[derive(Clone, PartialEq, gpui::Action)]
 #[action(namespace = castle, no_json)]
 pub(super) struct CanvasNudge(pub i64, pub i64);
+
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = castle, no_json)]
+pub(super) struct CycleAgentThread {
+    pub forward: bool,
+}
 
 actions!(
     castle,
@@ -44,6 +53,8 @@ actions!(
         OpenLibraryContext,
         TaskListFirst,
         TaskListLast,
+        PreviousTask,
+        NextTask,
         ReorderTaskUp,
         ReorderTaskDown,
         ReorderTaskLeft,
@@ -81,8 +92,25 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-b", ToggleAiChat, Some(FOCUS_REGION_CONTEXT)),
         KeyBinding::new("ctrl-shift-b", ToggleAiChat, Some(FOCUS_REGION_CONTEXT)),
         KeyBinding::new("f6", FocusSidebar, Some(FOCUS_REGION_CONTEXT)),
+        // Agents opens with its message box focused.
+        KeyBinding::new("f6", FocusSidebar, Some("CastleAgentDraft")),
         KeyBinding::new("shift-left", FocusRegionLeft, Some(FOCUS_REGION_CONTEXT)),
         KeyBinding::new("shift-right", FocusRegionRight, Some(FOCUS_REGION_CONTEXT)),
+        KeyBinding::new(
+            "shift-up",
+            CycleAgentThread { forward: false },
+            Some(AGENT_THREAD_CONTEXT),
+        ),
+        KeyBinding::new(
+            "shift-down",
+            CycleAgentThread { forward: true },
+            Some(AGENT_THREAD_CONTEXT),
+        ),
+        KeyBinding::new(
+            "shift-right",
+            CycleAgentThread { forward: true },
+            Some(AGENT_THREAD_CONTEXT),
+        ),
         KeyBinding::new(
             "shift-cmd-left",
             PreviousDocument,
@@ -158,6 +186,10 @@ pub(crate) fn bind_keys(cx: &mut App) {
         ),
         KeyBinding::new("ctrl-z", Undo, Some("CastleCanvas && !CastleTextInput")),
         KeyBinding::new("ctrl-y", Redo, Some("CastleCanvas && !CastleTextInput")),
+        KeyBinding::new("cmd-z", Undo, Some("CastleInk")),
+        KeyBinding::new("shift-cmd-z", Redo, Some("CastleInk")),
+        KeyBinding::new("ctrl-z", Undo, Some("CastleInk")),
+        KeyBinding::new("ctrl-y", Redo, Some("CastleInk")),
         KeyBinding::new("f2", OpenSelected, Some("CastleSheetGrid")),
         KeyBinding::new("backspace", ClearSheetCell, Some("CastleSheetGrid")),
         KeyBinding::new("delete", ClearSheetCell, Some("CastleSheetGrid")),
@@ -180,7 +212,11 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", LibraryDown, Some("Castle")),
         KeyBinding::new("left", LibraryLeft, Some("Castle")),
         KeyBinding::new("right", LibraryRight, Some("Castle")),
-        KeyBinding::new("enter", OpenSelected, Some("Castle")),
+        KeyBinding::new(
+            "enter",
+            OpenSelected,
+            Some("Castle && !CastleAgentApproval"),
+        ),
         KeyBinding::new("shift-f10", OpenLibraryContext, Some(FOCUS_REGION_CONTEXT)),
         KeyBinding::new("menu", OpenLibraryContext, Some(FOCUS_REGION_CONTEXT)),
         KeyBinding::new("shift-f10", ShowContextMenu, Some("CastleTaskBrowser")),
@@ -203,6 +239,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("end", PlaylistQueueLast, Some("CastlePlaylistQueue")),
         KeyBinding::new("home", TaskListFirst, Some("CastleTaskList")),
         KeyBinding::new("end", TaskListLast, Some("CastleTaskList")),
+        KeyBinding::new("shift-up", PreviousTask, Some(TASK_BROWSE_CONTEXT)),
+        KeyBinding::new("shift-down", NextTask, Some(TASK_BROWSE_CONTEXT)),
         KeyBinding::new("alt-up", ReorderTaskUp, Some("CastleTaskBrowser")),
         KeyBinding::new("alt-down", ReorderTaskDown, Some("CastleTaskBrowser")),
         KeyBinding::new("alt-left", ReorderTaskLeft, Some("CastleTaskBrowser")),

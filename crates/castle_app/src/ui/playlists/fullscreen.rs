@@ -1,6 +1,6 @@
 use gpui::{AnyElement, Context, FontWeight, Window, div, prelude::*, px, rgb};
 
-use super::{CastleApp, PlaylistFolder, can_play_inline, entries, playlist_button};
+use super::{CastleApp, PlaylistFolder, can_play_inline, playlist_button};
 use crate::theme::*;
 
 #[derive(Default)]
@@ -90,9 +90,11 @@ impl CastleApp {
         let Some(library) = self.library_state.snapshot() else {
             return;
         };
-        let notes = library.notes_in_directory(&folder.section, &folder.directory);
-        let videos = entries(library, &notes);
-        let Some(entry) = videos.get(self.active_playlist_index(&folder, &videos)) else {
+        let videos = self.playlists.videos(library, &folder);
+        let Some(entry) = videos
+            .entries
+            .get(self.active_playlist_index(&folder, &videos.entries))
+        else {
             return;
         };
         if can_play_inline(&entry.video.kind) {
@@ -136,9 +138,10 @@ impl CastleApp {
             return None;
         }
         let library = self.library_state.snapshot()?;
-        let notes = library.notes_in_directory(&folder.section, &folder.directory);
-        let videos = entries(library, &notes);
-        let entry = videos.get(self.active_playlist_index(folder, &videos))?;
+        let videos = self.playlists.videos(library, folder);
+        let entry = videos
+            .entries
+            .get(self.active_playlist_index(folder, &videos.entries))?;
         let title = library.notes[entry.note].title.clone();
         let stage = self.render_playlist_playback(folder, &entry.id, true, cx);
         let start = stage.is_none().then(|| {

@@ -384,7 +384,6 @@ impl CastleApp {
         selected: Option<&RelationshipNode>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let query = self.people.search.read(cx).text().trim().to_lowercase();
         let controls = div()
             .absolute()
             .top_2()
@@ -503,7 +502,7 @@ impl CastleApp {
                     .flex_1()
                     .flex()
                     .flex_col()
-                    .child(self.render_people_graph(view, index, &query, true, cx))
+                    .child(self.render_people_graph(view, true, cx))
                     .child(controls)
                     .children(card),
             )

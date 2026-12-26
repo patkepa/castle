@@ -7,6 +7,7 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, HashSet},
     path::Path,
+    rc::Rc,
 };
 
 use castle_runtime::{
@@ -50,6 +51,7 @@ pub(super) struct PlaylistsState {
     note_panel: Option<PlaylistFolder>,
     fullscreen: fullscreen::Fullscreen,
     queue: RefCell<queue::QueueView>,
+    videos: RefCell<Option<Rc<FolderVideos>>>,
     state: PlaylistState,
     store: Option<PlaylistStore>,
     saved_progress: BTreeMap<String, PlaylistProgress>,
@@ -62,20 +64,45 @@ struct Entry {
     video: PlayableVideo,
 }
 
-fn entries(library: &AppSnapshot, notes: &[usize]) -> Vec<Entry> {
-    notes
-        .iter()
-        .flat_map(|&index| {
+struct FolderVideos {
+    sequence: u64,
+    folder: PlaylistFolder,
+    entries: Vec<Entry>,
+    all_notes_playable: bool,
+}
+
+impl PlaylistsState {
+    // Every library folder can be a playlist. Cache the last scan even when
+    // it found no videos so ordinary folders don't rescan excerpts each frame.
+    fn videos(&self, library: &AppSnapshot, folder: &PlaylistFolder) -> Rc<FolderVideos> {
+        let mut cached = self.videos.borrow_mut();
+        if let Some(videos) = cached.as_ref()
+            && videos.sequence == library.sequence()
+            && &videos.folder == folder
+        {
+            return Rc::clone(videos);
+        }
+        let mut entries = Vec::new();
+        let mut all_notes_playable = true;
+        for index in library.notes_in_directory(&folder.section, &folder.directory) {
             let note = &library.notes[index];
-            find_playable_videos(&note.excerpt)
-                .into_iter()
-                .map(move |video| Entry {
-                    id: format!("{}:{}", note.id, video.key()),
-                    note: index,
-                    video,
-                })
-        })
-        .collect()
+            let videos = find_playable_videos(&note.excerpt);
+            all_notes_playable &= !videos.is_empty();
+            entries.extend(videos.into_iter().map(|video| Entry {
+                id: format!("{}:{}", note.id, video.key()),
+                note: index,
+                video,
+            }));
+        }
+        let videos = Rc::new(FolderVideos {
+            sequence: library.sequence(),
+            folder: folder.clone(),
+            entries,
+            all_notes_playable,
+        });
+        *cached = Some(Rc::clone(&videos));
+        videos
+    }
 }
 
 fn queue_with_active<'a>(active: &'a Entry, matching: &[&'a Entry]) -> Vec<&'a Entry> {
@@ -202,26 +229,20 @@ impl CastleApp {
         else {
             return None;
         };
-        let notes = library.notes_in_directory(section, directory);
-        let all = entries(library, &notes);
-        if all.is_empty() {
-            return None;
-        }
         let folder = PlaylistFolder {
             section: section.clone(),
             directory: directory.clone(),
         };
+        let videos = self.playlists.videos(library, &folder);
+        let all = &videos.entries;
+        if all.is_empty() {
+            return None;
+        }
         let queue_open = self.playlists.enabled.contains(&folder);
-        let video_notes = all.iter().map(|entry| entry.note).collect::<HashSet<_>>();
         let needs_video_grid = self.view_mode() == LibraryViewMode::Grid
-            && video_notes.len() == notes.len()
+            && videos.all_notes_playable
             && library.folders_in_directory(section, directory).is_empty();
-        let filtered_notes = filtered_notes.iter().copied().collect::<HashSet<_>>();
-        let visible = all
-            .iter()
-            .filter(|entry| filtered_notes.contains(&entry.note))
-            .collect::<Vec<_>>();
-        let default_entry = all[self.active_playlist_index(&folder, &all)].id.clone();
+        let default_entry = all[self.active_playlist_index(&folder, all)].id.clone();
         let toggle_folder = folder.clone();
         let controls = playlist_button(
             "toggle-playlist-view",
@@ -243,13 +264,18 @@ impl CastleApp {
             }
             cx.notify();
         }));
-        let body = if queue_open {
-            Some(self.render_playlist_queue(library, &folder, &all, &visible, cx))
-        } else if needs_video_grid {
-            Some(self.render_playlist_tiles(library, &folder, &visible, cx))
-        } else {
-            None
-        };
+        let body = (queue_open || needs_video_grid).then(|| {
+            let filtered_notes = filtered_notes.iter().copied().collect::<HashSet<_>>();
+            let visible = all
+                .iter()
+                .filter(|entry| filtered_notes.contains(&entry.note))
+                .collect::<Vec<_>>();
+            if queue_open {
+                self.render_playlist_queue(library, &folder, all, &visible, cx)
+            } else {
+                self.render_playlist_tiles(library, &folder, &visible, cx)
+            }
+        });
         let controls = div()
             .flex()
             .gap_3()
@@ -296,8 +322,9 @@ impl CastleApp {
             return;
         };
         let still_exists = self.library_state.snapshot().is_some_and(|library| {
-            let notes = library.notes_in_directory(&folder.section, &folder.directory);
-            entries(library, &notes)
+            self.playlists
+                .videos(library, folder)
+                .entries
                 .iter()
                 .any(|entry| entry.id == playing)
         });
@@ -332,9 +359,13 @@ impl CastleApp {
         let Some(library) = self.library_state.snapshot() else {
             return;
         };
-        let notes = library.notes_in_directory(&folder.section, &folder.directory);
-        let all = entries(library, &notes);
-        let Some(next) = all.iter().skip_while(|video| video.id != entry).nth(1) else {
+        let videos = self.playlists.videos(library, folder);
+        let Some(next) = videos
+            .entries
+            .iter()
+            .skip_while(|video| video.id != entry)
+            .nth(1)
+        else {
             return;
         };
         self.select_playlist_video(folder, &next.id, &next.video, cx);

@@ -245,7 +245,7 @@ pub fn build_index_projection(compilation: &CastleCompilation) -> IndexProjectio
         notes,
         links,
         domain: IndexDomainData {
-            relationship_graph: compilation.relationship_graph.clone(),
+            relationship_graph: compilation.relationship_graph.as_ref().clone(),
             tasks: compilation.knowledge_base.tasks.clone(),
             calendar_events: compilation.knowledge_base.calendar_events.clone(),
             entities,

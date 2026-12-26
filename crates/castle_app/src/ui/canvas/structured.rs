@@ -5,6 +5,9 @@ use gpui::{
     AnyElement, App, AvailableSpace, Div, IntoElement, Pixels, RenderOnce, Window, div, prelude::*,
     px, rgb, size,
 };
+use std::{cell::OnceCell, rc::Rc};
+
+pub(super) type Height = Rc<OnceCell<Pixels>>;
 
 #[derive(Clone, Copy)]
 pub(super) struct MarkdownLayout<'a> {
@@ -12,6 +15,7 @@ pub(super) struct MarkdownLayout<'a> {
     pub(super) width: Pixels,
     pub(super) measuring: bool,
     pub(super) text: &'a gpui::WindowTextSystem,
+    pub(super) heights: Option<&'a super::markdown::BlockHeights>,
 }
 
 impl MarkdownLayout<'_> {
@@ -26,12 +30,22 @@ impl MarkdownLayout<'_> {
 pub(super) struct Cell {
     pub(super) left: Pixels,
     pub(super) width: Pixels,
-    pub(super) measure: Option<AnyElement>,
+    measure: Measurement,
     pub(super) plain: Option<(String, gpui::TextAlign)>,
     content: AnyElement,
 }
 
+enum Measurement {
+    Nested,
+    Cached(Pixels),
+    Measure(AnyElement, Option<Height>),
+}
+
 impl Cell {
+    pub(super) fn measuring(&self) -> bool {
+        matches!(self.measure, Measurement::Nested)
+    }
+
     pub(super) fn plain(mut self, text: Option<&str>, align: gpui::TextAlign) -> Self {
         self.plain = text.map(|text| (text.to_owned(), align));
         self
@@ -40,6 +54,7 @@ impl Cell {
     pub(super) fn new<'a>(
         layout: MarkdownLayout<'a>,
         left: Pixels,
+        height: Option<&Height>,
         mut render: impl FnMut(MarkdownLayout<'a>) -> Div,
     ) -> Self {
         let mut build = |layout: MarkdownLayout<'a>| {
@@ -54,13 +69,21 @@ impl Cell {
             left,
             plain: None,
             width: layout.width,
-            measure: (!layout.measuring).then(|| {
-                build(MarkdownLayout {
-                    zoom: 1.,
-                    measuring: true,
-                    ..layout
-                })
-            }),
+            measure: if layout.measuring {
+                Measurement::Nested
+            } else if let Some(&height) = height.and_then(|slot| slot.get()) {
+                Measurement::Cached(height)
+            } else {
+                Measurement::Measure(
+                    build(MarkdownLayout {
+                        zoom: 1.,
+                        measuring: true,
+                        heights: None,
+                        ..layout
+                    }),
+                    height.cloned(),
+                )
+            },
             content: build(layout),
         }
     }
@@ -115,17 +138,27 @@ impl RenderOnce for BoardRows {
                     AvailableSpace::Definite(cell.width),
                     AvailableSpace::MaxContent,
                 );
-                // A nested grid in a measurement pass needs only its height.
-                // Its own content is already rendered at one board pixel per pixel.
-                let Some(mut measure) = cell.measure else {
-                    let mut content = cell.content;
-                    height = height.max(content.layout_as_root(space, window, cx).height);
-                    continue;
+                let cell_height = match cell.measure {
+                    // This content is already rendered at one board pixel per pixel.
+                    Measurement::Nested => {
+                        let mut content = cell.content;
+                        height = height.max(content.layout_as_root(space, window, cx).height);
+                        continue;
+                    }
+                    Measurement::Cached(height) => height,
+                    Measurement::Measure(mut measure, slot) => {
+                        let mut measure_height = || {
+                            window.with_rem_size(Some(unit_rem), |window| {
+                                measure.layout_as_root(space, window, cx).height
+                            })
+                        };
+                        match slot {
+                            Some(slot) => *slot.get_or_init(measure_height),
+                            None => measure_height(),
+                        }
+                    }
                 };
-                let extent = window.with_rem_size(Some(unit_rem), |window| {
-                    measure.layout_as_root(space, window, cx)
-                });
-                height = height.max(extent.height);
+                height = height.max(cell_height);
                 row = row.child(
                     div()
                         .id(("canvas-structured-cell", column))

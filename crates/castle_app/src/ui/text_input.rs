@@ -100,6 +100,7 @@ struct CachedLine {
 pub(crate) struct TextInput {
     focus_handle: FocusHandle,
     content: String,
+    edit_generation: u64,
     placeholder: SharedString,
     label: Option<SharedString>,
     selected_range: Range<usize>,
@@ -131,6 +132,7 @@ impl TextInput {
         Self {
             focus_handle: cx.focus_handle().tab_stop(true),
             content: String::new(),
+            edit_generation: 0,
             placeholder: placeholder.into(),
             label: None,
             selected_range: 0..0,
@@ -547,6 +549,7 @@ impl TextInput {
     }
 
     fn rebuild_lines(&mut self) {
+        self.edit_generation += 1;
         self.line_starts = build_line_starts(&self.content);
         self.line_layouts.clear();
     }
@@ -583,8 +586,20 @@ impl TextInput {
         }
     }
 
-    fn record_edit(&mut self, edit: EditRecord) {
+    fn record_edit(&mut self, mut edit: EditRecord) {
         self.redo_stack.clear();
+        // Keyboard dictation and IMEs may repeatedly rewrite marked text.
+        // Keep the edit that preceded composition as the undo destination.
+        if self.marked_range.as_ref() == Some(&(edit.start..edit.start + edit.removed.len()))
+            && let Some(previous) = self.undo_stack.last()
+            && previous.start == edit.start
+            && previous.inserted == edit.removed
+        {
+            let original = self.undo_stack.pop().unwrap();
+            edit.removed = original.removed;
+            edit.selection_before = original.selection_before;
+            edit.selection_before_reversed = original.selection_before_reversed;
+        }
         if self.undo_stack.len() == HISTORY_LIMIT {
             self.undo_stack.remove(0);
         }
@@ -637,6 +652,31 @@ fn build_line_starts(content: &str) -> Vec<usize> {
     std::iter::once(0)
         .chain(content.match_indices('\n').map(|(index, _)| index + 1))
         .collect()
+}
+
+impl super::dictation::Field for TextInput {
+    type Anchor = (u64, Range<usize>);
+
+    fn sensitive(&self) -> bool {
+        matches!(
+            self.kind,
+            TextInputKind::FormField("cloud-ticket" | "cloud-invitation")
+        )
+    }
+
+    fn anchor(&self) -> Option<Self::Anchor> {
+        Some((self.edit_generation, self.selected_range.clone()))
+    }
+
+    fn insert_dictation(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.kind == TextInputKind::Editor && !self.code && self.selected_range.is_empty() {
+            let (before, after) = self.content.split_at(self.selected_range.start);
+            let phrase = super::dictation::at_caret(text, before, after);
+            self.replace_text_in_range(None, &phrase, window, cx);
+        } else {
+            self.replace_text_in_range(None, text, window, cx);
+        }
+    }
 }
 
 impl EntityInputHandler for TextInput {
@@ -747,8 +787,6 @@ impl EntityInputHandler for TextInput {
         let selection_before_reversed = self.selection_reversed;
         let removed = self.content[range.clone()].to_owned();
         self.content.replace_range(range.clone(), new_text);
-        self.marked_range =
-            (!new_text.is_empty()).then_some(range.start..range.start + new_text.len());
         self.selected_range = new_selected_range
             .as_ref()
             .map(|selection| {
@@ -770,6 +808,8 @@ impl EntityInputHandler for TextInput {
             selection_after: self.selected_range.clone(),
             selection_after_reversed: self.selection_reversed,
         });
+        self.marked_range =
+            (!new_text.is_empty()).then_some(range.start..range.start + new_text.len());
         self.rebuild_lines();
         self.refresh_find_matches();
         self.scroll_to_cursor();
@@ -1261,6 +1301,27 @@ mod tests {
     use super::{
         build_line_starts, intersect_range, utf8_offset_from_utf16, utf16_offset_from_utf8,
     };
+
+    #[gpui::test]
+    fn keyboard_dictation_revisions_undo_as_one_edit(cx: &mut gpui::TestAppContext) {
+        use super::{TextInput, TextInputKind, Undo};
+        use gpui::EntityInputHandler;
+        let (input, cx) = cx.add_window_view(|_, cx| TextInput::new(cx, TextInputKind::Editor, ""));
+        cx.update(|window, cx| {
+            input.update(cx, |input, cx| {
+                input.set_text("walk 🏰", cx);
+                input.set_selected_text_range(5..7, window, cx);
+                for partial in ["h", "ho", "home"] {
+                    input.replace_and_mark_text_in_range(None, partial, None, window, cx);
+                }
+                input.replace_text_in_range(None, "home.", window, cx);
+                assert_eq!(input.text(), "walk home.");
+                input.undo(&Undo, window, cx);
+                assert_eq!(input.text(), "walk 🏰");
+                assert_eq!(input.selected_range, 5.."walk 🏰".len());
+            });
+        });
+    }
 
     #[test]
     fn utf16_ranges_round_trip() {

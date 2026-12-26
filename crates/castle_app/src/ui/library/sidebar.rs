@@ -9,7 +9,7 @@ use crate::{
     ui::{
         CastleApp,
         icons::{icon, motion},
-        library::{recent_notes, title_case},
+        library::title_case,
         preferences::preference_button,
         sidebar::{SIDEBAR_ROW_HEIGHT, sidebar_label, sidebar_message},
     },
@@ -159,7 +159,7 @@ impl CastleApp {
     fn sidebar_notes<'a>(&self, library: &'a AppSnapshot) -> Vec<&'a CatalogNote> {
         let preferences = self.library_state.preferences();
         match preferences.sidebar_note_view {
-            SidebarNoteView::Recent => recent_notes(library, SIDEBAR_NOTES),
+            SidebarNoteView::Recent => library.recent_notes(SIDEBAR_NOTES),
             SidebarNoteView::Pinned => preferences
                 .pinned_note_ids
                 .iter()

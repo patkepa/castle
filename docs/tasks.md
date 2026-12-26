@@ -2,6 +2,8 @@
 
 Use **More** in quick capture to open the full task form. On iPhone, tap an existing task to edit its fields directly.
 
+On Mac and iPad, press **Shift+↑** or **Shift+↓** to open the previous or next visible task. The shortcuts follow the filtered list or move down each board column from left to right, wrapping at either end. They leave text fields and open forms alone.
+
 **For a shared project, update each Castle client and the sync server first.** Older versions can reject task records that use the new statuses, repeats or reminders.
 
 ## Status

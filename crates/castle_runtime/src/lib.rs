@@ -1,4 +1,5 @@
 mod chat;
+pub mod coding;
 mod library_registry;
 mod playlist_state;
 mod relationship_views;
@@ -52,9 +53,11 @@ pub use castle_core::{
 };
 pub use castle_core::{
     CanvasDocument, CanvasEdge, CanvasElement, CanvasMediaKind, CanvasNode, CanvasNodeKind,
-    JsonCanvas, ManagedCanvas, canvas_file_name, resolve_canvas_media,
+    JsonCanvas, ManagedCanvas, canvas_address, canvas_file_name, canvas_title_file_name,
+    resolve_canvas_media,
 };
-use castle_core::{CanvasLibrary, NoteLinkIndex, SheetLibrary};
+use castle_core::{CanvasLibrary, SheetLibrary};
+pub use castle_core::{DrawingChange, DrawingFile, DrawingPage};
 pub use castle_core::{
     MAX_PREVIEW_COLUMNS, MAX_PREVIEW_ROWS, ManagedSheet, SheetCellKind, SpreadsheetDocument,
     SpreadsheetWorkbook, spreadsheet_column_label,
@@ -79,8 +82,8 @@ pub use relationship_views::{
 pub use search::KnowledgeInsights;
 pub use task_order::{TaskDropEdge, TaskMoveTarget, compare_task_order};
 pub use view_preferences::{
-    LibraryViewMode, SIDEBAR_APPS, SidebarNoteView, TaskViewMode, UpdateViewPreference,
-    ViewPreferences,
+    DrawingEdge, LibraryViewMode, SIDEBAR_APPS, SidebarNoteView, TaskViewMode,
+    UpdateViewPreference, ViewPreferences,
 };
 
 const COMMAND_CAPACITY: usize = 64;
@@ -142,10 +145,16 @@ pub struct AppSnapshot {
     epoch: SessionEpoch,
     sequence: u64,
     compilation: Arc<CastleCompilation>,
-    relationship_views: OnceLock<Option<RelationshipViews>>,
-    note_links: OnceLock<NoteLinkIndex>,
+    relationship_views: Arc<OnceLock<Option<RelationshipViews>>>,
     normalized_search_entries: OnceLock<Vec<String>>,
+    recent_note_indexes: OnceLock<Vec<usize>>,
     indexes: Arc<SnapshotIndexes>,
+}
+
+#[derive(Debug, Default)]
+struct DirectoryNotes {
+    in_catalog_order: Vec<usize>,
+    by_title: OnceLock<Vec<usize>>,
 }
 
 /// Positions into a compilation. Body edits usually leave every key and
@@ -156,7 +165,7 @@ struct SnapshotIndexes {
     note_indexes_by_route: HashMap<String, usize>,
     note_indexes_by_source: HashMap<String, usize>,
     note_resource_indexes_by_id: HashMap<String, usize>,
-    note_indexes_by_directory: HashMap<DirectoryKey, Vec<usize>>,
+    note_indexes_by_directory: HashMap<DirectoryKey, DirectoryNotes>,
     folder_indexes_by_directory: HashMap<DirectoryKey, Vec<usize>>,
 }
 
@@ -168,6 +177,7 @@ impl SnapshotIndexes {
             && old.notes.len() == new.notes.len()
             && old.notes.iter().zip(&new.notes).all(|(a, b)| {
                 a.id == b.id
+                    && a.title == b.title
                     && a.route == b.route
                     && a.source_file == b.source_file
                     && a.section == b.section
@@ -209,7 +219,7 @@ impl SnapshotIndexes {
             .map(|(index, resource)| (resource.content.id.clone(), index))
             .collect();
 
-        let mut note_indexes_by_directory = HashMap::<DirectoryKey, Vec<usize>>::new();
+        let mut note_indexes_by_directory = HashMap::<DirectoryKey, DirectoryNotes>::new();
         for (index, note) in compilation.knowledge_base.notes.iter().enumerate() {
             if !is_library_section(&note.section) {
                 continue;
@@ -220,6 +230,7 @@ impl SnapshotIndexes {
                     directory: note_directory(note),
                 })
                 .or_default()
+                .in_catalog_order
                 .push(index);
         }
 
@@ -275,15 +286,24 @@ impl AppSnapshot {
             })
             .map(|old| Arc::clone(&old.indexes))
             .unwrap_or_else(|| Arc::new(SnapshotIndexes::new(&compilation)));
+        let relationship_views = previous
+            .filter(|old| {
+                Arc::ptr_eq(
+                    &old.compilation.relationship_graph,
+                    &compilation.relationship_graph,
+                )
+            })
+            .map(|old| Arc::clone(&old.relationship_views))
+            .unwrap_or_default();
         Self {
             project_path,
             media_base,
             epoch,
             sequence: NEXT_SNAPSHOT_SEQUENCE.fetch_add(1, Ordering::Relaxed),
             compilation,
-            relationship_views: OnceLock::new(),
-            note_links: OnceLock::new(),
+            relationship_views,
             normalized_search_entries: OnceLock::new(),
+            recent_note_indexes: OnceLock::new(),
             indexes,
         }
     }
@@ -299,7 +319,7 @@ impl AppSnapshot {
     pub fn relationship_views(&self) -> Option<&RelationshipViews> {
         self.relationship_views
             .get_or_init(|| {
-                RelationshipViews::deserialize(&self.compilation.relationship_graph).ok()
+                RelationshipViews::deserialize(self.compilation.relationship_graph.as_ref()).ok()
             })
             .as_ref()
     }
@@ -312,14 +332,21 @@ impl AppSnapshot {
         embed: bool,
         source_file: &str,
     ) -> Option<ResolvedNoteLink> {
-        self.note_links
-            .get_or_init(|| NoteLinkIndex::new(&self.compilation))
+        self.compilation
+            .note_links()
             .resolve(target, embed, source_file)
     }
 
     pub fn is_linked_by_title(&self, note_id: &str) -> bool {
-        self.note_links
-            .get_or_init(|| NoteLinkIndex::new(&self.compilation))
+        // Avoid building the library-wide link index for an unreferenced note.
+        if self
+            .note_content(note_id)
+            .is_none_or(|note| note.backlink_note_ids.is_empty())
+        {
+            return false;
+        }
+        self.compilation
+            .note_links()
             .is_linked_by_title(&self.compilation, note_id)
     }
 
@@ -399,22 +426,46 @@ impl AppSnapshot {
                 section: section.to_owned(),
                 directory: directory.to_vec(),
             })
-            .cloned()
+            .map(|notes| notes.in_catalog_order.clone())
             .unwrap_or_default()
     }
 
+    pub fn recent_notes(&self, limit: usize) -> Vec<&CatalogNote> {
+        // Modification times can change even when two snapshots share directory indexes.
+        let recent = self.recent_note_indexes.get_or_init(|| {
+            let mut indices = self
+                .notes
+                .iter()
+                .enumerate()
+                .filter_map(|(i, note)| is_library_section(&note.section).then_some(i))
+                .collect::<Vec<_>>();
+            indices.sort_by(|&a, &b| self.notes[b].modified_at.cmp(&self.notes[a].modified_at));
+            indices
+        });
+        recent.iter().take(limit).map(|&i| &self.notes[i]).collect()
+    }
+
     pub fn adjacent_notes(&self, note_id: &str) -> (Option<&CatalogNote>, Option<&CatalogNote>) {
-        let Some(note) = self.note_by_id(note_id) else {
+        let Some(current) = self.note_index_by_id(note_id) else {
             return (None, None);
         };
-        let mut folder_notes = self.notes_in_directory(&note.section, &note_directory(note));
-        folder_notes.sort_by(|&left, &right| {
-            castle_core::locale_compare(&self.notes[left].title, &self.notes[right].title)
+        let note = &self.notes[current];
+        let Some(directory) = self.indexes.note_indexes_by_directory.get(&DirectoryKey {
+            section: note.section.clone(),
+            directory: note_directory(note),
+        }) else {
+            return (None, None);
+        };
+        // Preserve catalog order for equal titles, including equivalent Unicode spellings.
+        let compare = |&a: &usize, &b: &usize| {
+            locale_compare(&self.notes[a].title, &self.notes[b].title).then(a.cmp(&b))
+        };
+        let folder_notes = directory.by_title.get_or_init(|| {
+            let mut sorted = directory.in_catalog_order.clone();
+            sorted.sort_unstable_by(compare);
+            sorted
         });
-        let Some(index) = folder_notes
-            .iter()
-            .position(|&index| self.notes[index].id == note_id)
-        else {
+        let Ok(index) = folder_notes.binary_search_by(|i| compare(i, &current)) else {
             return (None, None);
         };
         let previous = index
@@ -639,6 +690,25 @@ enum LibraryCommand {
         data: JsonCanvas,
         reply: Reply<CanvasDocument>,
     },
+    RenameCanvas {
+        path: String,
+        title: String,
+        reply: Reply<CanvasDocument>,
+    },
+    ReadDrawings {
+        page: DrawingPage,
+        reply: Reply<DrawingFile>,
+    },
+    EditDrawings {
+        page: DrawingPage,
+        change: DrawingChange,
+        reply: Reply<DrawingFile>,
+    },
+    SaveNote {
+        input: SaveSourceInput,
+        change: DrawingChange,
+        reply: Reply<SaveSourceResult>,
+    },
 
     RunCreationAction {
         action: CastleCreation,
@@ -853,6 +923,37 @@ impl LibraryClient {
             path,
             revision,
             data,
+            reply,
+        })
+    }
+
+    /// Renames a canvas within its folder and updates the links to it.
+    pub fn rename_canvas(&self, path: String, title: String) -> Result<CanvasDocument> {
+        self.request(|reply| LibraryCommand::RenameCanvas { path, title, reply })
+    }
+
+    pub fn drawings(&self, page: DrawingPage) -> Result<DrawingFile> {
+        self.request(|reply| LibraryCommand::ReadDrawings { page, reply })
+    }
+
+    /// Adds, replaces and removes strokes. What else is on the page stays.
+    pub fn edit_drawings(&self, page: DrawingPage, change: DrawingChange) -> Result<DrawingFile> {
+        self.request(|reply| LibraryCommand::EditDrawings {
+            page,
+            change,
+            reply,
+        })
+    }
+
+    /// Saves a note together with the ink that its edits have moved.
+    pub fn save_note(
+        &self,
+        input: SaveSourceInput,
+        change: DrawingChange,
+    ) -> Result<SaveSourceResult> {
+        self.request(|reply| LibraryCommand::SaveNote {
+            input,
+            change,
             reply,
         })
     }
@@ -1172,10 +1273,9 @@ fn run_library_session(
         service.project_library.retry_checkpoint();
         updates.checkpoint_changed(service.project_library.checkpoint_warning().is_some());
         if let Err(error) = cloud
-            .tick(&mut service.project_library)
-            .and_then(|changed| {
-                if changed {
-                    service.refresh()?;
+            .tick_update(&mut service.project_library)
+            .and_then(|update| {
+                if service.refresh_after_sync(update)? {
                     updates.publish_current(&service)?;
                 }
                 Ok(())
@@ -1331,6 +1431,29 @@ fn run_library_session(
                         CanvasLibrary::new(&library_root).save(&path, &revision, data)
                     });
                 send_reply(reply, result);
+            }
+            LibraryCommand::RenameCanvas { path, title, reply } => {
+                let result = service.commit_write(|service| service.rename_canvas(&path, &title));
+                updates.finish_mutation(&service, reply, result);
+            }
+            LibraryCommand::ReadDrawings { page, reply } => {
+                send_reply(reply, service.drawings(&page));
+            }
+            LibraryCommand::EditDrawings {
+                page,
+                change,
+                reply,
+            } => {
+                let result = service.commit_write(|service| service.edit_drawings(&page, change));
+                send_reply(reply, result);
+            }
+            LibraryCommand::SaveNote {
+                input,
+                change,
+                reply,
+            } => {
+                let result = service.commit_write(|service| service.save_note(input, change));
+                updates.finish_mutation(&service, reply, result);
             }
             LibraryCommand::ReadCalendarEvent { note_id, reply } => {
                 send_reply(reply, service.read_calendar_event(&note_id));
@@ -2148,7 +2271,11 @@ mod tests {
             "# Garden Plan\n\n## First Steps\n\nDig.\n",
         )
         .unwrap();
-        fs::write(library.join("notes/today.md"), "# Today\n\nWater it.\n").unwrap();
+        fs::write(
+            library.join("notes/today.md"),
+            "# Today\n\nWater [[Garden Plan]].\n",
+        )
+        .unwrap();
         let options = CompileOptions::new(&library, temporary.path());
         let snapshot = AppSnapshot::new(
             SessionEpoch::next(),
@@ -2158,6 +2285,9 @@ mod tests {
             None,
         );
         let route = &snapshot.note_by_id("notes/plans/garden").unwrap().route;
+        assert!(snapshot.is_linked_by_title("notes/plans/garden"));
+        assert!(!snapshot.is_linked_by_title("notes/today"));
+        assert!(!snapshot.is_linked_by_title("notes/missing"));
         let resolve = |target| snapshot.resolve_note_link(target, false, "notes/today.md");
         let garden = |heading: Option<&str>| {
             Some(ResolvedNoteLink::Note {
@@ -2267,6 +2397,50 @@ mod tests {
                 .contains("Welcome to the Neighborhood Atlas")
         );
         session.shutdown();
+    }
+
+    #[test]
+    fn title_order_tracks_renames_and_recents_track_edits_with_shared_indexes() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let notes = root.path().join("notes");
+        fs::create_dir(&notes)?;
+        for (file, title) in [("a", "Same"), ("b", "Same"), ("c", "Alpha")] {
+            fs::write(
+                notes.join(format!("{file}.md")),
+                format!("---\nupdated: '2026-01-01'\n---\n# {title}"),
+            )?;
+        }
+        let epoch = SessionEpoch::next();
+        let snapshot = |old: Option<&AppSnapshot>| -> Result<AppSnapshot> {
+            let compilation = compile_library(&CompileOptions::new(root.path(), root.path()))?;
+            Ok(AppSnapshot::new(
+                epoch,
+                Arc::new(compilation),
+                root.path().to_owned(),
+                None,
+                old,
+            ))
+        };
+        let before = snapshot(None)?;
+        let (left, right) = before.adjacent_notes("notes/a");
+        assert_eq!(left.unwrap().id, "notes/c");
+        assert_eq!(right.unwrap().id, "notes/b");
+        assert_eq!(before.recent_notes(1)[0].id, "notes/a");
+        fs::write(
+            notes.join("b.md"),
+            "---\nupdated: '2026-01-02'\n---\n# Same\n\nEdited.",
+        )?;
+        let edited = snapshot(Some(&before))?;
+        assert!(Arc::ptr_eq(&before.indexes, &edited.indexes));
+        assert_eq!(edited.recent_notes(1)[0].id, "notes/b");
+        assert_eq!(before.recent_notes(1)[0].id, "notes/a");
+        fs::write(notes.join("c.md"), "# Zulu")?;
+        let renamed = snapshot(Some(&edited))?;
+        let (left, right) = renamed.adjacent_notes("notes/a");
+        assert!(left.is_none());
+        assert_eq!(right.unwrap().id, "notes/b");
+        assert_eq!(edited.adjacent_notes("notes/a").0.unwrap().id, "notes/c");
+        Ok(())
     }
 
     #[test]
@@ -2986,6 +3160,98 @@ mod tests {
         let reopened = client.open_canvas(path.clone()).unwrap();
         assert_eq!(reopened.data.nodes[0].text("text"), Some("Second"));
         session.shutdown();
+    }
+
+    #[test]
+    fn renaming_a_canvas_keeps_its_contents_and_the_links_to_it() {
+        let temporary = tempfile::tempdir().unwrap();
+        let source = temporary.path().join("Library");
+        fs::create_dir_all(source.join("notes")).unwrap();
+        fs::create_dir_all(source.join("canvas/plans")).unwrap();
+        let link = "/canvas?file=plans%2Froadmap.canvas";
+        let note = format!("# Trip\n\nSee [the plan]({link}).\n");
+        fs::write(source.join("notes/trip.md"), &note).unwrap();
+        fs::write(source.join("notes/other.md"), "# Other\n").unwrap();
+        fs::write(
+            source.join("canvas/plans/roadmap.canvas"),
+            "{\"kept\":true}",
+        )
+        .unwrap();
+        fs::write(source.join("canvas/plans/taken.canvas"), "{}").unwrap();
+        let board = format!(
+            r#"{{"nodes":[{{"id":"a","type":"link","url":"{link}","x":0,"y":0,"width":9,"height":9}}]}}"#
+        );
+        fs::write(source.join("canvas/index.canvas"), &board).unwrap();
+        let project = import_fixture(&source);
+        let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
+            &project,
+            repository_root(),
+            temporary.path().join("cache"),
+        ));
+        let root = receive_ready(&events).library_root().to_owned();
+        let client = session.client();
+        let rename = |path: &str, title: &str| client.rename_canvas(path.into(), title.into());
+        let paths = || {
+            let files = client.list_canvases().unwrap().into_iter();
+            files.map(|file| file.relative_path).collect::<Vec<_>>()
+        };
+
+        let error = rename("plans/roadmap.canvas", "taken").unwrap_err();
+        assert!(error.to_string().contains("already exists"), "{error:#}");
+        assert!(rename("plans/roadmap.canvas", "../roadmap").is_err());
+        // A commit that fails puts the file and every link back.
+        #[cfg(unix)]
+        {
+            let blocker = block_commits(&root);
+            rename("plans/roadmap.canvas", "Q3 OKRs").unwrap_err();
+            fs::remove_file(blocker).unwrap();
+        }
+        assert_eq!(
+            paths(),
+            ["index.canvas", "plans/roadmap.canvas", "plans/taken.canvas"]
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("notes/trip.md")).unwrap(),
+            note
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("canvas/index.canvas")).unwrap(),
+            board
+        );
+
+        // Changing only the capitals is a rename too.
+        let capitals = rename("plans/roadmap.canvas", "Roadmap").unwrap();
+        assert_eq!(capitals.file.relative_path, "plans/Roadmap.canvas");
+        let renamed = rename("plans/Roadmap.canvas", "Q3 OKRs").unwrap();
+        assert_eq!(renamed.file.name, "Q3 OKRs.canvas");
+        assert_eq!(renamed.data.extensions["kept"], true);
+        assert_eq!(
+            paths(),
+            ["index.canvas", "plans/Q3 OKRs.canvas", "plans/taken.canvas"]
+        );
+        let new_link = canvas_address("plans/Q3 OKRs.canvas");
+        assert_eq!(
+            client.read_source("notes/trip").unwrap().markdown,
+            note.replace(link, &new_link)
+        );
+        assert_eq!(
+            client.read_source("notes/other").unwrap().markdown,
+            "# Other\n"
+        );
+        let index = client.open_canvas("index.canvas".into()).unwrap();
+        assert_eq!(index.data.nodes[0].text("url"), Some(new_link.as_str()));
+        client
+            .save_canvas(renamed.file.relative_path, renamed.revision, renamed.data)
+            .unwrap();
+
+        session.shutdown();
+        let exported = temporary.path().join("exported");
+        castle_project::Project::open(&project)
+            .unwrap()
+            .export(&exported)
+            .unwrap();
+        assert!(exported.join("canvas/plans/Q3 OKRs.canvas").is_file());
+        assert!(!exported.join("canvas/plans/roadmap.canvas").exists());
     }
 
     #[cfg(unix)]

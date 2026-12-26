@@ -74,7 +74,7 @@ impl CastleApp {
                 .map(|host| host.trim_start_matches("www.").to_owned())
         });
         let (glyph, document_title) = document.map_or(("document", None), |item| {
-            let (glyph, title) = item.label(self);
+            let (glyph, title) = item.label(self, cx);
             (glyph, Some(title))
         });
         let title = match node.kind {

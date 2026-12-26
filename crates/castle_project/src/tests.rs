@@ -139,6 +139,49 @@ fn unsafe_entry_cannot_escape_export() -> Result<()> {
 }
 
 #[test]
+fn text_saves_skip_chunk_cleanup_unless_they_replace_binary_data() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let file = temp.path().join("cleanup.castle");
+    Project::create(&file)?;
+    let mut lib = Library::open(&file)?;
+    fs::write(lib.root().join("notes/plan.md"), "first")?;
+    fs::write(lib.root().join("notes/data.md"), [0xff])?;
+    lib.commit()?;
+    drop(lib);
+
+    let mut lib = Library::open(&file)?;
+    let state = |lib: &Library| -> Result<(i64, i64)> {
+        let p = &lib.project;
+        p.rt.block_on(async {
+            let row =
+                p.db.query(
+                    "SELECT pending,(SELECT count(*) FROM chunk) FROM cleanup",
+                    (),
+                )
+                .await?
+                .next()
+                .await?
+                .unwrap();
+            Ok((row.get(0)?, row.get(1)?))
+        })
+    };
+    fs::write(lib.root().join("notes/plan.md"), "second")?;
+    lib.commit_live_edit()?;
+    assert_eq!(state(&lib)?, (0, 1));
+    fs::write(lib.root().join("notes/data.md"), "plain text")?;
+    lib.commit_live_edit()?;
+    assert_eq!(state(&lib)?, (1, 1));
+    drop(lib);
+    let reopened = Library::open(&file)?;
+    assert_eq!(state(&reopened)?, (0, 0));
+    assert_eq!(
+        fs::read(reopened.root().join("notes/data.md"))?,
+        b"plain text"
+    );
+    Ok(())
+}
+
+#[test]
 fn recovers_unpublished_chunks_on_reopen() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("empty");
@@ -290,6 +333,54 @@ fn a_busy_checkpoint_retries_only_the_checkpoint_after_an_edit() -> Result<()> {
     fs::copy(&path, &copy)?;
     let reopened = Library::open(&copy)?;
     assert_eq!(fs::read_to_string(reopened.root().join(file))?, "Plan");
+    Ok(())
+}
+
+#[test]
+fn scanned_source_edits_commit_once_and_keep_other_changes_detectable() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let project = temp.path().join("notes.castle");
+    Project::create(&project)?;
+    Project::open(&project)?.enable_sync("https://castle.example")?;
+    let mut library = Library::open(&project)?;
+    let before = library.project.header()?.1;
+    let note = library.root.join("notes/one.md");
+    let other = library.root.join("notes/other.md");
+    fs::write(&note, "First")?;
+    let scan = library.scan_live_files(|_, _| {})?;
+    library.commit_live_file(scan, Some(&note))?;
+    assert!(library.upload_requested);
+    assert_eq!(library.project.header()?.1, before + 1);
+    library.upload_requested = false;
+
+    let unchanged = library.scan_live_files(|_, _| {})?;
+    library.commit_live_file(unchanged, None)?;
+    assert!(!library.upload_requested);
+    assert_eq!(library.project.header()?.1, before + 1);
+
+    let scan = library.scan_live_files(|_, _| {})?;
+    fs::write(&note, "Second")?;
+    fs::write(&other, "Arrived while saving")?;
+    library.commit_live_file(scan, Some(&note))?;
+    assert!(library.upload_requested);
+    assert_eq!(library.project.header()?.1, before + 2);
+
+    // A preceding change in the working tree must join the next commit.
+    let scan = library.scan_live_files(|_, _| {})?;
+    fs::write(&note, "Third")?;
+    library.commit_live_file(scan, Some(&note))?;
+    library.commit()?;
+    assert_eq!(library.project.header()?.1, before + 3);
+    drop(library);
+    let reopened = Library::open(&project)?;
+    assert_eq!(
+        fs::read_to_string(reopened.root.join("notes/one.md"))?,
+        "Third"
+    );
+    assert_eq!(
+        fs::read_to_string(reopened.root.join("notes/other.md"))?,
+        "Arrived while saving"
+    );
     Ok(())
 }
 
@@ -549,6 +640,100 @@ fn independent_copy_skips_removed_uncached_media() -> Result<()> {
 }
 
 #[test]
+fn atomic_text_edits_queue_only_the_file_and_keep_the_same_identity() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let file = temp.path().join("edit.castle");
+    Project::create(&file)?;
+    let mut lib = Library::open(&file)?;
+    let note = lib.root().join("notes/plan.md");
+    fs::write(&note, "before")?;
+    lib.commit()?;
+    lib.project.enable_sync("https://castle.example")?;
+    let initial = lib.sync_status()?["pending"].as_u64().unwrap();
+    let mut replacement = tempfile::NamedTempFile::new_in(note.parent().unwrap())?;
+    replacement.write_all(b"after")?;
+    replacement.persist(&note)?;
+    lib.commit_live_edit()?;
+    assert_eq!(lib.sync_status()?["pending"], initial + 1);
+    let p = &lib.project;
+    let (_, edit) =
+        p.rt.block_on(sync::pending(&p.db, initial as i64))?
+            .unwrap();
+    assert_eq!(edit.entry.unwrap().path, "notes/plan.md");
+    assert!(edit.parent_pending && edit.parent.is_some());
+    Ok(())
+}
+
+#[test]
+fn incoming_replacement_preserves_unrelated_files_and_rolls_back_bad_payloads() -> Result<()> {
+    use castle_sync::{Change, Content, Entry, Revision};
+    let temp = tempfile::tempdir()?;
+    let file = temp.path().join("sync.castle");
+    Project::create(&file)?;
+    let mut lib = Library::open(&file)?;
+    let other = lib.root().join("notes/image.png");
+    fs::write(&other, vec![8; CHUNK + 1])?;
+    lib.commit()?;
+    lib.project.enable_sync("https://castle.example")?;
+    let revision = |cursor: i64, content| {
+        let entry = Some(Entry {
+            path: "notes/remote.md".into(),
+            content,
+        });
+        Revision {
+            cursor,
+            accepted_ns: 42,
+            author: "remote".into(),
+            conflict: false,
+            result: entry.clone(),
+            change: Change {
+                operation: format!("{cursor:032x}"),
+                identity: "a".repeat(32),
+                parent: None,
+                parent_pending: false,
+                resolves: None,
+                entry,
+            },
+        }
+    };
+    let text = |value: &str| Content::Text {
+        source: value.into(),
+    };
+    assert_eq!(
+        lib.accept_page_update(&[revision(1, text("first"))])?,
+        SyncUpdate::Rebuilt
+    );
+    let before = Stamp::read(&other)?;
+    let pending = lib.sync_status()?["pending"].clone();
+    let path = "notes/remote.md";
+    assert_eq!(
+        lib.accept_page_update(&[revision(2, text("later"))])?,
+        SyncUpdate::ReplacedFile(path.into())
+    );
+    assert_eq!(Stamp::read(&other)?, before);
+    assert_eq!(lib.known, scan(lib.root())?);
+    lib.commit()?;
+    assert_eq!(lib.sync_status()?["pending"], pending);
+    let bad = Content::Binary {
+        size: 1,
+        digest: "0".repeat(64),
+        chunks: Vec::new(),
+    };
+    assert!(lib.accept_page(&[revision(3, bad)]).is_err());
+    assert_eq!(lib.sync_status()?["cursor"], 2);
+    assert_eq!(fs::read(lib.root().join(path))?, b"later");
+    assert_eq!(Stamp::read(&other)?, before);
+    drop(lib);
+    let reopened = Library::open(&file)?;
+    assert_eq!(fs::read(reopened.root().join(path))?, b"later");
+    assert_eq!(
+        fs::read(reopened.root().join("notes/image.png"))?,
+        vec![8; CHUNK + 1]
+    );
+    Ok(())
+}
+
+#[test]
 fn unchanged_acknowledgements_advance_the_cursor_without_replacing_files() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("echo.castle");
@@ -616,5 +801,102 @@ fn offline_media_move_does_not_prevent_recovery_of_pending_markdown() -> Result<
             .join(".castle/trash/clips/movie.mp4")
             .exists()
     );
+    Ok(())
+}
+
+/// Answers pushes as a server from before drawings does: one that starts an
+/// entry it has already seen is refused.
+fn older_server(pushes: usize) -> Result<(String, std::thread::JoinHandle<Vec<String>>)> {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let address = format!("http://{}", listener.local_addr()?);
+    let thread = std::thread::spawn(move || {
+        let mut seen = vec![castle_sync::drawing_identity("castle-drawings/a.json").unwrap()];
+        for cursor in 1..=pushes {
+            let mut stream = listener.accept().unwrap().0;
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+                if line.trim().is_empty() {
+                    break;
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let castle_sync::Request::Push { change, .. } = serde_json::from_slice(&body).unwrap()
+            else {
+                panic!("not a push");
+            };
+            let is_known = seen.contains(&change.identity);
+            let (status, body) = if is_known && change.parent.is_none() {
+                (
+                    "400 Bad Request",
+                    serde_json::json!({"error": "Invalid entry ancestry"}),
+                )
+            } else {
+                seen.push(change.identity.clone());
+                let result = change.entry.clone();
+                let revision = castle_sync::Revision {
+                    author: "owner".into(),
+                    accepted_ns: 1,
+                    cursor: cursor as i64,
+                    change,
+                    result,
+                    conflict: false,
+                };
+                ("200 OK", serde_json::to_value(revision).unwrap())
+            };
+            let body = body.to_string();
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+        seen
+    });
+    Ok((address, thread))
+}
+
+#[test]
+fn a_server_that_refuses_a_shared_identity_gets_an_ordinary_new_file() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("test.castle");
+    Project::import(
+        &{
+            let source = temp.path().join("source");
+            fs::create_dir(&source)?;
+            source
+        },
+        &path,
+    )?;
+    // The folder, the refused file, and the file again under another identity.
+    let (address, server) = older_server(3)?;
+    let mut project = Project::open(&path)?;
+    project.enable_sync(&address)?;
+    drop(project);
+    let mut library = Library::open(&path)?;
+    fs::create_dir(library.root().join("castle-drawings"))?;
+    fs::write(
+        library.root().join("castle-drawings/a.json"),
+        "{\"strokes\":[]}",
+    )?;
+    library.commit()?;
+    drop(library);
+    let project = Project::open(&path)?;
+    project.upload_pending(&castle_sync::Client::new(&address, String::new())?)?;
+    let seen = server.join().unwrap();
+    assert_eq!(seen.len(), 3);
+    assert_eq!(
+        seen[1],
+        castle_sync::drawing_identity("castle-drawings").unwrap()
+    );
+    assert_ne!(seen[2], seen[0]);
     Ok(())
 }

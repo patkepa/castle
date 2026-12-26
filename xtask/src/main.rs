@@ -46,6 +46,8 @@ enum Task {
         #[command(subcommand)]
         command: GenerateTask,
     },
+    /// Install the release app in /Applications (macOS only).
+    Install,
     /// Build and install Castle on an iPhone or iPad.
     Ios {
         #[command(subcommand)]
@@ -216,6 +218,7 @@ impl Xtask {
                 self.command("python3", args)
             }
             Task::Lint { target } => self.lint(target),
+            Task::Install => gpui_bundle::install(self),
             Task::Package(args) => gpui_bundle::package(self, args),
             Task::MigrateRecords { mut args } => {
                 args.insert(0, "migrate".into());

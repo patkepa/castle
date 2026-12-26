@@ -62,6 +62,90 @@ fn open_with_events<'a>(
 }
 
 #[gpui::test]
+#[ignore = "generates a large library to measure GPUI redraws"]
+fn large_library_draw_times(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let notes = temp.path().join("library/notes");
+    fs::create_dir_all(&notes).unwrap();
+    for i in 0..5_000 {
+        let title = (i * 197) % 5_000;
+        fs::write(
+            notes.join(format!("note-{i}.md")),
+            format!("# Note {title}\n\nExample library note with a short excerpt.\n"),
+        )
+        .unwrap();
+    }
+    let (app, cx, session) = open(cx, temp.path());
+    for route in [
+        Route::browse("notes", vec![]),
+        Route::Note("notes/note-0".into()),
+    ] {
+        app.update(cx, |app, cx| app.navigate(route.clone(), cx));
+        cx.run_until_parked();
+        let mut times = Vec::new();
+        for i in 0..55 {
+            let elapsed = cx.update(|window, cx| {
+                let start = std::time::Instant::now();
+                window.refresh();
+                window.draw(cx).clear(cx);
+                start.elapsed()
+            });
+            if i >= 5 {
+                times.push(elapsed);
+            }
+        }
+        times.sort_unstable();
+        eprintln!("{route:?}, median redraw {:?} over 50 frames", times[25]);
+    }
+    session.shutdown();
+}
+
+#[gpui::test]
+fn playlist_controls_follow_the_current_folder_and_edited_excerpts(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let notes = temp.path().join("library/notes");
+    fs::create_dir_all(notes.join("clips")).unwrap();
+    fs::write(notes.join("today.md"), "# Today\n\nNo video.").unwrap();
+    fs::write(
+        notes.join("clips/example.md"),
+        "# Example\n\nhttps://example.com/recording.mp4",
+    )
+    .unwrap();
+    let (app, cx, session, events) = open_with_events(cx, temp.path());
+    let folder = Route::browse("notes", vec![]);
+    let clips = Route::browse("notes", vec!["clips".into()]);
+    for (route, visible) in [(folder.clone(), false), (clips, true), (folder, false)] {
+        app.update(cx, |app, cx| app.navigate(route, cx));
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.try_find("toggle-playlist-view").is_some(), visible);
+        });
+    }
+    let client = session.client();
+    let source = client.read_source("notes/today").unwrap();
+    client
+        .save_source(castle_runtime::SaveSourceInput {
+            note_id: source.note_id,
+            source_file: source.source_file,
+            expected_revision: source.revision,
+            markdown: "# Today\n\nhttps://example.com/today.mp4".into(),
+        })
+        .unwrap();
+    loop {
+        let event = events.recv_timeout(Duration::from_secs(8)).unwrap();
+        if matches!(event, RuntimeEvent::ContentChanged { .. }) {
+            app.update(cx, |app, cx| app.apply_runtime_event(event, cx));
+            break;
+        }
+    }
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("toggle-playlist-view").is_some());
+    });
+    session.shutdown();
+}
+
+#[gpui::test]
 fn breadcrumbs_browse_the_level_of_each_folder_and_note(cx: &mut gpui::TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let library = temp.path().join("library");

@@ -236,12 +236,7 @@ impl LibrarySearch {
             })?,
         };
         let projection = build_index_projection(&snapshot.compilation);
-        let status = publisher.status()?;
-        if status
-            .manifest
-            .as_ref()
-            .is_none_or(|manifest| manifest.source_fingerprint != projection.source_fingerprint)
-        {
+        if publisher.needs_publication(&projection.source_fingerprint)? {
             publisher.publish(&projection)?;
         }
         let index = TursoKnowledgeIndex::open(&publisher)?;

@@ -47,6 +47,7 @@ pub(super) struct TasksState {
     completing: HashMap<String, transitions::Completion>,
     keyboard_landing: Option<(String, std::time::Instant)>,
     card_drag: Option<card_drag::CardDrag>,
+    board_horizontal_scroll: ScrollHandle,
     board_scroll: [ScrollHandle; TASK_STATUSES.len()],
     /// Whether the phone list shows its completed tasks, or only a row
     /// counting them.
@@ -69,6 +70,8 @@ pub(super) struct TasksState {
     form: Option<form::TaskForm>,
     forms: form::FormRecovery,
     selected: Option<form::SelectedTask>,
+    /// Scroll to a keyboard selection once its row or card has been laid out.
+    reveal_selection: std::cell::Cell<bool>,
     inspector_dismissed: bool,
     notice: Option<String>,
     reminders: reminders::ReminderState,
@@ -92,6 +95,7 @@ impl TasksState {
     /// controls, leaving the selected row and scroll position intact.
     pub(super) fn leave(&mut self) {
         self.completing.clear();
+        self.reveal_selection.set(false);
         self.keyboard_landing = None;
         self.card_drag = None;
         self.relation_picker = None;
@@ -141,11 +145,20 @@ impl CastleApp {
         let today = Local::now().date_naive();
         let visible = self.visible_tasks(library, today, cx);
         let mode = self.library_state.preferences().task_view_mode;
+        let content_width = self.task_content_width(window);
+        let compact = content_width < 680.;
+        let reveal = self.tasks.reveal_selection.take();
         let browser = match mode {
-            TaskViewMode::List => self.render_task_list(visible, today, cx),
-            TaskViewMode::Kanban => self.render_task_board(&visible, today, cx),
+            TaskViewMode::List => self.render_task_list(visible, today, reveal, cx),
+            TaskViewMode::Kanban => {
+                // Keep the focused card visible while the inspector slides into the board.
+                let narrowing = !compact
+                    && self.task_list_focus.is_focused(window)
+                    && self.tasks.board_horizontal_scroll.bounds().size.width
+                        > px(content_width - INSPECTOR_WIDTH);
+                self.render_task_board(&visible, today, reveal || narrowing, cx)
+            }
         };
-        let compact = self.task_content_width(window) < 680.;
         let panel = if compact
             && self.tasks.form.is_none()
             && self.tasks.selected.as_ref().is_some_and(|s| s.automatic)
@@ -162,7 +175,7 @@ impl CastleApp {
             .cloned();
         let swap = motion::change(selection.clone(), motion::FADE, window, cx);
         let width = if compact {
-            self.task_content_width(window)
+            content_width
         } else {
             INSPECTOR_WIDTH
         };

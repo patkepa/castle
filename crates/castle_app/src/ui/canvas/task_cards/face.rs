@@ -328,6 +328,7 @@ impl CastleApp {
             width: px((rect.width as f64 - 2. * PADDING - INDENT).max(1.) as f32),
             measuring: false,
             text: window.text_system(),
+            heights: None,
         };
         let body = self.task_card_body(library, active, node, task, (layout, lines), cx);
         div()

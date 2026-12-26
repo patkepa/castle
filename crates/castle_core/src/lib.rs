@@ -5,6 +5,7 @@ mod canvas_media;
 mod castle_actions;
 mod compiler;
 mod configuration;
+mod drawings;
 mod frontmatter;
 mod index_projection;
 mod library_creation;
@@ -30,7 +31,7 @@ mod tasks;
 pub use calendar_mutations::{CalendarEventEdit, CalendarEventFields};
 pub use canvas::{
     CanvasDocument, CanvasEdge, CanvasElement, CanvasLibrary, CanvasNode, CanvasNodeKind,
-    JsonCanvas, ManagedCanvas, canvas_file_name,
+    JsonCanvas, ManagedCanvas, canvas_address, canvas_file_name, canvas_title_file_name,
 };
 pub use canvas_media::{CanvasMediaKind, import_canvas_media, resolve_canvas_media};
 pub use castle_actions::{CastleCreation, CastleCreationResult};
@@ -39,6 +40,7 @@ pub use compiler::{
     compile_source_overrides, is_custom_collection, is_library_section,
 };
 pub use configuration::{CastleConfiguration, load_castle_configuration};
+pub use drawings::{DrawingChange, DrawingFile, DrawingPage};
 pub use index_projection::{
     INDEX_PROJECTION_SCHEMA_VERSION, IndexDomainData, IndexEntity, IndexEntityKind, IndexLink,
     IndexLinkKind, IndexNote, IndexProjection, build_index_projection, normalize_search_text,

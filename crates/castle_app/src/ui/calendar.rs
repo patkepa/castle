@@ -1,4 +1,5 @@
 mod form;
+pub(super) mod ink;
 mod model;
 pub(in crate::ui) use model::month_days;
 mod month;
@@ -33,7 +34,8 @@ use super::{
     library_context::{castle_link, popup_copy, popup_item},
 };
 use crate::{route::Route, theme::*};
-use model::{DAY_END, Item, ItemKind, View, minutes_label, place, scheduled_items, week_days};
+use ink::Strip;
+use model::{DAY_END, Item, ItemKind, View, minutes_label, place, schedule, week_days};
 use selection::{Selection, Spot};
 
 const HOUR_HEIGHT: f32 = 56.0;
@@ -320,7 +322,8 @@ impl CastleApp {
             )
         };
         let floating = self.calendar.uses_popover();
-        let calendar = div()
+        let calendar = self
+            .draws_on_calendar(div(), cx)
             .relative()
             .flex()
             .flex_col()
@@ -365,24 +368,14 @@ impl CastleApp {
             View::Year => Vec::new(),
         };
         let draft = self.calendar_draft(cx);
-        let days = dates
-            .into_iter()
-            .map(|date| CalendarDay {
-                date,
-                items: scheduled_items(
-                    library
-                        .calendar_events
-                        .iter()
-                        .map(|event| match &self.calendar.event_drag {
-                            Some(drag) if drag.original.note_id == event.note_id => &drag.preview,
-                            _ => event,
-                        }),
-                    &library.tasks,
-                    draft.as_ref(),
-                    date,
-                ),
-            })
-            .collect::<Vec<_>>();
+        let events = library
+            .calendar_events
+            .iter()
+            .map(|event| match &self.calendar.event_drag {
+                Some(drag) if drag.original.note_id == event.note_id => &drag.preview,
+                _ => event,
+            });
+        let days = schedule(events, &library.tasks, draft.as_ref(), dates);
         match view {
             View::Day | View::Week => {
                 // The fading grid must not change the live scroll bounds.
@@ -639,6 +632,13 @@ impl CastleApp {
                     ))
                     .child(div().ml_1().child(self.calendar_create_button(cx))),
             )
+            .when(view != View::Year, |bar| {
+                bar.child(
+                    icon_button("calendar-actions", "more", "Calendar actions", false).on_click(
+                        cx.listener(|this, _, window, cx| this.show_page_actions(window, cx)),
+                    ),
+                )
+            })
     }
 
     fn step_calendar(&mut self, forward: bool, cx: &mut Context<Self>) {
@@ -693,11 +693,10 @@ impl CastleApp {
     ) -> AnyElement {
         // Seven columns need less drawn around them than one.
         let week = days.len() == 7;
-        let preview = self
-            .calendar
-            .selection
-            .map(Selection::pointer)
-            .or(self.calendar.hovered_slot);
+        let view = if week { View::Week } else { View::Day };
+        let ink = |strip, date| self.calendar_ink.region(view, strip, date);
+        let selected_slot = self.calendar.selection.map(Selection::pointer);
+        let preview = selected_slot.or(self.calendar.hovered_slot);
         let (line, margin) = if week {
             (LINE_SOFT, CANVAS)
         } else {
@@ -735,6 +734,8 @@ impl CastleApp {
             .children(days.iter().map(|day| {
                 let active = matches!(preview, Some(Spot::Slot(date, _)) if date == day.date);
                 let heading = column(div())
+                    .relative()
+                    .child(ink(Strip::Heading, day.date))
                     .flex()
                     .items_center()
                     .px_2()
@@ -760,10 +761,15 @@ impl CastleApp {
             }));
         let all_day = days
             .iter()
-            .any(|day| day.items.iter().any(Item::all_day))
+            .any(|day| {
+                day.items.iter().any(Item::all_day)
+                    // The row stays for its ink when its last entry has gone.
+                    || self.calendar_ink.holds(view, Strip::AllDay, day.date)
+            })
             .then(|| {
                 div()
                     .id("calendar-all-day")
+                    .debug_selector(|| "calendar-all-day".into())
                     .flex()
                     .flex_none()
                     .max_h(px(112.))
@@ -781,12 +787,19 @@ impl CastleApp {
                             .child("All day"),
                     )
                     .children(days.iter().map(|day| {
-                        column(div()).flex().flex_col().p_1().gap_1().children(
-                            day.items
-                                .iter()
-                                .filter(|item| item.all_day())
-                                .map(|item| self.calendar_note(*item, day.date, None, cx)),
-                        )
+                        column(div())
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .p_1()
+                            .gap_1()
+                            .child(ink(Strip::AllDay, day.date))
+                            .children(
+                                day.items
+                                    .iter()
+                                    .filter(|item| item.all_day())
+                                    .map(|item| self.calendar_note(*item, day.date, None, cx)),
+                            )
                     }))
             });
         let dragging = self.calendar.selection.is_some() || self.calendar.event_drag.is_some();
@@ -797,17 +810,17 @@ impl CastleApp {
             .children(days.into_iter().map(|day| {
                 let is_today = day.date == today;
                 let date = day.date;
+                let weekday = date.format("%a").to_string();
                 let mut timeline = self
                     .event_track(date, cx)
                     .id(SharedString::from(format!("calendar-track-{date}")))
                     .relative()
                     .h(px(HOUR_HEIGHT * 24.0))
                     .children(Spot::slots(date).map(|(time, spot)| {
-                        let id = SharedString::from(format!("calendar-slot-{date}-{time}"));
                         let highlighted = preview == Some(spot);
                         let slot = div()
-                            .id(id.clone())
-                            .debug_selector(move || id.to_string())
+                            .id(("calendar-slot", time as usize))
+                            .debug_selector(move || format!("calendar-slot-{date}-{time}"))
                             .h(px(HOUR_HEIGHT / 4.0))
                             .when(time % 60 == 0, |row| {
                                 row.tab_index(0).border_t_1().border_color(rgb(line))
@@ -825,15 +838,19 @@ impl CastleApp {
                                 }))
                             })
                             .when(highlighted || time % 60 == 0, |row| {
-                                let label =
-                                    format!("{} {}", date.format("%a"), minutes_label(time));
+                                let label = format!("{weekday} {:02}:{:02}", time / 60, time % 60);
                                 row.px_1()
                                     .text_size(px(11.))
                                     .line_height(px(HOUR_HEIGHT / 4.))
                                     .text_color(gpui::transparent_black())
-                                    .focus(|row| row.bg(rgb(ACTIVE)).text_color(rgb(ACCENT_HOVER)))
-                                    .when(highlighted, |row| {
-                                        row.bg(rgb(ACTIVE)).text_color(rgb(ACCENT_HOVER))
+                                    .when(!highlighted, |row| {
+                                        row.focus(|row| {
+                                            row.bg(rgb(ACTIVE)).text_color(rgb(ACCENT_HOVER))
+                                        })
+                                    })
+                                    .when(highlighted, |row| row.bg(rgb(ACTIVE)))
+                                    .when(selected_slot == Some(spot), |row| {
+                                        row.text_color(rgb(ACCENT_HOVER))
                                     })
                                     .aria_label(label.clone())
                                     .child(label)
@@ -870,7 +887,7 @@ impl CastleApp {
                             .bg(rgb(ACCENT)),
                     );
                 }
-                column(div()).child(timeline)
+                column(div()).child(timeline.child(ink(Strip::Hours, date)))
             }));
         div()
             .id("calendar-time-grid")
@@ -881,6 +898,7 @@ impl CastleApp {
             .overflow_x_scroll()
             .child(
                 div()
+                    .relative()
                     .flex()
                     .flex_col()
                     .h_full()
@@ -901,7 +919,8 @@ impl CastleApp {
                             .track_scroll(scroll)
                             .pb(self.scroll_clearance())
                             .child(tracks),
-                    ),
+                    )
+                    .child(self.calendar_ink.overlay(view)),
             )
             .into_any_element()
     }

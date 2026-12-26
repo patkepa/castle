@@ -69,6 +69,12 @@ one complete version in **Review conflicts**. This applies even when the
 edits touch different cards. Matching and one-sided changes still sync
 automatically.
 
+**Update the sync server before drawing on the calendar or notes across
+devices.** An updated server keeps the strokes from both devices, and a
+stroke erased on one of them stays erased. An older server can ask you to
+choose one version when two devices draw on the same month or note while
+offline.
+
 ## Attachments, recovery and backups
 
 Native clients download text immediately and fetch large audio/video chunks on demand. **Offline attachments** lets you cache an entire attachment before disconnecting. A downloaded `.castle` export includes the attachment bytes. **Save a copy** creates an independent local project with a new UUID.

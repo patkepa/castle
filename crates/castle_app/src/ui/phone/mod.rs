@@ -180,7 +180,7 @@ impl CastleApp {
                     .render_phone_documents(library, heading, window, cx)
                     .into_any_element(),
                 PhoneTab::Chat => self
-                    .render_chat_content("Agents Chat", cx)
+                    .render_chat_content("Castle chat", cx)
                     .into_any_element(),
                 PhoneTab::People => self
                     .render_phone_people(library, beneath, cx)

@@ -103,6 +103,19 @@ impl RenderOnce for ActionOrb {
 }
 
 impl CastleApp {
+    /// Keep a floating toolbar inside the space left by the action orb
+    /// and tab bar. In landscape the stage already excludes the side bar.
+    pub(in crate::ui) fn clear_phone_orb(&self, area: gpui::Div) -> gpui::Div {
+        if !self.on_phone() {
+            return area;
+        }
+        let space = px(SIZE + GAP);
+        match super::dock() {
+            Dock::Bottom => area.bottom(super::tab_bar_clearance() + space),
+            side => side.inset(area, space),
+        }
+    }
+
     /// The orb for `tab`'s current screen, if that screen creates entries.
     pub(super) fn phone_orb(&self, tab: PhoneTab, cx: &mut Context<Self>) -> Option<ActionOrb> {
         let root = self.phone_depth(tab) == 0;

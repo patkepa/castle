@@ -27,6 +27,10 @@ sheet to **Drop to add tab** between the app buttons and search. You can
 also drag the selected app button. Opening other items leaves your tabs
 in place. Switching projects clears them.
 
+In **Agents**, drag a chat from the sidebar or drag the header above the
+conversation to open it in a tab. Closing the tab keeps the chat and its draft
+in Agents.
+
 In **Calendar**, drag the date heading to keep a day, week, month or year
 in a tab. Each tab returns to that period and view. Click **Calendar** to
 return to the date you were browsing before opening a tab.
@@ -38,12 +42,138 @@ also let you browse without reopening a tabbed profile or note.
 Click a tab to return to its item, drag it to reorder, or click **×** to
 close it. **Control-Tab** and **Control-Shift-Tab** cycle through tabs.
 Outside text fields, **⌘⇧←** and **⌘⇧→** also cycle through tabs.
-On Mac, **⌘W** closes the current tab when the item has one. Otherwise
+On Mac, **⌘W** archives the selected Agents thread. Elsewhere, it closes the current tab when the item has one. Otherwise
 it closes the window.
+
+## Dictation
+
+On macOS 26, iOS 26 and later, focus a text field and press **Control-Shift-D**
+to start dictation. Wait for **Listening**, then speak. Press the shortcut again
+or **Return** to insert the text. You can also hold the shortcut while speaking
+and release to finish. **Escape** or the × button discards the recording.
+On Mac, **Edit → Toggle Dictation** also works. Agents and Castle chat have
+microphone buttons, and the note toolbar above the software keyboard has one too.
+
+Castle shows a live preview and replaces the selection once when you finish.
+Undo restores the original text. Review chat drafts and send them yourself.
+Changing fields, switching documents or leaving the window cancels dictation.
+If the selection or text changed, Castle skips insertion. Passwords, API
+keys, sign-in tickets and invitation codes are excluded.
+
+**Settings → Dictation** cycles between the system language, English (US)
+and Polish. On Mac and iPad you can switch to **Control-Shift-R**. Agents can
+optionally supply project names as recognition hints and remove common English
+fillers from dictated prompts. Both options start off. These settings stay on
+this device.
+
+Castle requests microphone access on first use. Apple's Speech framework
+recognizes speech on the device and may download a language model first.
+Castle keeps audio in memory only. Finished text follows the same save, sync
+and send behavior as typing. Language support varies by device. If a model
+is unavailable, or on earlier macOS versions, use the system Dictation
+shortcut or the keyboard microphone where available.
+
+## Agents
+
+The Agents tab works with Codex, Claude or both. Install the
+[Codex CLI](https://developers.openai.com/codex/cli/) or
+[Claude Code](https://code.claude.com/docs/en/setup) on your Mac and open
+**Agents** in the top bar. Your plan’s limits apply. There is no API-key
+fallback.
+
+- For Codex, Castle uses the CLI’s ChatGPT sign-in. If prompted, choose
+  **Sign in with ChatGPT** and finish in the browser.
+- For Claude, run `claude auth login` in Terminal and use your Claude
+  subscription. Castle never signs in to Claude itself.
+
+The first time you open Agents, choose the **Default folder** that holds your
+projects. Your first chat starts there. **New thread** opens a blank chat in
+the selected chat’s project. You can switch projects in the composer before
+your first message and send while the agent is still connecting.
+
+The model menu in a new thread lists Codex and Claude models together, each
+with its agent’s icon. It starts on the model set in the CLI’s own
+configuration, unless you save another one under **Agent settings**. Choosing a
+model also chooses the agent. After the first message the thread keeps its
+agent and project, and the menu lists only that agent’s models. Threads with
+different agents can run at once.
+
+After sign-in, **Usage** at the bottom of the thread list shows the limit
+with the lowest percentage left for the selected thread’s agent. Hover over
+it to see your plan, the remaining percentage for each limit and automatic
+reset times.
+When Codex reports available resets, the same panel shows how many you
+have and when they expire. All times use your local time zone.
+
+Select the terminal icon beside **Usage** or press **Control + backtick** to
+open a shell below the conversation. Drag the divider to resize it. Hide the
+panel to leave commands running. The trash button ends the session.
+Chats in the same checkout share a shell within a window. Each worktree has
+its own. Castle keeps the input and output out of the chat.
+
+The sidebar lists your open chats by project. Click a project’s name to hide or
+show its chats. Other projects are in the composer’s project menu. Change the
+default folder under **Agent settings**.
+
+A chat works in its project’s folder, on the branch checked out there. If the
+agent moves to a Git worktree of that project, the chat follows. The sidebar
+and the header show that branch, marked **worktree**, and **Changes** shows
+everything done there since it branched off, committed or not. When the
+worktree is gone, the chat shows the project’s folder again.
+
+Hover over a row for its **…** menu, or right-click it:
+
+- **Archive thread** hides a thread and deletes nothing. Restore it from
+  **Archived** at the end of the sidebar.
+- **Remove worktree…** is there when the chat works in one. It deletes the
+  worktree’s folder after asking. Its branch stays. Castle says first if
+  uncommitted changes would be lost.
+
+Choose trusted folders. In the default folder, an agent can edit every project
+in it. Ask for a plan, a review or a change in the same thread. The agent can
+edit files, run commands and send source and command output to OpenAI or
+Anthropic. Inspect requests for additional access before choosing **Allow once**.
+
+Open **Agent settings** from the **…** menu.
+Set the model and reasoning effort for the current agent’s new threads, or
+change **This thread** here or from the composer. The effort menu appears
+for models that offer reasoning choices. **Refresh** reloads available
+models and usage.
+Turn off **Send with Return** to write multiple lines with Return. In that
+case, ⌘Return sends an idle draft and **Queue** schedules a follow-up.
+
+| Shortcut | Action |
+| --- | --- |
+| Return / Shift-Return | Send or queue by default / insert a line break |
+| ⌘Return / ⌘. | Steer the running turn / stop it |
+| ↑ / ↓ in an empty composer | Recall earlier prompts or return to an empty draft |
+| ⇧↑ / ⇧↓ or ⇧→ | Move to the previous (⇧↑) or next (⇧↓ or ⇧→) open chat in sidebar order, skipping collapsed projects. In the composer, place the cursor at the end of the draft. |
+| ↑ / ↓, then Return or Tab | Choose and attach an `@` file or `$` skill |
+| ⌘F / Escape | Search loaded messages and threads / close suggestions, a comment or the panel |
+| ⌘N or ⌘⇧N | Start a thread in the current project |
+| ⌘W | Archive the selected thread when idle and free of drafts |
+| ⌘⇧[ / ⌘⇧] | Select the previous or next open thread |
+
+Use the composer’s **+** menu for files, folders and images. Type `@` for
+project files or `$` for skills. Drop a note or Canvas tab onto the
+composer to include an excerpt. Check the draft before sending it.
+Save reusable text under **Project context** in Agent settings.
+Try `/diff`, `/model` or `/compact`.
+
+Open **Changes** to inspect Git diffs beside the conversation. In a
+narrow window, the panel takes the conversation’s place. Comment on lines
+or whole files. Comments wait in the composer until you send them
+together, with or without a note. Select one there to edit or delete it.
+**Stop** leaves applied edits in place and pauses the queue.
+Select a thread’s title to rename it. Use the **…** menu to pin, fork or
+archive a thread, start a worktree from a local branch or HEAD, and recover
+local text drafts.
+See [coding sessions](../../docs/gpui-agent-panel.md#agents) for permissions,
+storage and undo limits.
 
 ## Castle chat
 
-Open Castle chat in the top bar or **Agents Chat** on iPhone. You can
+Open Castle chat in the top bar or **Castle chat** on iPhone. You can
 retrieve local excerpts and follow note citations without an account.
 
 Open **AI settings** to choose how the built-in Rig agent connects.
@@ -76,6 +206,11 @@ or reverts an unapplied inspector edit.
 Double-click a text card to edit it in place. Markdown turns into formatting as
 you type, just as it does in Notes. In **Card properties**, choose **Apply** to
 commit a draft or **Revert field** to restore the card.
+
+Double-click the board's name in the toolbar to rename it. **Return** or a
+click elsewhere saves the name, and **Esc** keeps the old one. Castle renames
+the `.canvas` file and updates the links Castle made to it in notes and other
+boards. A standalone `.canvas` file keeps its name.
 
 On a library board, press **⌘V** to add a copied image at the center of the
 view, or right-click empty space and choose **Paste image** to place it there.
@@ -198,9 +333,38 @@ Switching boards saves changes to a library canvas and remembers the view
 for this library session. Export or discard changes to a standalone
 `.canvas` file before leaving it.
 
+## Drawing on the calendar and notes
+
+Click **Draw**, the pencil on the right edge of a note or the calendar's Day,
+Week or Month view. The pen, highlighter, arrow and eraser work as they do on
+Canvas. While drawing, dragging selects no text and creates no events, and
+scrolling still moves the page. **⌘Z** and **⇧⌘Z** step through strokes. Press
+**Esc** or click **×** to stop.
+
+Hold **Alt** (**Option** on Mac) and drag the pencil or the open toolbar to
+any edge. Alt-click to cycle through right, bottom, left and top. The **…**
+menu also lets you move the tools, hide them or show them again. Hiding them
+stops drawing and leaves existing ink visible. Each project remembers these
+choices separately for Notes and Calendar.
+
+Ink stays where you put it until you erase it:
+
+- **Calendar:** ink belongs to a day and time, or to a place in a Month cell.
+  It stays there when you move or delete an event. Day, Week and Month each
+  keep their own ink. It gets wider and narrower with its day.
+- **Notes:** ink belongs to the character nearest its center, and an underline
+  to the line above it. It moves with that place when lines wrap differently or
+  you add a paragraph above. If you rewrite the words, erase the ink and draw it
+  again. If you delete the paragraph, its ink stays with the one that takes its
+  place.
+
+Moving a note to Trash takes its ink along, and restoring it brings the ink
+back. Markdown files stay unchanged. Castle saves ink as JSON in the project's
+`castle-drawings` folder, and syncs it stroke by stroke.
+
 ## Develop on macOS
 
-Install Xcode and rustup. In the repository root, rustup selects the version
+Install Xcode 26 or newer and rustup. In the repository root, rustup selects the version
 in `rust-toolchain.toml`. The app uses the workspace toolchain for desktop,
 packaging and iOS builds.
 
@@ -223,7 +387,7 @@ Choose **Switch project** to open or create a project.
 The [CLI](../README.md) can import a Markdown folder.
 Use **⌘N** to create a note in the current folder or in Notes.
 Press **⌥⌘←** or **⌥⌘→** to move to the previous or next app in the top bar.
-The shortcuts wrap between Library and Canvas. Switching tabs keeps your place.
+The shortcuts wrap between Library and the last available app. Switching tabs keeps your place.
 Select Library again to return to its home page.
 
 Keyword search works immediately. On macOS, enable **Semantic search for chat**
@@ -275,9 +439,9 @@ It installs an optimized build, since an unoptimized one stutters while
 scrolling and animating. Pass `--debug` for a faster compile when frame rate
 does not matter.
 
-On iPhone, the bottom tabs open Todo, Calendar, Documents, People, and
-Agents Chat.
-The chat tab opens note citations in Documents.
+On iPhone, the bottom tabs open Todo, Calendar, Documents and People by
+default. **More** includes Castle chat, Canvas, Search and Settings.
+Castle chat opens note citations in Documents.
 
 In **Switch Project**, **Open a copy from Files** imports a project into
 Castle’s Documents folder. New and recovered projects also live there.
