@@ -1,5 +1,5 @@
-//! Swap a fully materialized incoming working tree while preserving the name
-//! held by the compiler and editor. Both directories live on the same volume.
+//! Swap a prepared file or tree while preserving the path held by the
+//! compiler and editor. Both paths live on the same volume.
 use super::*;
 
 pub(super) fn exchange(current: &Path, prepared: &Path) -> Result<()> {

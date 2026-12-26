@@ -131,13 +131,16 @@ pub(crate) fn build_relationship_graph(
         .collect::<Result<Vec<_>>>()?;
     let aliases = aliases(&people);
     let explicit = explicit_relations(&people, &aliases)?;
+    // Both layouts use the same person-to-person links. Only the paths
+    // between nodes need to be calculated again for the second layout.
+    let links = person_edges(&people, &aliases, &explicit);
     let relation_view = build_view(
         &mut people.clone(),
         owner,
         owner_display_name,
         owner_avatar_url,
         "relation",
-        &explicit,
+        &links,
     )?;
     let known_view = build_view(
         &mut people,
@@ -145,7 +148,7 @@ pub(crate) fn build_relationship_graph(
         owner_display_name,
         owner_avatar_url,
         "known_from",
-        &explicit,
+        &links,
     )?;
     let mut alignment_ids = Vec::new();
     for person in &people {
@@ -309,7 +312,7 @@ fn build_view(
     owner_display_name: &str,
     owner_avatar_url: &str,
     mode: &str,
-    explicit: &[ExplicitRelation],
+    links: &[Value],
 ) -> Result<Value> {
     for person in people.iter_mut() {
         let paths = if mode == "relation" {
@@ -473,18 +476,7 @@ fn build_view(
             );
         }
     }
-    for relation in explicit {
-        add_edge(
-            &mut edges,
-            &mut seen,
-            json!({ "id":format!("edge:person-relation:{}:{}",relation.source,relation.target), "type":"person-relation", "source":relation.source, "target":relation.target, "relation":relation.relation, "relationLabel":relation.label, "relationship":relation.relationship, "color":relation.color }),
-        );
-    }
-    let connected = explicit
-        .iter()
-        .map(|value| pair(&value.source, &value.target))
-        .collect::<HashSet<_>>();
-    inferred_links(people, &mut edges, &mut seen, &connected);
+    edges.extend_from_slice(links);
     add_paths(&mut edges, &nodes, dimensions);
     let categories_json = categories.iter().map(|category| json!({ "id":category.id, "label":category.label, "path":category.path, "count":category.people_ids.len(), "color":category.color })).collect::<Vec<_>>();
     let note_links = edges
@@ -917,50 +909,64 @@ fn explicit_relations(
     }
     Ok(result)
 }
-fn inferred_links(
+fn person_edges(
     people: &[Person],
-    edges: &mut Vec<Value>,
-    seen: &mut HashSet<String>,
-    connected: &HashSet<String>,
-) {
-    let alias = aliases(people);
+    aliases: &HashMap<String, String>,
+    explicit: &[ExplicitRelation],
+) -> Vec<Value> {
+    let mut edges = Vec::new();
+    let mut seen = HashSet::new();
+    let mut connected = HashSet::new();
+    for relation in explicit {
+        connected.insert(pair(&relation.source, &relation.target));
+        add_edge(
+            &mut edges,
+            &mut seen,
+            json!({ "id":format!("edge:person-relation:{}:{}",relation.source,relation.target), "type":"person-relation", "source":relation.source, "target":relation.target, "relation":relation.relation, "relationLabel":relation.label, "relationship":relation.relationship, "color":relation.color }),
+        );
+    }
+    let names = people
+        .iter()
+        .filter(|person| person.label.chars().count() > 3)
+        .map(|person| (&person.id, person.label.to_lowercase()))
+        .collect::<Vec<_>>();
     for source in people {
+        if source.content.is_empty() {
+            continue;
+        }
         let mut linked = HashSet::new();
         for capture in WIKI_TARGET
             .captures_iter(&source.content)
             .chain(MARKDOWN_TARGET.captures_iter(&source.content))
         {
             if let Some(target) =
-                resolve_alias(&capture[1], &alias).filter(|target| target != &source.id)
+                resolve_alias(&capture[1], aliases).filter(|target| target != &source.id)
             {
                 linked.insert(target);
             }
         }
-        for target in people {
-            if target.id != source.id
-                && target.label.chars().count() > 3
-                && contains_word_case_insensitive(&source.content, &target.label)
-            {
-                linked.insert(target.id.clone());
+        let content = source.content.to_lowercase();
+        for &(id, ref name) in &names {
+            if id != &source.id && contains_word(&content, name) {
+                linked.insert(id.clone());
             }
         }
         for target in linked {
             if !connected.contains(&pair(&source.id, &target)) {
                 add_edge(
-                    edges,
-                    seen,
+                    &mut edges,
+                    &mut seen,
                     json!({"id":format!("edge:link:{}:{}",source.id,target),"type":"note-link","source":source.id,"target":target}),
                 );
             }
         }
     }
+    edges
 }
 
-fn contains_word_case_insensitive(haystack: &str, needle: &str) -> bool {
-    let haystack = haystack.to_lowercase();
-    let needle = needle.to_lowercase();
+fn contains_word(haystack: &str, needle: &str) -> bool {
     let mut offset = 0;
-    while let Some(index) = haystack[offset..].find(&needle) {
+    while let Some(index) = haystack[offset..].find(needle) {
         let start = offset + index;
         let end = start + needle.len();
         let before_is_word = haystack[..start]

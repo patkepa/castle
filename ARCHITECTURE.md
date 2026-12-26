@@ -32,8 +32,11 @@ castle_app (GPUI) ──► castle_runtime ──► castle_core
   Source edits and coding transcripts stay outside the library session.
 - `crates/castle_core` parses Markdown, normalizes links, validates records,
   applies mutations and generates local snapshots. It owns the record schemas.
-  Incremental compilation shares unchanged notes and resources. Changes to
-  link targets, anchors or surrounding text refresh the affected backlinks.
+  When opening a library, the compiler parses batches of notes in parallel
+  and reports errors in file order. Incremental compilation shares unchanged
+  notes, resources and the People graph. Changes to a person also refresh
+  tasks and events that can reference people. Changes to link targets,
+  anchors or surrounding text refresh the affected backlinks.
   Changes to note identities, titles or aliases rebuild link resolution.
 - `crates/castle_contracts` owns Rust transport and domain types. Run
   `cargo xtask generate contracts` after changing them. A Rust test compares
@@ -95,6 +98,13 @@ the same database transaction. A device advances its cursor when it applies a
 server page. `crates/castle_server` authorizes operations, orders revisions,
 stores chunks and provides authenticated exports. It runs as a headless service.
 See [hosting and recovery](docs/cloud-sync.md) for upgrade instructions.
+
+The project owner reconciles all ready changes, including deferred revisions,
+before updating the editor's working directory. Matching acknowledgements
+leave files alone. A single replacement at the same path swaps just that file.
+The app can then recompile the affected note if the rest of the library
+is unchanged. Structural changes and multi-file updates still swap a complete
+staged directory. Both swaps can be reversed if the transaction fails.
 
 ## Development
 

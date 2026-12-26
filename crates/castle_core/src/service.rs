@@ -225,6 +225,37 @@ impl CastleService {
         Ok(true)
     }
 
+    /// Sync knows which file it exchanged even if the new version has
+    /// exactly the same timestamp and length as the previous one.
+    pub fn refresh_after_sync(&mut self, update: castle_project::SyncUpdate) -> Result<bool> {
+        use castle_project::SyncUpdate;
+        if update == SyncUpdate::Unchanged {
+            return Ok(false);
+        }
+        if let SyncUpdate::ReplacedFile(file) = &update
+            && self
+                .compilation
+                .source_notes
+                .iter()
+                .any(|note| &note.source_file == file)
+        {
+            let path = self.library_root.join(file);
+            if !self
+                .fingerprint
+                .changed_except(&self.library_root, Some(&path))?
+            {
+                let metadata = path.metadata()?;
+                let compilation =
+                    crate::compile_changed_sources(&self.compilation, std::slice::from_ref(file))?;
+                self.publish(compilation)?;
+                self.fingerprint.record(path, &metadata);
+                return Ok(true);
+            }
+        }
+        self.refresh()?;
+        Ok(true)
+    }
+
     pub fn read_source(&self, note_id: &str) -> Result<SourceDocument> {
         validate_note_id(note_id)?;
         let (source_path, source_file) = self.resolve_source(note_id)?;
@@ -2371,6 +2402,39 @@ mod tests {
         fs::remove_file(path)?;
         assert!(service.refresh_if_changed()?);
         assert!(!service.refresh_if_changed()?);
+        Ok(())
+    }
+
+    #[test]
+    fn sync_recompiles_the_replaced_note_and_detects_other_working_tree_changes() -> Result<()> {
+        use castle_project::SyncUpdate;
+        let (_root, mut service) = service_fixture();
+        let before = service.publication_compilation();
+        let root = service.project_library.root().to_owned();
+        let file = "notes/hello.md";
+        let path = root.join(file);
+        let original_time = path.metadata()?.modified()?;
+        fs::write(&path, "# Hello\n\nReplaced.\n")?;
+        fs::File::open(&path)?.set_modified(original_time)?;
+        assert!(!service.library_changed_since_publication()?);
+        assert!(service.refresh_after_sync(SyncUpdate::ReplacedFile(file.into()))?);
+        assert!(Arc::ptr_eq(
+            &before.relationship_graph,
+            &service.compilation.relationship_graph
+        ));
+        assert!(
+            service
+                .compilation
+                .note_resources
+                .iter()
+                .any(|note| note.content.content.contains("Replaced."))
+        );
+        assert!(!service.refresh_after_sync(SyncUpdate::Unchanged)?);
+        fs::write(root.join("notes/added.md"), "# Added\n")?;
+        fs::write(&path, "# Hello\n\nAnother edit.\n")?;
+        service.refresh_after_sync(SyncUpdate::ReplacedFile(file.into()))?;
+        assert_eq!(service.read_source("notes/added")?.markdown, "# Added\n");
+        assert!(!service.library_changed_since_publication()?);
         Ok(())
     }
 

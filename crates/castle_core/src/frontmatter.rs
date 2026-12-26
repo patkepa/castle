@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use anyhow::{Context, Result};
 use chrono::{NaiveDate, SecondsFormat, TimeZone, Utc};
 use regex::Regex;
@@ -27,12 +29,13 @@ pub(crate) fn parse_markdown(source: &str) -> Result<ParsedMarkdown> {
 }
 
 fn normalize_top_level_yaml_dates(yaml: &str, frontmatter: &mut Value) {
-    let pattern =
-        Regex::new(r"(?m)^([A-Za-z0-9_-]+):[ \t]+(\d{4}-\d{2}-\d{2})[ \t]*(?:#.*)?$").unwrap();
+    static DATE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?m)^([A-Za-z0-9_-]+):[ \t]+(\d{4}-\d{2}-\d{2})[ \t]*(?:#.*)?$").unwrap()
+    });
     let Some(object) = frontmatter.as_object_mut() else {
         return;
     };
-    for captures in pattern.captures_iter(yaml) {
+    for captures in DATE.captures_iter(yaml) {
         let Ok(date) = NaiveDate::parse_from_str(&captures[2], "%Y-%m-%d") else {
             continue;
         };

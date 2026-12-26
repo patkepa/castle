@@ -444,10 +444,14 @@ impl LibraryFingerprint {
     }
 
     pub(crate) fn changed(&self, root: &Path) -> Result<bool> {
+        self.changed_except(root, None)
+    }
+
+    pub(crate) fn changed_except(&self, root: &Path, replaced: Option<&Path>) -> Result<bool> {
         let mut count = 0;
         for entry in visible_entries(root) {
             let (path, stamp) = entry?;
-            if self.entries.get(&path) != Some(&stamp) {
+            if replaced != Some(path.as_path()) && self.entries.get(&path) != Some(&stamp) {
                 return Ok(true);
             }
             count += 1;

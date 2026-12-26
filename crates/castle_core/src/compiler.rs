@@ -10,6 +10,7 @@ use std::{
 use anyhow::{Context, Result};
 use castle_contracts::CONTENT_CONTRACT_VERSION;
 use chrono::{DateTime, Utc};
+use rayon::prelude::*;
 use regex::Regex;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -166,14 +167,24 @@ pub fn compile_library(options: &CompileOptions) -> Result<CastleCompilation> {
     let sections = source_sections(&library_root)?;
     for section in &sections {
         let section_root = library_root.join(&section.id);
-        for source_path in list_markdown_files(&section_root)? {
-            notes.push(Arc::new(read_note(
-                section,
-                &section_root,
-                &source_path,
-                &library_root,
-                &options.source_overrides,
-            )?));
+        // Keep discovery order, including which file reports an error first.
+        let paths = list_markdown_files(&section_root)?;
+        let parsed = paths
+            .par_iter()
+            .with_min_len(128)
+            .map(|path| {
+                read_note(
+                    section,
+                    &section_root,
+                    path,
+                    &library_root,
+                    &options.source_overrides,
+                )
+                .map(Arc::new)
+            })
+            .collect::<Vec<_>>();
+        for note in parsed {
+            notes.push(note?);
         }
     }
 
@@ -326,16 +337,17 @@ fn compile_notes(
         })
     };
     let mut notes = source_notes
-        .iter()
+        .par_iter()
+        .with_min_len(128)
         .map(|source| Arc::new(transform_note(source, links)))
         .collect::<Vec<_>>();
     update_note_connections(&source_notes, &mut notes, None);
     log_compile_phase("obsidian_and_connections", obsidian_started);
 
     let derived_started = Instant::now();
-    for note in &mut notes {
+    notes.par_iter_mut().with_min_len(128).for_each(|note| {
         derive_note_fields(Arc::make_mut(note));
-    }
+    });
     log_compile_phase("note_derived_fields", derived_started);
 
     let compilation = finalize_compilation(
@@ -381,44 +393,65 @@ fn finalize_compilation(
         .filter(|note| note.section == "people")
         .map(AsRef::as_ref)
         .collect::<Vec<_>>();
-    let tasks = build_tasks(
-        &notes
-            .iter()
-            .filter(|note| note.section == "tasks")
-            .map(AsRef::as_ref)
-            .collect::<Vec<_>>(),
-        &people,
-    )?;
-    let calendar_events = build_calendar_events(
-        &notes
-            .iter()
-            .filter(|note| note.section == "events")
-            .map(AsRef::as_ref)
-            .collect::<Vec<_>>(),
-        &people,
-    )?;
     let configuration = load_castle_configuration(&repository_root)?;
-    let owner = (!configuration.owner_note_id.is_empty())
-        .then(|| {
-            notes
+    // Incremental compilation preserves source positions and rebuilds from
+    // scratch when link resolution changes. Backlinks alone don't affect
+    // the domain models, so compare the inputs before backlink expansion.
+    let unchanged = |old: &CastleCompilation, section: &str| {
+        source_notes
+            .iter()
+            .zip(&old.source_notes)
+            .all(|(note, prior)| note.section != section || Arc::ptr_eq(note, prior))
+    };
+    let same_people = previous.filter(|old| unchanged(old, "people"));
+    let tasks = if let Some(old) = same_people.filter(|old| unchanged(old, "tasks")) {
+        old.knowledge_base.tasks.clone()
+    } else {
+        build_tasks(
+            &notes
                 .iter()
-                .find(|note| note.id == configuration.owner_note_id)
+                .filter(|note| note.section == "tasks")
                 .map(AsRef::as_ref)
-        })
-        .flatten();
-    let relationship_graph = build_relationship_graph(
-        &people,
-        owner,
-        &configuration.owner_display_name,
-        &configuration.owner_avatar_url,
-    )?;
+                .collect::<Vec<_>>(),
+            &people,
+        )?
+    };
+    let calendar_events = if let Some(old) = same_people.filter(|old| unchanged(old, "events")) {
+        old.knowledge_base.calendar_events.clone()
+    } else {
+        build_calendar_events(
+            &notes
+                .iter()
+                .filter(|note| note.section == "events")
+                .map(AsRef::as_ref)
+                .collect::<Vec<_>>(),
+            &people,
+        )?
+    };
+    let owner = notes.iter().position(|note| {
+        !configuration.owner_note_id.is_empty() && note.id == configuration.owner_note_id
+    });
+    let relationship_graph = if let Some(old) = same_people.filter(|old| {
+        old.configuration == configuration
+            && owner.is_none_or(|i| Arc::ptr_eq(&source_notes[i], &old.source_notes[i]))
+    }) {
+        Arc::clone(&old.relationship_graph)
+    } else {
+        Arc::new(build_relationship_graph(
+            &people,
+            owner.map(|i| notes[i].as_ref()),
+            &configuration.owner_display_name,
+            &configuration.owner_avatar_url,
+        )?)
+    };
     drop(people);
     log_compile_phase("domain_projections", domains_started);
 
     let resources_started = Instant::now();
     let generated_at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let note_resources = notes
-        .iter()
+        .par_iter()
+        .with_min_len(128)
         .enumerate()
         .map(|(index, note)| {
             if let Some(old) = previous
@@ -508,6 +541,7 @@ fn finalize_compilation(
             record_warnings,
         },
         stats,
+        configuration,
         compiled_notes: notes,
         source_notes,
         note_links,
@@ -1484,6 +1518,98 @@ mod tests {
     }
 
     #[test]
+    fn parallel_reads_keep_resources_in_order_and_report_the_first_invalid_path() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let notes = root.path().join("notes");
+        fs::create_dir(&notes)?;
+        for i in 0..300 {
+            fs::write(
+                notes.join(format!("{i:03}.md")),
+                format!("# Note {i}\n\nBody {i}"),
+            )?;
+        }
+        let options = CompileOptions::new(root.path(), root.path());
+        let library = compile_library(&options)?;
+        assert_eq!(library.note_resources.len(), 300);
+        for (i, resource) in library.note_resources.iter().enumerate() {
+            assert_eq!(resource.content.id, format!("notes/{i:03}"));
+            assert_eq!(resource.content.content, format!("Body {i}"));
+            assert_eq!(library.knowledge_base.notes[i].id, resource.content.id);
+        }
+        for file in ["299.md", "004.md"] {
+            fs::write(notes.join(file), "---\ninvalid: [\n---\n")?;
+        }
+        assert!(
+            compile_library(&options)
+                .unwrap_err()
+                .to_string()
+                .ends_with("004.md")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn incremental_edits_reuse_only_unchanged_domain_inputs() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let library = root.path().join("library");
+        let person = "---\ntype: person\nschema_version: 1\nid: person_sam\nname: Sam\nalignment: [friend]\nrelation: positive\nknown_from: [unknown]\nlocation: unknown\n---\n# Sam";
+        let task = "---\ntype: task\nschema_version: 1\nid: task_check\ntitle: Check\nstatus: todo\n---\n# Check";
+        let event = "---\ntype: calendar_event\nschema_version: 1\nid: event_meet\ndate: '2026-07-14'\nstart: '10:00'\nkind: work\n---\n# Meet";
+        for (file, markdown) in [
+            ("notes/a.md", "# A"),
+            ("notes/owner.md", "# Owner"),
+            ("people/sam.md", person),
+            ("tasks/check.md", task),
+            ("events/2026/meet.md", event),
+        ] {
+            let path = library.join(file);
+            fs::create_dir_all(path.parent().unwrap())?;
+            fs::write(path, markdown)?;
+        }
+        let config = root.path().join("CONFIGURATION.md");
+        fs::write(&config, "---\nowner:\n  note_id: notes/owner\n---\n")?;
+        let mut options = CompileOptions::new(&library, root.path());
+        let mut old = compile_library(&options)?;
+        for (file, content, shared) in [
+            ("notes/a.md", "# A\n\n[[people/sam]]".into(), true),
+            ("tasks/check.md", task.replace("todo", "done"), true),
+            ("events/2026/meet.md", event.replace("10:00", "12:00"), true),
+            (
+                "people/sam.md",
+                person.replace("positive", "neutral"),
+                false,
+            ),
+            (
+                "notes/owner.md",
+                "---\navatar: assets/owner.png\n---\n# Owner".into(),
+                false,
+            ),
+        ] {
+            let path = library.join(file).canonicalize()?;
+            let next = compile_source_override(&old, &path, content.clone())?;
+            options.source_overrides.insert(path, content);
+            assert_eq!(
+                Arc::ptr_eq(&old.relationship_graph, &next.relationship_graph),
+                shared,
+                "{file}"
+            );
+            assert_eq!(
+                visible_compilation(&next),
+                visible_compilation(&compile_library(&options)?)
+            );
+            old = next;
+        }
+        fs::write(&config, "---\nowner:\n  display_name: Another owner\n---\n")?;
+        let path = library.join("notes/a.md").canonicalize()?;
+        let next = compile_source_override(&old, &path, options.source_overrides[&path].clone())?;
+        assert_eq!(
+            visible_compilation(&next),
+            visible_compilation(&compile_library(&options)?)
+        );
+        Ok(())
+    }
+
+    #[test]
     fn folder_totals_include_descendants_and_keep_similar_names_separate() -> Result<()> {
         let root = tempfile::tempdir()?;
         for file in [
@@ -1731,7 +1857,7 @@ mod tests {
         json!({
             "knowledgeBase": knowledge_base,
             "searchIndex": search_index,
-            "relationshipGraph": compilation.relationship_graph,
+            "relationshipGraph": compilation.relationship_graph.as_ref(),
             "noteResources": compilation.note_resources.iter().map(|resource| json!({
                 "contentPath": resource.content_path,
                 "content": resource.content,

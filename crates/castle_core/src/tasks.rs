@@ -335,10 +335,9 @@ pub(crate) fn assert_date(value: &str, context: &str) -> Result<()> {
         .map_err(|_| anyhow::anyhow!("{context}: date must be a valid YYYY-MM-DD calendar date"))
 }
 pub(crate) fn assert_time(value: &str, field: &str, context: &str) -> Result<()> {
-    if Regex::new(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
-        .unwrap()
-        .is_match(value)
-    {
+    static TIME: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^(?:[01]\d|2[0-3]):[0-5]\d$").unwrap());
+    if TIME.is_match(value) {
         Ok(())
     } else {
         bail!("{context}: {field} must use 24-hour HH:MM")

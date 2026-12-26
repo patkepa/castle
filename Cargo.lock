@@ -1355,6 +1355,7 @@ dependencies = [
  "markdown",
  "percent-encoding",
  "proptest",
+ "rayon",
  "regex",
  "roxmltree 0.20.0",
  "rustix 1.1.6",

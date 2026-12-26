@@ -145,7 +145,7 @@ pub struct AppSnapshot {
     epoch: SessionEpoch,
     sequence: u64,
     compilation: Arc<CastleCompilation>,
-    relationship_views: OnceLock<Option<RelationshipViews>>,
+    relationship_views: Arc<OnceLock<Option<RelationshipViews>>>,
     normalized_search_entries: OnceLock<Vec<String>>,
     recent_note_indexes: OnceLock<Vec<usize>>,
     indexes: Arc<SnapshotIndexes>,
@@ -286,13 +286,22 @@ impl AppSnapshot {
             })
             .map(|old| Arc::clone(&old.indexes))
             .unwrap_or_else(|| Arc::new(SnapshotIndexes::new(&compilation)));
+        let relationship_views = previous
+            .filter(|old| {
+                Arc::ptr_eq(
+                    &old.compilation.relationship_graph,
+                    &compilation.relationship_graph,
+                )
+            })
+            .map(|old| Arc::clone(&old.relationship_views))
+            .unwrap_or_default();
         Self {
             project_path,
             media_base,
             epoch,
             sequence: NEXT_SNAPSHOT_SEQUENCE.fetch_add(1, Ordering::Relaxed),
             compilation,
-            relationship_views: OnceLock::new(),
+            relationship_views,
             normalized_search_entries: OnceLock::new(),
             recent_note_indexes: OnceLock::new(),
             indexes,
@@ -310,7 +319,7 @@ impl AppSnapshot {
     pub fn relationship_views(&self) -> Option<&RelationshipViews> {
         self.relationship_views
             .get_or_init(|| {
-                RelationshipViews::deserialize(&self.compilation.relationship_graph).ok()
+                RelationshipViews::deserialize(self.compilation.relationship_graph.as_ref()).ok()
             })
             .as_ref()
     }
@@ -1257,10 +1266,9 @@ fn run_library_session(
         service.project_library.retry_checkpoint();
         updates.checkpoint_changed(service.project_library.checkpoint_warning().is_some());
         if let Err(error) = cloud
-            .tick(&mut service.project_library)
-            .and_then(|changed| {
-                if changed {
-                    service.refresh()?;
+            .tick_update(&mut service.project_library)
+            .and_then(|update| {
+                if service.refresh_after_sync(update)? {
                     updates.publish_current(&service)?;
                 }
                 Ok(())

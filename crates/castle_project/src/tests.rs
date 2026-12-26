@@ -139,6 +139,49 @@ fn unsafe_entry_cannot_escape_export() -> Result<()> {
 }
 
 #[test]
+fn text_saves_skip_chunk_cleanup_unless_they_replace_binary_data() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let file = temp.path().join("cleanup.castle");
+    Project::create(&file)?;
+    let mut lib = Library::open(&file)?;
+    fs::write(lib.root().join("notes/plan.md"), "first")?;
+    fs::write(lib.root().join("notes/data.md"), [0xff])?;
+    lib.commit()?;
+    drop(lib);
+
+    let mut lib = Library::open(&file)?;
+    let state = |lib: &Library| -> Result<(i64, i64)> {
+        let p = &lib.project;
+        p.rt.block_on(async {
+            let row =
+                p.db.query(
+                    "SELECT pending,(SELECT count(*) FROM chunk) FROM cleanup",
+                    (),
+                )
+                .await?
+                .next()
+                .await?
+                .unwrap();
+            Ok((row.get(0)?, row.get(1)?))
+        })
+    };
+    fs::write(lib.root().join("notes/plan.md"), "second")?;
+    lib.commit_live_edit()?;
+    assert_eq!(state(&lib)?, (0, 1));
+    fs::write(lib.root().join("notes/data.md"), "plain text")?;
+    lib.commit_live_edit()?;
+    assert_eq!(state(&lib)?, (1, 1));
+    drop(lib);
+    let reopened = Library::open(&file)?;
+    assert_eq!(state(&reopened)?, (0, 0));
+    assert_eq!(
+        fs::read(reopened.root().join("notes/data.md"))?,
+        b"plain text"
+    );
+    Ok(())
+}
+
+#[test]
 fn recovers_unpublished_chunks_on_reopen() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("empty");
@@ -545,6 +588,100 @@ fn independent_copy_skips_removed_uncached_media() -> Result<()> {
     let saved = Library::open(&copy)?;
     assert!(!saved.root().join("obsolete.mp4").exists());
     assert_eq!(fs::read(saved.root().join("keep.mp4"))?, b"keep");
+    Ok(())
+}
+
+#[test]
+fn atomic_text_edits_queue_only_the_file_and_keep_the_same_identity() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let file = temp.path().join("edit.castle");
+    Project::create(&file)?;
+    let mut lib = Library::open(&file)?;
+    let note = lib.root().join("notes/plan.md");
+    fs::write(&note, "before")?;
+    lib.commit()?;
+    lib.project.enable_sync("https://castle.example")?;
+    let initial = lib.sync_status()?["pending"].as_u64().unwrap();
+    let mut replacement = tempfile::NamedTempFile::new_in(note.parent().unwrap())?;
+    replacement.write_all(b"after")?;
+    replacement.persist(&note)?;
+    lib.commit_live_edit()?;
+    assert_eq!(lib.sync_status()?["pending"], initial + 1);
+    let p = &lib.project;
+    let (_, edit) =
+        p.rt.block_on(sync::pending(&p.db, initial as i64))?
+            .unwrap();
+    assert_eq!(edit.entry.unwrap().path, "notes/plan.md");
+    assert!(edit.parent_pending && edit.parent.is_some());
+    Ok(())
+}
+
+#[test]
+fn incoming_replacement_preserves_unrelated_files_and_rolls_back_bad_payloads() -> Result<()> {
+    use castle_sync::{Change, Content, Entry, Revision};
+    let temp = tempfile::tempdir()?;
+    let file = temp.path().join("sync.castle");
+    Project::create(&file)?;
+    let mut lib = Library::open(&file)?;
+    let other = lib.root().join("notes/image.png");
+    fs::write(&other, vec![8; CHUNK + 1])?;
+    lib.commit()?;
+    lib.project.enable_sync("https://castle.example")?;
+    let revision = |cursor: i64, content| {
+        let entry = Some(Entry {
+            path: "notes/remote.md".into(),
+            content,
+        });
+        Revision {
+            cursor,
+            accepted_ns: 42,
+            author: "remote".into(),
+            conflict: false,
+            result: entry.clone(),
+            change: Change {
+                operation: format!("{cursor:032x}"),
+                identity: "a".repeat(32),
+                parent: None,
+                parent_pending: false,
+                resolves: None,
+                entry,
+            },
+        }
+    };
+    let text = |value: &str| Content::Text {
+        source: value.into(),
+    };
+    assert_eq!(
+        lib.accept_page_update(&[revision(1, text("first"))])?,
+        SyncUpdate::Rebuilt
+    );
+    let before = Stamp::read(&other)?;
+    let pending = lib.sync_status()?["pending"].clone();
+    let path = "notes/remote.md";
+    assert_eq!(
+        lib.accept_page_update(&[revision(2, text("later"))])?,
+        SyncUpdate::ReplacedFile(path.into())
+    );
+    assert_eq!(Stamp::read(&other)?, before);
+    assert_eq!(lib.known, scan(lib.root())?);
+    lib.commit()?;
+    assert_eq!(lib.sync_status()?["pending"], pending);
+    let bad = Content::Binary {
+        size: 1,
+        digest: "0".repeat(64),
+        chunks: Vec::new(),
+    };
+    assert!(lib.accept_page(&[revision(3, bad)]).is_err());
+    assert_eq!(lib.sync_status()?["cursor"], 2);
+    assert_eq!(fs::read(lib.root().join(path))?, b"later");
+    assert_eq!(Stamp::read(&other)?, before);
+    drop(lib);
+    let reopened = Library::open(&file)?;
+    assert_eq!(fs::read(reopened.root().join(path))?, b"later");
+    assert_eq!(
+        fs::read(reopened.root().join("notes/image.png"))?,
+        vec![8; CHUNK + 1]
+    );
     Ok(())
 }
 

@@ -130,7 +130,7 @@ pub struct CompilationDiagnostics {
 pub struct CastleCompilation {
     pub knowledge_base: KnowledgeBase,
     pub note_resources: Vec<Arc<NoteResource>>,
-    pub relationship_graph: Value,
+    pub relationship_graph: Arc<Value>,
     pub search_index: SearchIndex,
     pub library_root: PathBuf,
     pub repository_root: PathBuf,
@@ -138,6 +138,7 @@ pub struct CastleCompilation {
     pub source_files_by_note_id: BTreeMap<String, String>,
     pub diagnostics: CompilationDiagnostics,
     pub stats: CompilationStats,
+    pub(crate) configuration: crate::CastleConfiguration,
     pub(crate) source_notes: Vec<Arc<SourceNote>>,
     pub(crate) compiled_notes: Vec<Arc<SourceNote>>,
     pub(crate) note_links: Arc<OnceLock<NoteLinkIndex>>,
