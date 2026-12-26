@@ -19,7 +19,7 @@ use gpui_kit::component::{
     diff::{DiffFile, DiffLinePosition, DiffLineRange, DiffSide, DiffState},
     input::{Enter, Textarea},
 };
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 /// A file with more changed lines than this starts collapsed.
 const LARGE: usize = 500;
@@ -36,6 +36,9 @@ pub(super) struct Lines {
     range: DiffLineRange,
     /// The last of them, to notice when the file has moved on.
     text: SharedString,
+    /// Checked when Git replaces the patch, so drawing a comment doesn't
+    /// scan the file on every keystroke.
+    attached: bool,
 }
 
 #[derive(Clone)]
@@ -96,6 +99,7 @@ impl Lines {
         let mut lines = Self {
             range,
             text: SharedString::default(),
+            attached: true,
         };
         lines.text = text_at(files, &lines.end())?;
         Some(lines)
@@ -144,32 +148,33 @@ impl Target {
         }
     }
 
-    fn place(&self, files: &[DiffFile]) -> Place {
-        let Some(file) = files.iter().find(|file| file.path().as_str() == self.path) else {
+    fn refresh(&mut self, files: &[DiffFile]) {
+        if let Some(lines) = &mut self.lines {
+            lines.attached = text_at(files, &lines.end()).as_ref() == Some(&lines.text);
+        }
+    }
+
+    fn place(&self, paths: &HashSet<SharedString>) -> Place {
+        let Some(path) = paths.get(self.path.as_str()) else {
             return Place::Outside;
         };
         match &self.lines {
-            Some(lines) if text_at(files, &lines.end()).as_ref() == Some(&lines.text) => {
-                Place::Line(lines.end())
-            }
-            _ => Place::File(file.path().clone()),
+            Some(lines) if lines.attached => Place::Line(lines.end()),
+            _ => Place::File(path.clone()),
         }
     }
 }
 
 impl Thread {
     /// Brings the diff up to date and keeps its place.
-    pub(super) fn show_patches(
-        &mut self,
-        patches: Vec<(Patch, DiffFile)>,
-        cx: &mut Context<CastleApp>,
-    ) {
-        let (patches, files): (Vec<_>, Vec<_>) = patches.into_iter().unzip();
-        if patches != self.repo.patches {
-            self.repo.undo = None;
-            self.repo.patches = patches;
-            self.review.show(files, cx);
+    pub(super) fn show_patches(&mut self, patches: Vec<Arc<Patch>>, cx: &mut Context<CastleApp>) {
+        if patches == self.repo.patches {
+            return;
         }
+        let files = patches.iter().map(|patch| patch.file.clone()).collect();
+        self.repo.undo = None;
+        self.repo.patches = patches;
+        self.review.show(files, cx);
     }
 }
 
@@ -214,6 +219,12 @@ impl Review {
             .filter(|path| !self.seen.contains(path))
             .collect();
         self.seen = paths;
+        for comment in &mut self.comments {
+            comment.target.refresh(&files);
+        }
+        if let Some(editor) = &mut self.editor {
+            editor.target.refresh(&files);
+        }
         self.diff.update(cx, |diff, cx| {
             let first = diff.files().first().and_then(|file| {
                 let mut lines = file.source_lines().map(|(line, _)| line);
@@ -241,18 +252,11 @@ impl Review {
         });
     }
 
-    fn place(&self, target: &Target, cx: &App) -> Place {
-        target.place(self.diff.read(cx).files())
-    }
-
     /// Runs once the diff is drawn, and scrolls to an editor that was opened out
     /// of view or at the bottom edge. An editor clears `reveal` when it's drawn.
-    pub(super) fn reveal(
-        &self,
-        cx: &App,
-    ) -> impl Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static {
+    pub(super) fn reveal(&self) -> impl Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static {
         let editor = self.editor.as_ref();
-        let place = editor.map(|editor| self.place(&editor.target, cx));
+        let place = editor.map(|editor| editor.target.place(&self.seen));
         let (pending, bottom) = (self.reveal.clone(), self.bottom.clone());
         let diff = self.diff.clone();
         move |view, window, cx| {
@@ -480,18 +484,18 @@ impl CastleApp {
 
     /// Every comment with its place in the diff. The last may be the editor,
     /// which has no index.
-    pub(super) fn placed_comments(&self, t: &Thread, cx: &App) -> Vec<(Option<usize>, Place)> {
+    pub(super) fn placed_comments(&self, t: &Thread) -> Vec<(Option<usize>, Place)> {
         let review = &t.review;
         let editing = review.editor.as_ref().and_then(|e| e.index);
         let saved = review.comments.iter().enumerate();
         saved
             .filter(|(i, _)| editing != Some(*i))
-            .map(|(i, comment)| (Some(i), review.place(&comment.target, cx)))
+            .map(|(i, comment)| (Some(i), comment.target.place(&review.seen)))
             .chain(
                 review
                     .editor
                     .as_ref()
-                    .map(|editor| (None, review.place(&editor.target, cx))),
+                    .map(|editor| (None, editor.target.place(&review.seen))),
             )
             .collect()
     }
@@ -666,11 +670,16 @@ mod tests {
 
     #[test]
     fn a_comment_leaves_lines_that_have_changed_since() {
-        let comment = target(DiffSide::Modified, 5, 5);
-        let place = |patch: &str| comment.place(&DiffFile::parse(patch).unwrap());
+        let mut comment = target(DiffSide::Modified, 5, 5);
+        let mut place = |patch: &str| {
+            let files = DiffFile::parse(patch).unwrap();
+            comment.refresh(&files);
+            comment.place(&files.iter().map(|file| file.path().clone()).collect())
+        };
         let line = DiffLinePosition::new("src/a.rs", DiffSide::Modified, 5);
-        assert!(place(PATCH) == Place::Line(line));
+        assert!(place(PATCH) == Place::Line(line.clone()));
         assert!(place(&PATCH.replace("FIVE", "5")) == Place::File("src/a.rs".into()));
         assert!(place(&PATCH.replace("a.rs", "b.rs")) == Place::Outside);
+        assert!(place(PATCH) == Place::Line(line));
     }
 }

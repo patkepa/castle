@@ -1,13 +1,20 @@
 //! Patches in the conversation, as code with line numbers. Agents describe
 //! edits in a few formats: Git's own, hunks under a line such as `update a.rs`,
 //! a new file given whole, and a proposal that has no line numbers yet.
-use gpui::{Div, Pixels, StyledText, div, prelude::*, px, rgb};
+mod rows;
+
+use gpui::{Div, ElementId, Pixels, SharedString, StyledText, div, prelude::*, px, rgb};
+use std::collections::HashSet;
 
 use super::{transcript::highlight_code, view::caption};
 use crate::theme::*;
 
 pub(super) const ADDED: u32 = 0x8dd4a4;
 pub(super) const REMOVED: u32 = 0xf39898;
+const CODE_SIZE: Pixels = px(12.);
+const LINE_HEIGHT: Pixels = px(19.);
+const SIGN_WIDTH: Pixels = px(24.);
+const FILE_INSET: Pixels = px(6.);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Change {
@@ -17,11 +24,11 @@ enum Change {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Line<'a> {
-    File(&'a str),
+enum Line<T> {
+    File(T),
     /// Unchanged lines were left out here.
     Gap,
-    Code(Change, Option<usize>, &'a str),
+    Code(Change, Option<usize>, T),
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -53,7 +60,8 @@ fn git_path(names: &str) -> &str {
     }
 }
 
-fn read(patch: &str) -> Vec<Line<'_>> {
+/// Visit the patch in order. A folded diff needs counts, never a row buffer.
+fn scan<'a>(patch: &'a str, mut emit: impl FnMut(Line<&'a str>)) {
     const METADATA: [&str; 11] = [
         "index ",
         "--- ",
@@ -67,7 +75,8 @@ fn read(patch: &str) -> Vec<Line<'_>> {
         "copy ",
         "Binary files ",
     ];
-    let mut lines = vec![];
+    let mut empty = true;
+    let mut after_code = false;
     let mut next = [None; 2];
     let mut left = [0; 2];
     let mut git = false;
@@ -77,8 +86,9 @@ fn read(patch: &str) -> Vec<Line<'_>> {
     while let Some(line) = source.next() {
         if left == [0, 0] {
             if let Some([old, new]) = line.strip_prefix("@@ ").and_then(hunk) {
-                if matches!(lines.last(), Some(Line::Code(..))) {
-                    lines.push(Line::Gap);
+                if after_code {
+                    emit(Line::Gap);
+                    after_code = false;
                 }
                 next = [Some(old.0), Some(new.0)];
                 left = [old.1, new.1];
@@ -86,7 +96,8 @@ fn read(patch: &str) -> Vec<Line<'_>> {
                 continue;
             }
             if let Some(names) = line.strip_prefix("diff --git ") {
-                lines.push(Line::File(git_path(names)));
+                emit(Line::File(git_path(names)));
+                (empty, after_code) = (false, false);
                 (git, whole, next) = (true, None, [None; 2]);
                 continue;
             }
@@ -100,9 +111,10 @@ fn read(patch: &str) -> Vec<Line<'_>> {
                     verb,
                     "add" | "delete" | "update" | "edit" | "write" | "multiedit" | "notebookedit"
                 )
-                && (lines.is_empty() || numbered || !path.contains(' '))
+                && (empty || numbered || !path.contains(' '))
             {
-                lines.push(Line::File(path));
+                emit(Line::File(path));
+                (empty, after_code) = (false, false);
                 (git, next) = (false, [None; 2]);
                 let signed = source
                     .peek()
@@ -138,23 +150,22 @@ fn read(patch: &str) -> Vec<Line<'_>> {
                 left[side] = usize::saturating_sub(left[side], 1);
             }
         }
-        lines.push(Line::Code(change, number, text));
+        emit(Line::Code(change, number, text));
+        (empty, after_code) = (false, true);
     }
-    lines
 }
 
 pub(super) fn stats(patch: &str) -> Stats {
     let mut stats = Stats::default();
-    for line in read(patch) {
-        match line {
-            Line::File(path) if !stats.files.iter().any(|file| file == path) => {
-                stats.files.push(path.to_owned());
-            }
-            Line::Code(Change::Added, ..) => stats.added += 1,
-            Line::Code(Change::Removed, ..) => stats.removed += 1,
-            _ => {}
+    let mut seen = HashSet::new();
+    scan(patch, |line| match line {
+        Line::File(path) if seen.insert(path) => {
+            stats.files.push(path.to_owned());
         }
-    }
+        Line::Code(Change::Added, ..) => stats.added += 1,
+        Line::Code(Change::Removed, ..) => stats.removed += 1,
+        _ => {}
+    });
     stats
 }
 
@@ -178,14 +189,14 @@ fn line_number(number: Option<usize>, width: Pixels) -> Div {
         .children(number.map(|number| number.to_string()))
 }
 
-fn highlighted(text: &str, language: &str) -> StyledText {
-    StyledText::new(text.to_owned()).with_highlights(highlight_code(text, language))
+fn highlighted(text: &SharedString, language: &str) -> StyledText {
+    StyledText::new(text.clone()).with_highlights(highlight_code(text, language))
 }
 
 /// One line of a file `count` lines long. It never wraps.
 pub(super) fn source_line(
     path: &str,
-    text: &str,
+    text: &SharedString,
     number: usize,
     count: usize,
     marked: bool,
@@ -193,7 +204,7 @@ pub(super) fn source_line(
     div()
         .flex()
         .min_w_full()
-        .h(px(19.))
+        .h(LINE_HEIGHT)
         .whitespace_nowrap()
         .text_color(rgb(TEXT_SECONDARY))
         .when(marked, |line| line.bg(rgb(ACTIVE)))
@@ -207,84 +218,73 @@ pub(super) fn source_line(
 }
 
 /// `named` shows a lone file's path. Several files are always named.
-pub(super) fn view(patch: &str, named: bool) -> Div {
-    let lines = read(patch);
-    let files = lines.iter().filter(|line| matches!(line, Line::File(_)));
-    let named = named || files.count() > 1;
-    let widest = lines.iter().filter_map(|line| match line {
-        Line::Code(_, number, _) => *number,
-        _ => None,
-    });
-    let gutter = widest.max().map(gutter);
-    let mut extension = "";
-    let mut view = div()
-        .text_size(px(12.))
-        .line_height(px(19.))
+pub(super) fn view(id: impl Into<ElementId>, patch: &str, named: bool) -> Div {
+    div()
+        .text_size(CODE_SIZE)
+        .line_height(LINE_HEIGHT)
         .font_family(CODE_FONT)
         .rounded_md()
         .border_1()
         .border_color(rgb(LINE))
         .bg(rgb(PANEL))
-        .overflow_hidden();
-    let mut first = true;
-    for line in lines {
-        let row = match line {
-            Line::File(path) => {
-                extension = language(path);
-                if !named {
-                    continue;
-                }
-                caption(path.to_owned())
-                    .px_3()
-                    .py(px(6.))
-                    .bg(rgb(RAISED))
-                    .when(!first, |row| row.border_t_1())
-                    .border_b_1()
-                    .border_color(rgb(LINE))
-            }
-            Line::Gap => div()
-                .px_3()
-                .bg(rgb(RAISED))
-                .text_color(rgb(MUTED))
-                .child("⋯"),
-            Line::Code(change, number, text) => {
-                let (sign, ink, background) = match change {
-                    Change::Added => ("+", ADDED, 0x10251b),
-                    Change::Removed => ("−", REMOVED, 0x32191a),
-                    Change::None => (" ", MUTED, PANEL),
-                };
-                div()
-                    .flex()
-                    .min_h(px(19.))
-                    .bg(rgb(background))
-                    .text_color(rgb(TEXT_SECONDARY))
-                    .children(gutter.map(|width| line_number(number, width)))
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(24.))
-                            .text_center()
-                            .text_color(rgb(ink))
-                            .child(sign),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .pr_3()
-                            .child(highlighted(text, extension)),
-                    )
-            }
-        };
-        view = view.child(row);
-        first = false;
+        .overflow_hidden()
+        .child(rows::Rows::new(id.into(), patch, named))
+}
+
+fn row(line: &Line<SharedString>, extension: &str, gutter: Option<Pixels>, first: bool) -> Div {
+    match line {
+        Line::File(path) => caption(path.to_owned())
+            .px_3()
+            .py(FILE_INSET)
+            .bg(rgb(RAISED))
+            .when(!first, |row| row.border_t_1())
+            .border_b_1()
+            .border_color(rgb(LINE)),
+        Line::Gap => div()
+            .px_3()
+            .bg(rgb(RAISED))
+            .text_color(rgb(MUTED))
+            .child("⋯"),
+        Line::Code(change, number, text) => {
+            let (sign, ink, background) = match change {
+                Change::Added => ("+", ADDED, 0x10251b),
+                Change::Removed => ("−", REMOVED, 0x32191a),
+                Change::None => (" ", MUTED, PANEL),
+            };
+            div()
+                .flex()
+                .min_h(LINE_HEIGHT)
+                .bg(rgb(background))
+                .text_color(rgb(TEXT_SECONDARY))
+                .children(gutter.map(|width| line_number(*number, width)))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(SIGN_WIDTH)
+                        .text_center()
+                        .text_color(rgb(ink))
+                        .child(sign),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .pr_3()
+                        .child(highlighted(text, extension)),
+                )
+        }
     }
-    view
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn read(patch: &str) -> Vec<Line<&str>> {
+        let mut lines = vec![];
+        scan(patch, |line| lines.push(line));
+        lines
+    }
 
     #[test]
     fn a_git_patch_keeps_its_line_numbers_and_drops_its_headers() {

@@ -1,6 +1,67 @@
 use super::*;
 use castle_runtime::coding::StepKind;
 
+#[gpui::test]
+#[ignore = "measures GPUI redraws for long conversations and inline patches"]
+fn measure_agent_redraws(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
+    for (count, lines, expand) in [
+        (1, 10, false),
+        (100, 500, false),
+        (1, 3000, false),
+        (1, 3000, true),
+    ] {
+        let diff = format!(
+            "add src/main.rs\n{}",
+            "let x = 1; // checking\n".repeat(lines)
+        );
+        let turns = (0..count)
+            .map(|id| Turn {
+                id: Some(format!("turn-{id}")),
+                prompt: format!("Please update file {id}"),
+                items: vec![Item {
+                    id: "answer".into(),
+                    content: Content::Message(
+                        "Finished the **requested** changes.\n\n```rust\nlet x = 1;\n```".into(),
+                    ),
+                }],
+                diff: diff.clone(),
+                ..Turn::default()
+            })
+            .collect();
+        let now = std::time::Instant::now();
+        update(
+            &app,
+            cx,
+            vec![Update::Opened {
+                id: "thread".into(),
+                model: "test".into(),
+                history: Some(turns),
+            }],
+        );
+        let open = now.elapsed();
+        if expand {
+            click(cx, "code-diff-0");
+            assert!(cx.debug_bounds("code-patch-line-0").is_some());
+        }
+        let mut times = Vec::new();
+        for _ in 0..7 {
+            let now = std::time::Instant::now();
+            app.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            times.push(now.elapsed());
+        }
+        times.sort_unstable();
+        eprintln!(
+            "{count} turns x {lines} lines, expanded={expand}, open {open:?}, median redraw {:?}",
+            times[times.len() / 2]
+        );
+    }
+    session.shutdown();
+}
+
 fn step(id: &str, kind: StepKind, label: &str) -> Update {
     Update::Item(Item {
         id: id.into(),
@@ -329,15 +390,13 @@ fn earlier_messages_load_above_what_is_being_read(cx: &mut gpui::TestAppContext)
         history: Some(turns(20..30)),
     };
     update(&app, cx, vec![opened]);
-    let scroll = app.update(cx, |app, _| app.coding.current().scroll.clone());
-    // Where a row is in the window.
-    let top = |row: usize| scroll.bounds_for_item(row).unwrap().top() + scroll.offset().y;
+    let scroll = app.update(cx, |app, _| app.coding.current().transcript.list.clone());
     // At the very top, and in the middle of an answer. Even earlier messages
     // bring their button back above the text.
-    for (offset, earlier, more) in [
-        (0., 16..20, Some("16")),
-        (-1000., 10..16, Some("10")),
-        (-1000., 0..10, None),
+    for (turn, offset, earlier, more) in [
+        (0, 0., 16..20, Some("16")),
+        (1, 250., 10..16, Some("10")),
+        (1, 250., 0..10, None),
     ] {
         app.update(cx, |app, cx| {
             // Pressing the button removes it.
@@ -345,16 +404,129 @@ fn earlier_messages_load_above_what_is_being_read(cx: &mut gpui::TestAppContext)
             cx.notify();
         });
         cx.run_until_parked();
-        scroll.set_offset(gpui::point(px(0.), px(offset)));
+        scroll.scroll_to(gpui::ListOffset {
+            item_ix: turn,
+            offset_in_item: px(offset),
+        });
         app.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();
-        let (before, added) = (top(1), earlier.len());
+        let before = scroll.logical_scroll_top();
+        assert_eq!(before.item_ix, turn);
+        assert_eq!(before.offset_in_item, px(offset));
+        let top = scroll.bounds_for_item(before.item_ix).unwrap().top();
+        let added = earlier.len();
         let cursor = Update::OlderCursor(more.map(Into::into));
         update(&app, cx, vec![Update::Earlier(turns(earlier)), cursor]);
-        let row = added + 1 + usize::from(more.is_some());
-        let moved = (top(row) - before).abs();
+        let row = added + before.item_ix + usize::from(more.is_some());
+        assert_eq!(scroll.logical_scroll_top().item_ix, row);
+        let moved = (scroll.bounds_for_item(row).unwrap().top() - top).abs();
         assert!(moved < px(1.), "moved by {moved:?} from {offset}");
     }
+    session.shutdown();
+}
+
+#[gpui::test]
+fn long_chats_render_near_the_viewport_and_follow_only_at_the_end(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
+    let history = (0..100)
+        .map(|id| Turn {
+            prompt: format!("Turn {id}"),
+            items: vec![Item {
+                id: "answer".into(),
+                content: Content::Message(format!("Answer for request #{id}.")),
+            }],
+            ..Turn::default()
+        })
+        .collect();
+    update(
+        &app,
+        cx,
+        vec![
+            Update::Opened {
+                id: "thread".into(),
+                model: "test".into(),
+                history: Some(history),
+            },
+            Update::OlderCursor(Some("previous".into())),
+        ],
+    );
+    assert!(cx.debug_bounds("code-copy-99").is_some());
+    assert!(cx.debug_bounds("code-copy-0").is_none());
+    cx.simulate_keystrokes("cmd-f");
+    cx.simulate_input("#40.");
+    click(cx, "code-hit-40");
+    let scroll = app.update(cx, |app, _| app.coding.current().transcript.list.clone());
+    let anchor = scroll.logical_scroll_top();
+    assert_eq!(anchor.item_ix, 41);
+    assert!(cx.debug_bounds("code-copy-40").is_some());
+    assert!(cx.debug_bounds("code-copy-99").is_none());
+    update(
+        &app,
+        cx,
+        vec![say("answer", &"Long answer.\n\n".repeat(60))],
+    );
+    assert_eq!(scroll.logical_scroll_top(), anchor);
+    click(cx, "code-latest");
+    assert!(cx.debug_bounds("code-copy-99").is_some());
+    assert!(cx.debug_bounds("code-latest").is_none());
+    update(
+        &app,
+        cx,
+        vec![Update::Text {
+            id: "answer".into(),
+            delta: "More.\n\n".repeat(12),
+        }],
+    );
+    let copy = cx.debug_bounds("code-copy-99").unwrap();
+    assert!(
+        scroll.viewport_bounds().contains(&copy.center()),
+        "{copy:?} {:?}",
+        scroll.viewport_bounds()
+    );
+    session.shutdown();
+}
+
+#[gpui::test]
+fn an_expanded_patch_scrolls_with_the_chat_and_reflows_when_resized(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
+    begin(&app, cx);
+    let long = "let word = \"café\"; ".repeat(9);
+    let patch = format!("add main.rs\n{long}\n{}", "let x = 1;\n".repeat(999));
+    update(
+        &app,
+        cx,
+        vec![
+            say("answer", "Done."),
+            Update::Diff(patch),
+            Update::Finished(None),
+        ],
+    );
+    click(cx, "code-diff-0");
+    let first = cx.debug_bounds("code-patch-line-0").unwrap();
+    assert!(cx.debug_bounds("code-patch-line-999").is_none());
+    cx.simulate_resize(size(px(700.), px(820.)));
+    cx.run_until_parked();
+    let wrapped = cx.debug_bounds("code-patch-line-0").unwrap();
+    let next = cx.debug_bounds("code-patch-line-1").unwrap();
+    assert!(
+        wrapped.size.height > first.size.height,
+        "{first:?} {wrapped:?}"
+    );
+    assert_eq!(wrapped.bottom(), next.top());
+    let scroll = app.update(cx, |app, _| app.coding.current().transcript.list.clone());
+    scroll.scroll_by(px(9500.));
+    app.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("code-patch-line-0").is_none());
+    assert!(cx.debug_bounds("code-patch-line-500").is_some());
+    click(cx, "code-latest");
+    let last = cx.debug_bounds("code-patch-line-999").unwrap();
+    assert!(scroll.viewport_bounds().contains(&last.center()));
+    assert!(last.bottom() < cx.debug_bounds("code-copy-0").unwrap().top());
     session.shutdown();
 }
 
@@ -369,7 +541,12 @@ fn web_links_in_an_answer_open_in_the_browser(cx: &mut gpui::TestAppContext) {
     let (copy, turn) = (
         cx.debug_bounds("code-copy-0").unwrap(),
         app.update(cx, |app, _| {
-            app.coding.current().scroll.bounds_for_item(0).unwrap()
+            app.coding
+                .current()
+                .transcript
+                .list
+                .bounds_for_item(0)
+                .unwrap()
         }),
     );
     // The answer is the line above its actions.

@@ -1,15 +1,21 @@
-use std::{ops::Range, sync::LazyLock};
+mod list;
+
+pub(super) use list::Transcript;
+use std::{
+    ops::Range,
+    sync::{Arc, LazyLock},
+};
 
 use gpui::{
     ClipboardItem, Context, Div, ElementId, SharedString, Stateful, div, prelude::*, px, rgb,
 };
 use gpui_kit::{
-    base::{TextView, TextViewStyle},
+    base::{TextView, TextViewStyle, text::CodeBlock},
     component::{button::Button, tooltip::Tooltip},
 };
 
 use super::{
-    Action, Activity, CastleApp, Thread, Turn, patch,
+    Activity, CastleApp, Thread, Turn, patch,
     steps::{self, Block, Fold},
     view::{caption, chat_text, column, row},
 };
@@ -134,6 +140,7 @@ impl Thread {
     }
 
     fn toggle_work(&mut self, turn: usize, range: Range<usize>) {
+        self.transcript.list.pause_following_tail();
         let open = self.work_open(turn, &range);
         self.folds.retain(
             |(t, fold)| !matches!(fold, Fold::Work(item) if *t == turn && range.contains(item)),
@@ -151,49 +158,6 @@ impl Thread {
 }
 
 impl CastleApp {
-    pub(super) fn code_transcript(&self, thread: &Thread, cx: &mut Context<Self>) -> Stateful<Div> {
-        div()
-            .id(("code-transcript", thread.draft.entity_id()))
-            .debug_selector(|| "code-transcript".into())
-            .track_scroll(&thread.scroll)
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .py_2()
-            .when_some(thread.older.clone(), |list, cursor| {
-                let key = thread.key();
-                list.child(
-                    toolbar_button("code-older")
-                        .label("Load earlier messages")
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            app.coding.current_mut().older = None;
-                            app.coding.send(Action::Older {
-                                key,
-                                before: cursor.clone(),
-                            });
-                            cx.notify();
-                        })),
-                )
-            })
-            .children(
-                thread
-                    .turns
-                    .iter()
-                    .enumerate()
-                    .map(|(index, turn)| self.code_turn(thread, index, turn, cx)),
-            )
-            .map(|list| {
-                if let Some(message) = &thread.recovered {
-                    return list.child(pending(thread, message.prompt.clone()));
-                }
-                match thread.activity {
-                    Activity::Compacting => list.child(progress("Compacting…")),
-                    Activity::Stopping if !thread.live() => list.child(progress("Stopping…")),
-                    _ => list,
-                }
-            })
-    }
-
     fn code_turn(
         &self,
         thread: &Thread,
@@ -294,7 +258,10 @@ impl CastleApp {
         cx: &Context<Self>,
     ) -> impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static {
         cx.listener(move |app, _, _, cx| {
-            let folds = &mut app.coding.current_mut().folds;
+            let thread = app.coding.current_mut();
+            // Opening a long patch should reveal its first lines.
+            thread.transcript.list.pause_following_tail();
+            let folds = &mut thread.folds;
             if !folds.remove(&(turn, fold)) {
                 folds.insert((turn, fold));
             }
@@ -349,9 +316,7 @@ impl CastleApp {
                 SharedString::from(format!("answer-{turn}-{index}")),
                 text.to_owned(),
             )
-            .code_block_highlighter(|block| {
-                highlight_code(&block.code(), &block.lang().unwrap_or_default())
-            })
+            .shared_code_block_highlighter(HIGHLIGHTER.clone())
             .style(style)
             .selectable(true)
             .scrollable(false)
@@ -378,7 +343,7 @@ impl CastleApp {
                 }
             })
             .code_block_actions(|block, _, _| {
-                let code = block.code().to_string();
+                let code = block.code();
                 toolbar_button("copy-block")
                     .size(px(28.))
                     .p_0()
@@ -386,7 +351,7 @@ impl CastleApp {
                     .tooltip("Copy code")
                     .child(icon("duplicate", 14, MUTED))
                     .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
+                        cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
                     })
             }),
         )
@@ -502,7 +467,7 @@ impl CastleApp {
         cx: &Context<Self>,
     ) -> Div {
         let open = thread.folds.contains(&(index, Fold::Diff));
-        let stats = patch::stats(&turn.diff);
+        let stats = thread.transcript.stats(index, &turn.diff);
         let label = match stats.files.as_slice() {
             [] => "Changes".to_owned(),
             [file] => file.clone(),
@@ -522,7 +487,9 @@ impl CastleApp {
                 .debug_selector(move || format!("code-diff-{index}"))
                 .on_click(self.toggle(index, Fold::Diff, cx)),
             )
-            .when(open, |view| view.child(patch::view(&turn.diff, false)))
+            .when(open, |view| {
+                view.child(patch::view("turn-patch", &turn.diff, false))
+            })
     }
 
     fn code_turn_actions(
@@ -542,15 +509,17 @@ impl CastleApp {
             .iter()
             .rev()
             .find_map(|item| match &item.content {
-                Content::Message(text) if !text.is_empty() => Some(text),
+                Content::Message(text) if !text.is_empty() => {
+                    Some(SharedString::from(text.clone()))
+                }
                 _ => None,
             });
-        if let Some(answer) = answer {
+        if let Some(answer) = &answer {
             let text = answer.clone();
             actions = actions.child(
                 turn_action("code-copy", index, "duplicate", "Copy answer", quiet).on_click(
                     cx.listener(move |this, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
                         this.show_context_feedback("Copied", cx);
                     }),
                 ),
@@ -565,12 +534,12 @@ impl CastleApp {
         }
         if let Some(answer) = answer.filter(|_| !busy) {
             let note = answer.clone();
-            let task = answer.clone();
+            let task = answer;
             actions = actions
                 .child(
                     turn_action("code-note", index, "document", "Save as note", quiet).on_click(
                         cx.listener(move |app, _, window, cx| {
-                            app.save_code_note(note.clone(), window, cx)
+                            app.save_code_note(note.to_string(), window, cx)
                         }),
                     ),
                 )
@@ -681,7 +650,7 @@ impl CastleApp {
         )
         .when(open, |view| {
             view.child(if diff {
-                patch::view(detail, false)
+                patch::view(("step-patch", index), detail, false)
             } else {
                 code(detail)
             })
@@ -753,6 +722,12 @@ fn file_link(url: &str) -> Option<(String, Option<usize>)> {
         .into_owned();
     Some((path, line))
 }
+
+// TextView keeps a code block's highlights as long as it gets the same Arc.
+type Highlighter = dyn Fn(&CodeBlock) -> Vec<(Range<usize>, gpui::HighlightStyle)> + Send + Sync;
+static HIGHLIGHTER: LazyLock<Arc<Highlighter>> = LazyLock::new(|| {
+    Arc::new(|block| highlight_code(&block.code(), &block.lang().unwrap_or_default()))
+});
 
 // Lightweight highlighting. The renderer expects UTF-8 byte ranges.
 pub(super) fn highlight_code(

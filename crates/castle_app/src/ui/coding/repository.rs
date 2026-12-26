@@ -4,7 +4,7 @@ use super::*;
 use castle_runtime::coding::git;
 use gpui::{ScrollStrategy, SharedString, UniformListScrollHandle};
 use gpui_kit::component::diff::DiffFile;
-use std::rc::Rc;
+use std::sync::Arc;
 
 pub(super) struct Repository {
     pub refresh: bool,
@@ -12,7 +12,7 @@ pub(super) struct Repository {
     pub status: Option<git::Status>,
     pub baseline: Option<git::Status>,
     /// Git's patch for each changed file, read while Changes is open.
-    pub patches: Vec<Patch>,
+    pub patches: Vec<Arc<Patch>>,
     /// A file opened from the conversation, in place of the changes.
     pub source: Option<Source>,
     /// The file whose edits are about to be undone.
@@ -21,30 +21,38 @@ pub(super) struct Repository {
     revision: u64,
 }
 
-#[derive(PartialEq)]
 pub(super) struct Patch {
     pub path: String,
     /// Exactly as Git gives it, since undo compares it. Or why there is none.
     pub text: Result<String, String>,
+    pub file: DiffFile,
+}
+
+impl PartialEq for Patch {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other) || (self.path == other.path && self.text == other.text)
+    }
 }
 
 pub(super) struct Source {
     pub path: SharedString,
-    pub lines: Rc<[SharedString]>,
+    pub lines: Arc<[SharedString]>,
+    pub widest: Option<usize>,
     /// The line a link named, from 1.
     pub line: Option<usize>,
     pub scroll: UniformListScrollHandle,
 }
 
 impl Source {
-    fn new(path: String, text: &str, line: Option<usize>) -> Self {
+    fn new(path: String, lines: Arc<[SharedString]>, line: Option<usize>) -> Self {
         let scroll = UniformListScrollHandle::new();
         if let Some(line) = line {
             scroll.scroll_to_item(line.saturating_sub(1), ScrollStrategy::Center);
         }
         Self {
             path: path.into(),
-            lines: text.lines().map(|line| line.to_owned().into()).collect(),
+            widest: (0..lines.len()).max_by_key(|&i| lines[i].len()),
+            lines,
             line,
             scroll,
         }
@@ -82,14 +90,27 @@ impl Repository {
 }
 
 /// One entry for each changed file, even when its patch can't be shown.
-fn read_patches(folder: &Workspace, status: &git::Status) -> Vec<(Patch, DiffFile)> {
+fn read_patches(
+    folder: &Workspace,
+    status: &git::Status,
+    previous: &[Arc<Patch>],
+) -> Vec<Arc<Patch>> {
     let texts = git::patches(folder, status, &status.changes);
+    // A turn often changes just one file between refreshes. Compare Git's
+    // exact output on the worker, including when the line counts stayed equal.
+    let previous: HashMap<_, _> = previous.iter().map(|p| (p.path.as_str(), p)).collect();
     status
         .changes
         .iter()
         .zip(texts)
         .filter_map(|(change, text)| {
-            let path = change.path.clone();
+            let path = change.path.as_str();
+            let text = text.map_err(|error| error.to_string());
+            if let Some(old) = previous.get(path)
+                && old.text == text
+            {
+                return Some(Arc::clone(old));
+            }
             let only = |text: &str| match DiffFile::parse(text) {
                 Ok(files) => match <[DiffFile; 1]>::try_from(files) {
                     Ok([file]) if file.path().as_str() == path => Some(file),
@@ -97,15 +118,18 @@ fn read_patches(folder: &Workspace, status: &git::Status) -> Vec<(Patch, DiffFil
                 },
                 Err(_) => None,
             };
-            let text = text.map_err(|error| error.to_string());
             let (text, file) = match text.as_deref().ok().and_then(only) {
                 Some(file) => (text, file),
                 None => {
                     let text = text.and(Err("This change can’t be shown here.".to_owned()));
-                    (text, only(&git::unreadable(&path))?)
+                    (text, only(&git::unreadable(path))?)
                 }
             };
-            Some((Patch { path, text }, file))
+            Some(Arc::new(Patch {
+                path: path.to_owned(),
+                text,
+                file,
+            }))
         })
         .collect()
 }
@@ -149,16 +173,18 @@ impl CastleApp {
             return;
         };
         t.repo.loading = true;
-        let patches = t.panel == Panel::Changes;
+        let previous = (t.panel == Panel::Changes).then(|| t.repo.patches.clone());
         let worker = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             let path = folder.path().to_owned();
             let result = worker
                 .spawn(async move {
                     let status = git::work(&folder)?;
-                    let patches = patches.then(|| {
+                    let patches = previous.map(|previous| {
                         let status = status.as_ref();
-                        status.map_or_else(Vec::new, |status| read_patches(&folder, status))
+                        status.map_or_else(Vec::new, |status| {
+                            read_patches(&folder, status, &previous)
+                        })
                     });
                     anyhow::Ok((status, patches))
                 })
@@ -268,7 +294,8 @@ impl CastleApp {
                     // The conversation names files by their path in the folder.
                     let file = std::path::Path::new(&path);
                     let result = git::source(&place, file)
-                        .or_else(|error| git::source(&folder, file).map_err(|_| error));
+                        .or_else(|error| git::source(&folder, file).map_err(|_| error))
+                        .map(|text| text.lines().map(|line| line.to_owned().into()).collect());
                     (path, result)
                 })
                 .await;
@@ -280,7 +307,7 @@ impl CastleApp {
                     .find(|t| t.key() == key && t.repo.revision == revision)
                 {
                     match result {
-                        Ok(text) => t.repo.source = Some(Source::new(path, &text, line)),
+                        Ok(lines) => t.repo.source = Some(Source::new(path, lines, line)),
                         Err(e) => t.notice = Some(format!("Couldn’t load file. {e}")),
                     }
                     cx.notify();

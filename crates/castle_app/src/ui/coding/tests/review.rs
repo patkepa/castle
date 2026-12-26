@@ -322,6 +322,10 @@ fn an_open_diff_follows_the_files_on_disk(cx: &mut gpui::TestAppContext) {
         })
     };
     assert!(shown(&app, cx).unwrap().contains("+one"));
+    let patches = |cx: &mut VisualTestContext| {
+        app.update(cx, |app, _| app.coding.current().repo.patches.clone())
+    };
+    let before = patches(cx);
 
     // A finished edit refreshes the diff while the turn is still running.
     cx.simulate_input("Again");
@@ -341,6 +345,9 @@ fn an_open_diff_follows_the_files_on_disk(cx: &mut gpui::TestAppContext) {
         app.coding.event(Event::Thread(key, Update::Item(edit)), cx);
     });
     assert!(shown(&app, cx).unwrap().contains("+edited"));
+    let after = patches(cx);
+    assert!(!std::sync::Arc::ptr_eq(&before[0], &after[0]));
+    assert!(std::sync::Arc::ptr_eq(&before[1], &after[1]));
 
     // A file with nothing left to show leaves the others in place.
     fs::write(&source, lines(&[])).unwrap();

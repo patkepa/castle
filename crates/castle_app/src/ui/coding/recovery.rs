@@ -384,7 +384,7 @@ impl CastleApp {
                 window,
                 cx,
             );
-            t.sync_scroll(window, cx);
+            t.transcript.sync(t.turns.len(), t.older.is_some());
         }
     }
 

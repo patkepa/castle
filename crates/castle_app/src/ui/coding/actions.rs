@@ -299,6 +299,7 @@ impl CastleApp {
         t.repo.baseline = None;
         t.activity = Activity::Preparing;
         t.recovered = Some(msg);
+        t.transcript.follow();
         t.held = false;
         if folder.git_root.is_none() {
             self.dispatch_code(key, None, window, cx);
@@ -399,7 +400,7 @@ impl CastleApp {
                 prompt: msg.prompt,
                 ..Default::default()
             });
-            thread.scroll.scroll_to_bottom();
+            thread.transcript.follow();
         } else {
             thread.activity = Activity::Idle;
             thread.restore_message(msg, window, cx);

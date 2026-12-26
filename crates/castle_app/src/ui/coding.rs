@@ -32,9 +32,7 @@ use castle_runtime::coding::{
     AccountUsage, Action, Agent, Approval, Attachment, Client, Content, Event, Item, Key, Model,
     Options, Question, Recent, Turn, Update, Workspace,
 };
-use gpui::{
-    Context, Entity, Focusable, PathPromptOptions, Pixels, ScrollHandle, Window, prelude::*, px,
-};
+use gpui::{Context, Entity, Focusable, PathPromptOptions, Window, prelude::*, px};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 
 use super::{CastleApp, document_tabs::Document};
@@ -165,10 +163,7 @@ struct Thread {
     turns: Vec<Turn>,
     /// What is open in the transcript, by turn.
     folds: HashSet<(usize, steps::Fold)>,
-    scroll: ScrollHandle,
-    /// The turn being read and how far it is from the top, while messages
-    /// arrive above it.
-    reading: Option<(usize, Pixels)>,
+    transcript: transcript::Transcript,
     /// The message box had the focus before a request took its place.
     typing: bool,
     activity: Activity,
@@ -274,8 +269,7 @@ impl Thread {
             model: String::new(),
             turns: vec![],
             folds: HashSet::new(),
-            scroll: ScrollHandle::new(),
-            reading: None,
+            transcript: Default::default(),
             typing: false,
             activity: Activity::Idle,
             approvals: VecDeque::new(),
@@ -386,23 +380,6 @@ impl Thread {
         }
     }
 
-    /// Keeps the turn being read in place when messages arrive above it.
-    fn sync_scroll(&mut self, window: &mut Window, cx: &mut Context<CastleApp>) {
-        let Some((turn, gap)) = self.reading.take() else {
-            return;
-        };
-        self.scroll
-            .scroll_to_top_of_item(turn + usize::from(self.older.is_some()));
-        // Only drawing it tells where its top is.
-        let scroll = self.scroll.clone();
-        cx.defer_in(window, move |_, _, cx| {
-            let mut offset = scroll.offset();
-            offset.y += gap;
-            scroll.set_offset(offset);
-            cx.notify();
-        });
-    }
-
     /// No message has been sent or is on its way.
     fn blank(&self) -> bool {
         self.id.is_none() && self.turns.is_empty() && !self.busy()
@@ -457,30 +434,33 @@ impl Thread {
     }
 
     fn update(&mut self, update: Update) {
-        let follow = self.scroll.max_offset().y + self.scroll.offset().y < px(60.);
+        let follow = !self.transcript.list.is_following_tail()
+            && self.transcript.distance_to_end() < px(60.);
         match update {
             Update::Opened { id, model, history } => {
                 self.id = Some(id);
                 self.model = model;
                 if let Some(history) = history {
+                    self.transcript.replace(history.len());
                     self.turns = history;
+                    self.folds.clear();
                     self.activity = Activity::Idle;
-                    self.scroll.scroll_to_bottom();
                 }
             }
             Update::Restored(mut history) => {
                 if let Some(pending) = self.turns.pop() {
                     history.push(pending);
                 }
+                self.transcript.replace(history.len());
                 self.turns = history;
                 self.folds.clear();
             }
             Update::Earlier(mut turns) => {
-                turns.retain(|t| t.id.is_none() || !self.turns.iter().any(|old| old.id == t.id));
+                let loaded: HashSet<_> =
+                    self.turns.iter().filter_map(|t| t.id.as_deref()).collect();
+                turns.retain(|t| t.id.as_deref().is_none_or(|id| !loaded.contains(id)));
                 let added = turns.len();
-                let (row, gap) = self.scroll.logical_scroll_top();
-                let turn = row.saturating_sub(usize::from(self.older.is_some()));
-                self.reading = Some((turn + added, gap));
+                self.transcript.prepend(added);
                 turns.append(&mut self.turns);
                 self.turns = turns;
                 let folds = std::mem::take(&mut self.folds).into_iter();
@@ -490,6 +470,7 @@ impl Thread {
             Update::OlderCursor(cursor) => {
                 self.partial = cursor.is_some();
                 self.older = cursor;
+                return;
             }
             Update::Model(model) => {
                 self.model = model;
@@ -632,13 +613,16 @@ impl Thread {
                         );
                         turn.put(item);
                     }
-                    Update::Diff(diff) => turn.diff = diff,
+                    Update::Diff(diff) => {
+                        self.transcript.diff_changed();
+                        turn.diff = diff;
+                    }
                     _ => unreachable!(),
                 }
             }
         }
         if follow {
-            self.scroll.scroll_to_bottom();
+            self.transcript.follow();
         }
     }
 }
@@ -947,7 +931,23 @@ impl Coding {
                 }
             }
             Event::Notice(message) => self.backend_mut(agent).notice = Some(message),
-            Event::Thread(key, update) => self.receive_update(agent, key, update),
+            Event::Thread(key, update) => {
+                // Background streams don't change the sidebar or document tabs.
+                // Still apply every delta so the thread is current when selected.
+                let background = self.selected_thread_key() != Some(key)
+                    && matches!(
+                        update,
+                        Update::Text { .. }
+                            | Update::Output { .. }
+                            | Update::Plan(_)
+                            | Update::Diff(_)
+                            | Update::Usage(_)
+                    );
+                self.receive_update(agent, key, update);
+                if background {
+                    return;
+                }
+            }
         }
         cx.notify();
     }

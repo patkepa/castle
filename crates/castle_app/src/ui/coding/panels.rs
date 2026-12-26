@@ -345,6 +345,7 @@ impl CastleApp {
                     matches += 1;
                     list = list.child(
                         toolbar_button(("code-hit", i))
+                            .debug_selector(move || format!("code-hit-{i}"))
                             .child(
                                 div()
                                     .min_w_0()
@@ -357,7 +358,7 @@ impl CastleApp {
                                 if let Some(item) = item {
                                     t.unfold(i, item);
                                 }
-                                t.scroll.scroll_to_item(i + usize::from(t.older.is_some()));
+                                t.transcript.reveal_turn(i);
                                 cx.notify();
                             })),
                     );

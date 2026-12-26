@@ -173,7 +173,7 @@ impl CastleApp {
 
     /// Comments whose file is no longer among the changes.
     fn outside_comments(&self, t: &Thread, cx: &mut Context<Self>) -> Vec<Div> {
-        let placed = self.placed_comments(t, cx).into_iter();
+        let placed = self.placed_comments(t).into_iter();
         placed
             .filter(|(_, place)| *place == Place::Outside)
             .filter_map(|(index, _)| self.code_comment(t, index, true, cx))
@@ -184,7 +184,7 @@ impl CastleApp {
         let mut annotations = vec![];
         // Comments off their own line say which one they were written on.
         let mut moved = HashSet::new();
-        for (index, place) in self.placed_comments(t, cx) {
+        for (index, place) in self.placed_comments(t) {
             let id = ElementId::from((COMMENT, index.map_or(0, |i| i + 1)));
             annotations.push(match place {
                 Place::Line(line) => DiffAnnotation::line(id, line),
@@ -207,7 +207,7 @@ impl CastleApp {
         };
         let (header, notice, comment) = (part.clone(), part.clone(), part);
         let app = cx.weak_entity();
-        let reveal = t.review.reveal(cx);
+        let reveal = t.review.reveal();
         div()
             .debug_selector(|| "code-diff".into())
             .flex_1()
@@ -388,7 +388,6 @@ impl CastleApp {
     fn code_source(&self, t: &Thread, source: &repository::Source, cx: &mut Context<Self>) -> Div {
         let target = Target::file(source.path.to_string());
         let (path, lines, line) = (source.path.clone(), source.lines.clone(), source.line);
-        let widest = (0..lines.len()).max_by_key(|&i| lines[i].len());
         column()
             .flex_1()
             .min_h_0()
@@ -441,7 +440,7 @@ impl CastleApp {
                                 .collect::<Vec<_>>()
                         })
                         .size_full()
-                        .with_width_from_item(widest)
+                        .with_width_from_item(source.widest)
                         .with_horizontal_sizing_behavior(
                             ListHorizontalSizingBehavior::Unconstrained,
                         )

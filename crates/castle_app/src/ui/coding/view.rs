@@ -196,13 +196,15 @@ impl CastleApp {
                     });
             } else {
                 body = body.child(self.code_transcript(thread, cx));
-                if thread.scroll.max_offset().y + thread.scroll.offset().y > px(100.) {
-                    body = body.child(button("code-latest", "Jump to latest ↓").on_click(
-                        cx.listener(|app, _, _, cx| {
-                            app.coding.current().scroll.scroll_to_bottom();
-                            cx.notify();
-                        }),
-                    ));
+                if thread.transcript.distance_to_end() > px(100.) {
+                    body = body.child(
+                        button("code-latest", "Jump to latest ↓")
+                            .debug_selector(|| "code-latest".into())
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                app.coding.current().transcript.follow();
+                                cx.notify();
+                            })),
+                    );
                 }
             }
             let stopping = thread.activity == Activity::Stopping;
@@ -589,7 +591,7 @@ impl CastleApp {
                     .min_h_0()
                     .overflow_y_scroll()
                     .child(if approval.diff {
-                        patch::view(&approval.detail, true)
+                        patch::view("approval-patch", &approval.detail, true)
                     } else {
                         code(&approval.detail)
                     }),
