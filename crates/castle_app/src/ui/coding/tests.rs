@@ -176,9 +176,9 @@ fn usage_stays_below_scrolling_threads_and_updates_while_hovered(cx: &mut gpui::
         coding.event(Event::Models(vec![]), cx);
         assert_eq!(coding.usage_summary(), "Checking usage…");
         coding.event(Event::Limits(AccountUsage::default()), cx);
-        assert_eq!(coding.usage_remaining(), "Unavailable");
+        assert_eq!(coding.usage_remaining(), "—");
         coding.event(limits(83, None), cx);
-        assert_eq!(coding.usage_remaining(), "7d · 36% left");
+        assert_eq!(coding.usage_remaining(), "36%");
         assert_eq!(coding.usage_summary(), "5h · 83% left    7d · 36% left");
         let path = coding.current().folder.as_ref().unwrap().path().to_owned();
         let recent = (0..60)
@@ -192,6 +192,15 @@ fn usage_stays_below_scrolling_threads_and_updates_while_hovered(cx: &mut gpui::
     });
     cx.run_until_parked();
     let sidebar = cx.debug_bounds("castle-sidebar").unwrap();
+    let search = cx.debug_bounds("code-search").unwrap();
+    let new = cx.debug_bounds("code-new").unwrap();
+    assert!(search.left() >= sidebar.left() && new.right() <= sidebar.right());
+    assert!(search.right() <= new.left() && search.center().y == new.center().y);
+    assert_eq!(
+        search.center().y,
+        cx.debug_bounds("code-changes").unwrap().center().y
+    );
+    assert!(new.bottom() <= cx.debug_bounds("code-thread-0").unwrap().top());
     let usage = cx.debug_bounds("code-usage").unwrap();
     assert!(sidebar.bottom() - usage.bottom() < px(16.));
     assert!(scroll.max_offset().y > px(0.));
@@ -199,6 +208,8 @@ fn usage_stays_below_scrolling_threads_and_updates_while_hovered(cx: &mut gpui::
     app.update(cx, |_, cx| cx.notify());
     cx.run_until_parked();
     assert!(scroll.offset().y < px(0.));
+    assert_eq!(cx.debug_bounds("code-search"), Some(search));
+    assert_eq!(cx.debug_bounds("code-new"), Some(new));
     assert_eq!(cx.debug_bounds("code-usage"), Some(usage));
     assert!(cx.debug_bounds("code-usage-details").is_none());
     cx.simulate_mouse_move(usage.center(), None, Modifiers::default());
@@ -224,7 +235,7 @@ fn usage_stays_below_scrolling_threads_and_updates_while_hovered(cx: &mut gpui::
             expirations: vec![Some(chrono::Local::now().timestamp() + 3600), None],
         };
         app.coding.event(limits(0, Some(resets)), cx);
-        assert_eq!(app.coding.usage_remaining(), "5h · 0% left");
+        assert_eq!(app.coding.usage_remaining(), "0%");
         assert!(
             app.coding
                 .usage_summary()
@@ -533,11 +544,21 @@ fn steers_queues_and_recovers_without_replaying_work(cx: &mut gpui::TestAppConte
         click(cx, "code-changes");
         assert!(cx.debug_bounds("code-panel-close").is_some());
         click(cx, "code-panel-close");
-        for panel in ["Search threads…", "Projects…", "Agent settings…"] {
-            choose_menu_item(cx, "code-menu", panel);
-            assert!(cx.debug_bounds("code-panel-close").is_some(), "{panel}");
-            click(cx, "code-panel-close");
+        if width == 640. {
+            click(cx, "sidebar-toggle");
         }
+        click(cx, "code-search");
+        assert!(cx.debug_bounds("sidebar-backdrop").is_none());
+        cx.simulate_input("Review");
+        app.read_with(cx, |app, cx| {
+            let thread = app.coding.current();
+            assert!(thread.panel == Panel::Find);
+            assert_eq!(thread.field.read(cx).value(), "Review");
+        });
+        click(cx, "code-panel-close");
+        open_settings(cx);
+        assert!(cx.debug_bounds("code-panel-close").is_some());
+        click(cx, "code-panel-close");
     }
     click(cx, "code-thread-0");
     cx.simulate_keystrokes("cmd-f");
@@ -652,7 +673,7 @@ fn steers_queues_and_recovers_without_replaying_work(cx: &mut gpui::TestAppConte
         assert!(!app.coding.current().busy());
     });
     click(cx, "code-clear-queued");
-    choose_menu_item(cx, "code-menu", "Close thread");
+    choose_thread_action(cx, "Close thread");
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             app.resume_thread(Agent::Codex, "thread", window, cx);
@@ -667,8 +688,21 @@ fn steers_queues_and_recovers_without_replaying_work(cx: &mut gpui::TestAppConte
 }
 
 fn choose_menu_item(cx: &mut VisualTestContext, button: &'static str, label: &str) {
-    use gpui_kit::test::TestWindowExt;
     click(cx, button);
+    choose_open_item(cx, label);
+}
+
+fn choose_thread_action(cx: &mut VisualTestContext, label: &str) {
+    cx.run_until_parked();
+    let point = cx.debug_bounds("code-header").unwrap().center();
+    cx.simulate_mouse_down(point, gpui::MouseButton::Right, Modifiers::default());
+    cx.simulate_mouse_up(point, gpui::MouseButton::Right, Modifiers::default());
+    cx.run_until_parked();
+    choose_open_item(cx, label);
+}
+
+fn choose_open_item(cx: &mut VisualTestContext, label: &str) {
+    use gpui_kit::test::TestWindowExt;
     let point = cx.update(|window, cx| {
         window.render_frame(cx);
         window
@@ -704,7 +738,7 @@ fn choose_obsolete(cx: &mut VisualTestContext, button: &'static str, label: &str
 }
 
 fn open_settings(cx: &mut VisualTestContext) {
-    choose_menu_item(cx, "code-menu", "Agent settings…");
+    choose_thread_action(cx, "Agent settings…");
 }
 
 fn check_menu_selection(cx: &mut VisualTestContext, button: &'static str, label: &str) {
@@ -803,6 +837,7 @@ fn separates_thread_options_from_defaults_and_keeps_drafts_when_switching(
         assert_eq!(options.model.as_deref(), Some("model-a"));
         assert_eq!(options.effort.as_deref(), Some("medium"));
     });
+    click(cx, "sidebar-toggle");
     click(cx, "code-new");
     app.update(cx, |app, cx| {
         app.coding.threads.remove(0);
@@ -843,6 +878,7 @@ fn separates_thread_options_from_defaults_and_keeps_drafts_when_switching(
             "Original draft\n"
         );
     });
+    click(cx, "sidebar-toggle");
     click(cx, "code-new");
     choose_menu_item(cx, "code-project-menu", "Other folder…");
     let other = temp.path().join("Other");
@@ -858,7 +894,7 @@ fn separates_thread_options_from_defaults_and_keeps_drafts_when_switching(
     });
     cx.simulate_input("Second draft");
     // A narrow window hides the sidebar but still has a way back to a draft.
-    choose_menu_item(cx, "code-menu", "Projects…");
+    choose_thread_action(cx, "Projects…");
     click(cx, "code-active-0");
     cx.simulate_keystrokes("cmd-shift-]");
     cx.run_until_parked();
@@ -903,7 +939,9 @@ fn separates_thread_options_from_defaults_and_keeps_drafts_when_switching(
         });
         cx.notify();
     });
-    assert!(menu_lists(cx, "code-menu", "New worktree from"));
+    click(cx, "sidebar-toggle");
+    assert!(menu_lists(cx, "code-thread-menu-0", "New worktree from"));
+    click(cx, "sidebar-toggle");
     click(cx, "code-title");
     cx.simulate_input("Renamed");
     cx.simulate_keystrokes("enter");

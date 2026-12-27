@@ -106,20 +106,13 @@ impl Coding {
 
     pub(super) fn usage_remaining(&self) -> String {
         let Some(usage) = &self.active().account_usage else {
-            return "Checking…".into();
+            return "…".into();
         };
         usage
             .groups
             .first()
             .and_then(|group| group.windows().min_by_key(|w| w.remaining_percent))
-            .map(remaining)
-            .or_else(|| {
-                usage
-                    .resets
-                    .as_ref()
-                    .map(|r| reset_summary(r, Local::now().timestamp()).0)
-            })
-            .unwrap_or_else(|| "Unavailable".into())
+            .map_or_else(|| "—".into(), |w| format!("{}%", w.remaining_percent))
     }
 
     pub(super) fn usage_summary(&self) -> String {
@@ -217,6 +210,9 @@ impl CastleApp {
                 row()
                     .id("code-usage")
                     .flex_1()
+                    .h(self.metrics().sidebar_row)
+                    .justify_center()
+                    .gap_1()
                     .debug_selector(|| "code-usage".into())
                     .role(Role::Group)
                     .aria_label(format!(
@@ -226,17 +222,10 @@ impl CastleApp {
                         coding.usage_summary()
                     ))
                     .rounded_md()
-                    .p_2()
                     .hover(|style| style.bg(rgb(HOVER)))
-                    .child(icon("timeline-line-chart", 15, MUTED))
-                    .child(div().flex_none().text_size(px(13.)).child("Usage"))
-                    .child(
-                        caption(coding.usage_remaining())
-                            .flex_1()
-                            .min_w_0()
-                            .text_right()
-                            .truncate(),
-                    )
+                    .child(icon("timeline-line-chart", 14, MUTED))
+                    .child(div().text_size(px(13.)).child("Usage"))
+                    .child(caption(coding.usage_remaining()))
                     .on_hover(cx.listener(|app, hovered, _, _| {
                         if *hovered {
                             app.coding.send(Action::Limits);
@@ -261,7 +250,13 @@ impl CastleApp {
             .and_then(|t| t.place())
             .is_some()
         {
-            return Some(footer.justify_end().child(self.code_terminal_button(cx)));
+            return Some(
+                footer
+                    .when(coding.ready(), |footer| {
+                        footer.child(div().w_px().h(px(16.)).bg(rgb(LINE)))
+                    })
+                    .child(self.code_terminal_button(cx)),
+            );
         }
         coding.ready().then_some(footer)
     }

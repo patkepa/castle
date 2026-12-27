@@ -1,5 +1,73 @@
 use super::*;
 
+#[gpui::test]
+fn header_keeps_the_branch_with_the_title_and_actions_on_the_right(cx: &mut gpui::TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session, folder) = projects::open_work(cx, temp.path());
+    let repo = folder.join("repo");
+    fs::write(repo.join("file"), "first\nsecond\n").unwrap();
+    fs::write(repo.join("new"), "third\n").unwrap();
+    choose_menu_item(cx, "code-project-menu", "repo");
+    assert!(cx.debug_bounds("code-pin").is_none());
+    assert!(cx.debug_bounds("code-archive").is_none());
+    projects::finish_turn(cx, &app, "parser");
+    assert!(cx.debug_bounds("code-menu").is_none());
+    cx.update(|window, _| {
+        assert_eq!(
+            window.find("code-changes").label(),
+            Some("Changes in 2 files, lines added 3, lines removed 1")
+        );
+    });
+    for width in [1150., 540.] {
+        if width == 540. {
+            app.update(cx, |app, cx| {
+                let t = app.coding.current_mut();
+                t.title = Some("Long thread title ".repeat(10));
+                t.repo.status.as_mut().unwrap().branch = "feature/long-branch-name".repeat(4);
+                cx.notify();
+            });
+        }
+        cx.simulate_resize(size(px(width), px(740.)));
+        cx.run_until_parked();
+        let header = cx.debug_bounds("code-header").unwrap();
+        let title = cx.debug_bounds("code-title").unwrap();
+        let branch = cx.debug_bounds("code-branch").unwrap();
+        let changes = cx.debug_bounds("code-changes").unwrap();
+        let pin = cx.debug_bounds("code-pin").unwrap();
+        let archive = cx.debug_bounds("code-archive").unwrap();
+        assert!(title.size.width > px(80.) && branch.size.width > px(30.));
+        assert!(title.right() <= branch.left() && branch.left() - title.right() < px(16.));
+        assert!(branch.right() <= changes.left() && changes.right() <= pin.left());
+        assert!(pin.right() <= archive.left() && archive.right() <= header.right());
+        assert!(header.right() - archive.right() < px(20.));
+    }
+    session.shutdown();
+}
+
+#[gpui::test]
+fn header_toggles_the_pin_and_protects_drafts_from_archiving(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session) = open_example(cx, temp.path(), |_| {});
+    let key = projects::finish_turn(cx, &app, "parser");
+    click(cx, "code-pin");
+    assert!(cx.debug_bounds("code-pinned").is_some());
+    click(cx, "code-pin");
+    assert!(cx.debug_bounds("code-pinned").is_none());
+    click(cx, "code-composer");
+    cx.simulate_input("Keep this draft");
+    click(cx, "code-archive");
+    app.read_with(cx, |app, _| assert!(!app.coding.current().busy()));
+    cx.simulate_keystrokes("cmd-a backspace");
+    click(cx, "code-archive");
+    app.update(cx, |app, _| {
+        assert!(matches!(app.coding.commands.pop(), Some(Action::Archive(k)) if k == key));
+    });
+    session.shutdown();
+}
+
 fn renamed(app: &Entity<CastleApp>, cx: &mut VisualTestContext) -> Option<String> {
     cx.run_until_parked();
     app.update(cx, |app, _| match app.coding.commands.pop() {
@@ -43,7 +111,7 @@ fn a_thread_is_renamed_where_its_title_is(cx: &mut gpui::TestAppContext) {
     assert_eq!(renamed(&app, cx).as_deref(), Some("Parser"));
 
     // A press elsewhere keeps what was typed, as on a canvas.
-    choose_menu_item(cx, "code-menu", "Rename…");
+    choose_menu_item(cx, "code-thread-menu-0", "Rename…");
     cx.simulate_input("Tokens");
     click(cx, "code-composer");
     assert_eq!(renamed(&app, cx).as_deref(), Some("Tokens"));

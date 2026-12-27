@@ -186,7 +186,7 @@ fn shift_arrows_cycle_open_chats_in_sidebar_order(cx: &mut gpui::TestAppContext)
     let cx = &mut native_text(cx);
     let (app, cx, session, folder) = open_work(cx, temp.path());
     finish_turn(cx, &app, "pinned");
-    choose_menu_item(cx, "code-menu", "Pin");
+    click(cx, "code-pin");
     open_chat(cx, &app, &folder.join("repo"));
     cx.simulate_input("Keep this draft");
     open_chat(cx, &app, &folder.join("other"));
@@ -606,7 +606,7 @@ fn settings_choose_the_default_folder_and_list_its_projects(cx: &mut gpui::TestA
     click(cx, "code-panel-close");
 
     // Neither repository has been opened here yet, so the list offers both.
-    choose_menu_item(cx, "code-menu", "Projects…");
+    choose_menu_item(cx, "code-thread-menu-0", "Projects…");
     click(cx, "code-default-folder-project-0");
     app.update(cx, |app, _| {
         let thread = app.coding.current();

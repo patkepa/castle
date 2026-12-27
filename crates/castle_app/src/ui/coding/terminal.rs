@@ -133,8 +133,9 @@ impl CastleApp {
             .debug_selector(|| "code-terminal-toggle".into())
             .accessibility_label("Toggle terminal")
             .tooltip("Toggle terminal (Ctrl+`)")
-            .size(px(28.))
-            .flex_none()
+            .flex_1()
+            .min_w_0()
+            .h(self.metrics().sidebar_row)
             .p_0()
             .toggled(open)
             .selected(open)
@@ -145,7 +146,9 @@ impl CastleApp {
                     .size(px(16.))
                     .text_color(rgb(if open { ACCENT_HOVER } else { MUTED })),
             )
+            .child(div().text_size(px(13.)).child("Terminal"))
             .on_click(cx.listener(|app, _, window, cx| {
+                app.close_sidebar_overlay(cx);
                 app.toggle_code_terminal(&ToggleTerminal, window, cx)
             }))
     }

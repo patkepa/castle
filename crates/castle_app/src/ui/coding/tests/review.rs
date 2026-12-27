@@ -445,7 +445,9 @@ fn large_files_start_collapsed_and_stay_as_they_are_left(cx: &mut gpui::TestAppC
     assert!(!collapsed(cx, "src/new.rs"));
 
     fs::write(temp.path().join("Example/src/b.rs"), lines(&[(20, "four")])).unwrap();
-    click(cx, "code-refresh");
+    assert!(cx.debug_bounds("code-refresh").is_none());
+    click(cx, "code-panel-close");
+    click(cx, "code-changes");
     assert!(!collapsed(cx, "src/new.rs"));
     session.shutdown();
 }

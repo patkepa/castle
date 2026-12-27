@@ -117,7 +117,10 @@ impl Render for CastleApp {
                     // path for the Agents shortcuts. Keep typing opt-in.
                     window.use_keyed_state("agents-focus", cx, |window, cx| {
                         cx.on_focus_lost(window, |shell: &mut gpui::FocusHandle, window, cx| {
-                            window.focus(shell, cx);
+                            // A diff comment can keep focus while it scrolls into view.
+                            if window.focused(cx).is_none() {
+                                window.focus(shell, cx);
+                            }
                         })
                         .detach();
                         self.shell_focus.clone()

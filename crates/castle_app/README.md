@@ -110,9 +110,10 @@ fallback.
   subscription. Castle never signs in to Claude itself.
 
 The first time you open Agents, choose the **Default folder** that holds your
-projects. Your first chat starts there. **New thread** opens a blank chat in
-the selected chat’s project. You can switch projects in the composer before
-your first message and send while the agent is still connecting.
+projects. Your first chat starts there. Click **+** beside **Search** at the
+top of the sidebar to start a thread in the selected chat’s project. You can
+switch projects in the composer until you send the first message. You can
+send while the agent is still connecting.
 
 The model menu in a new thread lists Codex and Claude models together, each
 with its agent’s icon. It starts on the model set in the CLI’s own
@@ -128,7 +129,7 @@ reset times.
 When Codex reports available resets, the same panel shows how many you
 have and when they expire. All times use your local time zone.
 
-Select the terminal icon beside **Usage** or press **Control + backtick** to
+Select **Terminal** beside **Usage** or press **Control + backtick** to
 open a shell below the conversation. Drag the divider to resize it. Hide the
 panel to leave commands running. The trash button ends the session.
 Chats in the same checkout share a shell within a window. Each worktree has
@@ -157,7 +158,8 @@ in it. Ask for a plan, a review or a change in the same thread. The agent can
 edit files, run commands and send source and command output to OpenAI or
 Anthropic. Inspect requests for additional access before choosing **Allow once**.
 
-Open **Agent settings** from the **…** menu.
+Right-click the chat header or open the selected thread’s **…** menu in
+the sidebar to reach **Agent settings**.
 Set the model and reasoning effort for the current agent’s new threads, or
 change **This thread** here or from the composer. The effort menu appears
 for models that offer reasoning choices. **Refresh** reloads available
@@ -183,14 +185,16 @@ composer to include an excerpt. Check the draft before sending it.
 Save reusable text under **Project context** in Agent settings.
 Try `/diff`, `/model` or `/compact`.
 
-Open **Changes** to inspect Git diffs beside the conversation. In a
-narrow window, the panel takes the conversation’s place. Comment on lines
+The header shows the thread title and Git branch. Click the green and red
+line counts to open **Changes** beside the conversation. In a narrow
+window, the panel takes the conversation’s place. Comment on lines
 or whole files. Comments wait in the composer until you send them
 together, with or without a note. Select one there to edit or delete it.
 **Stop** leaves applied edits in place and pauses the queue.
-Select a thread’s title to rename it. Use the **…** menu to pin, fork or
-archive a thread, start a worktree from a local branch or HEAD, and recover
-local text drafts.
+Select the title to rename the thread. Use the pin and archive icons on the
+right to organize it. Right-click the header to fork or compact a thread
+or start a worktree from a local branch or HEAD. In a new thread, this
+menu also offers **Projects…** to recover local text drafts.
 See [coding sessions](../../docs/gpui-agent-panel.md#agents) for permissions,
 storage and undo limits.
 

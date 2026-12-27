@@ -131,8 +131,7 @@ impl CastleApp {
         let first = thread.needs_folder(&coding.projects);
         let ready = coding.ready();
         let open = coding.open();
-        let blocked =
-            thread.waiting() || matches!(thread.activity, Activity::Resuming | Activity::Archiving);
+        let blocked = thread.blocked();
         let review = self.code_review_width(window).filter(|_| {
             open && thread.folder.is_some()
                 && thread.panel == Panel::Changes
@@ -237,7 +236,7 @@ impl CastleApp {
                     cx.stop_propagation();
                 }
             }))
-            .child(self.code_header(window, cx))
+            .child(self.code_header(cx))
             .child(
                 div()
                     .w_full()

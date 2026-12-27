@@ -190,6 +190,14 @@ pub fn work(folder: &Workspace) -> Result<Option<Status>> {
     let Some(mut status) = status(folder)? else {
         return Ok(None);
     };
+    // Git's numstat omits untracked files and needs a first commit. Count
+    // the same text we preview as an all-added patch in those cases.
+    for change in &mut status.changes {
+        if change.status == "??" || status.head.is_empty() {
+            change.added =
+                source(folder, Path::new(&change.path)).map_or(0, |text| text.lines().count());
+        }
+    }
     let Some(base) = worktrees::fork_point(folder, &status.head) else {
         return Ok(Some(status));
     };
@@ -635,6 +643,31 @@ mod tests {
         undo(&w, &before, path, &patch, &patch).unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), "one\n");
         assert_eq!(fs::read_to_string(&untouched).unwrap(), "mine");
+    }
+
+    #[test]
+    fn work_counts_new_text_files_before_and_after_the_first_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = Workspace::open(dir.path()).unwrap();
+        git(&w, &["init", "-b", "main"]).unwrap();
+        fs::write(w.path().join("first"), "one\ntwo").unwrap();
+        git(&w, &["add", "first"]).unwrap();
+        let initial = work(&w).unwrap().unwrap();
+        assert_eq!(initial.changes[0].added, 2);
+        commit(&w);
+        fs::write(w.path().join("new"), "three\n").unwrap();
+        fs::write(w.path().join("binary"), b"\0\n").unwrap();
+        let changed = work(&w).unwrap().unwrap();
+        let added = |path| {
+            changed
+                .changes
+                .iter()
+                .find(|c| c.path == path)
+                .unwrap()
+                .added
+        };
+        assert_eq!(added("new"), 1);
+        assert_eq!(added("binary"), 0);
     }
 
     #[test]

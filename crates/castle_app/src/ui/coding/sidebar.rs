@@ -7,42 +7,19 @@ use crate::{
     theme::*,
     ui::{
         actions::CycleAgentThread,
-        controls::{button, toolbar_button},
+        controls::{button, icon_button, toolbar_button},
         icons::{icon, motion::disclosure},
     },
 };
-use gpui::{
-    Anchor, AnyElement, App, Div, FontWeight, Role, SharedString, Stateful, WeakEntity, div, rgb,
+use gpui::{Anchor, AnyElement, Div, FontWeight, Role, SharedString, Stateful, div, rgb};
+use gpui_kit::component::{
+    Disableable, Selectable,
+    menu::{ContextMenuExt, DropdownMenu, PopupMenu},
 };
-use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use std::path::Path;
 
 /// Width of each hover action at the end of a row.
 const MENU_ROOM: f32 = 28.;
-
-// A menu can outlive its row, so every action looks its target up again.
-fn item(
-    app: &WeakEntity<CastleApp>,
-    label: &'static str,
-    action: impl Fn(&mut CastleApp, &mut Window, &mut Context<CastleApp>) + 'static,
-) -> PopupMenuItem {
-    let app = app.clone();
-    PopupMenuItem::new(label).on_click(move |_, window, cx| {
-        let _ = app.update(cx, |app, cx| {
-            if app.route == Route::Code {
-                action(app, window, cx);
-            }
-        });
-    })
-}
-
-fn remove_item(app: &WeakEntity<CastleApp>, path: &Path) -> PopupMenuItem {
-    let path = path.to_owned();
-    item(app, "Remove worktree…", move |app, window, cx| {
-        app.remove_checkout(path.clone(), window, cx);
-    })
-    .danger()
-}
 
 /// Adds the same menu to a right click and to a button shown on hover. Folders
 /// can share a name, so `id` has to come from something unique.
@@ -53,7 +30,7 @@ fn with_menu(
     selector: String,
     label: &str,
     archive: Option<AnyElement>,
-    build: impl Fn(PopupMenu, &App) -> PopupMenu + Clone + 'static,
+    build: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + Clone + 'static,
 ) -> AnyElement {
     let id = id.into();
     let hover = id.clone();
@@ -105,12 +82,10 @@ fn with_menu(
                             .group_hover(hover, |glyph| glyph.opacity(1.))
                             .child(icon("more", 14, MUTED)),
                     )
-                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
-                        build(menu, cx)
-                    }),
+                    .dropdown_menu_with_anchor(Anchor::TopRight, build),
             ),
         )
-        .context_menu(move |menu, _, cx| context(menu, cx))
+        .context_menu(context)
         .into_any_element()
 }
 
@@ -212,6 +187,43 @@ impl CastleApp {
             .projects
             .reveal_selected
             .set(self.sidebar_visible());
+    }
+
+    pub(in crate::ui) fn code_sidebar_actions(&self, cx: &Context<Self>) -> Div {
+        let coding = &self.coding;
+        let thread = coding.current();
+        let searching = thread.panel == Panel::Find;
+        let height = self.metrics().sidebar_row;
+        header::header_row()
+            .px_2()
+            .child(
+                toolbar_button("code-search")
+                    .debug_selector(|| "code-search".into())
+                    .flex_1()
+                    .h(height)
+                    .accessibility_label("Search threads and messages")
+                    .tooltip("Search threads and messages (⌘F)")
+                    .disabled(!coding.ready() || thread.folder.is_none() || thread.blocked())
+                    .selected(searching)
+                    .when(searching, |button| button.bg(rgb(ACTIVE)))
+                    .child(
+                        row()
+                            .w_full()
+                            .text_size(px(13.))
+                            .child(icon("search", 14, MUTED))
+                            .child("Search"),
+                    )
+                    .on_click(cx.listener(|app, _, window, cx| {
+                        app.close_sidebar_overlay(cx);
+                        app.search_code(window, cx);
+                    })),
+            )
+            .child(
+                icon_button("code-new", "plus", "New thread", false)
+                    .size(height)
+                    .disabled(!coding.open())
+                    .on_click(cx.listener(|app, _, window, cx| app.new_thread(window, cx))),
+            )
     }
 
     pub(in crate::ui) fn code_sidebar(&self, cx: &mut Context<Self>) -> Div {
@@ -334,24 +346,15 @@ impl CastleApp {
         };
         let key = thread.key();
         let archive = (status == "Done" && thread.can_archive(cx)).then(|| {
-            toolbar_button(SharedString::from(format!("code-thread-archive-{key}")))
-                .debug_selector(move || format!("code-thread-archive-{index}"))
-                .size(px(MENU_ROOM))
-                .p_0()
-                .tab_stop(false)
-                .accessibility_label(format!("Archive thread {label}"))
-                .tooltip("Archive thread")
-                .child(
-                    gpui::svg()
-                        .path(gpui_kit::assets::IconName::Archive.path())
-                        .size(px(14.))
-                        .text_color(rgb(MUTED)),
-                )
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    cx.stop_propagation();
-                    app.archive_thread(key, cx);
-                }))
-                .into_any_element()
+            self.code_archive_button(
+                SharedString::from(format!("code-thread-archive-{key}")),
+                key,
+                cx,
+            )
+            .debug_selector(move || format!("code-thread-archive-{index}"))
+            .tab_stop(false)
+            .accessibility_label(format!("Archive thread {label}"))
+            .into_any_element()
         });
         let action_width = if archive.is_some() {
             2. * MENU_ROOM
@@ -405,7 +408,6 @@ impl CastleApp {
                     app.select_thread(index, window, cx);
                 }
             }));
-        let app = cx.weak_entity();
         let reveal = index == coding.selected && coding.projects.reveal_selected.take();
         with_menu(
             Self::tab_drag_source(row, Document::AgentChat(key), label.clone(), cx),
@@ -414,23 +416,7 @@ impl CastleApp {
             format!("code-thread-menu-{index}"),
             &label,
             archive,
-            move |menu, cx| {
-                let Some(view) = app.upgrade() else {
-                    return menu;
-                };
-                let coding = &view.read(cx).coding;
-                let Some(thread) = coding.threads.iter().find(|t| t.key() == key) else {
-                    return menu;
-                };
-                let archive = item(&app, "Archive thread", move |app, _, cx| {
-                    app.archive_thread(key, cx);
-                });
-                let menu = menu.item(archive.disabled(!thread.can_archive(cx)));
-                match thread.place().filter(|place| place.in_worktree()) {
-                    Some(place) => menu.separator().item(remove_item(&app, place.checkout())),
-                    None => menu,
-                }
-            },
+            thread_menu::build(cx.weak_entity(), key),
         )
     }
 

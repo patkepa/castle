@@ -21,6 +21,7 @@ mod steps;
 mod suggestions;
 #[cfg(not(target_os = "ios"))]
 pub(super) mod terminal;
+mod thread_menu;
 pub(super) mod transcript;
 mod usage;
 mod view;
@@ -431,6 +432,11 @@ impl Thread {
     fn waiting(&self) -> bool {
         !self.approvals.is_empty() || !self.questions.is_empty()
     }
+
+    fn blocked(&self) -> bool {
+        self.waiting() || matches!(self.activity, Activity::Resuming | Activity::Archiving)
+    }
+
     fn has_draft(&self, cx: &gpui::App) -> bool {
         !self.draft.read(cx).value().is_empty()
             || !self.options.attachments.is_empty()
@@ -438,9 +444,15 @@ impl Thread {
             || !self.queue.is_empty()
             || self.steering.is_some()
     }
-    fn can_archive(&self, cx: &gpui::App) -> bool {
-        self.id.is_some() && !self.busy() && !self.repo.action && !self.has_draft(cx)
+
+    fn can_change(&self) -> bool {
+        self.id.is_some() && !self.busy() && !self.repo.action
     }
+
+    fn can_archive(&self, cx: &gpui::App) -> bool {
+        self.can_change() && !self.has_draft(cx)
+    }
+
     fn busy(&self) -> bool {
         self.activity != Activity::Idle
     }
@@ -1229,7 +1241,7 @@ impl CastleApp {
         if self.coding.ready()
             && let Some(t) = self.coding.threads.get(self.coding.selected)
             && t.folder.is_some()
-            && !t.waiting()
+            && !t.blocked()
         {
             if t.panel == Panel::Find {
                 window.focus(&t.field.focus_handle(cx), cx);
