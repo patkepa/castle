@@ -2,6 +2,7 @@
 //! an explicit action. Each thread belongs to one local CLI, which owns its
 //! conversation history.
 mod actions;
+mod attachments;
 mod changes;
 mod commands;
 mod header;
@@ -32,8 +33,8 @@ use std::{
 };
 
 use castle_runtime::coding::{
-    AccountUsage, Action, Agent, Approval, Attachment, Client, Content, Event, Item, Key, Model,
-    Options, Question, Recent, Turn, Update, Workspace,
+    AccountUsage, Action, Agent, Approval, Attachment, CastleContext, Client, Content, ContextKind,
+    Event, Item, Key, Model, Options, Question, Recent, Turn, Update, Workspace,
 };
 use gpui::{Context, Entity, Focusable, PathPromptOptions, ScrollHandle, Window, prelude::*, px};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
@@ -73,7 +74,7 @@ pub(super) struct Coding {
     ticker: Option<gpui::Task<()>>,
     dirty: bool,
     visible: bool,
-    pending_prompt: Option<String>,
+    pending_task: Option<CastleContext>,
     /// A restored thread to open once its project is.
     reopen: Option<(Agent, recovery::SavedThread)>,
     projects: projects::Projects,
@@ -155,6 +156,9 @@ struct Thread {
     files: Vec<PathBuf>,
     query: Option<String>,
     suggestions: suggestions::Suggestions,
+    /// Canvas diagrams are rendered off the UI thread, before Send is available.
+    loading_context: usize,
+    preview: Option<attachments::Preview>,
     history: Option<usize>,
     images: Vec<tempfile::TempPath>,
     archived: bool,
@@ -270,6 +274,8 @@ impl Thread {
             files: vec![],
             query: None,
             suggestions: Default::default(),
+            loading_context: 0,
+            preview: None,
             history: None,
             images: vec![],
             archived: false,
@@ -292,8 +298,17 @@ impl Thread {
 
     /// Starts over in another project.
     fn set_folder(&mut self, folder: Workspace, defaults: &settings::Selection) {
+        let first = self.folder.is_none();
         self.move_to(folder);
-        self.options = defaults.options();
+        let mut options = defaults.options();
+        if first {
+            // Implement with an agent can attach a task before setup.
+            self.options
+                .attachments
+                .retain(|a| matches!(a, Attachment::Castle(_)));
+            options.attachments = std::mem::take(&mut self.options.attachments);
+        }
+        self.options = options;
         self.images.clear();
     }
 
@@ -308,7 +323,7 @@ impl Thread {
         attachments.retain(|attachment| match attachment {
             Attachment::Path(path) => new.is_some_and(|new| path.starts_with(new)),
             Attachment::Skill { path, .. } => old.is_none_or(|old| !path.starts_with(old)),
-            Attachment::Image(_) => true,
+            Attachment::Image(_) | Attachment::Castle(_) => true,
         });
         self.repo = Default::default();
         self.review.clear();
@@ -316,7 +331,8 @@ impl Thread {
         self.panel = Panel::None;
         self.notice = None;
         self.query = None;
-        self.suggestions.open = false;
+        self.suggestions.close();
+        self.preview = None;
         self.files.clear();
         self.skills.clear();
     }
@@ -344,10 +360,11 @@ impl Thread {
         // Skills belong to one agent.
         let attachments = &mut self.options.attachments;
         attachments.retain(|a| !matches!(a, Attachment::Skill { .. }));
+        self.preview = None;
         self.skills.clear();
         self.files.clear();
         self.query = None;
-        self.suggestions.open = false;
+        self.suggestions.close();
         self.notice = None;
         self.panel = Panel::None;
         self.sync_placeholder(window, cx);
@@ -438,7 +455,8 @@ impl Thread {
     }
 
     fn has_draft(&self, cx: &gpui::App) -> bool {
-        !self.draft.read(cx).value().is_empty()
+        self.loading_context != 0
+            || !self.draft.read(cx).value().is_empty()
             || !self.options.attachments.is_empty()
             || !self.review.is_empty(cx)
             || !self.queue.is_empty()

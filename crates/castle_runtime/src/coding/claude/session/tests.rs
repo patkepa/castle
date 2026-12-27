@@ -355,6 +355,24 @@ fn reports_failures_and_successful_edits() {
 }
 
 #[test]
+fn sends_a_castle_snapshot_with_its_diagram() {
+    session!(events, emit, folder);
+    let mut session = open(&emit, &folder);
+    initialize(&mut session, plan()).unwrap();
+    session.outbox.clear();
+    let attachments = crate::coding::context::example_attachments();
+    session.send("Plan", &attachments);
+    let content = session.outbox[0]["message"]["content"].clone();
+    assert_eq!(content[0]["source"]["data"], "cG5n");
+    let text = content[1]["text"].as_str().unwrap();
+    assert_eq!(text.matches("- [ ]").count(), 4);
+    assert!(text.contains("HTTP → DB") && !text.contains("local-"));
+    assert_eq!(crate::coding::context::prompt(text), "Plan");
+    session.steer("Plan".into(), &attachments);
+    assert_eq!(session.outbox[1]["message"]["content"], content);
+}
+
+#[test]
 fn sends_images_paths_and_skills_and_keeps_clear_out() {
     session!(events, emit, folder);
     let mut session = open(&emit, &folder);

@@ -39,6 +39,39 @@ fn send(server: &mut Server<'_>, folder: &Workspace, key: Key, id: Option<&str>)
 }
 
 #[test]
+fn castle_snapshots_ride_with_the_turn_and_stay_out_of_recalled_text() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = Workspace::open(temp.path()).unwrap();
+    let mut server = connected(&|_| {}, json!({"type":"chatgpt"}));
+    let attachments = crate::coding::context::example_attachments();
+    server.action(Action::Send {
+        key: 1,
+        folder: folder.clone(),
+        id: None,
+        prompt: "Plan".into(),
+        options: Options {
+            attachments: attachments.clone(),
+            ..Default::default()
+        },
+    });
+    reply(&mut server, "thread/start", opened(&folder, "one"));
+    let params = reply(&mut server, "turn/start", json!({"turn":{"id":"a"}}));
+    let input = &params["input"];
+    let text = input[0]["text"].as_str().unwrap();
+    assert_eq!(text.matches("- [ ]").count(), 4);
+    assert!(text.contains("HTTP → DB") && !text.contains("local-"));
+    assert_eq!(input[1]["url"], "data:image/png;base64,cG5n");
+    let turn = Turn::read(&json!({"items":[{"type":"userMessage","content":input}]}));
+    assert_eq!(turn.prompt, "Plan");
+    server.action(Action::Steer {
+        key: 1,
+        prompt: "Plan".into(),
+        attachments,
+    });
+    assert_eq!(server.outbox[0]["params"]["input"], *input);
+}
+
+#[test]
 fn rejects_api_billing_and_requires_a_confirmed_chatgpt_session() {
     let events = RefCell::new(Vec::new());
     let emit = |e| events.borrow_mut().push(e);

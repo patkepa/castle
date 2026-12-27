@@ -1,15 +1,11 @@
 use super::*;
 use super::{
-    actions::attachment_label,
     settings::section,
     view::{caption, chat_text, column, row},
 };
 use crate::{
     theme::*,
-    ui::{
-        controls::{button, icon_button, primary_action, toolbar_button},
-        icons::icon,
-    },
+    ui::controls::{button, icon_button, primary_action, toolbar_button},
 };
 use gpui::{Div, FontWeight, div, rgb};
 use gpui_kit::component::{Disableable, input::Textarea};
@@ -84,7 +80,8 @@ impl CastleApp {
             ("Search threads and messages", "⌘F"),
             ("Steer a running turn", "⌘Return"),
             ("Stop a turn", "⌘."),
-            ("Files and skills", "@ and $"),
+            ("Attach files or Castle items", "@"),
+            ("Agent skills", "$"),
             (
                 "Review a branch or commit changes",
                 "/review   /commit   ·   Tab to complete",
@@ -373,42 +370,7 @@ impl CastleApp {
     }
 
     pub(super) fn code_extras(&self, t: &Thread, cx: &mut Context<Self>) -> Div {
-        let mut view = column().gap_1().max_h(px(160.));
-        if !t.options.attachments.is_empty() || !t.review.comments.is_empty() {
-            view = view.child(
-                div()
-                    .id("code-attachments")
-                    .flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .min_h_0()
-                    .max_h(px(96.))
-                    .overflow_y_scroll()
-                    .children(self.code_comment_chips(t, cx))
-                    .children(t.options.attachments.iter().enumerate().map(|(i, a)| {
-                        let label = attachment_label(a);
-                        let (glyph, path) = match a {
-                            Attachment::Skill { path, .. } => ("input", path),
-                            Attachment::Path(path) => ("document", path),
-                            Attachment::Image(path) => ("media", path),
-                        };
-                        toolbar_button(("code-remove-attachment", i))
-                            .debug_selector(move || format!("code-remove-attachment-{i}"))
-                            .max_w(px(210.))
-                            .bg(rgb(ACTIVE))
-                            .accessibility_label(format!("Remove {label}"))
-                            .tooltip(format!("Remove {}", path.display()))
-                            .child(icon(glyph, 14, MUTED))
-                            .child(div().min_w_0().truncate().text_xs().child(label))
-                            .child(icon("small-cross", 14, MUTED))
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                app.coding.current_mut().options.attachments.remove(i);
-                                app.coding.dirty = true;
-                                cx.notify();
-                            }))
-                    })),
-            );
-        }
+        let mut view = self.code_attachments(t, cx);
         if t.steering.is_some() {
             view = view.child(caption("Sending correction…"));
         }
@@ -436,7 +398,8 @@ impl CastleApp {
                     .child(
                         button("code-restore-queued", "Edit")
                             .disabled(
-                                !t.draft.read(cx).value().is_empty()
+                                t.loading_context != 0
+                                    || !t.draft.read(cx).value().is_empty()
                                     || !t.options.attachments.is_empty(),
                             )
                             .on_click(cx.listener(|app, _, window, cx| {

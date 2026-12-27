@@ -290,6 +290,7 @@ impl Turn {
                     .flatten()
                     .filter_map(|part| part["text"].as_str())
                     .collect::<String>();
+                let text = super::context::prompt(&text).to_owned();
                 if result.prompt.is_empty() {
                     result.prompt = text;
                 } else {

@@ -174,15 +174,25 @@ case, ⌘Return sends an idle draft and **Queue** schedules a follow-up.
 | ⌘Return / ⌘. | Steer the running turn / stop it |
 | ↑ / ↓ in an empty composer | Recall earlier prompts or return to an empty draft |
 | ⇧↑ / ⇧↓ or ⇧→ | Move to the previous (⇧↑) or next (⇧↓ or ⇧→) open chat in sidebar order, skipping collapsed projects. In the composer, place the cursor at the end of the draft. |
-| ↑ / ↓, then Return or Tab | Choose and attach an `@` file or `$` skill |
+| ↑ / ↓, then Return or Tab | Choose an `@` category, attach an item or select a `$` skill |
 | ⌘F / Escape | Search loaded messages and threads / close suggestions, a comment or the panel |
 | ⌘N or ⌘⇧N | Start a thread in the current project |
 | ⌘W | Archive the selected thread when idle and free of drafts |
 | ⌘⇧[ / ⌘⇧] | Select the previous or next open thread |
 
-Use the composer’s **+** menu for files, folders and images. Type `@` for
-project files or `$` for skills. Drop a note or Canvas tab onto the
-composer to include an excerpt. Check the draft before sending it.
+Type `@` and choose **Files**, **Tasks**, **Canvas**, **Notes**, **Events**
+or **People**. Type to filter the list, then click a result or press Return.
+Escape goes back one level. The **+** menu offers the same choices along
+with folders and images. Type `$` for skills.
+
+Try attaching a task and a Canvas board, then ask “Implement this task
+using the attached architecture.” Select an attachment to preview it or
+click **×** to remove it. Castle sends a copy of each selected library item
+with that message. Pick an item again to refresh the copy. A Canvas
+selection includes cards inside selected groups and the connections
+between included cards. Attach any linked notes you want the agent to read
+separately. You can also drop a note, person or Canvas tab onto the composer.
+
 Save reusable text under **Project context** in Agent settings.
 Try `/diff`, `/model` or `/compact`.
 

@@ -23,7 +23,7 @@ rig-agent = { version = "=0.47.2", default-features = false }
 rig-core = { version = "=0.47.2", default-features = false }
 rig-reqwest = "=0.47.2"
 tokio = { workspace = true, features = ["sync", "time", "process", "io-util"] }
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true

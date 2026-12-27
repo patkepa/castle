@@ -210,19 +210,41 @@ or close the thread. Closing releases it without deleting Codex history.
 On a reconnect, Castle reads the stored turns before sending a follow-up.
 
 Castle keeps agent settings, thread model choices, pinned items, project
-context, text drafts and queued messages in a local JSON cache for each
+context, drafts and queued messages in a local JSON cache for each
 CLI account, outside Castle libraries and sync. The cache may contain
-source or note excerpts.
+source, attached library text and Canvas diagrams.
 To restore a draft, start a new thread, right-click its header and choose
 **Projects…**. Review the draft before sending.
 Clipboard images expire on close. Optional notifications in the packaged
 Mac app report a status without including project or conversation text.
 
-Castle supplies no library search tool to agents. **Implement with an agent…**
-on a task fills a draft. Dropping a note or Canvas tab inserts a bounded
-excerpt, using selected Canvas nodes when available. **Save draft as
-context** in Agent settings stores text for that project. Use **Insert
-context** or the composer’s **+** menu to add it to a draft.
+Type `@` or open **+** to choose **Files**, **Tasks**, **Canvas**, **Notes**,
+**Events** or **People**. Type to narrow either list. Use ↑ and ↓ to
+highlight a result, Return or Tab to choose it, and Escape to go back.
+**Files** starts with up to 256 visible files and folders in the project root.
+Typing a path there asks the CLI for matches. All library searches stay
+in Castle. Agents receive no library search tool.
+
+Each library item becomes a removable attachment. Click its name to
+preview what will go to the agent. **Implement with an agent…** attaches
+the task and prepares a draft. Dropping a note, person or Canvas tab uses
+the same attachments. Choosing the item again refreshes its snapshot.
+Queued messages keep the version you attached. Each snapshot can contain
+up to 32,000 bytes of text.
+
+Tasks include descriptions, Markdown bodies with checklists, status,
+deadlines, people and task relationships. Notes include their Markdown
+body. Events include the schedule, description and participants. People
+include only the name, company and department.
+
+Canvas supplies a simplified diagram, card text, positions, groups and
+labelled connections. File cards identify the linked document without
+including its contents. Choose the active selection to share just those
+cards, the cards inside selected groups and the connections between them.
+Dropping a Canvas tab uses its selection when available.
+
+**Save draft as context** in Agent settings stores text for that project.
+Use **Insert context** or the composer’s **+** menu to add it to a draft.
 Review any private material before sending. **Save note** asks
 before storing a response in the current library. **New task** opens an
 editable task form.
@@ -325,10 +347,10 @@ reports either. The check repeats when a thread’s process starts, before
 the first message is sent. After an account change, Castle closes that
 account’s threads.
 
-**Processes.** Each open thread has its own process, started by the first
-message or by typing `@` or `$`. Changing the model or effort restarts it
-and resumes the conversation. Quitting Castle interrupts running turns. If
-Castle crashes or is forced to quit, Claude can still finish its current
+**Processes.** Each thread starts a process when you send its first
+message, search in **Files** or type `$`. Changing the model or effort
+restarts it and resumes the conversation. Quitting Castle interrupts
+running turns. If Castle crashes or is forced to quit, Claude can still finish its current
 turn. Background tasks and scheduled wake-ups are off, so no work starts
 after a turn ends.
 

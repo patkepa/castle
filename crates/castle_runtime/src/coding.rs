@@ -3,6 +3,7 @@
 //! working directories and prompts, never chat credentials or library tools.
 mod claude;
 mod codex;
+mod context;
 pub mod git;
 mod place;
 mod process;
@@ -17,6 +18,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use tokio::sync::{mpsc, oneshot};
 
+pub use context::{CastleContext, ContextKind};
 pub use transcript::{Content, Item, Step, StepKind, StepStatus, Turn};
 
 pub const SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "linux"));
@@ -118,6 +120,7 @@ pub enum Attachment {
     Path(PathBuf),
     Image(PathBuf),
     Skill { name: String, path: PathBuf },
+    Castle(Arc<CastleContext>),
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]

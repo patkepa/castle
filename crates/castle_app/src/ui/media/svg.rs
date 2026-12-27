@@ -28,24 +28,8 @@ pub(in crate::ui) fn decode(
     let xml = parse_svg(bytes)?;
     #[cfg(target_os = "macos")]
     let animated = thumbnail.is_none() && has_animation(&xml);
-    let remaining_raster_bytes =
-        Arc::new(AtomicU64::new(image_limits().max_alloc.unwrap_or_default()));
-    let tree = Tree::from_xmltree(&xml, &options(true, remaining_raster_bytes))?;
-    let size = tree.size();
-    let (max_width, max_height) = thumbnail.unwrap_or((MAX_IMAGE_DIMENSION, MAX_IMAGE_DIMENSION));
-    let scale = 1.0_f32
-        .min(max_width as f32 / size.width())
-        .min(max_height as f32 / size.height());
-    let width = (size.width() * scale).round().clamp(1.0, max_width as f32) as u32;
-    let height = (size.height() * scale)
-        .round()
-        .clamp(1.0, max_height as f32) as u32;
-    let mut pixmap = Pixmap::new(width, height).context("Could not allocate the SVG image.")?;
-    resvg::render(
-        &tree,
-        Transform::from_scale(scale, scale),
-        &mut pixmap.as_mut(),
-    );
+    let pixmap = rasterize(&xml, thumbnail)?;
+    let (width, height) = (pixmap.width(), pixmap.height());
     let mut pixels = pixmap.take();
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
@@ -63,6 +47,42 @@ pub(in crate::ui) fn decode(
         return Ok(DecodedImage::animated_svg(image, bytes.into()));
     }
     Ok(DecodedImage::buffered(image))
+}
+
+/// Render a self-contained diagram with an opaque background for the chat.
+pub(in crate::ui) fn diagram_png(svg: &str) -> Result<Vec<u8>> {
+    use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
+    let pixmap = rasterize(&parse_svg(svg.as_bytes())?, Some((1536, 1536)))?;
+    let mut png = Vec::new();
+    PngEncoder::new(&mut png).write_image(
+        pixmap.data(),
+        pixmap.width(),
+        pixmap.height(),
+        ExtendedColorType::Rgba8,
+    )?;
+    Ok(png)
+}
+
+fn rasterize(xml: &roxmltree::Document<'_>, thumbnail: Option<(u32, u32)>) -> Result<Pixmap> {
+    let remaining_raster_bytes =
+        Arc::new(AtomicU64::new(image_limits().max_alloc.unwrap_or_default()));
+    let tree = Tree::from_xmltree(xml, &options(true, remaining_raster_bytes))?;
+    let size = tree.size();
+    let (max_width, max_height) = thumbnail.unwrap_or((MAX_IMAGE_DIMENSION, MAX_IMAGE_DIMENSION));
+    let scale = 1.0_f32
+        .min(max_width as f32 / size.width())
+        .min(max_height as f32 / size.height());
+    let width = (size.width() * scale).round().clamp(1.0, max_width as f32) as u32;
+    let height = (size.height() * scale)
+        .round()
+        .clamp(1.0, max_height as f32) as u32;
+    let mut pixmap = Pixmap::new(width, height).context("Could not allocate the SVG image.")?;
+    resvg::render(
+        &tree,
+        Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    Ok(pixmap)
 }
 
 fn parse_svg(bytes: &[u8]) -> Result<roxmltree::Document<'_>> {

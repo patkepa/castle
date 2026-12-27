@@ -10,6 +10,12 @@ fn input(folder: &Workspace, prompt: &str, attachments: &[Attachment]) -> Result
     let mut parts = Vec::new();
     for attachment in attachments {
         match attachment {
+            Attachment::Castle(item) => {
+                if let Some(png) = &item.png {
+                    parts
+                        .push(json!({"type":"image","url":format!("data:image/png;base64,{png}")}));
+                }
+            }
             Attachment::Image(path) => {
                 ensure!(path.is_file(), "An image is no longer available.");
                 parts.push(json!({"type":"localImage","path":path}));
@@ -31,6 +37,7 @@ fn input(folder: &Workspace, prompt: &str, attachments: &[Attachment]) -> Result
             }
         }
     }
+    crate::coding::context::append(&mut text, attachments);
     parts.insert(0, json!({"type":"text","text":text,"text_elements":[]}));
     Ok(parts)
 }

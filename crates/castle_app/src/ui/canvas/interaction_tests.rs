@@ -37,7 +37,7 @@ fn canvas_fixture(
     fs::create_dir(&library).unwrap();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     if use_atlas {
-        copy_fixture(&repo.join("examples/library"), &library);
+        crate::ui::copy_example_library(&library);
     }
     let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
         crate::ui::import_test_project(&library),
@@ -98,17 +98,37 @@ fn canvas_fixture(
     (app, cx, dir)
 }
 
-fn copy_fixture(source: &Path, target: &Path) {
-    fs::create_dir_all(target).unwrap();
-    for entry in fs::read_dir(source).unwrap() {
-        let entry = entry.unwrap();
-        let destination = target.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_fixture(&entry.path(), &destination);
-        } else {
-            fs::copy(entry.path(), destination).unwrap();
-        }
-    }
+#[gpui::test]
+fn agent_selection_uses_the_open_group_and_only_its_internal_edges(cx: &mut TestAppContext) {
+    let (app, cx, _fixture) = canvas_window(cx);
+    app.update(cx, |app, _| {
+        let active = app.canvas.active.as_mut().unwrap();
+        active.document.data = JsonCanvas::parse(r#"{
+            "nodes": [
+                {"id":"group","type":"group","label":"API","x":0,"y":0,"width":500,"height":250},
+                {"id":"a","type":"text","text":"Unsaved edit","x":10,"y":30,"width":200,"height":120},
+                {"id":"b","type":"text","text":"Worker","x":250,"y":30,"width":200,"height":120},
+                {"id":"c","type":"text","text":"Private","x":450,"y":30,"width":200,"height":120}
+            ],
+            "edges":[
+                {"id":"ab","fromNode":"a","toNode":"b","label":"queue"},
+                {"id":"bc","fromNode":"b","toNode":"c","label":"private"}
+            ],
+            "castleDrawings":[{"private":true}]
+        }"#).unwrap();
+        active.selected.insert("group".into());
+        let (board, count) = app.code_canvas_selection().unwrap();
+        assert_eq!(count, 3);
+        let selection = app.code_canvas_data(&board, true).unwrap();
+        assert_eq!(selection.nodes.len(), 3);
+        assert_eq!(selection.nodes[1].text("text"), Some("Unsaved edit"));
+        assert_eq!(selection.edges.len(), 1);
+        assert_eq!(selection.edges[0].id, "ab");
+        assert!(selection.extensions.is_empty());
+        let all = app.code_canvas_data(&board, false).unwrap();
+        assert_eq!(all.nodes.len(), 4);
+        assert!(!all.extensions.is_empty());
+    });
 }
 
 fn position(

@@ -83,6 +83,7 @@ pub(super) struct CanvasState {
     views: HashMap<viewport::Board, viewport::SavedView>,
     catalog_started: bool,
     catalog_changed: bool,
+    catalog_failed: bool,
     restore_pending: bool,
     loading: bool,
     opening: bool,
@@ -180,6 +181,7 @@ impl CanvasState {
             views: HashMap::new(),
             catalog_started: false,
             catalog_changed: false,
+            catalog_failed: false,
             restore_pending: true,
             loading: false,
             opening: false,
@@ -198,6 +200,7 @@ impl CanvasState {
         self.views.clear();
         self.catalog_started = false;
         self.catalog_changed = false;
+        self.catalog_failed = false;
         self.restore_pending = true;
         self.loading = false;
         self.opening = false;
@@ -447,7 +450,7 @@ impl CastleApp {
         }
     }
 
-    fn refresh_canvas_catalog(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn refresh_canvas_catalog(&mut self, cx: &mut Context<Self>) {
         if self.canvas.loading {
             return;
         }
@@ -468,6 +471,7 @@ impl CastleApp {
                     return;
                 }
                 this.canvas.loading = false;
+                this.canvas.catalog_failed = result.is_err();
                 match result {
                     Ok(mut files) => {
                         if let Some(active) = &this.canvas.active
@@ -588,9 +592,37 @@ impl CastleApp {
         self.canvas.task_error = None;
     }
 
-    pub(super) fn code_canvas_selection(&self) -> Option<(Board, HashSet<String>)> {
+    pub(super) fn code_canvas_catalog(&self) -> Result<&[ManagedCanvas], &'static str> {
+        if self.canvas.loading {
+            Err("Loading canvases…")
+        } else if self.canvas.catalog_failed {
+            Err("Couldn’t load canvases. Reopen Canvas to retry.")
+        } else {
+            Ok(&self.canvas.files)
+        }
+    }
+
+    pub(super) fn code_canvas_selection(&self) -> Option<(Board, usize)> {
         let active = self.canvas.active.as_ref()?;
-        Some((active.board(), active.selected.clone()))
+        (!active.selected.is_empty()).then(|| (active.board(), active.movement_ids().len()))
+    }
+
+    pub(super) fn code_canvas_data(&self, board: &Board, selection: bool) -> Option<JsonCanvas> {
+        let active = self
+            .canvas
+            .active
+            .as_ref()
+            .filter(|a| a.board() == *board)?;
+        let mut data = active.document.data.clone();
+        if selection {
+            let ids = active.movement_ids();
+            data.nodes.retain(|node| ids.contains(&node.id));
+            data.edges
+                .retain(|edge| ids.contains(&edge.from_node) && ids.contains(&edge.to_node));
+            // Board-level ink can belong to unselected cards.
+            data.extensions.clear();
+        }
+        Some(data)
     }
 
     pub(super) fn current_board(&self) -> Option<Board> {

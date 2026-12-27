@@ -26,7 +26,10 @@ impl Thread {
         window: &mut Window,
         cx: &mut Context<CastleApp>,
     ) {
-        self.suggestions.open = false;
+        self.suggestions.close();
+        self.preview = None;
+        self.query = None;
+        self.files.clear();
         self.draft.update(cx, |draft, cx| {
             let end = text.len();
             draft.set_value(text, window, cx);
@@ -96,7 +99,7 @@ impl CastleApp {
         }
         if self.route == Route::Code
             && (self.finish_code_rename(false, window, cx)
-                || self.dismiss_suggestions(cx)
+                || self.dismiss_suggestions(window, cx)
                 || self.escape_comment(window, cx))
         {
             return true;
@@ -112,53 +115,6 @@ impl CastleApp {
             return true;
         }
         false
-    }
-
-    pub(super) fn code_suggest(&mut self, input: Entity<TextareaState>, cx: &mut Context<Self>) {
-        let Some(t) = self.coding.threads.iter_mut().find(|t| t.draft == input) else {
-            return;
-        };
-        let Some(folder) = t.folder.clone() else {
-            return;
-        };
-        // Slash suggestions are local, including while the CLI connects.
-        t.suggestions.reset();
-        let draft = input.read(cx).value();
-        if commands::branch_query(&draft) == Some("") {
-            t.repo.refresh = true;
-        }
-        // Asking now would lose the question. The next key asks again.
-        let backend = match t.agent {
-            Agent::Codex => &self.coding.codex,
-            Agent::Claude => &self.coding.claude,
-        };
-        if !backend.ready() {
-            return;
-        }
-        let (_, term) = suggestions::term(input.read(cx));
-        // A branch can begin with @ or $ too.
-        if commands::branch_query(&draft).is_some() {
-            t.query = None;
-            t.files.clear();
-            return;
-        }
-        let query = term.strip_prefix('@').map(str::to_string);
-        let key = t.key();
-        let skills = term.starts_with('$') && t.skills.is_empty();
-        if t.query != query {
-            t.files.clear();
-            t.query = query.clone();
-            if let Some(query) = query {
-                self.coding.send(Action::Files {
-                    key,
-                    folder: folder.clone(),
-                    query,
-                });
-            }
-        }
-        if skills {
-            self.coding.send(Action::Skills { key, folder });
-        }
     }
 
     pub(super) fn set_code_panel(
@@ -199,7 +155,7 @@ impl CastleApp {
             return;
         }
         let thread = self.coding.current();
-        if thread.folder.is_none() || thread.waiting() || thread.repo.action {
+        if thread.picking(cx) || thread.folder.is_none() || thread.waiting() || thread.repo.action {
             return;
         }
         let key = thread.key();
@@ -253,7 +209,11 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) {
         let t = self.coding.current_mut();
-        if t.activity != Activity::Working || t.waiting() || (steer && t.steering.is_some()) {
+        if t.picking(cx)
+            || t.activity != Activity::Working
+            || t.waiting()
+            || (steer && t.steering.is_some())
+        {
             return;
         }
         let key = t.key();
@@ -801,6 +761,7 @@ impl CastleApp {
 
 pub(super) fn attachment_label(attachment: &Attachment) -> String {
     match attachment {
+        Attachment::Castle(item) => item.title.clone(),
         Attachment::Skill { name, .. } => format!("${name}"),
         Attachment::Image(path) | Attachment::Path(path) => path
             .file_name()

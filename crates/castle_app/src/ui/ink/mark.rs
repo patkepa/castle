@@ -251,6 +251,26 @@ impl Mark {
         ])
     }
 
+    /// A diagram needs only the validated stroke, without edit metadata.
+    pub(in crate::ui) fn write_svg(&self, out: &mut String) {
+        let opacity = if self.kind == Kind::Highlighter {
+            0.4
+        } else {
+            1.
+        };
+        let color = self.color;
+        let width = self.width;
+        let (x, y) = self.points[0];
+        write!(out, r##"<path stroke="#{color:06x}" stroke-width="{width}" opacity="{opacity}" stroke-linecap="round" stroke-linejoin="round" fill="none" d="M{x},{y} L{x},{y}"##).unwrap();
+        for &(x, y) in &self.points[1..] {
+            write!(out, " {x},{y}").unwrap();
+        }
+        if let Some([(a, b), (c, d), (e, f)]) = self.arrowhead() {
+            write!(out, " M{a},{b} L{c},{d} {e},{f}").unwrap();
+        }
+        out.push_str("\"/>");
+    }
+
     #[cfg(target_os = "macos")]
     pub(in crate::ui) fn web_path(&self) -> Value {
         json!({

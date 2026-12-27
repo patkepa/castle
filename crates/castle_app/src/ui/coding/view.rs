@@ -371,7 +371,7 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> Div {
         let focused = thread.draft.focus_handle(cx).is_focused(window);
-        let empty = thread.message_text(cx).is_empty();
+        let empty = thread.picking(cx) || thread.message_text(cx).is_empty();
         let action = if thread.busy() {
             self.code_stop(thread, cx)
         } else if empty || thread.folder.is_none() || self.chooser_open || thread.repo.action {
@@ -505,8 +505,17 @@ impl CastleApp {
                 let Some(view) = app.upgrade() else {
                     return menu;
                 };
+                let mut menu = menu.min_w(px(195.));
+                for category in super::suggestions::Category::ALL {
+                    menu = menu.item(
+                        thread_item(&app, key, category.label(), move |app, window, cx| {
+                            app.pick_category(Some(category), window, cx);
+                        })
+                        .icon(Icon::empty().path(format!("16/{}", category.icon()))),
+                    );
+                }
                 let menu = menu
-                    .min_w(px(195.))
+                    .separator()
                     .item(thread_item(
                         &app,
                         key,
