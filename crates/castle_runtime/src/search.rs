@@ -253,10 +253,11 @@ impl LibrarySearch {
             None => None,
         };
         if let Some(runtime) = &embeddings
-            && !index.metadata().semantic_available
             && current.as_ref().is_none_or(|published| {
                 published.index.metadata().source_fingerprint != projection.source_fingerprint
             })
+            // The model can change independently of the Markdown snapshot.
+            && !index.has_embedding_version(runtime.input_version()).unwrap_or(false)
         {
             let _ = runtime.schedule(projection);
         }

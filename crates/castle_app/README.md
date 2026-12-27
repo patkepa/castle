@@ -434,8 +434,8 @@ Select Library again to return to its home page.
 
 Keyword search works immediately. On macOS, enable **Semantic search for chat**
 in the project chooser or Settings to let chat find notes by meaning. The next project you
-open uses a one-time model download of about 465 MiB. This setting stays on
-your device. Installations with a complete model cache keep it enabled.
+open uses a one-time model download of about 129 MiB. This setting stays on
+your device. Existing full-precision installations reuse their cached model offline. New downloads use 8-bit weights.
 
 ## Package for macOS
 
