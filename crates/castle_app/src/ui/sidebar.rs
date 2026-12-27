@@ -5,8 +5,8 @@ mod motion;
 
 use castle_runtime::UpdateViewPreference;
 use gpui::{
-    AnyElement, Context, Div, FontWeight, Pixels, Role, SharedString, Stateful, Window, div,
-    prelude::*, px, rgb, rgba,
+    AnyElement, Context, Div, FontWeight, Role, SharedString, Stateful, Window, div, prelude::*,
+    px, rgb, rgba,
 };
 use gpui_kit::component::{
     Disableable,
@@ -18,8 +18,7 @@ pub(super) use motion::SidebarMotion;
 use super::{CastleApp, actions, icons::motion as glyph, top_bar::TOP_BAR_HEIGHT};
 use crate::{route::Route, theme::*};
 
-const SIDEBAR_WIDTH: f32 = 240.;
-pub(super) const SIDEBAR_ROW_HEIGHT: Pixels = px(30.);
+pub(super) const SIDEBAR_WIDTH: f32 = 240.;
 /// Below this width the sidebar opens over the page instead of beside it.
 const BESIDE_MIN_WIDTH: f32 = 800.;
 /// How dark the page gets under an open sidebar, out of 255.
@@ -199,7 +198,9 @@ impl CastleApp {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.library_state.preferences().auto_hide_sidebar
+        if pointer.x < px(0.)
+            || pointer.y < px(0.)
+            || !self.library_state.preferences().auto_hide_sidebar
             || self.sidebar_app().is_none()
             || self.people_search_focused(window, cx)
         {
@@ -217,8 +218,7 @@ impl CastleApp {
         }
     }
 
-    /// The top bar button that shows or hides the sidebar. iPad has no other
-    /// way to do so without a keyboard. It keeps its place on pages without a
+    /// The top bar button that shows or hides the sidebar. It keeps its place on pages without a
     /// sidebar, so the app names beside it stay put.
     pub(super) fn sidebar_toggle(&self, cx: &Context<Self>) -> Button {
         let available = self.sidebar_app().is_some();
@@ -234,7 +234,7 @@ impl CastleApp {
             .debug_selector(|| "sidebar-toggle".into())
             .ghost()
             .flex_none()
-            .size(px(30.))
+            .size(px(if self.on_tablet() { 44. } else { 30. }))
             .p_0()
             .rounded(px(6.))
             .accessibility_label(label)
@@ -334,6 +334,10 @@ impl CastleApp {
                     self.library_context_target(panel, self.route.clone(), true, cx)
                 })
                 .debug_selector(|| "castle-sidebar".into())
+                .when(
+                    self.on_tablet() && self.sidebar_visible() && self.can_navigate_from_shell(),
+                    |panel| panel.on_scroll(cx.listener(Self::swipe_sidebar)),
+                )
                 .track_focus(&self.focus_regions.sidebar)
                 .on_action(cx.listener(|_, _: &actions::OpenSelected, _, cx| cx.stop_propagation()))
                 .w(px(SIDEBAR_WIDTH))
@@ -383,7 +387,7 @@ impl CastleApp {
             .flex()
             .items_center()
             .gap_2()
-            .min_h(SIDEBAR_ROW_HEIGHT)
+            .min_h(self.metrics().sidebar_row)
             .px_2()
             .rounded_md()
             .cursor_pointer()

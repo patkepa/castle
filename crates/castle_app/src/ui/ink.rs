@@ -3,6 +3,8 @@
 mod dock;
 mod layer;
 pub(super) mod mark;
+mod nib;
+pub(super) mod pencil;
 mod saving;
 mod surface;
 mod tools;
@@ -10,6 +12,7 @@ mod tools;
 pub(super) use dock::{Page, next_edge};
 pub(super) use layer::{Change, Frame, Layer};
 pub(super) use mark::{Kind, Mark, Position};
+pub(super) use nib::Nib;
 pub(super) use saving::Saves;
 pub(super) use surface::{Pointer, keys, surface};
 pub(super) use tools::{Action, Tool, ToolbarLayout, Tools, toolbar};

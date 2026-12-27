@@ -585,6 +585,7 @@ impl CastleApp {
             (Mode::Map, "Map", "Map"),
         ];
         super::controls::view_switcher(
+            self,
             "people-view-selection",
             modes
                 .iter()

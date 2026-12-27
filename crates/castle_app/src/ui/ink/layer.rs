@@ -1,6 +1,6 @@
 //! Strokes that are pinned to places on a page. The page says where each
 //! place is on the screen, so ink follows it when the layout changes.
-use super::{ERASER_RADIUS, Mark, Position, Tool, Tools};
+use super::{ERASER_RADIUS, Mark, Nib, Position, Tool, Tools};
 use crate::ui::canvas::{geometry::Rect, viewport::CanvasViewport};
 use castle_runtime::{DrawingChange, DrawingFile, DrawingPage};
 use gpui::{Bounds, ContentMask, Pixels, Point, Window, point, px};
@@ -13,7 +13,7 @@ use std::{
     rc::Rc,
 };
 
-const SCREEN: CanvasViewport = CanvasViewport {
+pub(super) const SCREEN: CanvasViewport = CanvasViewport {
     x: 0.,
     y: 0.,
     zoom: 1.,
@@ -267,13 +267,14 @@ impl<P: Clone> Layer<P> {
         &mut self,
         tools: &Tools,
         at: Point<Pixels>,
+        nib: Option<Nib>,
         (pin, frame): (P, Frame),
         frame_of: impl Fn(&P) -> Option<Frame>,
     ) {
         self.draft = match tools.tool {
             Some(Tool::Draw(kind)) => Some(Draft::Draw {
                 pin,
-                mark: tools.mark(kind, 1., frame.local(at)),
+                mark: tools.mark(kind, 1., frame.local(at), nib),
                 frame,
             }),
             Some(Tool::Erase) => Some(Draft::Erase {
@@ -282,19 +283,27 @@ impl<P: Clone> Layer<P> {
             }),
             None => None,
         };
-        self.extend(at, false, frame_of);
+        self.extend(at, false, nib, frame_of);
+    }
+
+    #[cfg(any(target_os = "ios", test))]
+    pub(in crate::ui) fn correct(&mut self, nib: Nib) {
+        if let Some(Draft::Draw { mark, .. }) = &mut self.draft {
+            mark.correct(nib);
+        }
     }
 
     pub(in crate::ui) fn extend(
         &mut self,
         at: Point<Pixels>,
         last: bool,
+        nib: Option<Nib>,
         frame_of: impl Fn(&P) -> Option<Frame>,
     ) {
         match &mut self.draft {
             Some(Draft::Draw { pin, frame, mark }) => {
                 *frame = frame_of(pin).unwrap_or(*frame);
-                mark.extend_scaled(frame.local(at), frame.scale, last);
+                mark.extend_scaled(frame.local(at), frame.scale, last, nib);
             }
             Some(Draft::Erase { previous, removed }) => {
                 for stroke in &self.strokes {
@@ -325,7 +334,7 @@ impl<P: Clone> Layer<P> {
         frame_of: impl Fn(&P) -> Option<Frame>,
         settle: impl FnOnce(Bounds<Pixels>) -> Option<(P, Frame)>,
     ) -> Option<Change<P>> {
-        self.extend(at, true, frame_of);
+        self.extend(at, true, None, frame_of);
         let step = match self.draft.take()? {
             Draft::Draw { pin, frame, mark } => {
                 if !mark.complete() {

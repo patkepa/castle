@@ -51,6 +51,7 @@ impl CastleApp {
                         this.select_task_group(group.clone(), cx);
                         this.focus_shell(window, cx);
                     }))
+                    .map(|row| self.lift_row(row))
             }))
             .child(
                 div().mt_1().flex().child(

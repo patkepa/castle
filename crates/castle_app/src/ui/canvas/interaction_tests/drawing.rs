@@ -734,3 +734,36 @@ fn web_ink_survives_export_and_is_inactive_on_a_different_page(cx: &mut TestAppC
             .contains_key("castleDrawings")
     );
 }
+
+#[gpui::test]
+fn pencil_cancellation_and_card_ink_share_board_history(cx: &mut TestAppContext) {
+    use crate::ui::ink::{Pointer, pencil};
+    let (app, cx, _dir) = canvas_window(cx);
+    let start = position(&app, cx, 50, 60);
+    let end = position(&app, cx, 100, 60);
+    let original = data(&app, cx);
+    click(cx, "canvas-pen");
+    for finish in [Pointer::Cancel, Pointer::Up] {
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                pencil::test_stroke(start, end, finish, |event, at| {
+                    app.draw_on_canvas(event, at, window, cx)
+                });
+            });
+        });
+        if finish == Pointer::Cancel {
+            assert_eq!(data(&app, cx), original);
+        }
+    }
+    let drawn = data(&app, cx);
+    let mark = &drawn.nodes[0].properties["castleDrawings"][0];
+    assert_eq!(mark["nibs"], "a0002d00");
+    assert_eq!(
+        JsonCanvas::parse(&drawn.serialize().unwrap()).unwrap(),
+        drawn
+    );
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(data(&app, cx), original);
+    cx.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(data(&app, cx), drawn);
+}

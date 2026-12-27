@@ -650,3 +650,24 @@ fn a_damaged_drawing_file_is_reported_and_kept(cx: &mut TestAppContext) {
         assert!(!page.app.read_with(page.cx, is_shown));
     });
 }
+
+#[gpui::test]
+fn pencil_pressure_stays_with_its_day(cx: &mut TestAppContext) {
+    use crate::ui::ink::{Pointer, pencil};
+    Project::new().desktop(cx, 1240., |page| {
+        page.click("calendar-draw");
+        let start = page.slot(23, 600, 0.3);
+        let end = page.slot(23, 600, 0.7);
+        page.cx.update(|window, cx| {
+            page.app.update(cx, |app, cx| {
+                pencil::test_stroke(start, end, Pointer::Up, |event, at| {
+                    app.draw_on_calendar(event, at, window, cx)
+                });
+            });
+        });
+        let strokes = page.strokes();
+        assert_eq!(strokes.len(), 1);
+        assert_eq!(strokes[0]["nibs"], "a0002d00");
+        assert_eq!(strokes[0]["pin"]["date"], "2026-12-23");
+    });
+}

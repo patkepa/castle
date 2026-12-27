@@ -12,7 +12,7 @@ use widget::{Clip, Widget};
 
 pub(super) use super::super::ink::Tool;
 use super::{
-    super::ink::{self, Action, ERASER_RADIUS, Kind, Mark, ToolbarLayout, Tools},
+    super::ink::{self, Action, ERASER_RADIUS, Kind, Mark, Nib, Pointer, ToolbarLayout, Tools},
     CastleApp, JsonCanvas, OpenCanvas,
     geometry::Rect,
     gestures::SurfaceGesture,
@@ -92,10 +92,16 @@ pub(super) enum Draft {
 }
 
 impl Draft {
-    pub(super) fn update(&mut self, board: &OpenCanvas, to: (f64, f64), last: bool) {
+    pub(super) fn update(
+        &mut self,
+        board: &OpenCanvas,
+        to: (f64, f64),
+        last: bool,
+        nib: Option<Nib>,
+    ) {
         let zoom = board.viewport.zoom;
         match self {
-            Self::Draw { mark, .. } => mark.extend(to, zoom, last),
+            Self::Draw { mark, .. } => mark.extend_scaled(to, (zoom, zoom), last, nib),
             Self::Erase { previous, removed } => {
                 let radius = ERASER_RADIUS / zoom;
                 let sweep = Rect::around(*previous, radius).union(Rect::around(to, radius));
@@ -165,7 +171,7 @@ impl Removed {
 }
 
 impl OpenCanvas {
-    fn begin_drawing(&mut self, position: Point<Pixels>) {
+    fn begin_drawing(&mut self, position: Point<Pixels>, nib: Option<Nib>) {
         let Some(tool) = self.drawing.tool else {
             return;
         };
@@ -176,14 +182,14 @@ impl OpenCanvas {
         let mut draft = match tool {
             Tool::Draw(kind) => Draft::Draw {
                 start: self.widget_at(start).map(|node| node.id.clone()),
-                mark: self.drawing.mark(kind, self.viewport.zoom, start),
+                mark: self.drawing.mark(kind, self.viewport.zoom, start, nib),
             },
             Tool::Erase => Draft::Erase {
                 previous: start,
                 removed: Removed::default(),
             },
         };
-        draft.update(self, start, false);
+        draft.update(self, start, false, nib);
         self.gesture = Some(SurfaceGesture::Drawing(draft));
     }
 
@@ -333,7 +339,7 @@ impl CastleApp {
         let Some(board) = &mut self.canvas.active else {
             return;
         };
-        draft.update(board, board.canvas_world_point(Some(position)), true);
+        draft.update(board, board.canvas_world_point(Some(position)), true, None);
         match draft.commit(board) {
             Ok(true) => self.change_canvas(cx),
             Ok(false) => {}
@@ -342,16 +348,40 @@ impl CastleApp {
         cx.notify();
     }
 
-    pub(super) fn drawing_input(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn drawing_input(
+        &self,
+        board: &OpenCanvas,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let draw = cx.weak_entity();
+        let choose = draw.clone();
+        let pencil = ink::pencil::overlay(
+            &board.drawing,
+            &board.focus,
+            window,
+            cx,
+            move |pointer, at, window, cx| {
+                draw.update(cx, |app, cx| app.draw_on_canvas(pointer, at, window, cx))
+                    .unwrap_or(false)
+            },
+            move |action, window, cx| {
+                let _ = choose.update(cx, |app, cx| app.use_drawing_tools(action, window, cx));
+            },
+        );
         div()
             .absolute()
             .inset_0()
             .block_mouse_except_scroll()
             .cursor_crosshair()
+            .children(pencil)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
+                    if ink::pencil::finger_tap(window) {
+                        return;
+                    }
                     let Some(board) = &mut this.canvas.active else {
                         return;
                     };
@@ -359,7 +389,7 @@ impl CastleApp {
                     if board.space_pan {
                         this.begin_canvas_surface(event, window, cx);
                     } else {
-                        board.begin_drawing(event.position);
+                        board.begin_drawing(event.position, None);
                         cx.notify();
                     }
                 }),
@@ -377,7 +407,7 @@ impl CastleApp {
         let Some(board) = &mut self.canvas.active else {
             return;
         };
-        match event.phase {
+        let pointer = match event.phase {
             TouchPhase::Started => {
                 board
                     .touch
@@ -385,25 +415,62 @@ impl CastleApp {
                 if !on_board || board.drawing.tool.is_none() {
                     return;
                 }
-                window.prevent_default();
-                board.focus.focus(window, cx);
-                board.begin_drawing(event.start_position);
-            }
-            phase => {
-                let gesture = board.gesture.take();
-                let Some(SurfaceGesture::Drawing(mut draft)) = gesture else {
-                    board.gesture = gesture;
+                if ink::pencil::only() {
+                    cx.stop_propagation();
                     return;
-                };
-                if phase == TouchPhase::Moved {
-                    draft.update(board, board.canvas_world_point(Some(event.position)), false);
+                }
+                window.prevent_default();
+                Pointer::Down(None)
+            }
+            TouchPhase::Moved => Pointer::Move(None),
+            TouchPhase::Ended => Pointer::Up,
+            TouchPhase::Cancelled => Pointer::Cancel,
+        };
+        if self.draw_on_canvas(pointer, event.position, window, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    pub(super) fn draw_on_canvas(
+        &mut self,
+        pointer: Pointer,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(board) = &mut self.canvas.active else {
+            return false;
+        };
+        match pointer {
+            Pointer::Down(nib) => {
+                if board.drawing.tool.is_none() {
+                    return false;
+                }
+                board.focus.focus(window, cx);
+                board.begin_drawing(at, nib);
+            }
+            _ if !matches!(board.gesture, Some(SurfaceGesture::Drawing(_))) => return false,
+            Pointer::Move(nib) => {
+                if let Some(SurfaceGesture::Drawing(mut draft)) = board.gesture.take() {
+                    draft.update(board, board.canvas_world_point(Some(at)), false, nib);
                     board.gesture = Some(SurfaceGesture::Drawing(draft));
-                } else if phase == TouchPhase::Ended {
-                    self.finish_drawing(draft, event.position, cx);
                 }
             }
+            #[cfg(any(target_os = "ios", test))]
+            Pointer::Correct(nib) => {
+                if let Some(SurfaceGesture::Drawing(Draft::Draw { mark, .. })) = &mut board.gesture
+                {
+                    mark.correct(nib);
+                }
+            }
+            Pointer::Up => {
+                if let Some(SurfaceGesture::Drawing(draft)) = board.gesture.take() {
+                    self.finish_drawing(draft, at, cx);
+                }
+            }
+            Pointer::Cancel => board.gesture = None,
         }
-        cx.stop_propagation();
         cx.notify();
+        true
     }
 }

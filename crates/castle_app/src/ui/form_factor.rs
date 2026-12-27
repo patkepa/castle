@@ -13,7 +13,9 @@ use super::CastleApp;
 /// layout; only UIKit's phone idiom gets the phone one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum FormFactor {
+    #[cfg_attr(target_os = "ios", allow(dead_code))]
     Desktop,
+    Tablet,
     Phone,
 }
 
@@ -27,9 +29,12 @@ impl FormFactor {
                 fn castle_is_phone() -> bool;
             }
             if unsafe { castle_is_phone() } {
-                return Self::Phone;
+                Self::Phone
+            } else {
+                Self::Tablet
             }
         }
+        #[cfg(not(target_os = "ios"))]
         Self::Desktop
     }
 
@@ -40,6 +45,7 @@ impl FormFactor {
     pub(in crate::ui) fn metrics(self) -> &'static Metrics {
         match self {
             Self::Desktop => &DESKTOP_METRICS,
+            Self::Tablet => &TABLET_METRICS,
             Self::Phone => &PHONE_METRICS,
         }
     }
@@ -47,6 +53,7 @@ impl FormFactor {
     pub(in crate::ui) fn policy(self) -> &'static Policy {
         match self {
             Self::Desktop => &DESKTOP_POLICY,
+            Self::Tablet => &TABLET_POLICY,
             Self::Phone => &PHONE_POLICY,
         }
     }
@@ -83,6 +90,7 @@ pub(in crate::ui) struct Metrics {
     /// Height of a row listing a related task, and of a picker choice.
     pub task_relation_row: Pixels,
     pub canvas_action: Pixels,
+    pub sidebar_row: Pixels,
 }
 
 const DESKTOP_METRICS: Metrics = Metrics {
@@ -104,6 +112,14 @@ const DESKTOP_METRICS: Metrics = Metrics {
     controls_fill_width: false,
     task_relation_row: px(28.),
     canvas_action: px(32.),
+    sidebar_row: px(30.),
+};
+
+const TABLET_METRICS: Metrics = Metrics {
+    sidebar_row: px(44.),
+    task_relation_row: px(44.),
+    canvas_action: px(36.),
+    ..DESKTOP_METRICS
 };
 
 const PHONE_METRICS: Metrics = Metrics {
@@ -125,6 +141,7 @@ const PHONE_METRICS: Metrics = Metrics {
     controls_fill_width: true,
     task_relation_row: px(44.),
     canvas_action: px(36.),
+    sidebar_row: px(44.),
 };
 
 /// Behaviour that differs between layouts.
@@ -159,8 +176,12 @@ const DESKTOP_POLICY: Policy = Policy {
     chat_searches_library: false,
     fixed_list_view: false,
     library_creation_buttons: true,
-    // iPad shares the Mac layout and uses UIKit's keyboard API.
-    requests_virtual_keyboard: cfg!(target_os = "ios"),
+    requests_virtual_keyboard: false,
+};
+
+const TABLET_POLICY: Policy = Policy {
+    requests_virtual_keyboard: true,
+    ..DESKTOP_POLICY
 };
 
 const PHONE_POLICY: Policy = Policy {
@@ -175,26 +196,20 @@ const PHONE_POLICY: Policy = Policy {
 };
 
 impl CastleApp {
-    /// The window's layout, which follows from whether it has phone
-    /// navigation.
-    pub(in crate::ui) fn form_factor(&self) -> FormFactor {
-        if self.phone.is_some() {
-            FormFactor::Phone
-        } else {
-            FormFactor::Desktop
-        }
+    pub(in crate::ui) fn on_tablet(&self) -> bool {
+        self.form_factor == FormFactor::Tablet
     }
 
     pub(in crate::ui) fn on_phone(&self) -> bool {
-        self.form_factor().is_phone()
+        self.form_factor.is_phone()
     }
 
     pub(in crate::ui) fn metrics(&self) -> &'static Metrics {
-        self.form_factor().metrics()
+        self.form_factor.metrics()
     }
 
     pub(in crate::ui) fn policy(&self) -> &'static Policy {
-        self.form_factor().policy()
+        self.form_factor.policy()
     }
 
     /// The bottom padding that keeps a scroll view's last row clear of the
@@ -214,7 +229,7 @@ mod tests {
 
     #[test]
     fn deleting_without_confirmation_always_offers_undo() {
-        for form_factor in [FormFactor::Desktop, FormFactor::Phone] {
+        for form_factor in [FormFactor::Desktop, FormFactor::Tablet, FormFactor::Phone] {
             let policy = form_factor.policy();
             assert!(
                 policy.confirms_task_delete || policy.task_toasts,

@@ -247,6 +247,7 @@ impl CastleApp {
             .gap_1()
             .flex_none()
             .child(view_switcher(
+                self,
                 "tasks-view-selection",
                 usize::from(mode == TaskViewMode::Kanban),
                 [

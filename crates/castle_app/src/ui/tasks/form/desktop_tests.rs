@@ -598,3 +598,54 @@ fn return_in_a_group_name_submits_the_group_and_keeps_the_task_list_open(
         });
     });
 }
+
+#[gpui::test]
+fn tablet_task_swipe_preserves_confirmation_and_saves_completion(cx: &mut gpui::TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point};
+    let saved = exercise_tasks(cx, |app, cx, _| {
+        cx.update(|window, cx| {
+            cx.set_reduce_motion(true);
+            app.update(cx, |app, cx| {
+                app.form_factor = crate::ui::form_factor::FormFactor::Tablet;
+                cx.notify();
+            });
+            window.render_frame(cx);
+        });
+        let name = "task-list-task_next";
+        let rest = cx.debug_bounds(name).unwrap();
+        let swipe = |cx: &mut gpui::VisualTestContext, dx, end| {
+            for (touch_phase, x) in [(TouchPhase::Started, dx), (end, 0.)] {
+                cx.simulate_event(ScrollEvent {
+                    position: rest.center(),
+                    delta: ScrollDelta::Pixels(point(px(x), px(0.))),
+                    touch_phase,
+                    source: ScrollSource::Touch,
+                    ..Default::default()
+                });
+                cx.run_until_parked();
+            }
+        };
+        swipe(cx, 99., TouchPhase::Cancelled);
+        assert!(app.read_with(cx, |app, _| app.tasks.busy.is_empty()));
+        swipe(cx, -420., TouchPhase::Ended);
+        assert!(cx.debug_bounds(name).unwrap().left() < rest.left());
+        app.read_with(cx, |app, _| {
+            assert_eq!(app.tasks.pending_delete, None);
+            assert!(app.tasks.busy.is_empty());
+        });
+        let trash = cx.debug_bounds("swipe-trash").unwrap().center();
+        cx.simulate_click(trash, Default::default());
+        cx.run_until_parked();
+        assert!(
+            app.read_with(cx, |app, _| app.tasks.pending_delete.as_deref()
+                == Some("task_next"))
+        );
+        swipe(cx, 100., TouchPhase::Ended);
+        assert!(cx.debug_bounds("swipe-trash").is_none());
+        assert!(app.read_with(cx, |app, _| app.tasks.pending_delete.is_none()));
+        assert_eq!(cx.debug_bounds(name).unwrap(), rest);
+        swipe(cx, 100., TouchPhase::Ended);
+    });
+    let task = saved.tasks.iter().find(|t| t.id == "task_next").unwrap();
+    assert_eq!(task.status, TaskStatus::Done);
+}

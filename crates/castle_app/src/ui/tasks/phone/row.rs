@@ -166,7 +166,7 @@ impl CastleApp {
             .active(|row| row.bg(rgb(HOVER)))
             .on_click(cx.listener(move |this, _, window, cx| {
                 // A tap while a row shows its actions only puts them away.
-                if !this.close_phone_swipe(cx) {
+                if !this.close_task_swipe(cx) {
                     this.select_task(&id, window, cx);
                 }
             }))
@@ -235,7 +235,7 @@ impl CastleApp {
                         )
                     }),
             );
-        let track = self.phone_swipeable(task, row, cx);
+        let track = self.swipeable_task(task, row, cx);
         self.task_context_menu(track, task, cx).into_any_element()
     }
 

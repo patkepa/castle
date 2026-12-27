@@ -8,14 +8,12 @@ mod list;
 mod pickers;
 mod row;
 mod saving;
-mod swipe;
 mod toast;
 
 pub(super) use detail::{DetailRow, TaskDetail};
 pub(super) use list::PhoneList;
 pub(super) use row::FreshTask;
 pub(super) use saving::TaskDraft;
-pub(super) use swipe::RowSwipe;
 pub(super) use toast::{TaskToast, TaskUndo};
 
 use super::*;

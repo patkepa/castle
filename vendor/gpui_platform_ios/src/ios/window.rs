@@ -10,6 +10,8 @@
 //! The window is backed by a UIWindow containing a UIViewController
 //! whose view hosts a CAMetalLayer.
 
+pub mod pencil;
+
 use super::events::*;
 use super::text_input::TextInputView;
 use super::{CallbackSlot, IosDisplay, platform::IosPlatformState};
@@ -41,8 +43,9 @@ use objc2_ui_kit::{
 };
 use objc2_ui_kit::{
     UICornerConfiguration, UICornerRadius, UIEvent, UIGestureRecognizer,
-    UIGestureRecognizerDelegate, UIPanGestureRecognizer, UIRectCorner, UIRectEdge, UIScreen,
-    UIScreenEdgePanGestureRecognizer, UIScrollTypeMask, UITouch, UITraitCollection,
+    UIGestureRecognizerDelegate, UIGestureRecognizerState, UIHoverGestureRecognizer,
+    UIPanGestureRecognizer, UIPencilInteraction, UIRectCorner, UIRectEdge, UIScreen,
+    UIScreenEdgePanGestureRecognizer, UIScrollTypeMask, UITouch, UITouchType, UITraitCollection,
     UITraitEnvironment, UIUserInterfaceLayoutDirection, UIUserInterfaceStyle, UIView,
     UIViewAutoresizing, UIViewController, UIWindow, UIWindowScene,
 };
@@ -188,6 +191,25 @@ define_class!(
             self.handle_touches(touches, event);
         }
 
+        #[unsafe(method(touchesEstimatedPropertiesUpdated:))]
+        fn touches_updated(&self, touches: &NSSet<UITouch>) {
+            self.ivars().with_window(|window| {
+                if let Some(pencil) = window.pencil.get() {
+                    pencil.corrections(self, touches);
+                }
+            });
+        }
+
+        #[unsafe(method(handlePointer:))]
+        fn handle_pointer(&self, hover: &UIHoverGestureRecognizer) {
+            self.ivars().with_window(|window| window.handle_hover(hover, false));
+        }
+
+        #[unsafe(method(handlePencilHover:))]
+        fn handle_pencil_hover(&self, hover: &UIHoverGestureRecognizer) {
+            self.ivars().with_window(|window| window.handle_hover(hover, true));
+        }
+
         #[unsafe(method(handleScroll:))]
         fn handle_scroll(&self, recognizer: &UIPanGestureRecognizer) {
             self.ivars()
@@ -202,12 +224,14 @@ define_class!(
     }
 
     unsafe impl UIGestureRecognizerDelegate for MetalView {
-        // Only the back-gesture recognizer uses this view as its delegate.
+        // UIKit also asks the touched view about other recognizers, including
+        // Pencil hover and the host application's pan and pinch gestures.
         #[unsafe(method(gestureRecognizerShouldBegin:))]
         fn gesture_recognizer_should_begin(&self, recognizer: &UIGestureRecognizer) -> bool {
-            self.ivars()
-                .with_window(|window| window.begin_back_gesture(recognizer))
-                .unwrap_or(false)
+            !recognizer.isKindOfClass(UIScreenEdgePanGestureRecognizer::class())
+                || self.ivars()
+                    .with_window(|window| window.begin_back_gesture(recognizer))
+                    .unwrap_or(false)
         }
     }
 );
@@ -264,7 +288,7 @@ pub(crate) struct IosWindowState {
     active_status_callback: CallbackSlot<Box<dyn FnMut(bool)>>,
     visibility: Cell<WindowVisibility>,
     visibility_callback: CallbackSlot<Box<dyn FnMut(WindowVisibility)>>,
-    /// Callback for hover status changes (not really applicable on iOS)
+    hovering: Cell<bool>,
     hover_status_callback: CallbackSlot<Box<dyn FnMut(bool)>>,
     /// Callback for resize events
     resize_callback: CallbackSlot<Box<dyn FnMut(Size<Pixels>, f32)>>,
@@ -282,6 +306,7 @@ pub(crate) struct IosWindowState {
     appearance_changed_callback: CallbackSlot<Box<dyn FnMut()>>,
     insets_changed_callback: CallbackSlot<Box<dyn FnMut(WindowInsets)>>,
     keyboard_dismiss_touch: Cell<Option<KeyboardDismissTouch>>,
+    pencil: pencil::Target,
     /// Where the back gesture an element claimed started, while it runs.
     back_gesture_start: Cell<Option<Point<Pixels>>>,
     keyboard_height: Cell<f32>,
@@ -376,6 +401,27 @@ impl IosWindow {
         scroll_recognizer.setCancelsTouchesInView(false);
         view.addGestureRecognizer(&scroll_recognizer);
 
+        if pencil::ipad().is_some() {
+            for (kind, action) in [
+                (UITouchType::IndirectPointer, sel!(handlePointer:)),
+                (UITouchType::Pencil, sel!(handlePencilHover:)),
+            ] {
+                // SAFETY: Both selectors on MetalView take a UIHoverGestureRecognizer.
+                let hover = unsafe {
+                    UIHoverGestureRecognizer::initWithTarget_action(
+                        UIHoverGestureRecognizer::alloc(main_thread),
+                        Some(scroll_target),
+                        Some(action),
+                    )
+                };
+                hover.setAllowedTouchTypes(&NSArray::from_retained_slice(&[
+                    objc2_foundation::NSNumber::numberWithInteger(kind.0),
+                ]));
+                hover.setCancelsTouchesInView(false);
+                view.addGestureRecognizer(&hover);
+            }
+        }
+
         // The leading-edge swipe is iOS's back gesture. The delegate lets it
         // begin only when an element claims it; it then cancels the touches it
         // took over, so GPUI's own recognizer abandons any pan it had started.
@@ -398,6 +444,9 @@ impl IosWindow {
             },
         );
         back_recognizer.setDelegate(Some(ProtocolObject::from_ref(&*view)));
+        back_recognizer.setAllowedTouchTypes(&NSArray::from_retained_slice(&[
+            objc2_foundation::NSNumber::numberWithInteger(UITouchType::Direct.0),
+        ]));
         view.addGestureRecognizer(&back_recognizer);
 
         let view_controller = ViewController::new(main_thread);
@@ -434,6 +483,7 @@ impl IosWindow {
             active_status_callback: CallbackSlot::default(),
             visibility: Cell::new(WindowVisibility::Visible),
             visibility_callback: CallbackSlot::default(),
+            hovering: Cell::new(false),
             hover_status_callback: CallbackSlot::default(),
             resize_callback: CallbackSlot::default(),
             moved_callback: CallbackSlot::default(),
@@ -443,6 +493,7 @@ impl IosWindow {
             appearance_changed_callback: CallbackSlot::default(),
             insets_changed_callback: CallbackSlot::default(),
             keyboard_dismiss_touch: Cell::new(None),
+            pencil: Default::default(),
             back_gesture_start: Cell::new(None),
             keyboard_height: Cell::new(0.),
             mouse_position: Cell::new(Point::default()),
@@ -525,7 +576,18 @@ impl IosWindowState {
     }
 
     /// Delivers a UIKit touch through GPUI's platform-neutral touch API.
-    pub fn handle_touch(&self, touch: &UITouch, _event: Option<&UIEvent>) {
+    pub fn handle_touch(&self, touch: &UITouch, event: Option<&UIEvent>) {
+        if self.hovering.get()
+            && touch_phase(touch) == TouchPhase::Started
+            && touch.r#type() != UITouchType::IndirectPointer
+        {
+            self.move_pointer(None);
+        }
+        if let Some(pencil) = self.pencil.get()
+            && pencil.handle(self, touch, event)
+        {
+            return;
+        }
         // GPUI timestamps delivery itself. Replaying UIKit's historical coalesced
         // samples here would make them appear simultaneous and distort fling velocity.
         let id = touch_id(touch);
@@ -546,6 +608,53 @@ impl IosWindowState {
         self.handle_keyboard_dismiss_touch(&event);
         self.input_callback
             .with(|callback| callback(PlatformInput::Touch(event)));
+    }
+
+    fn handle_hover(&self, hover: &UIHoverGestureRecognizer, pencil: bool) {
+        // The ink layer treats a buttonless mouse move as a release.
+        // Neither the trackpad nor a late hover exit may interrupt a stroke.
+        let ink = self.pencil.get();
+        if ink.as_ref().is_some_and(|handler| handler.drawing()) {
+            return;
+        }
+        let mut over = matches!(
+            hover.state(),
+            UIGestureRecognizerState::Began | UIGestureRecognizerState::Changed
+        );
+        if pencil {
+            over &= UIPencilInteraction::prefersHoverToolPreview(hover.mtm());
+            if ink.is_some_and(|handler| handler.hover(hover, over)) {
+                over = false;
+            }
+        }
+        let position = over.then(|| {
+            let p = hover.locationInView(Some(&self.view));
+            Point::new(px(p.x as f32), px(p.y as f32))
+        });
+        self.modifiers.set(modifiers(hover.modifierFlags()));
+        self.move_pointer(position);
+    }
+
+    fn move_pointer(&self, position: Option<Point<Pixels>>) {
+        let over = position.is_some();
+        let was_over = self.hovering.replace(over);
+        if was_over != over {
+            self.hover_status_callback.with(|send| send(over));
+        }
+        if !over && !was_over {
+            return;
+        }
+        // GPUI re-tests the last mouse position on layout. Move outside on
+        // exit as well, so a stationary highlight cannot come back.
+        let position = position.unwrap_or_else(|| Point::new(px(-1.), px(-1.)));
+        self.mouse_position.set(position);
+        self.input_callback.with(|send| {
+            send(PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                position,
+                pressed_button: None,
+                modifiers: self.modifiers.get(),
+            }));
+        });
     }
 
     /// Delivers one step of a trackpad or mouse-wheel scroll gesture.
@@ -732,6 +841,9 @@ impl IosWindowState {
     pub fn notify_active_status_change(&self, is_active: bool) {
         log::info!("GPUI iOS: Window active status changed to: {}", is_active);
 
+        if !is_active {
+            self.move_pointer(None);
+        }
         self.active_status_callback
             .with(|callback| callback(is_active));
     }
@@ -924,8 +1036,7 @@ impl PlatformWindow for IosWindow {
     }
 
     fn is_hovered(&self) -> bool {
-        // Hover isn't really applicable on iOS
-        false
+        self.hovering.get()
     }
 
     fn set_title(&mut self, _title: &str) {

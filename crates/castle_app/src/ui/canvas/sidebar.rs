@@ -24,7 +24,8 @@ impl CastleApp {
         div()
             .child(
                 action(self.first_sidebar_row(create, true, false), "canvas-new")
-                    .on_click(cx.listener(|this, _, window, cx| this.begin_new_canvas(window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.begin_new_canvas(window, cx)))
+                    .map(|row| self.lift_row(row)),
             )
             .child(
                 action(
@@ -36,7 +37,8 @@ impl CastleApp {
                     ),
                     "canvas-open-file",
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.pick_local_canvas(cx))),
+                .on_click(cx.listener(|this, _, _, cx| this.pick_local_canvas(cx)))
+                .map(|row| self.lift_row(row)),
             )
     }
 
@@ -85,6 +87,7 @@ impl CastleApp {
                         this.open_managed_canvas(path.clone(), cx);
                     }
                 }))
+                .map(|row| self.lift_row(row))
             }))
     }
 }

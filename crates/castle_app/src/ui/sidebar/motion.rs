@@ -43,6 +43,10 @@ impl CastleApp {
             .map(|app| (app, self.view_settings.narrow));
         let open = self.sidebar_visible();
         let now = cx.background_executor().now();
+        if let Some(shown) = self.sidebar_drag().filter(|_| !cx.reduce_motion()) {
+            self.view_settings.sidebar_motion.slide.seek(shown);
+            return;
+        }
         if self
             .view_settings
             .sidebar_motion

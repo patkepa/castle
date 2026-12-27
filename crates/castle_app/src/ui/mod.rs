@@ -46,6 +46,7 @@ mod sheets;
 mod shell;
 mod sidebar;
 mod surface_touch;
+mod tablet;
 mod tasks;
 pub(crate) use tasks::install_task_notifications;
 mod text_input;
@@ -115,6 +116,8 @@ pub struct CastleApp {
     desktop_history: RouteHistory,
     document_tabs: document_tabs::DocumentTabs,
     breadcrumb_menu: Option<breadcrumb::BreadcrumbMenu>,
+    form_factor: form_factor::FormFactor,
+    tablet: tablet::Gestures,
     phone: Option<phone::PhoneNavigation>,
     note_history: note_navigation::NoteHistory,
     note_history_open: bool,
@@ -277,6 +280,8 @@ impl CastleApp {
             desktop_history,
             document_tabs: Default::default(),
             breadcrumb_menu: None,
+            form_factor,
+            tablet: Default::default(),
             phone,
             note_history: note_navigation::NoteHistory::default(),
             note_history_open: false,
@@ -703,6 +708,7 @@ impl CastleApp {
         if self.route != route && !self.save_then(Leave::Navigate(navigation.clone()), cx) {
             return false;
         }
+        self.tablet = Default::default();
         self.remember_page_position(&navigation, cx);
         let change = match &navigation {
             Navigation::Tab(change) => Some((**change).clone()),
@@ -985,6 +991,7 @@ impl CastleApp {
             .when(!two_rows, |row| actions(row, cx))
             .child(self.search_input.clone())
             .child(controls::view_switcher(
+                self,
                 "library-view-selection",
                 usize::from(self.view_mode() == ViewMode::Grid),
                 [

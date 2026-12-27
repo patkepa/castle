@@ -17,9 +17,8 @@ const BACK_COMMIT_VELOCITY: f64 = 300.;
 /// Converts a step of the screen-edge back gesture, whose `Started` phase was
 /// already delivered when the recognizer asked to begin.
 ///
-/// Like `UINavigationController`, a release commits when the gesture is past
-/// halfway without flicking back, or when it flicks forward quickly. Returns
-/// `None` for states that carry no step.
+/// A flick commits immediately. A slower release needs half the width
+/// on a phone, capped at half a sidebar on the larger iPad screen.
 pub fn back_event(
     recognizer: &UIScreenEdgePanGestureRecognizer,
     view: &UIView,
@@ -40,8 +39,13 @@ pub fn back_event(
         }
         UIGestureRecognizerState::Ended => {
             let velocity = recognizer.velocityInView(Some(view)).x * direction;
+            let threshold = if super::window::pencil::ipad().is_some() {
+                (width * 0.5).min(120.)
+            } else {
+                width * 0.5
+            };
             if velocity > BACK_COMMIT_VELOCITY
-                || (progress > 0.5 && velocity > -BACK_COMMIT_VELOCITY)
+                || (travel > threshold && velocity > -BACK_COMMIT_VELOCITY)
             {
                 BackGesturePhase::Committed
             } else {
@@ -109,7 +113,7 @@ pub fn scroll_event(recognizer: &UIPanGestureRecognizer, view: &UIView) -> Optio
     })
 }
 
-fn modifiers(flags: UIKeyModifierFlags) -> Modifiers {
+pub(super) fn modifiers(flags: UIKeyModifierFlags) -> Modifiers {
     Modifiers {
         control: flags.contains(UIKeyModifierFlags::Control),
         alt: flags.contains(UIKeyModifierFlags::Alternate),

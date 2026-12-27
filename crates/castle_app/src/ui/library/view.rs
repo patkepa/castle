@@ -344,9 +344,12 @@ impl CastleApp {
     /// Holds a tile in its row. The first row draws the top of the frame over
     /// its tiles, so the frame ends where the tiles do.
     fn framed_tile(&self, tile: AnyElement, index: usize, columns: usize, focused: bool) -> Div {
-        let tile = div().relative().min_w_0().w_full().child(tile).when(
-            index < columns && self.metrics().framed_lists,
-            |tile| {
+        let tile = div()
+            .relative()
+            .min_w_0()
+            .w_full()
+            .child(self.lift(("tile-target", index), tile))
+            .when(index < columns && self.metrics().framed_lists, |tile| {
                 tile.child(
                     div()
                         .absolute()
@@ -356,8 +359,7 @@ impl CastleApp {
                         .h(px(1.))
                         .bg(rgb(LINE_SOFT)),
                 )
-            },
-        );
+            });
         let tile = tile.when(focused, |tile| {
             tile.child(
                 div()
