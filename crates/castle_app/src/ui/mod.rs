@@ -19,6 +19,8 @@ mod form_factor;
 mod haptics;
 pub(crate) mod icons;
 mod ink;
+#[cfg(target_os = "macos")]
+mod keyboard_focus;
 mod knowledge_insights;
 mod library;
 mod library_context;

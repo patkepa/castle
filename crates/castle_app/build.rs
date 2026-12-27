@@ -44,6 +44,7 @@ fn main() {
     );
     let sources = [
         "platform/macos/app_icon.m",
+        "platform/macos/keyboard_focus.m",
         "platform/macos/canvas_magnify.m",
         "platform/macos/canvas_browser.m",
         "platform/macos/canvas_web_preview.m",
