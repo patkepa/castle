@@ -345,16 +345,28 @@ impl CastleApp {
 
     pub(super) fn calendar_ink_surface(
         &self,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let app = cx.weak_entity();
         self.calendar_ink.on().then(|| {
-            ink::surface(move |pointer, at, window, cx| {
-                app.update(cx, |this, cx| {
-                    this.draw_on_calendar(pointer, at, window, cx)
-                })
-                .unwrap_or(false)
-            })
+            let choose = app.clone();
+            ink::surface(
+                &self.calendar_ink.tools,
+                &self.calendar_ink.focus,
+                window,
+                cx,
+                move |pointer, at, window, cx| {
+                    app.update(cx, |this, cx| {
+                        this.draw_on_calendar(pointer, at, window, cx)
+                    })
+                    .unwrap_or(false)
+                },
+                move |action, window, cx| {
+                    let _ =
+                        choose.update(cx, |app, cx| app.use_calendar_ink_tools(action, window, cx));
+                },
+            )
         })
     }
 
@@ -369,15 +381,17 @@ impl CastleApp {
         let ink = &mut self.calendar_ink;
         let frame_of = ink.frame_of();
         match pointer {
-            Pointer::Down => {
+            Pointer::Down(nib) => {
                 ink.tools.styles_open = false;
                 ink.focus.focus(window, cx);
                 if let Some(start) = ink.nearest(view, at) {
-                    ink.layer.begin(&ink.tools, at, start, frame_of);
+                    ink.layer.begin(&ink.tools, at, nib, start, frame_of);
                 }
             }
             _ if !ink.layer.is_drawing() => return false,
-            Pointer::Move => ink.layer.extend(at, false, frame_of),
+            Pointer::Move(nib) => ink.layer.extend(at, false, nib, frame_of),
+            #[cfg(any(target_os = "ios", test))]
+            Pointer::Correct(nib) => ink.layer.correct(nib),
             Pointer::Up => {
                 let change = ink.layer.finish(at, frame_of, |_| None);
                 self.save_calendar_ink(change, cx);

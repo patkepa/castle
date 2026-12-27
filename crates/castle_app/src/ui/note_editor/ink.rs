@@ -394,7 +394,7 @@ impl NoteEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if pointer == Pointer::Down {
+        if matches!(pointer, Pointer::Down(_)) {
             self.ink.tools.styles_open = false;
             self.ink.focus.focus(window, cx);
         } else if !self.ink.layer.is_drawing() {
@@ -404,12 +404,14 @@ impl NoteEditor {
         let frame_of = |pin: &Pin| self.ink_frame(pin);
         let mut is_changed = false;
         match pointer {
-            Pointer::Down => {
+            Pointer::Down(nib) => {
                 if let Some(start) = self.ink_pin_near(at) {
-                    layer.begin(&self.ink.tools, at, start, frame_of);
+                    layer.begin(&self.ink.tools, at, nib, start, frame_of);
                 }
             }
-            Pointer::Move => layer.extend(at, false, frame_of),
+            Pointer::Move(nib) => layer.extend(at, false, nib, frame_of),
+            #[cfg(any(target_os = "ios", test))]
+            Pointer::Correct(nib) => layer.correct(nib),
             Pointer::Up => {
                 let change = layer.finish(at, frame_of, |stroke| self.ink_pin_for(stroke));
                 is_changed = change.is_some();
@@ -461,7 +463,11 @@ impl NoteEditor {
 
     /// Lies over the page while it is drawn on. It has a key context of its
     /// own, so nothing typed meanwhile gets into the text.
-    pub(super) fn ink_surface(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    pub(super) fn ink_surface(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
         if !self.ink.on() {
             return None;
         }
@@ -479,10 +485,20 @@ impl NoteEditor {
                 let _ = steps.update(cx, |view, cx| view.step_ink(forward, cx));
             },
         );
-        Some(page.child(ink::surface(move |pointer, at, window, cx| {
-            view.update(cx, |view, cx| view.draw(pointer, at, window, cx))
-                .unwrap_or(false)
-        })))
+        let choose = cx.weak_entity();
+        Some(page.child(ink::surface(
+            &self.ink.tools,
+            &self.ink.focus,
+            window,
+            cx,
+            move |pointer, at, window, cx| {
+                view.update(cx, |view, cx| view.draw(pointer, at, window, cx))
+                    .unwrap_or(false)
+            },
+            move |action, window, cx| {
+                let _ = choose.update(cx, |view, cx| view.use_ink_tools(action, window, cx));
+            },
+        )))
     }
 }
 

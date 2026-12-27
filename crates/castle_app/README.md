@@ -244,8 +244,9 @@ different cards, the stroke stays on the board above the cards.
   it. The route follows the same geographic locations as you pan and zoom.
   Use **+** and **−** to zoom the map or drag **Move card** to move it.
 
-Hold **Space** and drag to pan the board while drawing. On a touch screen,
-draw with one finger and use two fingers to pan or zoom. **Shift+1** fits
+Hold **Space** and drag to pan the board while drawing. By default, draw
+with one finger and use two fingers to pan or zoom. With **Only Draw with
+Apple Pencil** on iPad, one finger pans instead. **Shift+1** fits
 the board. Castle saves ink in the `castleDrawings` extension on the
 document or its cards. Other readers may ignore or discard this extension.
 
@@ -361,6 +362,27 @@ Ink stays where you put it until you erase it:
 Moving a note to Trash takes its ink along, and restoring it brings the ink
 back. Markdown files stay unchanged. Castle saves ink as JSON in the project's
 `castle-drawings` folder, and syncs it stroke by stroke.
+
+## Apple Pencil Pro on iPad
+
+Choose a drawing tool on Canvas or tap **Draw** in a note or Calendar.
+Press harder with **Pen** for a wider line. With **Highlighter**, roll the
+barrel to turn the chisel tip and tilt the Pencil for a wider mark. Hover
+to preview the tip or eraser before touching the page.
+
+Castle follows **Settings → Apple Pencil** while drawing.
+
+- With **Show Tool Palette** selected, squeeze to open the tools near the
+  tip. Outside hover range, they open in the middle of the page. Squeeze
+  again to dismiss them.
+- Set double-tap or squeeze to switch to the eraser and back, return to
+  the last tool, or show the color and thickness controls. Disabled gestures
+  and system shortcuts stay with iPadOS.
+- Turn on **Only Draw with Apple Pencil** to scroll a note or Calendar
+  with one finger while drawing. You can still tap the toolbar with a finger.
+
+Undo removes a whole stroke. Reopening the project on another device keeps
+the stroke's shape. Older versions of Castle show it at a uniform width.
 
 ## Develop on macOS
 

@@ -10,6 +10,8 @@
 //! The window is backed by a UIWindow containing a UIViewController
 //! whose view hosts a CAMetalLayer.
 
+pub mod pencil;
+
 use super::events::*;
 use super::text_input::TextInputView;
 use super::{CallbackSlot, IosDisplay, platform::IosPlatformState};
@@ -42,7 +44,7 @@ use objc2_ui_kit::{
 use objc2_ui_kit::{
     UICornerConfiguration, UICornerRadius, UIEvent, UIGestureRecognizer,
     UIGestureRecognizerDelegate, UIPanGestureRecognizer, UIRectCorner, UIRectEdge, UIScreen,
-    UIScreenEdgePanGestureRecognizer, UIScrollTypeMask, UITouch, UITraitCollection,
+    UIScreenEdgePanGestureRecognizer, UIScrollTypeMask, UITouch, UITouchType, UITraitCollection,
     UITraitEnvironment, UIUserInterfaceLayoutDirection, UIUserInterfaceStyle, UIView,
     UIViewAutoresizing, UIViewController, UIWindow, UIWindowScene,
 };
@@ -188,6 +190,15 @@ define_class!(
             self.handle_touches(touches, event);
         }
 
+        #[unsafe(method(touchesEstimatedPropertiesUpdated:))]
+        fn touches_updated(&self, touches: &NSSet<UITouch>) {
+            self.ivars().with_window(|window| {
+                if let Some(pencil) = window.pencil.get() {
+                    pencil.corrections(self, touches);
+                }
+            });
+        }
+
         #[unsafe(method(handleScroll:))]
         fn handle_scroll(&self, recognizer: &UIPanGestureRecognizer) {
             self.ivars()
@@ -202,12 +213,14 @@ define_class!(
     }
 
     unsafe impl UIGestureRecognizerDelegate for MetalView {
-        // Only the back-gesture recognizer uses this view as its delegate.
+        // UIKit also asks the touched view about other recognizers, including
+        // Pencil hover and the host application's pan and pinch gestures.
         #[unsafe(method(gestureRecognizerShouldBegin:))]
         fn gesture_recognizer_should_begin(&self, recognizer: &UIGestureRecognizer) -> bool {
-            self.ivars()
-                .with_window(|window| window.begin_back_gesture(recognizer))
-                .unwrap_or(false)
+            !recognizer.isKindOfClass(UIScreenEdgePanGestureRecognizer::class())
+                || self.ivars()
+                    .with_window(|window| window.begin_back_gesture(recognizer))
+                    .unwrap_or(false)
         }
     }
 );
@@ -282,6 +295,7 @@ pub(crate) struct IosWindowState {
     appearance_changed_callback: CallbackSlot<Box<dyn FnMut()>>,
     insets_changed_callback: CallbackSlot<Box<dyn FnMut(WindowInsets)>>,
     keyboard_dismiss_touch: Cell<Option<KeyboardDismissTouch>>,
+    pencil: pencil::Target,
     /// Where the back gesture an element claimed started, while it runs.
     back_gesture_start: Cell<Option<Point<Pixels>>>,
     keyboard_height: Cell<f32>,
@@ -398,6 +412,9 @@ impl IosWindow {
             },
         );
         back_recognizer.setDelegate(Some(ProtocolObject::from_ref(&*view)));
+        back_recognizer.setAllowedTouchTypes(&NSArray::from_retained_slice(&[
+            objc2_foundation::NSNumber::numberWithInteger(UITouchType::Direct.0),
+        ]));
         view.addGestureRecognizer(&back_recognizer);
 
         let view_controller = ViewController::new(main_thread);
@@ -443,6 +460,7 @@ impl IosWindow {
             appearance_changed_callback: CallbackSlot::default(),
             insets_changed_callback: CallbackSlot::default(),
             keyboard_dismiss_touch: Cell::new(None),
+            pencil: Default::default(),
             back_gesture_start: Cell::new(None),
             keyboard_height: Cell::new(0.),
             mouse_position: Cell::new(Point::default()),
@@ -525,7 +543,12 @@ impl IosWindowState {
     }
 
     /// Delivers a UIKit touch through GPUI's platform-neutral touch API.
-    pub fn handle_touch(&self, touch: &UITouch, _event: Option<&UIEvent>) {
+    pub fn handle_touch(&self, touch: &UITouch, event: Option<&UIEvent>) {
+        if let Some(pencil) = self.pencil.get()
+            && pencil.handle(self, touch, event)
+        {
+            return;
+        }
         // GPUI timestamps delivery itself. Replaying UIKit's historical coalesced
         // samples here would make them appear simultaneous and distort fling velocity.
         let id = touch_id(touch);

@@ -1,5 +1,6 @@
 //! Stroke geometry in board or content coordinates. Paint and hit testing
 //! use the same projection back into board space.
+use super::{Nib, nib};
 use crate::ui::canvas::{
     geometry::{Rect, SAFE_INTEGER, display},
     viewport::CanvasViewport,
@@ -35,6 +36,8 @@ pub(in crate::ui) struct Mark {
     color: u32,
     width: f64,
     points: Vec<Position>,
+    /// Empty for ordinary fixed-width strokes, otherwise one per point.
+    nibs: Vec<Nib>,
     // While the pen moves, already finished strokes keep their outlines.
     outline: RefCell<Option<(CanvasViewport, Point<Pixels>, gpui::Path)>>,
 }
@@ -46,17 +49,46 @@ impl Mark {
             color,
             width,
             points: vec![sample(start)],
+            nibs: Vec::new(),
             outline: RefCell::default(),
         }
     }
 
+    pub(super) fn with_nib(mut self, nib: Option<Nib>) -> Self {
+        if self.kind != Kind::Arrow {
+            self.nibs.extend(nib);
+        }
+        self
+    }
+
+    #[cfg(any(target_os = "ios", test))]
+    pub(in crate::ui) fn correct(&mut self, nib: Nib) {
+        if nib.index.is_some()
+            && let Some(old) = self
+                .nibs
+                .iter_mut()
+                .rev()
+                .find(|old| old.index == nib.index)
+        {
+            *old = nib;
+            self.outline.get_mut().take();
+        }
+    }
+
+    #[cfg(test)]
     pub(in crate::ui) fn extend(&mut self, to: Position, zoom: f64, last: bool) {
-        self.extend_scaled(to, (zoom, zoom), last);
+        self.extend_scaled(to, (zoom, zoom), last, None);
     }
 
     /// Adds a point, unless it is too close on the screen to tell apart.
     /// A unit is `scale` pixels wide and high.
-    pub(in crate::ui) fn extend_scaled(&mut self, to: Position, scale: (f64, f64), last: bool) {
+    pub(in crate::ui) fn extend_scaled(
+        &mut self,
+        to: Position,
+        scale: (f64, f64),
+        last: bool,
+        nib: Option<Nib>,
+    ) {
         let to = sample(to);
         let from = *self.points.last().unwrap();
         if from == to {
@@ -68,6 +100,11 @@ impl Mark {
             return;
         }
         self.points.push(to);
+        if let Some(mut previous) = self.nibs.last().copied() {
+            // At lift-off UIKit reports zero force. Keep the last contact width.
+            previous.index = None;
+            self.nibs.push(nib.unwrap_or(previous));
+        }
         self.outline.get_mut().take();
     }
 
@@ -79,6 +116,7 @@ impl Mark {
     pub(in crate::ui) fn mapped(&self, transform: impl Fn(Position) -> Position) -> Self {
         Self {
             points: self.points.iter().copied().map(transform).collect(),
+            nibs: self.nibs.clone(),
             outline: RefCell::default(),
             kind: self.kind,
             color: self.color,
@@ -105,10 +143,14 @@ impl Mark {
             }
             write!(points, "{x},{y}").unwrap();
         }
-        json!({
+        let mut value = json!({
             "id": id, "kind": self.kind, "version": 1,
             "color": format!("#{:06x}", self.color), "width": self.width, "points": points
-        })
+        });
+        if !self.nibs.is_empty() {
+            value["nibs"] = Value::String(Nib::encode(&self.nibs));
+        }
+        value
     }
 
     pub(in crate::ui) fn read(value: &Value) -> Option<Self> {
@@ -137,11 +179,19 @@ impl Mark {
                 Some((coordinate(x)?, coordinate(y)?))
             })
             .collect::<Option<Vec<_>>>()?;
+        // Version-one readers still have a complete centerline and width.
+        // A bad optional profile should not make otherwise valid ink vanish.
+        let nibs = value["nibs"]
+            .as_str()
+            .filter(|_| kind != Kind::Arrow)
+            .and_then(|data| Nib::decode(data, points.len()))
+            .unwrap_or_default();
         let mark = Self {
             kind,
             color: u32::from_str_radix(color, 16).ok()?,
             width,
             points,
+            nibs,
             outline: RefCell::default(),
         };
         (!mark.points.is_empty() && mark.complete()).then_some(mark)
@@ -174,30 +224,46 @@ impl Mark {
     // Maximum distance from a sample to any part of the rendered stroke,
     // including the arrowhead and rounded cap.
     pub(in crate::ui) fn reach(&self) -> f64 {
-        self.width * if self.kind == Kind::Arrow { 6. } else { 0.5 }
+        if self.kind == Kind::Arrow {
+            self.width * 6.
+        } else {
+            self.width
+                * 0.5
+                * self
+                    .nibs
+                    .iter()
+                    .map(|n| n.scale())
+                    .reduce(f64::max)
+                    .unwrap_or(1.)
+        }
+    }
+
+    fn radius(&self, index: usize) -> f64 {
+        self.width * 0.5 * self.nibs.get(index).map_or(1., |n| n.scale())
     }
 
     pub(in crate::ui) fn bounds(&self) -> Rect {
-        let radius = self.width / 2.;
         self.points
             .iter()
             .copied()
             .chain(self.arrowhead().into_iter().flatten())
-            .map(|point| Rect::around(point, radius))
+            .enumerate()
+            .map(|(i, point)| Rect::around(point, self.radius(i)))
             .reduce(Rect::union)
             .unwrap()
     }
 
     pub(in crate::ui) fn hit(&self, from: Position, to: Position, radius: f64) -> bool {
-        let reach = radius + self.width / 2.;
-        let crosses = |pair: &[Position]| near_segment(from, to, pair[0], pair[1], reach);
         if self.points.len() == 1 {
-            return distance_to(self.points[0], from, to) <= reach;
+            return distance_to(self.points[0], from, to) <= radius + self.radius(0);
         }
-        self.points.windows(2).any(crosses)
-            || self
-                .arrowhead()
-                .is_some_and(|head| head.windows(2).any(crosses))
+        self.points.windows(2).enumerate().any(|(i, pair)| {
+            let reach = radius + self.radius(i).max(self.radius(i + 1));
+            near_segment(from, to, pair[0], pair[1], reach)
+        }) || self.arrowhead().is_some_and(|head| {
+            head.windows(2)
+                .any(|p| near_segment(from, to, p[0], p[1], radius + self.width / 2.))
+        })
     }
 
     // A stroke circling a live page should leave that page interactive.
@@ -236,7 +302,7 @@ impl Mark {
         };
         let ink = rgba(self.color << 8 | alpha);
         let start = screen(self.points[0]);
-        if self.points.len() == 1 {
+        if self.points.len() == 1 && self.nibs.is_empty() {
             let radius = px(width / 2.);
             let bounds = Bounds::new(start - point(radius, radius), size(px(width), px(width)));
             window.paint_quad(fill(bounds, ink).corner_radii(radius));
@@ -249,13 +315,31 @@ impl Mark {
             window.paint_path(path.clone(), ink);
             return;
         }
+        let path = if self.nibs.is_empty() {
+            self.uniform_path(width, screen)
+        } else {
+            let samples = self
+                .points
+                .iter()
+                .copied()
+                .map(screen)
+                .zip(self.nibs.iter().copied());
+            nib::outline(self.kind, width, samples)
+        };
+        if let Ok(path) = path.build() {
+            self.outline.replace(Some((view, origin, path.clone())));
+            window.paint_path(path, ink);
+        }
+    }
+
+    fn uniform_path(&self, width: f32, screen: impl Fn(Position) -> Point<Pixels>) -> PathBuilder {
         let mut path = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
             line_width: width,
             line_cap: LineCap::Round,
             line_join: LineJoin::Round,
             ..Default::default()
         }));
-        path.move_to(start);
+        path.move_to(screen(self.points[0]));
         // Round the joins between adjacent samples. Limit the rounding at
         // sparse samples so a sharp corner stays under the pen and eraser.
         for triple in self.points.windows(3) {
@@ -273,10 +357,7 @@ impl Mark {
             path.line_to(screen(tip));
             path.line_to(screen(right));
         }
-        if let Ok(path) = path.build() {
-            self.outline.replace(Some((view, origin, path.clone())));
-            window.paint_path(path, ink);
-        }
+        path
     }
 }
 
@@ -302,6 +383,59 @@ fn near_segment(a: Position, b: Position, c: Position, d: Position, reach: f64) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pencil_pressure_survives_projection_and_bad_profiles_fall_back_to_plain_ink() {
+        let nib = |p| Nib::new(Kind::Pen, Some(p), 0., 0., None);
+        let mut pen = Mark::new(Kind::Pen, 0, 10., (0., 0.)).with_nib(Some(nib(0.)));
+        assert!(!pen.hit((0., 4.), (0., 4.), 0.));
+        pen.extend_scaled((20., 0.), (1., 1.), false, Some(nib(1.)));
+        pen.extend((30., 0.), 1., true);
+        assert!(pen.hit((30., 7.), (30., 7.), 0.));
+        assert_eq!(pen.nibs[1], pen.nibs[2]);
+        let mut value = pen.moved(|(x, y)| (x + 5., y)).write("p");
+        let restored = Mark::read(&value).unwrap();
+        assert_eq!(restored.nibs, pen.nibs);
+        assert_eq!(restored.endpoints().0, (5., 0.));
+        assert_eq!(restored.reach(), 8.);
+        for invalid in ["", "ffff", "000000000000", "ff00ff00ff00", "💡💡💡"] {
+            value["nibs"] = json!(invalid);
+            assert!(Mark::read(&value).unwrap().nibs.is_empty());
+        }
+        assert!(
+            Mark::new(Kind::Pen, 0, 2., (0., 0.))
+                .write("p")
+                .get("nibs")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn pencil_roll_rotates_the_marker_without_affecting_arrows() {
+        let nib = |angle| {
+            Nib::new(
+                Kind::Highlighter,
+                None,
+                angle,
+                std::f32::consts::FRAC_PI_2,
+                None,
+            )
+        };
+        let mut highlighter =
+            Mark::new(Kind::Highlighter, 0, 18., (0., 0.)).with_nib(Some(nib(0.)));
+        highlighter.extend_scaled(
+            (20., 0.),
+            (1., 1.),
+            false,
+            Some(nib(-std::f32::consts::FRAC_PI_2)),
+        );
+        let value = highlighter.write("h");
+        assert_eq!(value["nibs"], "6400645a");
+        assert_eq!(Mark::read(&value).unwrap().nibs, highlighter.nibs);
+        let mut arrow = Mark::new(Kind::Arrow, 0, 2., (0., 0.)).with_nib(Some(nib(0.)));
+        arrow.extend((30., 30.), 1., true);
+        assert!(arrow.write("a").get("nibs").is_none());
+    }
 
     #[test]
     fn erasing_follows_the_path_including_arrowheads_and_dots() {
