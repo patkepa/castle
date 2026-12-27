@@ -55,29 +55,12 @@ pub(in crate::ui) fn tab_bar_clearance() -> Pixels {
 }
 
 impl CastleApp {
-    /// Shows the chat in its own tab.
-    pub(super) fn open_phone_chat(&mut self, cx: &mut Context<Self>) {
-        self.select_phone_tab(PhoneTab::Chat, cx);
-    }
-
-    /// Returns from the chat to the tab it was opened from.
-    pub(super) fn close_phone_chat(&mut self, cx: &mut Context<Self>) {
-        if let Some(origin) = self.phone.as_ref().map(|phone| phone.chat_origin) {
-            self.select_phone_tab(origin, cx);
-        }
-    }
-
     pub(super) fn select_phone_tab(&mut self, tab: PhoneTab, cx: &mut Context<Self>) {
         let Some(phone) = self.phone.as_mut() else {
             return;
         };
         let old = phone.active;
         self.route = phone.select(tab);
-        if tab == PhoneTab::Chat {
-            self.load_chat_key(cx);
-        } else if old == PhoneTab::Chat {
-            self.ai_chat.dismiss_chat_panels();
-        }
         self.library_context = None;
         self.search_palette = None;
         if old != tab {
@@ -180,9 +163,6 @@ impl CastleApp {
                     .render_phone_documents(library, heading, window, cx)
                     .into_any_element(),
                 PhoneTab::Agents => self.render_remote_agents(beneath, cx).into_any_element(),
-                PhoneTab::Chat => self
-                    .render_chat_content("Castle chat", cx)
-                    .into_any_element(),
                 PhoneTab::People => self
                     .render_phone_people(library, beneath, cx)
                     .into_any_element(),

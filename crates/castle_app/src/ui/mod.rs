@@ -1,5 +1,4 @@
 mod actions;
-mod ai_chat;
 pub(crate) mod app_menu;
 mod breadcrumb;
 mod calendar;
@@ -89,7 +88,6 @@ pub(crate) fn bind_keys(cx: &mut gpui::App) {
     dictation::install(cx);
     actions::bind_keys(cx);
     text_input::bind_keys(cx);
-    ai_chat::bind_composer_keys(cx);
     note_editor::bind_keys(cx);
     #[cfg(not(target_os = "ios"))]
     coding::terminal::bind_keys(cx);
@@ -165,7 +163,6 @@ pub struct CastleApp {
     phone_search: Option<phone::PhoneSearch>,
     search_diagnostics: search_palette::diagnostics::SearchDiagnostics,
     view_settings: view_settings::ViewSettings,
-    ai_chat: ai_chat::AiChat,
     coding: coding::Coding,
     remote_agents: remote_agents::RemoteAgents,
     dictation: dictation::Dictation,
@@ -327,7 +324,6 @@ impl CastleApp {
             phone_search: on_phone.then(|| phone::PhoneSearch::new(cx)),
             search_diagnostics: search_palette::diagnostics::SearchDiagnostics::default(),
             view_settings: view_settings::ViewSettings::new(cx),
-            ai_chat: ai_chat::AiChat::new(policy, cx),
             coding: coding::Coding::default(),
             remote_agents: Default::default(),
             knowledge_insights: knowledge_insights::InsightsState::default(),
@@ -617,7 +613,6 @@ impl CastleApp {
         self.playlists = playlists::PlaylistsState::default();
         self.note_media_error = None;
         self.people.reset(cx);
-        self.ai_chat.reset(cx);
         self.knowledge_insights = knowledge_insights::InsightsState::default();
         self.search_index_update = None;
         self.note_history = note_navigation::NoteHistory::default();
@@ -690,10 +685,6 @@ impl CastleApp {
         match navigation {
             Navigation::Push(destination) if self.on_phone() => {
                 self.open_phone_destination(destination, cx)
-            }
-            Navigation::Push(destination) if destination.route == Route::AgentsChat => {
-                self.open_chat_overlay(cx);
-                true
             }
             navigation => self.navigate_workspace(navigation, cx),
         }
@@ -1356,16 +1347,6 @@ impl CastleApp {
                     .child(actions)
                     .when(!self.recent_libraries.is_empty(), |chooser| {
                         chooser.child(recent_list)
-                    })
-                    .when_some(self.search_model_setting(cx), |chooser, setting| {
-                        chooser.child(
-                            div()
-                                .mt_5()
-                                .pt_3()
-                                .border_t_1()
-                                .border_color(rgb(LINE))
-                                .child(setting),
-                        )
                     }),
             )
             .into_any_element()
@@ -1428,9 +1409,6 @@ impl CastleApp {
                 self.render_remote_agents(false, cx).into_any_element()
             }
             Route::Code => self.render_code(window, cx).into_any_element(),
-            Route::AgentsChat => self
-                .render_chat_content("Castle chat", cx)
-                .into_any_element(),
             Route::Tasks => self.render_tasks(window, cx),
             Route::Canvas => self.render_canvas(library, window, cx).into_any_element(),
             Route::Sheet(_) | Route::SheetLibrary(_) => self.render_sheets(cx),

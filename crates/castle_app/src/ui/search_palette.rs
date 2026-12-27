@@ -113,7 +113,6 @@ impl CastleApp {
         if self.library_state.snapshot().is_none() || self.library_chooser_visible {
             return;
         }
-        self.close_ai_chat(window, cx);
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(SEARCH_PROMPT));
         cx.subscribe(&input, |this, input, event, cx| {
             if matches!(event, InputEvent::Change)
@@ -393,7 +392,7 @@ impl CastleApp {
         if self.search_reveal.advance(
             POPOVER,
             open,
-            cx.reduce_motion() || self.library_chooser_visible || self.chat_visible(),
+            cx.reduce_motion() || self.library_chooser_visible,
             cx.background_executor().now(),
         ) {
             window.request_animation_frame();

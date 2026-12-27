@@ -217,7 +217,6 @@ impl CastleApp {
             && self.search_palette.is_none()
             && !self.view_settings.open
             && self.library_context.is_none()
-            && !self.chat_visible()
     }
 
     pub(super) fn traverse_route_history(

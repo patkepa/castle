@@ -44,8 +44,9 @@ castle_app (GPUI) ──► castle_runtime ──► castle_core
 - `crates/castle_contracts` owns Rust transport and domain types. Run
   `cargo xtask generate contracts` after changing them. A Rust test compares
   the checked-in JSON schema with the exported definitions.
-- `crates/castle_index` owns rebuildable search data. The iOS app uses
-  lexical search. Desktop can also use local embeddings.
+- `crates/castle_index` builds a local keyword index for all platforms. It
+  records source lines for matching passages and supports structured queries
+  over notes, tasks, calendar events, people and relationships.
 - `crates/castle_cli` provides project import and export, validation, migration,
   inspection, local snapshots and a daemon. The daemon publishes a catalog
   under its cache directory and sends changes to clients over stdout.

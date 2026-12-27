@@ -1,10 +1,6 @@
 use std::{
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc::Receiver,
-    },
+    sync::mpsc::Receiver,
 };
 
 use anyhow::{Context, Result, bail};
@@ -23,7 +19,6 @@ pub struct SessionLauncher {
     #[cfg(not(target_os = "ios"))]
     pub host: castle_server::DesktopHost,
     packaged: bool,
-    semantic_search: Option<Arc<AtomicBool>>,
 }
 
 impl SessionLauncher {
@@ -37,8 +32,6 @@ impl SessionLauncher {
             #[cfg(not(target_os = "ios"))]
             host: castle_server::DesktopHost::new(cache_root.join("server")),
             library_registry: LibraryRegistry::new(cache_root.join("desktop-state")),
-            semantic_search: (!cfg!(target_os = "ios"))
-                .then(|| Arc::new(AtomicBool::new(semantic_search_enabled(&cache_root)))),
             cache_root,
             packaged: false,
         }
@@ -118,34 +111,7 @@ impl SessionLauncher {
                 self.cache_root.clone(),
             )?
         };
-        let options = if self.semantic_search() == Some(true) {
-            options.with_local_embeddings()
-        } else {
-            options
-        };
         Ok(LibrarySession::spawn(options))
-    }
-
-    /// Device preference for new sessions. Mobile builds only support keyword search.
-    pub fn semantic_search(&self) -> Option<bool> {
-        self.semantic_search
-            .as_ref()
-            .map(|preference| preference.load(Ordering::Relaxed))
-    }
-
-    pub fn set_semantic_search(&self, enabled: bool) -> Result<()> {
-        let preference = self
-            .semantic_search
-            .as_ref()
-            .context("Semantic search is unavailable on this device.")?;
-        let directory = self.cache_root.join("desktop-state");
-        std::fs::create_dir_all(&directory)?;
-        std::fs::write(
-            directory.join("semantic-search"),
-            if enabled { "on" } else { "off" },
-        )?;
-        preference.store(enabled, Ordering::Relaxed);
-        Ok(())
     }
 
     pub fn cache_root(&self) -> &Path {
@@ -163,20 +129,6 @@ impl SessionLauncher {
     pub fn remember_replica(&self, path: &Path, name: String) -> Result<Vec<RecentLibrary>> {
         self.library_registry.remember_as(path, Some(name))
     }
-}
-
-fn semantic_search_enabled(cache: &Path) -> bool {
-    match std::fs::read_to_string(cache.join("desktop-state/semantic-search")) {
-        Ok(value) => return value.trim() == "on",
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return false,
-    }
-    #[cfg(not(target_os = "ios"))]
-    {
-        castle_runtime::local_embedding_cached(&cache.join("knowledge/models"))
-    }
-    #[cfg(target_os = "ios")]
-    false
 }
 
 #[cfg(target_os = "ios")]
@@ -244,46 +196,6 @@ mod tests {
     use std::{fs, time::Duration};
 
     use super::*;
-
-    #[cfg(not(target_os = "ios"))]
-    #[test]
-    fn search_download_is_opt_in_unless_the_model_is_already_cached() {
-        let temp = tempfile::tempdir().unwrap();
-        let launch = || SessionLauncher::new(temp.path(), temp.path());
-        assert_eq!(launch().semantic_search(), Some(false));
-        let revision = castle_runtime::LOCAL_EMBEDDING_MODEL_REVISION;
-        let repo = temp
-            .path()
-            .join("knowledge/models/models--intfloat--multilingual-e5-small");
-        fs::create_dir_all(repo.join("refs")).unwrap();
-        fs::write(repo.join("refs").join(revision), revision).unwrap();
-        let model = repo.join("snapshots").join(revision).join("onnx");
-        fs::create_dir_all(&model).unwrap();
-        fs::write(model.join("config.json"), "{}").unwrap();
-        assert_eq!(launch().semantic_search(), Some(false));
-        for file in [
-            "model.onnx",
-            "special_tokens_map.json",
-            "tokenizer.json",
-            "tokenizer_config.json",
-        ] {
-            fs::write(model.join(file), "data").unwrap();
-        }
-        assert_eq!(launch().semantic_search(), Some(true));
-        fs::rename(
-            model.join("model.onnx"),
-            model.join("model_qint8_avx512_vnni.onnx"),
-        )
-        .unwrap();
-        assert_eq!(launch().semantic_search(), Some(true));
-        let launcher = launch();
-        let other_window = launcher.clone();
-        launcher.set_semantic_search(false).unwrap();
-        assert_eq!(other_window.semantic_search(), Some(false));
-        assert_eq!(launch().semantic_search(), Some(false));
-        launch().set_semantic_search(true).unwrap();
-        assert_eq!(launch().semantic_search(), Some(true));
-    }
 
     #[test]
     fn packaged_launch_uses_a_user_data_directory() {

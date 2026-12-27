@@ -274,7 +274,6 @@ fn sign_in_send_follow_up_and_approve_in_the_originating_thread(cx: &mut gpui::T
     click(cx, "code-sign-in");
     app.update(cx, |app, cx| {
         assert!(matches!(app.coding.commands.pop(), Some(Action::SignIn)));
-        assert!(!app.chat_visible());
         app.coding.event(
             Event::Ready {
                 plan: "plus".into(),
@@ -379,7 +378,6 @@ fn sign_in_send_follow_up_and_approve_in_the_originating_thread(cx: &mut gpui::T
         let diff = Update::Diff("@@ -1 +1 @@\n- old\n+ new".into());
         coding.event(Event::Thread(key, diff), cx);
         coding.event(Event::Thread(key, Update::Finished(None)), cx);
-        app.ai_chat.reset(cx);
         assert_eq!(app.coding.current().id.as_deref(), Some("one"));
     });
     click(cx, "code-thread-0");

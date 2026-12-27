@@ -4,7 +4,7 @@ use super::{
     CastleApp,
     actions::{
         FocusSearch, NavigateBack, NavigateForward, NextAppTab, NextDocument, PreviousAppTab,
-        PreviousDocument, SaveNote, ToggleAiChat, ToggleSearchPalette, ToggleSidebar,
+        PreviousDocument, SaveNote, ToggleSearchPalette, ToggleSidebar,
     },
     note_editor::session::Leave,
     open_request::view_in_root,
@@ -79,7 +79,6 @@ pub(crate) fn install(cx: &mut App) {
         Menu::new("View").items([
             MenuItem::action("Search Castle", ToggleSearchPalette),
             MenuItem::action("Toggle Sidebar", ToggleSidebar),
-            MenuItem::action("Toggle Castle Chat", ToggleAiChat),
             MenuItem::separator(),
             MenuItem::action("Show Previous Tab", PreviousDocument),
             MenuItem::action("Show Next Tab", NextDocument),

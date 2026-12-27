@@ -107,7 +107,6 @@ impl CastleApp {
         }
         let blocked = self.search_palette.is_some()
             || self.view_settings.open
-            || self.chat_visible()
             || self.editor.is_some()
             || self.library_chooser_visible
             || self.library_context.is_some()

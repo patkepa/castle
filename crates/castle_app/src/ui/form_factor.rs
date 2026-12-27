@@ -158,8 +158,6 @@ pub(in crate::ui) struct Policy {
     pub task_toasts: bool,
     /// The task list selects its first task when it opens.
     pub selects_first_task: bool,
-    /// The chat searches the library unless told otherwise.
-    pub chat_searches_library: bool,
     /// The library always shows a list, whatever the saved view mode.
     pub fixed_list_view: bool,
     /// Library pages offer the Add menu. The phone offers
@@ -175,7 +173,6 @@ const DESKTOP_POLICY: Policy = Policy {
     confirms_task_delete: true,
     task_toasts: false,
     selects_first_task: true,
-    chat_searches_library: false,
     fixed_list_view: false,
     library_creation_buttons: true,
     requests_virtual_keyboard: false,
@@ -193,7 +190,6 @@ const PHONE_POLICY: Policy = Policy {
     confirms_task_delete: false,
     task_toasts: true,
     selects_first_task: false,
-    chat_searches_library: true,
     fixed_list_view: true,
     library_creation_buttons: false,
     requests_virtual_keyboard: true,

@@ -36,10 +36,10 @@ Track each row as open until GPUI passes its comparison with Electron. Use the s
 | --- | --- | --- |
 | 1 | **Shell, routing, and library lifecycle.** Library startup, navigation history, sidebar modes, settings, menus, context actions, pins, recent notes, and the library chooser. Reference the navigation, library chooser, keyboard shortcut, window chrome, and preference tests. | Extend the existing shell, typed routes, watcher, and chooser. Preserve encoded paths, aliases and redirects, back/forward, focus, shortcuts, and compact sidebar behavior. Open, switch, recover, and relaunch libraries with the same per-library settings and cache isolation. Verify missing folders, stale snapshots, and pending operations across switches. |
 | 2 | **Library and reader.** `/library`, `/browse/:sectionId/*`, `/note/*`, built-in Help, note links, assets, outlines, backlinks, navigation, and reading progress. Reference `noteMarkdown`, `noteBacklinks`, `readingProgress`, and `builtInDocumentManifest`. | Extend the existing reader and list/grid views. Cover every supported Markdown construct, anchor, linked asset, empty/error state, and built-in override. Restore the deferred reader parity fixtures using the merged reference. Drive representative flows entirely by keyboard. |
-| 3 | **Editing and Search.** Note and folder actions, source/preview, library preferences, command palette, lexical and semantic/hybrid search, and index feedback. Reference `note_source_editor`, `libraryNoteCreation`, `libraryPaths`, `noteSearch`, `indexStatus`, and `searchShadowDiagnostics`. | Complete create, move, rename, delete, and restore wherever Electron offers them. Match preview, undo, validation, revision conflicts, dirty-close, and recovery. Match search filters, result ordering and navigation, shortcuts, index readiness and fallbacks. Compare stored Markdown and verify external edits and overlapping operations preserve user changes. |
+| 3 | **Editing and Search.** Note and folder actions, source/preview, library preferences, command palette, keyword search, and index feedback. Reference `note_source_editor`, `libraryNoteCreation`, `libraryPaths`, `noteSearch`, `indexStatus`, and `searchShadowDiagnostics`. | Complete create, move, rename, delete, and restore wherever Electron offers them. Match preview, undo, validation, revision conflicts, dirty-close, and recovery. Match search filters, result ordering and navigation, shortcuts, index readiness and fallbacks. Compare stored Markdown and verify external edits and overlapping operations preserve user changes. |
 | 4 | **Structured workspaces.** Tasks, Calendar, People, relationship hierarchy, graph and map, and Castle Actions. Reference the corresponding feature tests and record builders. | Complete Tasks with the inspector/form, planner, list and custom groups, ordering, and keyboard support. Port the other surfaces in vertical slices from route to mutation and refresh. Compare forms, views, filters, status changes, and resulting records, including calendar date behavior, location handling, delete/restore, and error states that Electron exposes. |
 | 5 | **Documents and media.** Canvas, Sheets, playlists, and note media. Reference the JSON Canvas, canvas library/media, ODS, sheet library, playlist, and video tests. | Match Canvas file navigation, imports, editing, connections, drag/resize, undo/redo, and atomic autosave, preserving compatible extension fields. Match Sheets navigation, supported ODS operations and calculation behavior, and file round-trips. Match playlist and supported media interactions, asset permissions, and missing-file handling. Open GPUI-written files in Electron to verify compatibility. |
-| 6 | **AI and knowledge integrations.** AI chat sidebar, provider configuration, retrieval/citations, audit state, index, and existing CLI/MCP access. Reference the AI privacy, provider, orchestrator, matching, and audit tests. | Match the provider and consent flows, grounding and citations, streaming, cancellation, errors, and audit behavior. Use a fake provider for deterministic comparisons. Confirm that index, CLI, and MCP workflows still work against libraries edited by GPUI. |
+| 6 | **Knowledge integrations.** Index, CLI and MCP access. | Confirm that index, CLI, and MCP workflows still work against libraries edited by GPUI. |
 | 7 | **Packaged desktop parity.** Identity and signing, native dialogs, clipboard/IME, accessibility, clean-machine startup, and relaunch. Reference the Electron identity, security, and window chrome tests. | Exercise the signed GPUI bundle on each desktop platform supported by the reference release. Verify platform-specific behavior, keyboard focus, assistive technology, accessibility labels and controls, and app identity. Measure startup, large-library refresh, scrolling, and input latency on the same fixtures and hardware used for the Electron baseline. Validate signing, notarization, and clean-machine installation for macOS distribution. |
 
 Run the packaged-app keyboard, accessibility, and latency checks for the existing Library, editor, and Tasks flows early, then repeat them before cutover. Use the shared Rust engine, contracts, snapshots, and session actor for domain logic. For behavior defined only in Electron, capture it in tests before porting it.
@@ -339,40 +339,13 @@ WebKit failed to run its content process in the workspace sandbox.
 Packaged fullscreen interactions, live embedded playback, and
 cross-platform UI verification remain open.
 
-GPUI Castle chat opens from the navbar and the Castle AI shortcut.
-Local retrieval supports attached notes, library search, clickable source
-citations, cancellation, and in-memory conversation clearing. The
-[embedded Rig agent](gpui-agent-panel.md) streams OpenAI and Claude answers and
-uses only the capabilities approved for the question. The confirmation
-allows individual attachments, library tools and web search independently.
-The chat sidebar's Audit view records provider,
-outcome, timing, dispatch state, and source, citation, response, and tool
-counts in memory. It retains up to 100 finished requests, keeps active
-requests when clearing finished entries, and resets on library switch.
-The composer supports fuzzy `@` note mentions and the local
-`/attach-current`, `/search`, `/summarize`, and `/clear` commands.
-Picker navigation stays inside chat, and attaching a note leaves
-library-wide search under its separate toggle. Live provider requests and
-packaged-app comparisons remain open.
-
-Knowledge Insights opens from View settings in GPUI. The Electron tree
-contains the diagnostics component and a render fixture. The GPUI page
-shows counts from the active library's search-index generation, entity
-statuses, semantic-index availability, and the same session audit as
-Castle chat. Refresh retries the current snapshot, and library changes
-invalidate the previous result. GPUI prepares the shared on-device model
-and publishes the lexical index in the background when a library opens
-or changes. Semantic and hybrid runtime requests use the enriched
-generation when available and fall back to lexical search. The command
-palette requests lexical results, matching the Electron palette.
-Knowledge Insights reports model, dimensions, and scheduler metrics.
-A deterministic provider test covers fallback, adoption of an enriched
-generation without a Markdown edit, publication after an edit, and
-shutdown. Knowledge Insights also reports search agreement between the
+Castle publishes the keyword index in the background when a library opens
+or changes. Knowledge Insights shows counts and entity statuses from the
+current index. Refresh retries the current snapshot, and library changes
+invalidate the previous result. The page also compares results from the
 lexical index and the native fallback ranking. Palette searches compare
 the first ten results before folder rows reduce the visible note count.
-The window retains aggregate counts in memory. Production model loading
-and packaged UI verification remain open.
+The window retains aggregate counts in memory.
 
 ## 3. Verify and cut over
 

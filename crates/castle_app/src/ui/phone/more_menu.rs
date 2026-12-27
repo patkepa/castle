@@ -513,9 +513,9 @@ mod tests {
         assert_eq!(load_phone_navigation(cache.path()).order, PhoneTab::ALL);
         let path = order_path(cache.path());
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, "canvas\nchat\n").unwrap();
+        fs::write(&path, "canvas\nagents\n").unwrap();
         let phone = load_phone_navigation(cache.path());
-        assert_eq!(phone.order[0], PhoneTab::Canvas);
+        assert_eq!(&phone.order[..2], &[PhoneTab::Canvas, PhoneTab::Agents]);
         assert_eq!(phone.active, PhoneTab::Canvas);
     }
 }

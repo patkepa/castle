@@ -19,7 +19,7 @@ Use the `claude` CLI that is already installed and signed in as a second agent i
 - Signing in to Claude from Castle, or reading, storing or passing on Claude credentials.
 - Moving a thread from one agent to the other.
 - Listing Claude conversations that were not started in Castle.
-- Claude in Castle chat, or Code on iPhone and iPad.
+- Code on iPhone and iPad.
 
 ## Constraints
 

@@ -18,7 +18,6 @@ pub struct TursoCapabilityReport {
     pub create_milliseconds: u128,
     pub reopen_milliseconds: u128,
     pub structured_query_p95_microseconds: u128,
-    pub vector_query_p95_microseconds: u128,
     pub full_text_query_p95_microseconds: u128,
     pub prepared_statements: bool,
     pub transactions: bool,
@@ -26,8 +25,6 @@ pub struct TursoCapabilityReport {
     pub integrity_check: bool,
     pub private_file_permissions: bool,
     pub query_only_reopen: bool,
-    pub vector_distance_cosine: f64,
-    pub vector_search: bool,
     pub full_text_search: bool,
     pub full_text_unicode: bool,
     pub full_text_phrase: bool,
@@ -119,8 +116,7 @@ async fn run_capability_probe_async(database_path: &Path) -> Result<TursoCapabil
              CREATE TABLE documents (
                id INTEGER PRIMARY KEY,
                title TEXT NOT NULL,
-               body TEXT NOT NULL,
-               embedding BLOB
+               body TEXT NOT NULL
              );
              CREATE TABLE document_links (
                source_id INTEGER NOT NULL REFERENCES documents(id),
@@ -138,8 +134,8 @@ async fn run_capability_probe_async(database_path: &Path) -> Result<TursoCapabil
         .context("Castle could not start a Turso probe transaction")?;
     let mut insert = transaction
         .prepare(
-            "INSERT INTO documents (id, title, body, embedding)
-             VALUES (?1, ?2, ?3, vector32(?4))",
+            "INSERT INTO documents (id, title, body)
+             VALUES (?1, ?2, ?3)",
         )
         .await
         .context("Castle could not prepare the Turso probe insert")?;
@@ -148,16 +144,14 @@ async fn run_capability_probe_async(database_path: &Path) -> Result<TursoCapabil
             1_i64,
             "Żółty przewodnik po Warszawie",
             "Zażółć gęślą jaźń. Castle remembers Polish text and exact phrases.",
-            "[1.0,0.0,0.0,0.0]",
         ))
         .await
         .context("Castle could not insert the first Turso probe document")?;
     insert
         .execute((
             2_i64,
-            "Semantic retrieval",
-            "Vector search finds conceptually related notes.",
-            "[0.9,0.1,0.0,0.0]",
+            "Finding notes",
+            "Search for a word in a note title or body.",
         ))
         .await
         .context("Castle could not insert the second Turso probe document")?;
@@ -187,16 +181,6 @@ async fn run_capability_probe_async(database_path: &Path) -> Result<TursoCapabil
         .await
         .is_err();
     ensure!(foreign_keys, "Turso foreign-key enforcement probe failed");
-
-    let vector_distance_cosine = scalar_f64(
-        &connection,
-        "SELECT vector_distance_cos(embedding, vector32(?1))
-         FROM documents WHERE id = 2",
-        ["[1.0,0.0,0.0,0.0]"],
-    )
-    .await?;
-    let vector_search = vector_distance_cosine.is_finite() && vector_distance_cosine > 0.0;
-    ensure!(vector_search, "Turso vector-distance probe failed");
 
     let unicode_matches = fts_count(&connection, "żółty").await?;
     let phrase_matches = fts_count(&connection, "\"zażółć gęślą\"").await?;
@@ -239,7 +223,6 @@ async fn run_capability_probe_async(database_path: &Path) -> Result<TursoCapabil
     ensure!(full_text_updates, "Turso full-text update probe failed");
 
     let mut structured_query_micros = Vec::with_capacity(100);
-    let mut vector_query_micros = Vec::with_capacity(100);
     let mut full_text_query_micros = Vec::with_capacity(100);
     for _ in 0..100 {
         let started = Instant::now();
@@ -252,21 +235,10 @@ async fn run_capability_probe_async(database_path: &Path) -> Result<TursoCapabil
         structured_query_micros.push(elapsed_microseconds(started.elapsed()));
 
         let started = Instant::now();
-        let _ = scalar_f64(
-            &connection,
-            "SELECT vector_distance_cos(embedding, vector32(?1))
-             FROM documents WHERE id = 2",
-            ["[1.0,0.0,0.0,0.0]"],
-        )
-        .await?;
-        vector_query_micros.push(elapsed_microseconds(started.elapsed()));
-
-        let started = Instant::now();
         let _ = fts_count(&connection, "Bursztynowy").await?;
         full_text_query_micros.push(elapsed_microseconds(started.elapsed()));
     }
     let structured_query_p95_microseconds = p95(structured_query_micros);
-    let vector_query_p95_microseconds = p95(vector_query_micros);
     let full_text_query_p95_microseconds = p95(full_text_query_micros);
 
     // The pinned engine currently reports an internal index mismatch after a
@@ -344,7 +316,6 @@ async fn run_capability_probe_async(database_path: &Path) -> Result<TursoCapabil
         create_milliseconds,
         reopen_milliseconds,
         structured_query_p95_microseconds,
-        vector_query_p95_microseconds,
         full_text_query_p95_microseconds,
         prepared_statements,
         transactions,
@@ -352,8 +323,6 @@ async fn run_capability_probe_async(database_path: &Path) -> Result<TursoCapabil
         integrity_check,
         private_file_permissions,
         query_only_reopen,
-        vector_distance_cosine,
-        vector_search,
         full_text_search,
         full_text_unicode,
         full_text_phrase,
@@ -390,24 +359,6 @@ async fn scalar_i64(
         .ok_or_else(|| anyhow!("Castle Turso probe query returned no rows: {sql}"))?;
     row.get(0)
         .with_context(|| format!("Castle could not decode a Turso integer: {sql}"))
-}
-
-async fn scalar_f64(
-    connection: &Connection,
-    sql: &str,
-    params: impl turso::IntoParams,
-) -> Result<f64> {
-    let mut rows = connection
-        .query(sql, params)
-        .await
-        .with_context(|| format!("Castle Turso probe query failed: {sql}"))?;
-    let row = rows
-        .next()
-        .await
-        .context("Castle could not read a Turso probe row")?
-        .ok_or_else(|| anyhow!("Castle Turso probe query returned no rows: {sql}"))?;
-    row.get(0)
-        .with_context(|| format!("Castle could not decode a Turso real: {sql}"))
 }
 
 async fn scalar_string(
@@ -520,7 +471,6 @@ mod tests {
         assert!(report.integrity_check);
         assert!(report.private_file_permissions);
         assert!(report.query_only_reopen);
-        assert!(report.vector_search);
         assert!(report.full_text_search);
         assert!(report.full_text_highlight);
         assert!(report.full_text_updates);
