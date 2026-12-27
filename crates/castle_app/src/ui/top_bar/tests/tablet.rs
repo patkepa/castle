@@ -118,19 +118,18 @@ fn tablet_swipes_switch_apps_and_drive_the_sidebar_in_split_view(cx: &mut TestAp
 #[gpui::test]
 fn tablet_toolbar_keeps_search_and_sidebar_reachable_at_narrow_widths(cx: &mut TestAppContext) {
     let (_, cx, fixture) = open_layout(cx, FormFactor::Tablet, |_| {});
-    for width in [320., 375., 500., 700., 820., 1024., 1366.] {
+    for width in [320., 375., 452., 500., 700., 820., 1024., 1366.] {
         cx.simulate_resize(size(px(width), px(900.)));
         draw_frames(cx, 2);
         let button = |cx: &mut VisualTestContext, id| cx.debug_bounds(id).unwrap();
         let sidebar = button(cx, "sidebar-toggle");
-        let chat = button(cx, "top-bar-chat");
         let search = button(cx, "top-bar-search");
         assert_eq!(sidebar.size, size(px(44.), px(44.)));
         assert_eq!(search.size, size(px(44.), px(44.)));
-        assert!(sidebar.right() <= chat.left() && chat.right() <= search.left());
+        assert!(sidebar.right() <= search.left());
         assert!(search.right() <= px(width), "{width} {search:?}");
-        if width >= 500. {
-            assert!(button(cx, "app-canvas").right() <= chat.left(), "{width}");
+        if width >= 452. {
+            assert!(button(cx, "app-canvas").right() <= search.left(), "{width}");
         }
     }
     fixture.session.shutdown();

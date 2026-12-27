@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use castle_runtime::{EmbeddingRuntimeState, KnowledgeInsights};
+use castle_runtime::KnowledgeOverview;
 use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
 
 use gpui_kit::component::Disableable;
@@ -12,7 +12,7 @@ use crate::{route::Route, theme::*};
 pub(super) struct InsightsState {
     requested_sequence: Option<u64>,
     loading: bool,
-    result: Option<Result<KnowledgeInsights, String>>,
+    result: Option<Result<KnowledgeOverview, String>>,
 }
 
 impl CastleApp {
@@ -89,7 +89,7 @@ impl CastleApp {
                             .justify_between()
                             .items_center()
                             .gap_3()
-                            .child(heading("Castle index and AI diagnostics", true))
+                            .child(heading("Knowledge Insights", true))
                             .child(if state.loading {
                                 button("refresh-insights", "Refreshing…").disabled(true)
                             } else {
@@ -111,8 +111,7 @@ impl CastleApp {
                             .text_color(rgb(MUTED))
                             .child("Loading local analytics…"),
                     })
-                    .child(self.render_search_agreement())
-                    .child(panel().h(px(360.)).child(self.render_ai_audit(cx))),
+                    .child(self.render_search_agreement()),
             )
     }
 
@@ -145,8 +144,7 @@ impl CastleApp {
     }
 }
 
-fn render_overview(insights: &KnowledgeInsights) -> Div {
-    let overview = &insights.overview;
+fn render_overview(overview: &KnowledgeOverview) -> Div {
     let max = overview
         .entities
         .iter()
@@ -159,7 +157,6 @@ fn render_overview(insights: &KnowledgeInsights) -> Div {
         ("Words", overview.notes.word_count.to_string()),
         ("Links", overview.links.to_string()),
         ("Search chunks", overview.chunks.to_string()),
-        ("Embedded chunks", overview.embedded_chunks.to_string()),
         (
             "Reading time",
             format!("{} min", overview.notes.reading_minutes),
@@ -241,70 +238,6 @@ fn render_overview(insights: &KnowledgeInsights) -> Div {
                         )
                 })),
         )
-        .child(render_embeddings(insights))
-}
-
-fn render_embeddings(insights: &KnowledgeInsights) -> Div {
-    let search_mode = if insights.semantic_available {
-        "Ready"
-    } else {
-        "Lexical fallback"
-    };
-    let section = panel().child(heading("Multilingual embeddings", false));
-    let Some(embedding) = &insights.embedding else {
-        return section.child(format!("Semantic index · {search_mode}"));
-    };
-    let scheduler = embedding.scheduler.as_ref();
-    let runtime = match embedding.state {
-        EmbeddingRuntimeState::Preparing => "Preparing",
-        EmbeddingRuntimeState::Ready => "Ready",
-        EmbeddingRuntimeState::Scheduled => "Scheduled",
-        EmbeddingRuntimeState::Running => "Running",
-        EmbeddingRuntimeState::Failed => "Failed",
-        EmbeddingRuntimeState::Shutdown => "Shutdown",
-    };
-    let metrics = [
-        ("Runtime", runtime.to_owned()),
-        ("Model", embedding.provider.model.clone()),
-        ("Semantic index", search_mode.to_owned()),
-        ("Dimensions", embedding.provider.dimensions.to_string()),
-        (
-            "Cache hits",
-            scheduler
-                .map_or(0, |status| status.last_cache_hits)
-                .to_string(),
-        ),
-        (
-            "Generated",
-            scheduler
-                .map_or(0, |status| status.last_generated)
-                .to_string(),
-        ),
-        (
-            "Pending",
-            scheduler
-                .map_or(0, |status| status.last_pending)
-                .to_string(),
-        ),
-        (
-            "Retries",
-            scheduler
-                .map_or(0, |status| status.last_retries)
-                .to_string(),
-        ),
-    ];
-    let last_error = embedding
-        .last_error_class
-        .as_ref()
-        .or_else(|| scheduler.and_then(|status| status.last_error_class.as_ref()));
-    section
-        .child(diagnostics(metrics))
-        .child(div().text_xs().text_color(rgb(MUTED)).child(
-            last_error.map_or_else(
-                || "Castle downloads the public model once. Note text and vectors stay in the local cache.".to_owned(),
-                |error| format!("{}. Lexical search is available.", title_case(error)),
-            )
-        ))
 }
 
 fn diagnostics(metrics: impl IntoIterator<Item = (&'static str, String)>) -> Div {

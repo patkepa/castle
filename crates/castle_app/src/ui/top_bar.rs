@@ -59,9 +59,9 @@ impl CastleApp {
         let tablet = self.on_tablet();
         let names = width >= NAMES_MIN_WIDTH + reserved;
         let scroll_apps = if tablet {
-            width < 500. + if tabs { 130. } else { 0. }
+            width < 452. + if tabs { 130. } else { 0. }
         } else {
-            (tabs && width < 560.) || width < top_bar_inset(window, tablet) + 375.
+            (tabs && width < 526.) || width < top_bar_inset(window, tablet) + 341.
         };
         let roomy = width >= if tablet { 520. } else { ROOMY_MIN_WIDTH };
         let active = self.library_state.snapshot().is_some();
@@ -102,11 +102,11 @@ impl CastleApp {
                                 .max_w(px((width
                                     - top_bar_inset(window, tablet)
                                     - if tablet {
-                                        if tabs { 340. } else { 228. }
+                                        if tabs { 292. } else { 180. }
                                     } else if tabs {
-                                        260.
+                                        226.
                                     } else {
-                                        170.
+                                        136.
                                     })
                                 .max(40.)))
                                 .overflow_x_scroll()
@@ -128,7 +128,6 @@ impl CastleApp {
                 bar.when(width >= NAMES_MIN_WIDTH, |bar| {
                     bar.child(self.presence_badge(cx))
                 })
-                .child(self.lift("chat-target", self.chat_button(cx)))
                 .child(self.lift("search-target", self.search_button(cx)))
             })
     }
@@ -329,18 +328,20 @@ impl CastleApp {
             .cloned()
     }
 
-    fn chat_button(&self, cx: &mut Context<Self>) -> Button {
-        let open = self.chat_visible();
-        self.top_bar_icon("top-bar-chat", "Castle chat", open)
-            .child(icon("chat", 16, if open { TEXT } else { MUTED }))
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_ai_chat(window, cx)))
-    }
-
     fn search_button(&self, cx: &mut Context<Self>) -> AnyElement {
         let open = self.search_palette.is_some();
         let label = if open { "Close search" } else { "Search" };
-        let button = self
-            .top_bar_icon("top-bar-search", label, open)
+        let button = Button::new("top-bar-search")
+            .debug_selector(|| "top-bar-search".into())
+            .ghost()
+            .flex_none()
+            .size(px(if self.on_tablet() { 44. } else { 30. }))
+            .p_0()
+            .rounded(px(6.))
+            .accessibility_label(label)
+            .tooltip(label)
+            .selected(open)
+            .disabled(self.library_state.snapshot().is_none() || self.library_chooser_visible)
             .aria_expanded(open)
             .child(motion::search(
                 self.search_reveal.shown(),
@@ -357,20 +358,6 @@ impl CastleApp {
         } else {
             button.into_any_element()
         }
-    }
-
-    fn top_bar_icon(&self, id: &'static str, label: &'static str, selected: bool) -> Button {
-        Button::new(id)
-            .debug_selector(move || id.into())
-            .ghost()
-            .flex_none()
-            .size(px(if self.on_tablet() { 44. } else { 30. }))
-            .p_0()
-            .rounded(px(6.))
-            .accessibility_label(label)
-            .tooltip(label)
-            .selected(selected)
-            .disabled(self.library_state.snapshot().is_none() || self.library_chooser_visible)
     }
 }
 
@@ -578,38 +565,6 @@ pub(super) mod tests {
         click(cx, "app-calendar");
         assert_eq!(cx.debug_bounds("castle-sidebar").unwrap().left(), px(0.));
         assert_eq!(pane(cx), open_pane);
-        fixture.session.shutdown();
-    }
-
-    #[gpui::test]
-    fn chat_can_reverse_while_sliding_and_releases_the_backdrop_immediately(
-        cx: &mut TestAppContext,
-    ) {
-        let (app, cx, fixture) = open(cx);
-        cx.update(|_, cx| cx.set_reduce_motion(false));
-        click(cx, "top-bar-chat");
-        cx.simulate_input("draft");
-        draw_frames(cx, 4);
-        let partial = cx.debug_bounds("chat-panel").unwrap();
-        assert_eq!(partial.size.width, px(440.));
-        assert!(partial.left() < px(1240.) && partial.right() > px(1240.));
-        cx.update(|window, cx| {
-            app.update(cx, |app, cx| {
-                assert!(app.close_ai_chat(window, cx));
-            })
-        });
-        draw_frames(cx, 5);
-        assert!(cx.debug_bounds("ai-chat-backdrop").is_none());
-        assert!(cx.debug_bounds("chat-panel").unwrap().left() > partial.left());
-        click(cx, "top-bar-chat");
-        draw_frames(cx, 30);
-        assert_eq!(cx.debug_bounds("chat-panel").unwrap().right(), px(1240.));
-        cx.update(|window, cx| {
-            cx.set_reduce_motion(true);
-            app.update(cx, |app, cx| app.toggle_ai_chat(window, cx));
-        });
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("chat-panel").is_none());
         fixture.session.shutdown();
     }
 
@@ -828,7 +783,7 @@ pub(super) mod tests {
         assert!(cx.debug_bounds("top-bar-search").unwrap().right() <= px(320.));
         assert!(
             cx.debug_bounds("document-tab-0").unwrap().center().x
-                < cx.debug_bounds("top-bar-chat").unwrap().left()
+                < cx.debug_bounds("top-bar-search").unwrap().left()
         );
         cx.simulate_resize(size(px(640.), px(720.)));
         click(cx, "app-tasks");

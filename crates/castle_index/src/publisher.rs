@@ -15,11 +15,10 @@ use turso::{Builder, Connection, params};
 
 use crate::{
     chunking::{CHUNKING_VERSION, chunk_note},
-    embedding::EmbeddingSet,
-    schema::{INDEX_SCHEMA_VERSION, SCHEMA_V2},
+    schema::{INDEX_SCHEMA, INDEX_SCHEMA_VERSION},
 };
 
-const MANIFEST_SCHEMA_VERSION: u32 = 2;
+const MANIFEST_SCHEMA_VERSION: u32 = 3;
 const RETAINED_GENERATIONS: usize = 2;
 
 #[derive(Debug, Clone)]
@@ -44,7 +43,6 @@ pub struct CurrentIndexManifest {
     pub database_file: String,
     pub source_fingerprint: String,
     pub published_at: String,
-    pub semantic_available: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -108,21 +106,9 @@ impl IndexPublisher {
     }
 
     pub fn publish(&self, projection: &IndexProjection) -> Result<PublishResult> {
-        self.publish_with_embeddings(projection, None)
-    }
-
-    pub fn publish_with_embeddings(
-        &self,
-        projection: &IndexProjection,
-        embeddings: Option<&EmbeddingSet>,
-    ) -> Result<PublishResult> {
         ensure!(
             projection.schema_version == castle_core::INDEX_PROJECTION_SCHEMA_VERSION,
             "Castle index projection schema is incompatible"
-        );
-        ensure!(
-            embeddings.is_none_or(EmbeddingSet::is_complete),
-            "Castle cannot publish an incomplete embedding generation"
         );
         let _publication_guard = self
             .publication_lock
@@ -132,37 +118,7 @@ impl IndexPublisher {
             .enable_all()
             .build()
             .context("Castle could not start the index publisher runtime")?;
-        runtime.block_on(self.publish_async(projection, embeddings))
-    }
-
-    pub fn publish_enriched_if_current(
-        &self,
-        projection: &IndexProjection,
-        embeddings: &EmbeddingSet,
-    ) -> Result<Option<PublishResult>> {
-        ensure!(
-            projection.schema_version == castle_core::INDEX_PROJECTION_SCHEMA_VERSION,
-            "Castle index projection schema is incompatible"
-        );
-        ensure!(
-            embeddings.is_complete(),
-            "Castle cannot publish an incomplete embedding generation"
-        );
-        let _publication_guard = self
-            .publication_lock
-            .lock()
-            .map_err(|_| anyhow!("Castle index publication lock was poisoned"))?;
-        let (current, _, _) = self.resolve_current_manifest()?;
-        if current.source_fingerprint != projection.source_fingerprint {
-            return Ok(None);
-        }
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .context("Castle could not start the index publisher runtime")?;
-        runtime
-            .block_on(self.publish_async(projection, Some(embeddings)))
-            .map(Some)
+        runtime.block_on(self.publish_async(projection))
     }
 
     pub fn status(&self) -> Result<IndexStatus> {
@@ -319,11 +275,7 @@ impl IndexPublisher {
         Ok(database_path)
     }
 
-    async fn publish_async(
-        &self,
-        projection: &IndexProjection,
-        embeddings: Option<&EmbeddingSet>,
-    ) -> Result<PublishResult> {
+    async fn publish_async(&self, projection: &IndexProjection) -> Result<PublishResult> {
         let started = std::time::Instant::now();
         let directory = self.library_directory();
         create_private_directory(&directory)?;
@@ -346,10 +298,10 @@ impl IndexPublisher {
             .connect()
             .context("Castle could not connect to a Turso index generation")?;
         connection
-            .execute_batch(SCHEMA_V2)
+            .execute_batch(INDEX_SCHEMA)
             .await
-            .context("Castle could not initialize index schema version 2")?;
-        import_projection(&mut connection, projection, embeddings, &generation).await?;
+            .context("Castle could not initialize the index schema")?;
+        import_projection(&mut connection, projection, &generation).await?;
         checkpoint(&connection).await?;
         drop(connection);
         drop(database);
@@ -400,14 +352,12 @@ impl IndexPublisher {
 async fn import_projection(
     connection: &mut Connection,
     projection: &IndexProjection,
-    embeddings: Option<&EmbeddingSet>,
     generation: &str,
 ) -> Result<()> {
     let transaction = connection
         .transaction()
         .await
         .context("Castle could not start the index import transaction")?;
-    let embedding_metadata = embeddings.and_then(EmbeddingSet::metadata);
     let metadata = [
         ("schema_version", INDEX_SCHEMA_VERSION.to_string()),
         (
@@ -425,40 +375,6 @@ async fn import_projection(
         ("link_count", projection.links.len().to_string()),
         ("chunking_version", CHUNKING_VERSION.to_string()),
         ("lexical_index_version", "castle_scan_v1".to_owned()),
-        (
-            "embedding_provider",
-            embedding_metadata
-                .as_ref()
-                .map(|metadata| metadata.provider.clone())
-                .unwrap_or_default(),
-        ),
-        (
-            "embedding_model",
-            embedding_metadata
-                .as_ref()
-                .map(|metadata| metadata.model.clone())
-                .unwrap_or_default(),
-        ),
-        (
-            "embedding_input_version",
-            embedding_metadata
-                .as_ref()
-                .map(|metadata| metadata.input_version.clone())
-                .unwrap_or_default(),
-        ),
-        (
-            "embedding_dimensions",
-            embedding_metadata
-                .as_ref()
-                .map(|metadata| metadata.dimensions.to_string())
-                .unwrap_or_else(|| "0".to_owned()),
-        ),
-        (
-            "semantic_available",
-            embeddings
-                .is_some_and(|embeddings| embeddings.is_complete() && !embeddings.is_empty())
-                .to_string(),
-        ),
         ("experimental_fts", "disabled".to_owned()),
     ];
     let mut insert_metadata = transaction
@@ -507,16 +423,8 @@ async fn import_projection(
         .prepare(
             "INSERT INTO note_chunks (
                chunk_key, note_id, ordinal, heading_path, start_line, end_line,
-               plain_text, search_text, content_hash, estimated_tokens
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-        )
-        .await?;
-    let mut update_embedding = transaction
-        .prepare(
-            "UPDATE note_chunks
-             SET embedding = vector32(?1), embedding_model = ?2,
-                 embedding_dimensions = ?3
-             WHERE chunk_key = ?4",
+               plain_text, search_text
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         )
         .await?;
 
@@ -594,10 +502,9 @@ async fn import_projection(
             ])
             .await?;
         for chunk in chunk_note(note) {
-            let embedding = embeddings.and_then(|values| values.get(&chunk.content_hash));
             insert_chunk
                 .execute(params![
-                    chunk.chunk_key.clone(),
+                    chunk.chunk_key,
                     chunk.note_id,
                     chunk.ordinal as i64,
                     chunk.heading_path,
@@ -605,20 +512,8 @@ async fn import_projection(
                     chunk.end_line as i64,
                     chunk.plain_text,
                     chunk.search_text,
-                    chunk.content_hash,
-                    chunk.estimated_tokens as i64,
                 ])
                 .await?;
-            if let Some(embedding) = embedding {
-                update_embedding
-                    .execute((
-                        serde_json::to_string(&embedding.values)?,
-                        embedding.model.clone(),
-                        embedding.dimensions as i64,
-                        chunk.chunk_key,
-                    ))
-                    .await?;
-            }
         }
     }
     drop(insert_note);
@@ -627,7 +522,6 @@ async fn import_projection(
     drop(insert_alias);
     drop(insert_search);
     drop(insert_chunk);
-    drop(update_embedding);
 
     let mut insert_link = transaction
         .prepare(
@@ -788,63 +682,6 @@ async fn verify_generation_async(
         "Castle index link count is invalid"
     );
     let published_at = metadata_string(&connection, "published_at").await?;
-    let semantic_available = metadata_string(&connection, "semantic_available").await? == "true";
-    let chunk_count = scalar_i64(&connection, "SELECT COUNT(*) FROM note_chunks", ()).await?;
-    let embedded_chunk_count = scalar_i64(
-        &connection,
-        "SELECT COUNT(*) FROM note_chunks WHERE embedding IS NOT NULL",
-        (),
-    )
-    .await?;
-    if semantic_available {
-        let embedding_provider = metadata_string(&connection, "embedding_provider").await?;
-        let embedding_model = metadata_string(&connection, "embedding_model").await?;
-        let embedding_input_version =
-            metadata_string(&connection, "embedding_input_version").await?;
-        let embedding_dimensions = metadata_i64(&connection, "embedding_dimensions").await?;
-        ensure!(
-            chunk_count > 0
-                && embedded_chunk_count == chunk_count
-                && !embedding_provider.is_empty()
-                && !embedding_model.is_empty()
-                && !embedding_input_version.is_empty()
-                && embedding_dimensions > 0,
-            "Castle semantic index metadata or coverage is invalid"
-        );
-        ensure!(
-            scalar_i64(
-                &connection,
-                "SELECT COUNT(*) FROM note_chunks
-                 WHERE embedding IS NULL OR embedding_model <> ?1
-                   OR embedding_dimensions <> ?2",
-                (embedding_model.as_str(), embedding_dimensions),
-            )
-            .await?
-                == 0,
-            "Castle semantic index vectors are incompatible"
-        );
-        let mut vector_rows = connection
-            .query(
-                "SELECT vector_distance_cos(embedding, embedding)
-                 FROM note_chunks LIMIT 1",
-                (),
-            )
-            .await?;
-        let vector_distance: f64 = vector_rows
-            .next()
-            .await?
-            .ok_or_else(|| anyhow!("Castle semantic index contains no vectors"))?
-            .get(0)?;
-        ensure!(
-            vector_distance.is_finite() && vector_distance.abs() < 1e-6,
-            "Castle semantic index vectors are invalid"
-        );
-    } else {
-        ensure!(
-            embedded_chunk_count == 0,
-            "Castle lexical index unexpectedly contains partial embeddings"
-        );
-    }
     let database_file = format!("index_{generation}.db");
     Ok(CurrentIndexManifest {
         manifest_schema_version: MANIFEST_SCHEMA_VERSION,
@@ -853,7 +690,6 @@ async fn verify_generation_async(
         database_file,
         source_fingerprint,
         published_at,
-        semantic_available,
     })
 }
 
@@ -1160,45 +996,33 @@ mod tests {
     }
 
     #[test]
-    fn rejects_partial_semantic_generations_and_recovers_the_lexical_generation() {
-        let (root, projection, publisher) = fixture();
-        let lexical = publisher.publish(&projection).unwrap();
-        let provider = crate::DeterministicEmbeddingProvider::new(16).unwrap();
-        let synchronized = crate::EmbeddingCache::new(root.path().join("embeddings.db"))
-            .synchronize(&projection, &provider)
-            .unwrap();
-        let semantic = publisher
-            .publish_with_embeddings(&projection, Some(&synchronized.embeddings))
-            .unwrap();
-        assert!(semantic.manifest.semantic_available);
-
+    fn rebuilds_an_outdated_index_even_when_the_library_is_unchanged() {
+        let (_root, projection, publisher) = fixture();
+        let published = publisher.publish(&projection).unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
         runtime.block_on(async {
-            let database = Builder::new_local(semantic.database_path.to_str().unwrap())
+            let database = Builder::new_local(published.database_path.to_str().unwrap())
                 .build()
                 .await
                 .unwrap();
             let connection = database.connect().unwrap();
             connection
                 .execute(
-                    "UPDATE note_chunks SET embedding = NULL
-                     WHERE chunk_key = (SELECT chunk_key FROM note_chunks LIMIT 1)",
-                    (),
+                    "UPDATE index_metadata SET value = ?1 WHERE key = 'schema_version'",
+                    [(INDEX_SCHEMA_VERSION - 1).to_string()],
                 )
                 .await
                 .unwrap();
         });
 
-        let recovered = publisher.status().unwrap();
-        assert_eq!(recovered.state, "ready");
-        assert!(recovered.recovered_manifest);
-        assert_eq!(
-            recovered.manifest.unwrap().generation,
-            lexical.manifest.generation
-        );
+        let fingerprint = &projection.source_fingerprint;
+        assert!(publisher.needs_publication(fingerprint).unwrap());
+        let rebuilt = publisher.publish(&projection).unwrap();
+        assert_ne!(rebuilt.manifest.generation, published.manifest.generation);
+        assert!(!publisher.needs_publication(fingerprint).unwrap());
     }
 
     #[test]

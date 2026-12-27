@@ -4,9 +4,8 @@ use anyhow::{Result, ensure};
 use serde::Serialize;
 
 use crate::{
-    EmbeddingProvider, EntityKind, EntityQuery, KnowledgeIndex, KnowledgeOverview, NoteContext,
-    NoteContextRequest, QueryEmbedding, RelatedNotesRequest, SearchFilters, SearchMode,
-    SearchRequest, SearchResponse, StructuredQueryResponse,
+    EntityKind, EntityQuery, KnowledgeIndex, KnowledgeOverview, NoteContext, NoteContextRequest,
+    RelatedNotesRequest, SearchFilters, SearchRequest, SearchResponse, StructuredQueryResponse,
 };
 
 const MAXIMUM_TOOL_RESPONSE_BYTES: usize = 512 * 1024;
@@ -14,7 +13,6 @@ const MAXIMUM_TOOL_RESPONSE_BYTES: usize = 512 * 1024;
 #[derive(Clone)]
 pub struct CastleToolService {
     index: Arc<dyn KnowledgeIndex>,
-    embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -23,20 +21,11 @@ pub struct ToolServerMetadata {
     pub generation: String,
     pub source_fingerprint: String,
     pub index_schema_version: u32,
-    pub semantic_available: bool,
 }
 
 impl CastleToolService {
     pub fn new(index: Arc<dyn KnowledgeIndex>) -> Self {
-        Self {
-            index,
-            embedding_provider: None,
-        }
-    }
-
-    pub fn with_embedding_provider(mut self, provider: Arc<dyn EmbeddingProvider>) -> Self {
-        self.embedding_provider = Some(provider);
-        self
+        Self { index }
     }
 
     pub fn metadata(&self) -> ToolServerMetadata {
@@ -45,23 +34,10 @@ impl CastleToolService {
             generation: metadata.generation.clone(),
             source_fingerprint: metadata.source_fingerprint.clone(),
             index_schema_version: metadata.index_schema_version,
-            semantic_available: metadata.semantic_available,
         }
     }
 
     pub fn search_knowledge(&self, request: SearchRequest) -> Result<SearchResponse> {
-        if request.mode != SearchMode::Lexical && self.index.metadata().semantic_available {
-            let semantic = self
-                .embedding_provider
-                .as_ref()
-                .map(|provider| QueryEmbedding::from_provider(provider.as_ref(), &request.query))
-                .transpose();
-            if let Ok(Some(embedding)) = semantic
-                && let Ok(response) = self.index.search_with_embedding(request.clone(), embedding)
-            {
-                return bounded(response);
-            }
-        }
         bounded(self.index.search(request)?)
     }
 

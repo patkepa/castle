@@ -63,7 +63,7 @@ impl SidebarApp {
             Route::Calendar { .. } => Some(Self::Calendar),
             Route::Canvas => Some(Self::Canvas),
             Route::Code => Some(Self::Code),
-            Route::AgentsChat | Route::NotFound => None,
+            Route::NotFound => None,
         }
     }
 
@@ -488,9 +488,7 @@ mod tests {
         ] {
             assert_eq!(SidebarApp::for_route(&route), Some(SidebarApp::Library));
         }
-        for route in [Route::AgentsChat, Route::NotFound] {
-            assert_eq!(SidebarApp::for_route(&route), None);
-        }
+        assert_eq!(SidebarApp::for_route(&Route::NotFound), None);
     }
 
     #[test]

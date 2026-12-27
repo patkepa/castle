@@ -1,4 +1,3 @@
-mod chat;
 pub mod coding;
 mod library_registry;
 mod playlist_state;
@@ -66,21 +65,14 @@ pub use castle_core::{
     folder_label, is_custom_collection, is_library_section, locale_compare, normalize_search_text,
     read_person_fields,
 };
-pub use castle_index::{EmbeddingRuntimeState, SearchRequest, SearchResponse};
-#[cfg(not(target_os = "ios"))]
-pub use castle_index::{LOCAL_EMBEDDING_MODEL_REVISION, local_embedding_cached};
-pub use chat::{
-    CHAT_AUDIT_RETENTION, ChatAnswer, ChatAudit, ChatAuditEntry, ChatCitation, ChatOutcome,
-    ChatProviderKind, ChatRequest, ChatRun, ChatUpdate, ExternalConsent, MAX_CHAT_CONTEXT_BYTES,
-    MAX_CHAT_SOURCES, RigProvider, WebCitation, chatgpt,
-};
+use castle_index::KnowledgeIndex;
+pub use castle_index::{KnowledgeOverview, SearchRequest, SearchResponse};
 pub use library_registry::{LibraryRegistry, RecentLibrary};
 pub use playlist_state::{PlaylistFolderState, PlaylistProgress, PlaylistState, PlaylistStore};
 pub use relationship_views::{
     RelationshipEdge, RelationshipEdgeKind, RelationshipNode, RelationshipNodeKind,
     RelationshipView, RelationshipViews,
 };
-pub use search::KnowledgeInsights;
 pub use task_order::{TaskDropEdge, TaskMoveTarget, compare_task_order};
 pub use view_preferences::{
     DrawingEdge, LibraryViewMode, SIDEBAR_APPS, SidebarNoteView, TaskViewMode,
@@ -110,7 +102,6 @@ pub struct LibrarySessionOptions {
     pub library_root: PathBuf,
     pub repository_root: PathBuf,
     pub cache_root: PathBuf,
-    local_embeddings: bool,
 }
 
 impl LibrarySessionOptions {
@@ -123,13 +114,7 @@ impl LibrarySessionOptions {
             library_root: library_root.into(),
             repository_root: repository_root.into(),
             cache_root: cache_root.into(),
-            local_embeddings: false,
         }
-    }
-
-    pub fn with_local_embeddings(mut self) -> Self {
-        self.local_embeddings = true;
-        self
     }
 }
 
@@ -991,11 +976,13 @@ impl LibraryClient {
     }
 
     pub fn search(&self, snapshot: &AppSnapshot, request: SearchRequest) -> Result<SearchResponse> {
-        self.search.search(snapshot, request)
+        self.search
+            .with_index(snapshot, |index| index.search(request))
     }
 
-    pub fn knowledge_insights(&self, snapshot: &AppSnapshot) -> Result<KnowledgeInsights> {
-        self.search.knowledge_insights(snapshot)
+    pub fn knowledge_insights(&self, snapshot: &AppSnapshot) -> Result<KnowledgeOverview> {
+        self.search
+            .with_index(snapshot, KnowledgeIndex::knowledge_overview)
     }
 
     pub fn prepare_search_index(&self, snapshot: &AppSnapshot) -> Result<()> {
@@ -1181,7 +1168,6 @@ impl LibrarySession {
         let search = Arc::new(search::LibrarySearch::new(
             epoch,
             options.cache_root.join("knowledge"),
-            options.local_embeddings,
         ));
         let (command_sender, command_receiver) = mpsc::sync_channel(COMMAND_CAPACITY);
         let (event_sender, event_receiver) = mpsc::sync_channel(EVENT_CAPACITY);
@@ -2254,7 +2240,7 @@ mod tests {
         let first = client.search(&initial, request.clone()).unwrap();
         assert!(first.results.is_empty());
         let initial_insights = client.knowledge_insights(&initial).unwrap();
-        assert_eq!(initial_insights.overview.generation, first.generation);
+        assert_eq!(initial_insights.generation, first.generation);
         assert_eq!(
             client.search(&initial, request.clone()).unwrap().generation,
             first.generation
@@ -2265,13 +2251,9 @@ mod tests {
             .unwrap();
         let updated = receive_change(&session, &events);
         let insights = client.knowledge_insights(&updated).unwrap();
-        assert_eq!(
-            insights.overview.notes.total,
-            initial_insights.overview.notes.total + 1
-        );
-        assert!(!insights.semantic_available);
+        assert_eq!(insights.notes.total, initial_insights.notes.total + 1);
         let response = client.search(&updated, request.clone()).unwrap();
-        assert_eq!(insights.overview.generation, response.generation);
+        assert_eq!(insights.generation, response.generation);
         assert_ne!(response.generation, first.generation);
         assert_eq!(response.results[0].note_id, created.note_id);
         assert_eq!(response.results[0].route, "/note/notes/cobalt_chevron");

@@ -20,6 +20,22 @@ Pass `--generated <path>` for an additional single JSON catalog.
 The [GPUI app](castle_app/README.md) opens a project through the runtime.
 The optional [sync server](../docs/cloud-sync.md) runs separately.
 
+## Local search
+
+Build an index before starting the read-only MCP server. Rebuild it to
+pick up project changes or a new index schema.
+
+```sh
+castle index build --library Atlas.castle --indexes target/local-indexes
+castle mcp --library Atlas.castle --indexes target/local-indexes
+```
+
+The daemon maintains its own index under `<cache>/knowledge/indexes`.
+Its `searchKnowledge` method and the MCP `search_knowledge` tool accept
+a keyword query and an optional result limit. Omit the `mode` parameter.
+Daemon clients should also omit `diagnostics`.
+Each result includes the source file, matching lines and an excerpt.
+
 ## CLI daemon protocol
 
 The daemon receives one JSON object per stdin line and emits one JSON object per

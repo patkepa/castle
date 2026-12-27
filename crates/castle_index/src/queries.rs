@@ -12,7 +12,6 @@ use turso::{Builder, Connection};
 
 use crate::{
     CurrentIndexManifest, IndexPublisher, ResolvedIndex,
-    embedding::QueryEmbedding,
     publisher::{harden_database_files, remove_empty_sidecars},
 };
 
@@ -23,7 +22,6 @@ const MAXIMUM_CONTEXT_BYTES: usize = 64 * 1024;
 const DEFAULT_CONTEXT_BYTES: usize = 16 * 1024;
 const MAXIMUM_STRUCTURED_RESULTS: usize = 100;
 const QUERY_DATABASE_CACHE_GENERATIONS: usize = 2;
-const SEMANTIC_VECTOR_CACHE_GENERATIONS: usize = 2;
 
 #[derive(Debug)]
 struct QueryDatabase {
@@ -36,33 +34,6 @@ type SharedQueryDatabase = Arc<Mutex<QueryDatabase>>;
 
 static QUERY_DATABASE_CACHE: OnceLock<Mutex<VecDeque<(PathBuf, SharedQueryDatabase)>>> =
     OnceLock::new();
-
-#[derive(Debug)]
-struct SemanticVector {
-    chunk_key: String,
-    values: Box<[f32]>,
-    magnitude: f64,
-}
-
-#[derive(Debug)]
-struct SemanticVectorGeneration {
-    database_path: PathBuf,
-    model: String,
-    dimensions: usize,
-    vectors: Vec<SemanticVector>,
-}
-
-static SEMANTIC_VECTOR_CACHE: OnceLock<Mutex<VecDeque<Arc<SemanticVectorGeneration>>>> =
-    OnceLock::new();
-
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum SearchMode {
-    #[default]
-    Lexical,
-    Semantic,
-    Hybrid,
-}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -81,25 +52,17 @@ pub struct SearchFilters {
 pub struct SearchRequest {
     pub query: String,
     #[serde(default)]
-    pub mode: SearchMode,
-    #[serde(default)]
     pub filters: SearchFilters,
     pub current_note_id: Option<String>,
     #[serde(default)]
     pub attached_note_ids: Vec<String>,
     pub limit: Option<usize>,
-    #[serde(default)]
-    pub diagnostics: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchResponse {
     pub query: String,
-    pub requested_mode: SearchMode,
-    pub mode_used: SearchMode,
-    pub semantic_available: bool,
-    pub degraded_reasons: Vec<String>,
     pub generation: String,
     pub source_fingerprint: String,
     pub results: Vec<SearchResult>,
@@ -118,7 +81,6 @@ pub struct SearchResult {
     pub end_line: usize,
     pub excerpt: String,
     pub lexical_score: f64,
-    pub semantic_score: Option<f64>,
     pub structured_score: f64,
     pub final_score: f64,
     pub explanation_codes: Vec<String>,
@@ -231,18 +193,12 @@ pub struct KnowledgeOverview {
     pub notes: NoteAnalytics,
     pub links: u64,
     pub chunks: u64,
-    pub embedded_chunks: u64,
     pub entities: Vec<EntityAnalytics>,
 }
 
 pub trait KnowledgeIndex: Send + Sync {
     fn metadata(&self) -> &CurrentIndexManifest;
     fn search(&self, request: SearchRequest) -> Result<SearchResponse>;
-    fn search_with_embedding(
-        &self,
-        request: SearchRequest,
-        embedding: QueryEmbedding,
-    ) -> Result<SearchResponse>;
     fn read_note(&self, request: NoteContextRequest) -> Result<NoteContext>;
     fn related_notes(&self, request: RelatedNotesRequest) -> Result<SearchResponse>;
     fn query_entities(
@@ -268,19 +224,6 @@ impl TursoKnowledgeIndex {
             resolved,
             query_database,
         })
-    }
-
-    pub fn has_embedding_version(&self, version: &str) -> Result<bool> {
-        if !self.metadata().semantic_available {
-            return Ok(false);
-        }
-        self.run(async |connection| {
-            Ok(metadata_string(connection, "embedding_input_version").await? == version)
-        })
-    }
-
-    pub fn database_path(&self) -> &Path {
-        &self.resolved.database_path
     }
 
     fn run<T: Send>(
@@ -377,28 +320,6 @@ impl KnowledgeIndex for TursoKnowledgeIndex {
         validate_search_request(&request)?;
         let manifest = self.resolved.manifest.clone();
         self.run(async move |connection| search_async(connection, &manifest, request).await)
-    }
-
-    fn search_with_embedding(
-        &self,
-        request: SearchRequest,
-        embedding: QueryEmbedding,
-    ) -> Result<SearchResponse> {
-        validate_search_request(&request)?;
-        ensure!(
-            matches!(request.mode, SearchMode::Semantic | SearchMode::Hybrid),
-            "Castle query embeddings require semantic or hybrid search mode"
-        );
-        ensure!(
-            !embedding.values.is_empty() && embedding.values.iter().all(|value| value.is_finite()),
-            "Castle rejected an invalid query embedding"
-        );
-        let manifest = self.resolved.manifest.clone();
-        let database_path = self.resolved.database_path.clone();
-        self.run(async move |connection| {
-            search_with_embedding_async(connection, &database_path, &manifest, request, embedding)
-                .await
-        })
     }
 
     fn read_note(&self, request: NoteContextRequest) -> Result<NoteContext> {
@@ -661,7 +582,6 @@ async fn search_async(
                 end_line: candidate.end_line,
                 excerpt: plain_excerpt(&candidate.plain_text, 360),
                 lexical_score,
-                semantic_score: None,
                 structured_score,
                 final_score,
                 explanation_codes: explanations,
@@ -688,384 +608,12 @@ async fn search_async(
             break;
         }
     }
-    let semantic_available = metadata_bool(connection, "semantic_available").await?;
-    let (mode_used, degraded_reasons) = match request.mode {
-        SearchMode::Lexical => (SearchMode::Lexical, Vec::new()),
-        SearchMode::Semantic | SearchMode::Hybrid if semantic_available => (
-            SearchMode::Lexical,
-            vec!["semantic_query_embedding_unavailable".to_owned()],
-        ),
-        SearchMode::Semantic | SearchMode::Hybrid => (
-            SearchMode::Lexical,
-            vec!["semantic_embeddings_unavailable".to_owned()],
-        ),
-    };
     Ok(SearchResponse {
         query: request.query,
-        requested_mode: request.mode,
-        mode_used,
-        semantic_available,
-        degraded_reasons,
         generation: manifest.generation.clone(),
         source_fingerprint: manifest.source_fingerprint.clone(),
         results: deduplicated,
     })
-}
-
-async fn search_with_embedding_async(
-    connection: &Connection,
-    database_path: &Path,
-    manifest: &CurrentIndexManifest,
-    request: SearchRequest,
-    embedding: QueryEmbedding,
-) -> Result<SearchResponse> {
-    let indexed_provider = metadata_string(connection, "embedding_provider").await?;
-    let indexed_model = metadata_string(connection, "embedding_model").await?;
-    let indexed_input_version = metadata_string(connection, "embedding_input_version").await?;
-    let indexed_dimensions = metadata_string(connection, "embedding_dimensions")
-        .await?
-        .parse::<usize>()
-        .context("Castle index embedding dimensions are invalid")?;
-    ensure!(
-        metadata_bool(connection, "semantic_available").await?
-            && embedding.provider == indexed_provider
-            && embedding.model == indexed_model
-            && embedding.input_version == indexed_input_version
-            && embedding.values.len() == indexed_dimensions,
-        "Castle query embedding is incompatible with the active index"
-    );
-    let requested_limit = bounded_limit(
-        request.limit,
-        DEFAULT_SEARCH_RESULTS,
-        MAXIMUM_SEARCH_RESULTS,
-    )?;
-    let mut lexical_request = request.clone();
-    lexical_request.mode = SearchMode::Lexical;
-    lexical_request.limit = Some(MAXIMUM_SEARCH_RESULTS);
-    let lexical = search_async(connection, manifest, lexical_request).await?;
-    let semantic = semantic_search_async(
-        connection,
-        database_path,
-        manifest,
-        &request,
-        &embedding,
-        100,
-    )
-    .await?;
-    let results = match request.mode {
-        SearchMode::Semantic => semantic.into_iter().take(requested_limit).collect(),
-        SearchMode::Hybrid => fuse_rankings(lexical.results, semantic, requested_limit),
-        SearchMode::Lexical => unreachable!(),
-    };
-    Ok(SearchResponse {
-        query: request.query,
-        requested_mode: request.mode,
-        mode_used: request.mode,
-        semantic_available: true,
-        degraded_reasons: Vec::new(),
-        generation: manifest.generation.clone(),
-        source_fingerprint: manifest.source_fingerprint.clone(),
-        results,
-    })
-}
-
-async fn semantic_search_async(
-    connection: &Connection,
-    database_path: &Path,
-    manifest: &CurrentIndexManifest,
-    request: &SearchRequest,
-    embedding: &QueryEmbedding,
-    candidate_limit: usize,
-) -> Result<Vec<SearchResult>> {
-    let reference_filters = load_reference_filters(connection, &request.filters).await?;
-    let graph_neighbors = load_graph_neighbors(connection, request).await?;
-    let ranked_chunks =
-        rank_semantic_chunks_async(connection, database_path, embedding, candidate_limit).await?;
-    if ranked_chunks.is_empty() {
-        return Ok(Vec::new());
-    }
-    let semantic_scores = ranked_chunks.iter().cloned().collect::<HashMap<_, _>>();
-    let placeholders = (1..=ranked_chunks.len())
-        .map(|index| format!("?{index}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut rows = connection
-        .query(
-            &format!(
-                "SELECT
-               c.chunk_key,
-               n.note_id, n.record_id, n.title, n.route, n.source_file,
-               n.source_revision, n.section, n.record_type, n.status, n.modified_at,
-               n.pinned, s.aliases, s.tags, c.heading_path, c.start_line,
-               c.end_line, c.plain_text, c.search_text
-             FROM note_chunks c
-             JOIN notes n ON n.note_id = c.note_id
-             JOIN search_documents s ON s.note_id = n.note_id
-             WHERE c.chunk_key IN ({placeholders})"
-            ),
-            ranked_chunks
-                .iter()
-                .map(|(chunk_key, _)| chunk_key.clone())
-                .collect::<Vec<_>>(),
-        )
-        .await?;
-    let attached = request
-        .attached_note_ids
-        .iter()
-        .map(String::as_str)
-        .collect::<std::collections::HashSet<_>>();
-    let mut results = Vec::new();
-    while let Some(row) = rows.next().await? {
-        let candidate = Candidate {
-            chunk_key: row.get(0)?,
-            note_id: row.get(1)?,
-            record_id: row.get(2)?,
-            title: row.get(3)?,
-            route: row.get(4)?,
-            source_file: row.get(5)?,
-            source_revision: row.get(6)?,
-            section: row.get(7)?,
-            record_type: row.get(8)?,
-            status: row.get(9)?,
-            modified_at: row.get(10)?,
-            pinned: row.get::<i64>(11)? != 0,
-            aliases: row.get(12)?,
-            tags: row.get(13)?,
-            heading_path: row.get(14)?,
-            start_line: row.get::<i64>(15)? as usize,
-            end_line: row.get::<i64>(16)? as usize,
-            plain_text: row.get(17)?,
-            search_text: row.get(18)?,
-        };
-        if !passes_filters(&candidate, &request.filters, &reference_filters) {
-            continue;
-        }
-        let semantic_score = semantic_scores
-            .get(&candidate.chunk_key)
-            .copied()
-            .ok_or_else(|| anyhow!("Castle lost a ranked semantic candidate"))?;
-        let mut structured_score = 0.0;
-        let mut explanations = vec!["semantic_match".to_owned()];
-        if request.current_note_id.as_deref() == Some(candidate.note_id.as_str()) {
-            structured_score += 0.02;
-            explanations.push("current_note".to_owned());
-        }
-        if attached.contains(candidate.note_id.as_str()) {
-            structured_score += 0.04;
-            explanations.push("explicit_attachment".to_owned());
-        }
-        if graph_neighbors.contains(candidate.note_id.as_str()) {
-            structured_score += 0.01;
-            explanations.push("graph_neighbor".to_owned());
-        }
-        results.push(SearchResult {
-            note_id: candidate.note_id,
-            record_id: candidate.record_id,
-            title: candidate.title,
-            route: candidate.route,
-            source_file: candidate.source_file,
-            heading_path: candidate.heading_path,
-            start_line: candidate.start_line,
-            end_line: candidate.end_line,
-            excerpt: plain_excerpt(&candidate.plain_text, 360),
-            lexical_score: 0.0,
-            semantic_score: Some(semantic_score),
-            structured_score,
-            final_score: semantic_score + structured_score,
-            explanation_codes: explanations,
-            source_revision: candidate.source_revision,
-            index_generation: manifest.generation.clone(),
-        });
-    }
-    results.sort_by(|left, right| {
-        right
-            .semantic_score
-            .unwrap_or(f64::NEG_INFINITY)
-            .total_cmp(&left.semantic_score.unwrap_or(f64::NEG_INFINITY))
-            .then_with(|| result_key(left).cmp(&result_key(right)))
-    });
-    Ok(results)
-}
-
-async fn rank_semantic_chunks_async(
-    connection: &Connection,
-    database_path: &Path,
-    embedding: &QueryEmbedding,
-    candidate_limit: usize,
-) -> Result<Vec<(String, f64)>> {
-    let generation = semantic_vector_generation_async(connection, database_path, embedding).await?;
-    let query_magnitude = embedding
-        .values
-        .iter()
-        .map(|value| f64::from(*value).powi(2))
-        .sum::<f64>()
-        .sqrt();
-    ensure!(
-        query_magnitude.is_finite() && query_magnitude > f64::EPSILON,
-        "Castle rejected a zero query embedding"
-    );
-    let mut ranked = generation
-        .vectors
-        .iter()
-        .filter_map(|vector| {
-            let dot_product = embedding
-                .values
-                .iter()
-                .zip(vector.values.iter())
-                .map(|(query, value)| f64::from(*query) * f64::from(*value))
-                .sum::<f64>();
-            let similarity = (dot_product / (query_magnitude * vector.magnitude)).clamp(-1.0, 1.0);
-            similarity
-                .is_finite()
-                .then(|| (vector.chunk_key.clone(), similarity))
-        })
-        .collect::<Vec<_>>();
-    ranked.sort_by(|(left_key, left_score), (right_key, right_score)| {
-        right_score
-            .total_cmp(left_score)
-            .then_with(|| left_key.cmp(right_key))
-    });
-    ranked.truncate(candidate_limit);
-    Ok(ranked)
-}
-
-async fn semantic_vector_generation_async(
-    connection: &Connection,
-    database_path: &Path,
-    embedding: &QueryEmbedding,
-) -> Result<Arc<SemanticVectorGeneration>> {
-    if let Some(generation) = cached_semantic_vector_generation(database_path, embedding)? {
-        return Ok(generation);
-    }
-    let mut rows = connection
-        .query(
-            "SELECT chunk_key, embedding
-             FROM note_chunks
-             WHERE embedding IS NOT NULL
-               AND embedding_model = ?1
-               AND embedding_dimensions = ?2",
-            (embedding.model.as_str(), embedding.values.len() as i64),
-        )
-        .await?;
-    let expected_bytes = embedding.values.len() * std::mem::size_of::<f32>();
-    let mut vectors = Vec::new();
-    while let Some(row) = rows.next().await? {
-        let chunk_key: String = row.get(0)?;
-        let vector: Vec<u8> = row.get(1)?;
-        ensure!(
-            vector.len() == expected_bytes,
-            "Castle semantic index contains an invalid vector"
-        );
-        let (chunks, _) = vector.as_chunks();
-        let values = chunks
-            .iter()
-            .copied()
-            .map(f32::from_ne_bytes)
-            .collect::<Vec<_>>();
-        let magnitude = values
-            .iter()
-            .map(|value| f64::from(*value).powi(2))
-            .sum::<f64>()
-            .sqrt();
-        ensure!(
-            magnitude.is_finite() && magnitude > f64::EPSILON,
-            "Castle semantic index contains a zero vector"
-        );
-        vectors.push(SemanticVector {
-            chunk_key,
-            values: values.into_boxed_slice(),
-            magnitude,
-        });
-    }
-    let loaded = Arc::new(SemanticVectorGeneration {
-        database_path: database_path.to_path_buf(),
-        model: embedding.model.clone(),
-        dimensions: embedding.values.len(),
-        vectors,
-    });
-    let cache = SEMANTIC_VECTOR_CACHE.get_or_init(|| Mutex::new(VecDeque::new()));
-    let mut cache = cache
-        .lock()
-        .map_err(|_| anyhow!("Castle semantic vector cache lock failed"))?;
-    if let Some(generation) = cache.iter().find(|generation| {
-        generation.database_path == database_path
-            && generation.model == embedding.model
-            && generation.dimensions == embedding.values.len()
-    }) {
-        return Ok(Arc::clone(generation));
-    }
-    cache.push_front(Arc::clone(&loaded));
-    cache.truncate(SEMANTIC_VECTOR_CACHE_GENERATIONS);
-    Ok(loaded)
-}
-
-fn cached_semantic_vector_generation(
-    database_path: &Path,
-    embedding: &QueryEmbedding,
-) -> Result<Option<Arc<SemanticVectorGeneration>>> {
-    let Some(cache) = SEMANTIC_VECTOR_CACHE.get() else {
-        return Ok(None);
-    };
-    let cache = cache
-        .lock()
-        .map_err(|_| anyhow!("Castle semantic vector cache lock failed"))?;
-    Ok(cache
-        .iter()
-        .find(|generation| {
-            generation.database_path == database_path
-                && generation.model == embedding.model
-                && generation.dimensions == embedding.values.len()
-        })
-        .cloned())
-}
-
-fn fuse_rankings(
-    lexical: Vec<SearchResult>,
-    semantic: Vec<SearchResult>,
-    limit: usize,
-) -> Vec<SearchResult> {
-    const RRF_K: f64 = 60.0;
-    let mut fused = HashMap::<String, (f64, SearchResult)>::new();
-    for (rank, result) in lexical.into_iter().enumerate() {
-        let key = result_key(&result);
-        let score = 1.0 / (RRF_K + rank as f64 + 1.0);
-        fused.insert(key, (score, result));
-    }
-    for (rank, semantic_result) in semantic.into_iter().enumerate() {
-        let key = result_key(&semantic_result);
-        let score = 1.0 / (RRF_K + rank as f64 + 1.0);
-        fused
-            .entry(key)
-            .and_modify(|(total, result)| {
-                *total += score;
-                result.semantic_score = semantic_result.semantic_score;
-                if !result
-                    .explanation_codes
-                    .iter()
-                    .any(|code| code == "semantic_match")
-                {
-                    result.explanation_codes.push("semantic_match".to_owned());
-                }
-            })
-            .or_insert((score, semantic_result));
-    }
-    let mut values = fused.into_values().collect::<Vec<_>>();
-    values.sort_by(|left, right| right.0.total_cmp(&left.0));
-    values
-        .into_iter()
-        .take(limit)
-        .map(|(score, mut result)| {
-            result.final_score = score;
-            result
-        })
-        .collect()
-}
-
-fn result_key(result: &SearchResult) -> String {
-    format!(
-        "{}:{}:{}",
-        result.note_id, result.start_line, result.end_line
-    )
 }
 
 async fn read_note_async(
@@ -1153,7 +701,6 @@ async fn related_notes_async(
             end_line: 1,
             excerpt: row.get(5)?,
             lexical_score: 0.0,
-            semantic_score: None,
             structured_score: 1.0,
             final_score: 1.0,
             explanation_codes: vec![explanation],
@@ -1163,10 +710,6 @@ async fn related_notes_async(
     }
     Ok(SearchResponse {
         query: String::new(),
-        requested_mode: SearchMode::Lexical,
-        mode_used: SearchMode::Lexical,
-        semantic_available: false,
-        degraded_reasons: Vec::new(),
         generation: manifest.generation.clone(),
         source_fingerprint: manifest.source_fingerprint.clone(),
         results,
@@ -1232,11 +775,6 @@ async fn knowledge_overview_async(
     };
     let links = scalar_count(connection, "SELECT COUNT(*) FROM note_links").await?;
     let chunks = scalar_count(connection, "SELECT COUNT(*) FROM note_chunks").await?;
-    let embedded_chunks = scalar_count(
-        connection,
-        "SELECT COUNT(*) FROM note_chunks WHERE embedding IS NOT NULL",
-    )
-    .await?;
 
     let mut entity_rows = connection
         .query(
@@ -1277,7 +815,6 @@ async fn knowledge_overview_async(
         notes,
         links,
         chunks,
-        embedded_chunks,
         entities,
     })
 }
@@ -1561,19 +1098,6 @@ fn unsigned_count(value: i64, label: &str) -> Result<u64> {
     u64::try_from(value).with_context(|| format!("Castle index returned an invalid {label}"))
 }
 
-async fn metadata_string(connection: &Connection, key: &str) -> Result<String> {
-    scalar_string(
-        connection,
-        "SELECT value FROM index_metadata WHERE key = ?1",
-        [key],
-    )
-    .await
-}
-
-async fn metadata_bool(connection: &Connection, key: &str) -> Result<bool> {
-    Ok(metadata_string(connection, key).await? == "true")
-}
-
 fn utf8_path(path: &Path) -> Result<&str> {
     path.to_str()
         .ok_or_else(|| anyhow!("Castle requires a UTF-8 index path"))
@@ -1637,24 +1161,18 @@ mod tests {
     }
 
     #[test]
-    fn searches_multilingual_chunks_with_citations_and_degradation() {
+    fn searches_multilingual_chunks_with_source_lines() {
         let (_root, index) = fixture();
         let response = index
             .search(SearchRequest {
                 query: "zazolc gesla".to_owned(),
-                mode: SearchMode::Hybrid,
                 ..SearchRequest::default()
             })
             .unwrap();
 
-        assert_eq!(response.mode_used, SearchMode::Lexical);
         assert_eq!(response.results[0].note_id, "notes/warsaw");
         assert!(response.results[0].start_line > 0);
         assert!(!response.results[0].source_revision.is_empty());
-        assert_eq!(
-            response.degraded_reasons,
-            ["semantic_embeddings_unavailable"]
-        );
     }
 
     #[test]
@@ -1846,105 +1364,6 @@ mod tests {
     }
 
     #[test]
-    fn performs_exact_semantic_search_and_deterministic_rrf() {
-        let root = tempfile::tempdir().unwrap();
-        let library = root.path().join("library/notes");
-        fs::create_dir_all(&library).unwrap();
-        fs::write(
-            library.join("warsaw.md"),
-            "# Warszawa\n\nZażółć gęślą jaźń w stolicy Polski.\n",
-        )
-        .unwrap();
-        fs::write(
-            library.join("database.md"),
-            "# Database\n\nRelational tables and transactions.\n",
-        )
-        .unwrap();
-        let compilation = compile_library(&CompileOptions::new(
-            root.path().join("library"),
-            root.path(),
-        ))
-        .unwrap();
-        let projection = build_index_projection(&compilation);
-        let provider = crate::DeterministicEmbeddingProvider::new(32).unwrap();
-        let synchronized = crate::EmbeddingCache::new(root.path().join("embeddings.db"))
-            .synchronize(&projection, &provider)
-            .unwrap();
-        let publisher = IndexPublisher::new(IndexPublisherOptions {
-            indexes_root: root.path().join("indexes"),
-            library_key: create_library_key(root.path().join("library").as_path()).unwrap(),
-        })
-        .unwrap();
-        publisher
-            .publish_with_embeddings(&projection, Some(&synchronized.embeddings))
-            .unwrap();
-        let index = TursoKnowledgeIndex::open(&publisher).unwrap();
-        let query_embedding =
-            crate::QueryEmbedding::from_provider(&provider, "zażółć gęślą stolica").unwrap();
-        assert!(
-            index
-                .has_embedding_version(&query_embedding.input_version)
-                .unwrap()
-        );
-        assert!(
-            !index
-                .has_embedding_version("different_input_contract")
-                .unwrap()
-        );
-        let mut incompatible_input = query_embedding.clone();
-        incompatible_input.input_version = "different_input_contract".to_owned();
-        assert!(
-            index
-                .search_with_embedding(
-                    SearchRequest {
-                        query: "polska stolica".to_owned(),
-                        mode: SearchMode::Hybrid,
-                        ..SearchRequest::default()
-                    },
-                    incompatible_input,
-                )
-                .is_err()
-        );
-
-        let first = index
-            .search_with_embedding(
-                SearchRequest {
-                    query: "polska stolica".to_owned(),
-                    mode: SearchMode::Hybrid,
-                    ..SearchRequest::default()
-                },
-                query_embedding.clone(),
-            )
-            .unwrap();
-        let second = index
-            .search_with_embedding(
-                SearchRequest {
-                    query: "polska stolica".to_owned(),
-                    mode: SearchMode::Hybrid,
-                    ..SearchRequest::default()
-                },
-                query_embedding,
-            )
-            .unwrap();
-
-        assert!(first.semantic_available);
-        assert_eq!(first.mode_used, SearchMode::Hybrid);
-        assert_eq!(first.results[0].note_id, "notes/warsaw");
-        assert_eq!(
-            first
-                .results
-                .iter()
-                .map(|result| (&result.note_id, result.final_score))
-                .collect::<Vec<_>>(),
-            second
-                .results
-                .iter()
-                .map(|result| (&result.note_id, result.final_score))
-                .collect::<Vec<_>>()
-        );
-    }
-
-    #[test]
     fn computes_typed_cross_domain_analytics_with_sql_aggregates() {
         let root = tempfile::tempdir().unwrap();
         let library = root.path().join("library/notes");
@@ -1991,7 +1410,6 @@ mod tests {
 
         assert_eq!(overview.notes.total, 1);
         assert!(overview.chunks > 0);
-        assert_eq!(overview.embedded_chunks, 0);
         assert_eq!(
             overview.entities,
             vec![EntityAnalytics {

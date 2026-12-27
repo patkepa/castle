@@ -118,7 +118,6 @@ pub(crate) struct TextInput {
     active_match: Option<usize>,
     /// Stretches a fixed-width input across its container, as on iPhone.
     fill_width: bool,
-    code: bool,
     /// Draws a single-line input as bare text, without a field's frame.
     plain: bool,
 }
@@ -138,7 +137,6 @@ impl TextInput {
             selected_range: 0..0,
             selection_reversed: false,
             fill_width: false,
-            code: false,
             plain: false,
             marked_range: None,
             kind,
@@ -169,12 +167,6 @@ impl TextInput {
 
     pub(crate) fn fill_width(mut self) -> Self {
         self.fill_width = true;
-        self
-    }
-
-    /// Uses the code font, for editing a note's source.
-    pub(crate) fn code(mut self) -> Self {
-        self.code = true;
         self
     }
 
@@ -664,16 +656,6 @@ impl super::dictation::Field for TextInput {
     fn anchor(&self) -> Option<Self::Anchor> {
         Some((self.edit_generation, self.selected_range.clone()))
     }
-
-    fn insert_dictation(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.kind == TextInputKind::Editor && !self.code && self.selected_range.is_empty() {
-            let (before, after) = self.content.split_at(self.selected_range.start);
-            let phrase = super::dictation::at_caret(text, before, after);
-            self.replace_text_in_range(None, &phrase, window, cx);
-        } else {
-            self.replace_text_in_range(None, text, window, cx);
-        }
-    }
 }
 
 impl EntityInputHandler for TextInput {
@@ -1006,9 +988,7 @@ impl gpui::Render for TextInput {
                     .border_1()
                     .border_color(rgb(if focused { ACCENT } else { LINE }))
                     .bg(rgb(PANEL))
-                    .when(self.code, |editor| {
-                        editor.font_family(crate::theme::CODE_FONT)
-                    })
+                    .font_family(crate::theme::CODE_FONT)
                     .text_sm()
                     .line_height(px(EDITOR_LINE_HEIGHT))
                     .text_color(rgb(TEXT))

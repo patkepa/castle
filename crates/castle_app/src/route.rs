@@ -34,7 +34,6 @@ pub(crate) enum Route {
     Note(String),
     Tasks,
     Code,
-    AgentsChat,
     Calendar {
         date: Option<NaiveDate>,
         event: Option<String>,
@@ -118,7 +117,6 @@ impl Route {
                     .map_or(Self::NotFound, Self::Note)
             }
             (Some("code" | "agents"), None) => Self::Code,
-            (Some("agents-chat"), None) => Self::AgentsChat,
             (Some("tasks"), None) => Self::Tasks,
             (Some("calendar"), None) => Self::Calendar {
                 date: query
@@ -154,7 +152,6 @@ impl Route {
             Self::Note(_) => "Note",
             Self::Tasks => "Tasks",
             Self::Code => "Agents",
-            Self::AgentsChat => "Castle chat",
             Self::Calendar { .. } => "Calendar",
             Self::Canvas => "Canvas",
             Self::RelationshipGraph => "Relationship graph",
@@ -195,7 +192,7 @@ mod tests {
         }
         assert_eq!(route("/code"), Route::Code);
         assert_eq!(route("/agents"), Route::Code);
-        assert_eq!(route("/agents-chat"), Route::AgentsChat);
+        assert_eq!(route("/agents-chat"), Route::NotFound);
         assert_eq!(route("/sheets"), Route::SheetLibrary(Vec::new()));
         assert_eq!(
             route("/browse/notes/My%20folder/caf%C3%A9/?view=list"),

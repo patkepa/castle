@@ -6,8 +6,7 @@ use super::{
     CastleApp,
     actions::{
         FocusNext, FocusPrevious, FocusRegionLeft, FocusRegionRight, FocusSidebar, NavigateBack,
-        NavigateForward, NextAppTab, PreviousAppTab, ToggleAiChat, TogglePlaylistFullscreen,
-        ToggleSidebar,
+        NavigateForward, NextAppTab, PreviousAppTab, TogglePlaylistFullscreen, ToggleSidebar,
     },
     app_menu::{
         MarkdownHelp, Minimize, NewItem, NewNote, NewProject, OpenFile, OpenSettings,
@@ -82,17 +81,12 @@ impl Render for CastleApp {
             (None, Some((Some(message), t))) => Some((message, 1. - t)),
             _ => None,
         };
-        if self.search_palette.is_some()
-            || self.view_settings.open
-            || self.chat_visible()
-            || self.editor.is_some()
-        {
+        if self.search_palette.is_some() || self.view_settings.open || self.editor.is_some() {
             self.library_context = None;
         }
         if self.search_palette.is_some()
             || self.library_chooser_visible
             || self.view_settings.open
-            || self.chat_visible()
             || self.library_context.is_some()
         {
             self.hide_provider_player();
@@ -151,10 +145,7 @@ impl Render for CastleApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &NewNote, window, cx| {
-                if this.can_create_library_entry(EntryKind::Note)
-                    && this.search_palette.is_none()
-                    && !this.chat_visible()
-                {
+                if this.can_create_library_entry(EntryKind::Note) && this.search_palette.is_none() {
                     this.close_view_settings(window, cx);
                     this.open_library_creation(EntryKind::Note, window, cx);
                 }
@@ -221,9 +212,6 @@ impl Render for CastleApp {
             .on_action(cx.listener(Self::find_previous_action))
             .when(fullscreen.is_none(), |shell| {
                 shell
-                    .on_action(cx.listener(|this, _: &ToggleAiChat, window, cx| {
-                        this.toggle_ai_chat(window, cx);
-                    }))
                     .on_action(cx.listener(|this, _: &FocusSidebar, window, cx| {
                         this.focus_sidebar(window, cx);
                     }))
@@ -373,9 +361,6 @@ impl Render for CastleApp {
         })
         .when_some(self.library_context.as_ref(), |shell, menu| {
             shell.child(deferred(self.render_library_context(menu, cx)))
-        })
-        .when(!self.on_phone(), |shell| {
-            shell.children(self.render_ai_chat(window, cx).map(deferred))
         })
         .children(
             self.dictation_overlay(window, cx)
