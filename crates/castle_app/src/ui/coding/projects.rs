@@ -221,6 +221,7 @@ impl Backend {
         }
         self.preferences.archived.retain(|t| !inside(&t.path));
         self.preferences.worktrees.retain(|_, path| !inside(path));
+        self.preferences.full_access.retain(|_, path| !inside(path));
         self.preferences.projects.retain(|path| !inside(path));
         self.preferences.favorites.retain(|path| !inside(path));
         self.recent.retain(|path, _| !inside(path));

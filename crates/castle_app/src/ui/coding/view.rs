@@ -417,10 +417,11 @@ impl CastleApp {
             })
             .children(self.dictation_button("code-dictate", thread.draft.focus_handle(cx), cx))
             .child(action);
-        let footer = row()
+        // Wrap permissions and the send controls together in a narrow chat.
+        let controls = row()
             .gap_1()
-            .flex_wrap()
-            .child(tools)
+            .flex_grow(1.)
+            .child(self.code_permissions_picker(thread, Some(width), cx))
             .child(
                 div()
                     .min_w_0()
@@ -432,6 +433,7 @@ impl CastleApp {
                     }),
             )
             .child(actions);
+        let footer = row().gap_1().flex_wrap().child(tools).child(controls);
         column()
             .flex_none()
             .gap_1()

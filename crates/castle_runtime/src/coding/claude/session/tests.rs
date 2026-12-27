@@ -13,7 +13,14 @@ fn plan() -> Value {
 
 fn open<'a>(emit: &'a dyn Fn(Event), folder: &Workspace) -> Session<'a> {
     let owner = account::read(&plan()).unwrap().owner;
-    let mut session = Session::new(emit, 1, folder.clone(), ID.into(), owner);
+    let mut session = Session::new(
+        emit,
+        1,
+        folder.clone(),
+        ID.into(),
+        owner,
+        Permissions::Workspace,
+    );
     let request = session.outbox.remove(0);
     assert_eq!(request["request"]["subtype"], "initialize");
     session
@@ -112,6 +119,26 @@ fn ends_the_turn_when_the_cli_does_not_confirm_its_permissions() {
         initialize(&mut session, plan()).unwrap();
         session.send("Fix the bug", &[]);
         let mut init = init(&folder);
+        init[key] = value;
+        assert!(session.message(&init).is_err(), "{key}");
+    }
+}
+
+#[test]
+fn full_access_still_requires_the_expected_mode_and_the_same_subscription() {
+    session!(events, emit, folder);
+    for (key, value) in [
+        ("permissionMode", json!("acceptEdits")),
+        ("sandbox_enabled", json!(true)),
+        ("apiKeySource", json!("ANTHROPIC_API_KEY")),
+    ] {
+        let mut session = open(&emit, &folder);
+        session.permissions = Permissions::FullAccess;
+        initialize(&mut session, plan()).unwrap();
+        session.send("Fix the bug", &[]);
+        let mut init = init(&folder);
+        init["permissionMode"] = json!("bypassPermissions");
+        init["sandbox_enabled"] = json!(false);
         init[key] = value;
         assert!(session.message(&init).is_err(), "{key}");
     }

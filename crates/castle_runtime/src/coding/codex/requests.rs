@@ -1,6 +1,6 @@
 //! Optional Codex operations. A failed side request must never end another turn.
-use super::{Action, Event, Key, Pending, Place, Run, Server, Turn, Update, Workspace};
-use crate::coding::{Attachment, Model, mark_default};
+use super::{Action, Event, Key, Pending, Run, Server, Turn, Update, Workspace};
+use crate::coding::{Attachment, Model, Options, Permissions, mark_default};
 use anyhow::{Result, bail, ensure};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -42,19 +42,22 @@ fn input(folder: &Workspace, prompt: &str, attachments: &[Attachment]) -> Result
     Ok(parts)
 }
 
-pub(super) fn turn(run: &Run, prompt: &str) -> Result<Value> {
-    let options = &run.options;
-    let mut params = json!({
-        "threadId": run.thread,
-        "input": input(&run.folder, prompt, &options.attachments)?,
-        "sandboxPolicy": {
+pub(super) fn turn(run: &Run, prompt: &str, options: &Options) -> Result<Value> {
+    let sandbox = match run.permissions {
+        Permissions::Workspace => json!({
             "type": "workspaceWrite",
             "writableRoots": [],
             "networkAccess": false,
             "excludeTmpdirEnvVar": false,
             "excludeSlashTmp": false
-        },
-        "approvalPolicy": "on-request",
+        }),
+        Permissions::FullAccess => json!({"type":"dangerFullAccess"}),
+    };
+    let mut params = json!({
+        "threadId": run.thread,
+        "input": input(&run.folder, prompt, &options.attachments)?,
+        "sandboxPolicy": sandbox,
+        "approvalPolicy": run.permissions.codex_approval(),
         "approvalsReviewer": "user"
     });
     if let Some(model) = &options.model {
@@ -179,15 +182,15 @@ impl Server<'_> {
                 self.call(Pending::Files(key, query), "fuzzyFileSearch", params);
             }
             Action::Rename { key, name } => {
-                if let Some(id) = self.loaded.get(&key) {
-                    let params = json!({"threadId":id,"name":name});
+                if let Some(thread) = self.loaded.get(&key) {
+                    let params = json!({"threadId":thread.id,"name":name});
                     self.call(Pending::Rename(key, name), "thread/name/set", params);
                 } else {
                     self.reopen(key);
                 }
             }
             Action::Archive(key) => {
-                if let Some(id) = self
+                if let Some(thread) = self
                     .loaded
                     .get(&key)
                     .filter(|_| !self.runs.contains_key(&key))
@@ -195,7 +198,7 @@ impl Server<'_> {
                     self.call(
                         Pending::Archive(key),
                         "thread/archive",
-                        json!({"threadId":id}),
+                        json!({"threadId":thread.id}),
                     );
                 } else {
                     self.reopen(key);
@@ -206,8 +209,8 @@ impl Server<'_> {
                 self.call(Pending::Unarchive(folder, id), "thread/unarchive", params);
             }
             Action::Older { key, before } => {
-                if let Some(id) = self.loaded.get(&key) {
-                    let params = page(id, Some(&before));
+                if let Some(thread) = self.loaded.get(&key) {
+                    let params = page(&thread.id, Some(&before));
                     self.call(
                         Pending::Older(key, Some(before)),
                         "thread/turns/list",
@@ -215,42 +218,6 @@ impl Server<'_> {
                     );
                 } else {
                     self.reopen(key);
-                }
-            }
-            Action::Compact { key, folder } => {
-                if let Some(id) = self
-                    .loaded
-                    .get(&key)
-                    .filter(|_| !self.runs.contains_key(&key))
-                    .cloned()
-                {
-                    self.runs.insert(
-                        key,
-                        Run {
-                            place: Place::new(folder.clone()),
-                            folder,
-                            thread: Some(id.clone()),
-                            turn: None,
-                            input: None,
-                            options: Default::default(),
-                            resuming: false,
-                            compacting: true,
-                            questions: HashMap::new(),
-                            stopping: false,
-                            patches: HashMap::new(),
-                            approvals: HashMap::new(),
-                        },
-                    );
-                    self.call(
-                        Pending::Compact(key),
-                        "thread/compact/start",
-                        json!({"threadId":id}),
-                    );
-                } else {
-                    self.update(
-                        key,
-                        Update::Finished(Some("Reopen the thread to compact it.".into())),
-                    );
                 }
             }
             _ => unreachable!(),
@@ -270,7 +237,8 @@ impl Server<'_> {
 
     pub(super) fn failed(&mut self, pending: Pending, error: &str) -> Result<()> {
         match pending {
-            Pending::Open(key)
+            Pending::Reload(key, _)
+            | Pending::Open(key)
             | Pending::Start(key)
             | Pending::History(key, ..)
             | Pending::Compact(key) => self.finish(key, Some(error.into())),

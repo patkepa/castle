@@ -154,6 +154,7 @@ cat >/dev/null
                     id: None,
                     prompt: "Edit the library\nthen test it".into(),
                     options: Default::default(),
+                    permissions: Default::default(),
                 })
                 .unwrap(),
             Event::Thread(7, Update::Approval(a)) => {

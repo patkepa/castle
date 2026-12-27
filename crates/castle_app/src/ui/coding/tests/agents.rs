@@ -233,6 +233,201 @@ fn lists_claude_threads_started_here_and_drops_missing_ones(cx: &mut gpui::TestA
 }
 
 #[gpui::test]
+fn full_access_requires_confirmation_and_follows_only_the_original_chat(
+    cx: &mut gpui::TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session) = open_example(cx, temp.path(), |_| {});
+    check_menu_selection(cx, "code-permissions", "Default permissions");
+    open_settings(cx);
+    choose_menu_item(cx, "code-thread-permissions", "Full access");
+    assert!(
+        cx.pending_prompt()
+            .unwrap()
+            .1
+            .contains("outside the project")
+    );
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    check_menu_selection(cx, "code-thread-permissions", "Default permissions");
+    choose_menu_item(cx, "code-thread-permissions", "Full access");
+    cx.simulate_prompt_answer("Allow full access");
+    cx.run_until_parked();
+    click(cx, "code-panel-close");
+    check_menu_selection(cx, "code-permissions", "Full access");
+
+    write(cx, &app, "Build the project");
+    click(cx, "code-send");
+    let key = app.update(cx, |app, cx| {
+        let coding = &mut app.coding;
+        let Some(Action::Send {
+            key, permissions, ..
+        }) = coding.commands.pop()
+        else {
+            panic!()
+        };
+        assert_eq!(permissions, Permissions::FullAccess);
+        assert!(coding.codex.preferences.full_access.is_empty());
+        coding.event(Event::Thread(key, opened("original")), cx);
+        coding.event(Event::Thread(key, Update::Finished(None)), cx);
+        key
+    });
+    click(cx, "code-new");
+    check_menu_selection(cx, "code-permissions", "Default permissions");
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.select_thread(app.coding.chat_index(key).unwrap(), window, cx);
+            app.fork_code(None, window, cx);
+            assert_eq!(app.coding.current().permissions, Permissions::Workspace);
+        })
+    });
+
+    // Load the device preferences again, as on restart.
+    app.update(cx, |app, cx| app.coding.event(ready("other", "plus"), cx));
+    cx.run_until_parked();
+    app.update(cx, |app, cx| {
+        assert!(app.coding.codex.preferences.full_access.is_empty());
+        app.coding.event(ready("test", "plus"), cx);
+        app.coding.event(test_models(), cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.open_code_project(temp.path().join("Example"), None, window, cx);
+            app.resume_thread(Agent::Codex, "original", window, cx);
+            let Some(Action::Resume {
+                key, permissions, ..
+            }) = app.coding.commands.pop()
+            else {
+                panic!()
+            };
+            assert_eq!(permissions, Permissions::FullAccess);
+            app.coding.event(
+                Event::Thread(
+                    key,
+                    Update::Opened {
+                        id: "original".into(),
+                        model: "test".into(),
+                        history: Some(vec![]),
+                    },
+                ),
+                cx,
+            );
+        })
+    });
+    check_menu_selection(cx, "code-permissions", "Full access");
+    // A follow-up held after an error must respect a later revocation.
+    write(cx, &app, "Run the tests");
+    click(cx, "code-send");
+    write(cx, &app, "Check the changes");
+    click(cx, "code-queue");
+    app.update(cx, |app, cx| {
+        let Some(Action::Send {
+            key, permissions, ..
+        }) = app.coding.commands.pop()
+        else {
+            panic!("expected a follow-up on the reopened thread")
+        };
+        assert_eq!(permissions, Permissions::FullAccess);
+        app.coding.event(
+            Event::Thread(key, Update::Finished(Some("Failed".into()))),
+            cx,
+        );
+    });
+    choose_menu_item(cx, "code-permissions", "Default permissions");
+    assert!(!cx.has_pending_prompt());
+    click(cx, "code-restart-queue");
+    app.update(cx, |app, _| {
+        assert!(app.coding.codex.preferences.full_access.is_empty());
+        assert!(matches!(
+            app.coding.commands.pop(),
+            Some(Action::Send {
+                prompt,
+                permissions: Permissions::Workspace,
+                ..
+            }) if prompt == "Check the changes"
+        ));
+    });
+    session.shutdown();
+}
+
+#[gpui::test]
+fn a_failed_full_access_resume_can_be_retried_with_default_permissions(
+    cx: &mut gpui::TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let (app, cx, session) = open_example(cx, temp.path(), |_| {});
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            let folder = app
+                .coding
+                .current()
+                .folder
+                .as_ref()
+                .unwrap()
+                .path()
+                .to_owned();
+            app.coding
+                .codex
+                .preferences
+                .full_access
+                .insert("previous".into(), folder);
+            app.resume_thread(Agent::Codex, "previous", window, cx);
+            let t = app.coding.current();
+            assert_eq!(t.permissions, Permissions::FullAccess);
+            let failure = Update::Finished(Some("Permission mode unavailable.".into()));
+            app.coding.event(Event::Thread(t.key(), failure), cx);
+            assert!(
+                app.coding
+                    .current()
+                    .notice
+                    .as_deref()
+                    .unwrap()
+                    .contains("Full access was reset")
+            );
+            app.resume_thread(Agent::Codex, "previous", window, cx);
+            assert!(matches!(
+                app.coding.commands.pop(),
+                Some(Action::Resume {
+                    permissions: Permissions::Workspace,
+                    ..
+                })
+            ));
+        });
+    });
+    session.shutdown();
+}
+
+#[gpui::test]
+fn a_confirmation_cannot_grant_access_to_a_different_agent_or_project(
+    cx: &mut gpui::TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session) = open_example(cx, temp.path(), |_| {});
+    claude(&app, cx, ready("a", "Claude Pro"));
+    claude(&app, cx, models(["claude-a", "claude-b"]));
+    choose_menu_item(cx, "code-permissions", "Full access");
+    cx.update(|window, cx| app.update(cx, |app, cx| app.choose_agent(Agent::Claude, window, cx)));
+    cx.simulate_prompt_answer("Allow full access");
+    cx.run_until_parked();
+    check_menu_selection(cx, "code-permissions", "Default permissions");
+    choose_menu_item(cx, "code-permissions", "Full access");
+    assert!(cx.pending_prompt().unwrap().0.contains("Claude"));
+    cx.simulate_prompt_answer("Allow full access");
+    cx.run_until_parked();
+    check_menu_selection(cx, "code-permissions", "Full access");
+    let other = temp.path().join("Other");
+    fs::create_dir(&other).unwrap();
+    choose_menu_item(cx, "code-project-menu", "Other folder…");
+    cx.simulate_path_prompt_response(|_| Some(vec![other]));
+    cx.run_until_parked();
+    check_menu_selection(cx, "code-permissions", "Default permissions");
+    session.shutdown();
+}
+
+#[gpui::test]
 fn typing_and_project_settings_do_not_depend_on_the_agent(cx: &mut gpui::TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let cx = &mut native_text(cx);

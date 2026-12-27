@@ -16,7 +16,8 @@ use super::{
     items::{self, DECLINED, Edits, Outcome, Plan},
 };
 use crate::coding::{
-    Approval, Attachment, Content, Event, Item, Key, Question, Update, Workspace, place::Place,
+    Approval, Attachment, Content, Event, Item, Key, Permissions, Question, Update, Workspace,
+    place::Place,
 };
 
 pub(super) const STOPPED: &str = "Stopped. Applied changes remain in the folder.";
@@ -53,6 +54,7 @@ pub(super) struct Session<'a> {
     key: Key,
     id: String,
     owner: String,
+    permissions: Permissions,
     folder: Workspace,
     place: Place,
     /// Where commands run.
@@ -153,12 +155,14 @@ impl<'a> Session<'a> {
         folder: Workspace,
         id: String,
         owner: String,
+        permissions: Permissions,
     ) -> Self {
         let mut session = Self {
             emit,
             key,
             id,
             owner,
+            permissions,
             place: Place::new(folder.clone()),
             cwd: folder.path().to_owned(),
             folder,
@@ -640,10 +644,10 @@ impl<'a> Session<'a> {
                 ensure!(
                     m["session_id"] == self.id.as_str()
                         && arrived
-                        && m["permissionMode"] == "acceptEdits"
-                        && m["sandbox_enabled"] == true
+                        && m["permissionMode"] == self.permissions.claude_mode()
+                        && m["sandbox_enabled"] == (self.permissions == Permissions::Workspace)
                         && m["apiKeySource"] == "none",
-                    "Claude could not confirm the project, your subscription or the workspace permissions. Update the Claude CLI and check its settings."
+                    "Claude could not confirm the project, your subscription or the requested permissions. Update the Claude CLI and check its settings."
                 );
                 if !run.opened {
                     run.opened = true;

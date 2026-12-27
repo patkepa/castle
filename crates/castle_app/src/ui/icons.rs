@@ -60,6 +60,8 @@ gpui_kit::assets::icon_assets!(
         Archive,
         GitBranch,
         Diff,
+        Shield,
+        ShieldOff,
         SquareTerminal
     ]
 );

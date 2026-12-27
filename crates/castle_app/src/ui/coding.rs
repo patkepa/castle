@@ -9,6 +9,7 @@ mod header;
 mod library;
 mod panels;
 pub(super) mod patch;
+mod permissions;
 mod project_menu;
 mod projects;
 mod recovery;
@@ -34,7 +35,7 @@ use std::{
 
 use castle_runtime::coding::{
     AccountUsage, Action, Agent, Approval, Attachment, CastleContext, Client, Content, ContextKind,
-    Event, Item, Key, Model, Options, Question, Recent, Turn, Update, Workspace,
+    Event, Item, Key, Model, Options, Permissions, Question, Recent, Turn, Update, Workspace,
 };
 use gpui::{Context, Entity, Focusable, PathPromptOptions, ScrollHandle, Window, prelude::*, px};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
@@ -138,6 +139,7 @@ struct Thread {
     /// The title being typed.
     renaming: Option<Entity<InputState>>,
     options: Options,
+    permissions: Permissions,
     repo: repository::Repository,
     review: review::Review,
     queue: VecDeque<Message>,
@@ -257,6 +259,7 @@ impl Thread {
             title: None,
             renaming: None,
             options,
+            permissions: Permissions::Workspace,
             repo: Default::default(),
             review: review::Review::new(window, cx),
             queue: VecDeque::new(),
@@ -300,6 +303,7 @@ impl Thread {
     fn set_folder(&mut self, folder: Workspace, defaults: &settings::Selection) {
         let first = self.folder.is_none();
         self.move_to(folder);
+        self.permissions = Permissions::Workspace;
         let mut options = defaults.options();
         if first {
             // Implement with an agent can attach a task before setup.
@@ -319,6 +323,9 @@ impl Thread {
         self.worktree = None;
         let old = old.as_ref().map(Workspace::path);
         let new = self.folder.as_ref().map(Workspace::path);
+        if old != new {
+            self.permissions = Permissions::Workspace;
+        }
         let attachments = &mut self.options.attachments;
         attachments.retain(|attachment| match attachment {
             Attachment::Path(path) => new.is_some_and(|new| path.starts_with(new)),
@@ -356,6 +363,7 @@ impl Thread {
 
     fn set_agent(&mut self, agent: Agent, window: &mut Window, cx: &mut Context<CastleApp>) {
         self.agent = agent;
+        self.permissions = Permissions::Workspace;
         self.model.clear();
         // Skills belong to one agent.
         let attachments = &mut self.options.attachments;
@@ -543,6 +551,7 @@ impl Thread {
             }
             Update::Missing(message) => {
                 self.id = None;
+                self.permissions = Permissions::Workspace;
                 self.title = None;
                 self.activity = Activity::Idle;
                 self.notice = Some(message);
@@ -615,6 +624,7 @@ impl Thread {
                 }
                 if self.activity == Activity::Resuming {
                     self.id = None;
+                    self.permissions = Permissions::Workspace;
                     self.notice = error;
                 } else if matches!(
                     self.activity,
@@ -996,7 +1006,7 @@ impl Coding {
         cx.notify();
     }
 
-    fn receive_update(&mut self, agent: Agent, key: Key, update: Update) {
+    fn receive_update(&mut self, agent: Agent, key: Key, mut update: Update) {
         // A thread can change agents before its first message.
         let mut threads = self.threads.iter();
         let Some(index) = threads.position(|t| t.key() == key && t.agent == agent) else {
@@ -1008,6 +1018,18 @@ impl Coding {
             Agent::Claude => &mut self.claude,
         };
         let thread = &mut self.threads[index];
+        // Settings are unavailable until the chat opens. A CLI that no longer
+        // allows full access must not lock the user out of their conversation.
+        if let Update::Finished(Some(error)) = &mut update
+            && thread.activity == Activity::Resuming
+            && thread.permissions == Permissions::FullAccess
+            && let Some(id) = &thread.id
+        {
+            backend.preferences.full_access.remove(id);
+            error.push_str(
+                " Full access was reset. Reopen this thread to try again with default permissions.",
+            );
+        }
         match &update {
             Update::Renamed(name) => {
                 if let Some(id) = &thread.id {
@@ -1069,7 +1091,7 @@ impl Coding {
         );
         // A fork starts in a worktree before it has an ID to save that under.
         let placed = matches!(update, Update::Opened { .. } | Update::Worktree(_));
-        let model_changed = matches!(
+        let settings_changed = matches!(
             update,
             Update::Opened { .. } | Update::Model(_) | Update::Archived
         );
@@ -1077,8 +1099,8 @@ impl Coding {
         if placed {
             backend.remember_worktree(thread);
         }
-        if model_changed {
-            self.remember_model(index);
+        if settings_changed {
+            self.remember_settings(index);
         }
     }
 }
@@ -1153,6 +1175,7 @@ impl Backend {
         self.preferences.pins.remove(id);
         self.preferences.names.remove(id);
         self.preferences.selections.remove(id);
+        self.preferences.full_access.remove(id);
         self.preferences.worktrees.remove(id);
         self.preferences.threads.retain(|saved| saved.id != id);
         for recent in self.recent.values_mut() {
@@ -1435,7 +1458,7 @@ impl CastleApp {
             .coding
             .threads
             .iter()
-            .position(|t| t.id.as_deref() == Some(id))
+            .position(|t| t.agent == agent && t.id.as_deref() == Some(id))
         {
             return self.select_thread(index, window, cx);
         }
@@ -1449,11 +1472,23 @@ impl CastleApp {
         }
         self.switch_agent(agent, window, cx);
         let key = self.coding.current().key();
-        let worktree = self.coding.backend(agent).saved_worktree(id, &folder);
+        let backend = self.coding.backend(agent);
+        let worktree = backend.saved_worktree(id, &folder);
+        let permissions = if backend
+            .preferences
+            .full_access
+            .get(id)
+            .is_some_and(|path| path == folder.path())
+        {
+            Permissions::FullAccess
+        } else {
+            Permissions::Workspace
+        };
         if self.coding.send(Action::Resume {
             key,
             folder,
             id: id.to_owned(),
+            permissions,
         }) {
             let backend = self.coding.backend(agent);
             let title = backend
@@ -1470,6 +1505,7 @@ impl CastleApp {
                 .unwrap_or_default();
             let thread = self.coding.current_mut();
             thread.options = selection.options();
+            thread.permissions = permissions;
             thread.id = Some(id.to_owned());
             thread.work_in(worktree);
             thread.activity = Activity::Resuming;

@@ -15,6 +15,8 @@ pub(super) struct Preferences {
     pub drafts: Vec<Draft>,
     pub defaults: settings::Selection,
     pub selections: HashMap<String, settings::Selection>,
+    /// Full access is specific to the agent account, thread ID and original folder.
+    pub full_access: HashMap<String, PathBuf>,
     pub newline_on_enter: bool,
     pub notify: bool,
     pub memory: HashMap<PathBuf, String>,
@@ -478,7 +480,7 @@ impl CastleApp {
                 .coding
                 .threads
                 .iter()
-                .position(|t| t.id.as_ref() == Some(id))
+                .position(|t| t.agent == agent && t.id.as_ref() == Some(id))
         {
             self.select_thread(index, window, cx);
         } else {

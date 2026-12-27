@@ -29,17 +29,32 @@ use tokio::{
 use uuid::Uuid;
 
 use super::{
-    AccountUsage, Action, Event, Key, Model, SUPPORTED, Turn, Update, UsageLimit, Workspace,
-    process,
+    AccountUsage, Action, Event, Key, Model, Permissions, SUPPORTED, Turn, Update, UsageLimit,
+    Workspace, process,
 };
 use account::Refused;
 use history::Conversation;
 use session::Session;
 
-/// Commands run in the CLI's sandbox, or ask. It must not start without one.
-const SETTINGS: &str =
-    r#"{"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":true,"failIfUnavailable":true}}"#;
 const PAGE: usize = 30;
+
+impl Permissions {
+    fn claude_mode(self) -> &'static str {
+        match self {
+            Self::Workspace => "acceptEdits",
+            Self::FullAccess => "bypassPermissions",
+        }
+    }
+
+    fn claude_settings(self) -> &'static str {
+        match self {
+            Self::Workspace => {
+                r#"{"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":true,"failIfUnavailable":true}}"#
+            }
+            Self::FullAccess => r#"{"sandbox":{"enabled":false}}"#,
+        }
+    }
+}
 
 pub(super) fn run(receive: UnboundedReceiver<Action>, emit: &dyn Fn(Event)) -> Result<()> {
     ensure!(SUPPORTED, "Local coding requires a desktop computer.");
@@ -105,8 +120,8 @@ impl Cli {
         command
             .arg("--include-partial-messages")
             .args(["--permission-prompt-tool", "stdio"])
-            .args(["--permission-mode", "acceptEdits"])
-            .args(["--settings", SETTINGS]);
+            .args(["--permission-mode", launch.permissions.claude_mode()])
+            .args(["--settings", launch.permissions.claude_settings()]);
         match &thread.origin {
             Origin::New => {
                 command.args(["--session-id", &thread.id]);
@@ -138,6 +153,7 @@ impl Cli {
 struct Launch {
     model: Option<String>,
     effort: Option<String>,
+    permissions: Permissions,
 }
 
 enum Origin {
@@ -376,7 +392,9 @@ impl<'a> Host<'a> {
                     self.probe();
                 }
             }
-            Action::Resume { key, folder, id } => {
+            Action::Resume {
+                key, folder, id, ..
+            } => {
                 if let Err(error) = folder.verify() {
                     self.update(key, Update::Finished(Some(error.to_string())));
                 } else {
@@ -409,6 +427,7 @@ impl<'a> Host<'a> {
                 id,
                 target,
                 options,
+                permissions,
             } => {
                 if let Err(error) = target.checkout.verify() {
                     self.update(key, Update::Finished(Some(error.to_string())));
@@ -420,6 +439,7 @@ impl<'a> Host<'a> {
                     id,
                     prompt: target.instructions(),
                     options,
+                    permissions,
                 });
             }
             Action::Send {
@@ -428,20 +448,34 @@ impl<'a> Host<'a> {
                 id,
                 prompt,
                 options,
+                permissions,
             } => {
                 let launch = Launch {
                     model: options.model,
                     effort: options.effort,
+                    permissions,
                 };
                 if let Some(session) = self.session(key, folder, id, Some(launch)) {
                     session.send(&prompt, &options.attachments);
                 }
             }
-            Action::Compact { key, folder } => {
+            Action::Compact {
+                key,
+                folder,
+                permissions,
+            } => {
                 if !self.threads.contains_key(&key) {
                     let error = "Reopen the thread to compact it.";
                     self.update(key, Update::Finished(Some(error.into())));
-                } else if let Some(session) = self.session(key, folder, None, None) {
+                    return;
+                }
+                let mut launch = self
+                    .children
+                    .get(&key)
+                    .map(|child| child.launch.clone())
+                    .unwrap_or_default();
+                launch.permissions = permissions;
+                if let Some(session) = self.session(key, folder, None, Some(launch)) {
                     session.compact();
                 }
             }
@@ -563,6 +597,7 @@ impl<'a> Host<'a> {
             folder,
             thread.id.clone(),
             self.owner.clone().unwrap_or_default(),
+            launch.permissions,
         );
         let child = Child {
             serial: self.serial,
