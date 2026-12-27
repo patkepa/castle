@@ -135,3 +135,75 @@ fn tablet_toolbar_keeps_search_and_sidebar_reachable_at_narrow_widths(cx: &mut T
     }
     fixture.session.shutdown();
 }
+
+#[gpui::test]
+fn three_finger_swipe_moves_the_workspace_and_springs_back_on_cancel(cx: &mut TestAppContext) {
+    let (app, cx, fixture) = open_layout(cx, FormFactor::Tablet, |_| {});
+    click(cx, "app-tasks");
+    cx.update(|_, cx| cx.set_reduce_motion(false));
+    cx.simulate_mouse_move(point(px(-1.), px(-1.)), None, Default::default());
+    draw_frames(cx, 24);
+    let tabs = cx.debug_bounds("app-tasks").unwrap();
+    let sidebar = |cx: &mut VisualTestContext| cx.debug_bounds("castle-sidebar").unwrap();
+    let home = sidebar(cx);
+    let swipe = |cx: &mut VisualTestContext, phase, dx| {
+        app.update_in(cx, |a, window, cx| {
+            a.swipe_workspace(phase, dx, 0., window, cx)
+        });
+        draw_frames(cx, 1);
+    };
+    swipe(cx, TouchPhase::Started, -14.);
+    swipe(cx, TouchPhase::Moved, -150.);
+    assert!(app.read_with(cx, |a, _| a.route.is_tasks()));
+    assert_eq!(cx.debug_bounds("app-tasks").unwrap(), tabs);
+    let dragged = sidebar(cx);
+    assert_eq!(dragged.size, home.size);
+    assert!(dragged.left() < home.left() - px(100.));
+    let peek = cx.debug_bounds("app-swipe-preview").unwrap();
+    assert!((peek.right() - px(1240.)).abs() <= px(1.));
+    swipe(cx, TouchPhase::Cancelled, -150.);
+    draw_frames(cx, 4);
+    assert!(sidebar(cx).left() > dragged.left() && sidebar(cx).left() < home.left());
+    draw_frames(cx, 24);
+    assert_eq!(sidebar(cx), home);
+    assert!(cx.debug_bounds("app-swipe-preview").is_none());
+    assert!(app.read_with(cx, |a, _| a.route.is_tasks()));
+
+    swipe(cx, TouchPhase::Started, -14.);
+    swipe(cx, TouchPhase::Ended, -150.);
+    assert!(app.read_with(cx, |a, _| matches!(a.route, Route::Calendar { .. })));
+    assert!(sidebar(cx).left() > home.left());
+    draw_frames(cx, 32);
+    assert_eq!(sidebar(cx).left(), home.left());
+    assert!(cx.debug_bounds("app-swipe-preview").is_none());
+    fixture.session.shutdown();
+}
+
+#[gpui::test]
+fn three_finger_swipe_respects_motion_preferences_and_shell_navigation(cx: &mut TestAppContext) {
+    let (app, cx, fixture) = open_layout(cx, FormFactor::Tablet, |_| {});
+    click(cx, "app-library");
+    let swipe = |cx: &mut VisualTestContext, dx, speed| {
+        app.update_in(cx, |a, window, cx| {
+            a.swipe_workspace(TouchPhase::Started, dx, 0., window, cx);
+        });
+        draw_frames(cx, 1);
+        assert!(cx.debug_bounds("app-swipe-preview").is_none());
+        app.update_in(cx, |a, window, cx| {
+            a.swipe_workspace(TouchPhase::Ended, dx, speed, window, cx);
+        });
+        draw_frames(cx, 1);
+    };
+    swipe(cx, 40., 100.);
+    swipe(cx, 160., -500.);
+    assert!(app.read_with(cx, |a, _| a.route.is_library()));
+    swipe(cx, 40., 850.);
+    assert!(app.read_with(cx, |a, _| a.route == Route::Code));
+    swipe(cx, -140., 0.);
+    assert!(app.read_with(cx, |a, _| a.route.is_library()));
+    click(cx, "top-bar-search");
+    assert!(!app.read_with(cx, |a, _| a.can_swipe_apps()));
+    swipe(cx, -260., -1200.);
+    assert!(app.read_with(cx, |a, _| a.route.is_library()));
+    fixture.session.shutdown();
+}

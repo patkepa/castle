@@ -1,4 +1,8 @@
 //! Touch and pointer interactions for the iPad's shared desktop shell.
+mod app_swipe;
+#[cfg(target_os = "ios")]
+pub(super) mod native;
+
 use std::time::Instant;
 
 use gpui::{
@@ -105,6 +109,7 @@ impl CastleApp {
 #[derive(Default)]
 pub(super) struct Gestures {
     apps: Option<f32>,
+    swipe: Option<app_swipe::Swipe>,
     pub(super) calendar: Option<f32>,
     sidebar: Option<f32>,
     back: Option<f32>,
@@ -147,6 +152,9 @@ impl CastleApp {
 
     pub(super) fn preview_app(&self, selected: Option<usize>) -> Option<f32> {
         let index = selected? as f32;
+        if let Some(swipe) = self.tablet.swipe {
+            return Some(index - swipe.preview());
+        }
         Some(index - (self.tablet.apps.unwrap_or_default() / 88.).clamp(-1., 1.))
     }
 
@@ -240,6 +248,10 @@ impl CastleApp {
             window,
             cx,
         );
+        // The entire workspace moves together during an app swipe.
+        if self.tablet.swipe.is_some() {
+            return page;
+        }
         let back = self
             .tablet
             .back

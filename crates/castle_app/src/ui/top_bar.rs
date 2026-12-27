@@ -269,27 +269,30 @@ impl CastleApp {
             }))
     }
 
+    pub(super) fn adjacent_app(&self, step: isize) -> Option<SidebarApp> {
+        if self.on_phone()
+            || self.library_state.snapshot().is_none()
+            || !self.can_navigate_from_shell()
+        {
+            return None;
+        }
+        let current = self.current_app_index()?;
+        let tabs = SidebarApp::available();
+        let next = (current as isize + step).rem_euclid(tabs.len() as isize) as usize;
+        Some(tabs[next])
+    }
+
     pub(super) fn step_app_tab(
         &mut self,
         step: isize,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        if self.on_phone()
-            || self.library_state.snapshot().is_none()
-            || !self.can_navigate_from_shell()
-        {
-            return;
-        }
-        let Some(current) = self.current_app_index() else {
-            return;
-        };
-        let tabs = SidebarApp::available();
-        let next = (current as isize + step).rem_euclid(tabs.len() as isize) as usize;
-        self.open_app(tabs[next], window, cx);
+    ) -> bool {
+        self.adjacent_app(step)
+            .is_some_and(|app| self.open_app(app, window, cx))
     }
 
-    fn open_app(&mut self, app: SidebarApp, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_app(&mut self, app: SidebarApp, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.library_chooser_visible {
             self.hide_library_chooser(cx);
         }
@@ -304,9 +307,11 @@ impl CastleApp {
         } else {
             self.app_start_navigation(app.start_page())
         };
-        if self.navigate_with_history(navigation, cx) {
-            self.focus_shell(window, cx);
+        if !self.navigate_with_history(navigation, cx) {
+            return false;
         }
+        self.focus_shell(window, cx);
+        true
     }
 
     fn last_library_route(&self) -> Option<Route> {

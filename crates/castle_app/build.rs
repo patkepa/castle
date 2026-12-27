@@ -15,6 +15,7 @@ fn main() {
     match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
         Ok("ios") => {
             let sources = [
+                "platform/ios/app_swipe.m",
                 "platform/ios/canvas_magnify.m",
                 "platform/ios/haptics.m",
                 "platform/ios/cloud_network.m",

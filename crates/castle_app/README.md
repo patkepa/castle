@@ -22,6 +22,9 @@ name to switch levels. Choose **Open** to go up to that folder, or
 
 ## iPad controls
 
+- Swipe left with three fingers anywhere in the workspace to open the next
+  app in the top bar. Swipe right for the previous app. Drag back before
+  lifting to cancel. The first and last apps wrap around.
 - Swipe left or right across the app names to switch apps. In a narrow window
   where the icons scroll, swipe to reveal more icons and tap one to switch.
 - Swipe left on the sidebar to hide it. Swipe in from the leading edge to bring
