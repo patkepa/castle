@@ -98,6 +98,13 @@ impl Render for CastleApp {
             self.hide_provider_player();
         }
         let fullscreen = self.prepare_playlist_fullscreen(window, cx);
+        if self.on_tablet() {
+            #[cfg(target_os = "ios")]
+            if fullscreen.is_none() {
+                super::tablet::native::listen(window, cx);
+            }
+            self.animate_app_swipe(fullscreen.is_some(), window, cx);
+        }
         let shell = div()
             .key_context(self.playlist_key_context())
             .map(|shell| self.task_browse_keys(shell, cx))
@@ -323,7 +330,8 @@ impl Render for CastleApp {
                             .when(self.view_settings.narrow, |row| {
                                 row.children(self.render_sidebar_overlay(cx))
                             })
-                            .map(|body| self.tablet_body(body, cx)),
+                            .map(|body| self.tablet_body(body, cx))
+                            .map(|body| self.app_swipe_body(body)),
                     ),
             ),
         }
