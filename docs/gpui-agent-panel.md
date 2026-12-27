@@ -124,7 +124,8 @@ forms are declined. Unsupported callbacks return an error.
 
 ### Running and reviewing work
 
-- **Agent settings** is in the **…** menu after sign-in. **New Codex threads** sets
+- After sign-in, right-click the chat header or open the selected thread’s
+  **…** menu in the sidebar for **Agent settings**. **New Codex threads** sets
   this account’s defaults on this device. Until you choose one, Castle uses
   the model from `config.toml`, or else the one Codex marks as its default.
   Select a model to see the reasoning efforts it offers.
@@ -161,7 +162,8 @@ forms are declined. Unsupported callbacks return an error.
 - **Stop** interrupts the turn and leaves applied edits in place. After
   interruption or failure, review the paused queue before choosing
   **Send next**. Pending requests stay with the originating thread.
-- **Changes** shows Git status for the project, including changes present
+- Click the green and red line counts in the header to open **Changes**.
+  It shows Git status for the project, including changes present
   before the latest turn. In a worktree it also includes commits made since the
   worktree branched off. It opens beside the conversation when the window
   has room, with every file in one scroll. The arrow beside a file’s name folds it.
@@ -179,7 +181,7 @@ forms are declined. Unsupported callbacks return an error.
   text draft and return as text after a restart.
 - Threads can run at the same time in the same folder or checkout. They
   share files, so one agent can overwrite another’s edits.
-  To keep edits separate, choose **New worktree from** in the **…** menu.
+  To keep edits separate, right-click the header and choose **New worktree from**.
   Git creates a sibling checkout and a local branch named `castle-…` from
   HEAD or the chosen branch. Uncommitted edits stay in the original checkout.
   Closing the thread leaves the worktree and branch in place.
@@ -196,28 +198,53 @@ forms are declined. Unsupported callbacks return an error.
 A new thread starts on first send. The sidebar groups open threads by
 project and shows waiting, working and unread states. Click **Agents** in
 the top bar to jump to a thread needing input or an unread result.
-In a new thread, the composer’s project menu changes the project and keeps the
-draft. Files attached from the previous project are removed. After the first
-message, the folder menu in the header opens other projects. Select the
-thread’s title to rename it. The **…** menu offers rename, pin, fork, compact,
-archive, worktrees, search and recent projects. Search uses loaded messages
-and thread titles. Load earlier turns or older threads to extend the
-results. Closing a thread releases it without deleting Codex history.
+Click **+** beside **Search** at the top of the sidebar to start a thread.
+The composer’s project menu lets you change projects until the first message.
+It keeps the draft and removes files attached from the previous project.
+**Search** uses loaded messages and thread titles. Load earlier turns or
+older threads to extend the results.
+
+Select the thread’s title to rename it. Use the pin and archive icons
+on the right of the header or right-click the header to fork, compact
+or close the thread. Closing releases it without deleting Codex history.
 On a reconnect, Castle reads the stored turns before sending a follow-up.
 
 Castle keeps agent settings, thread model choices, pinned items, project
-context, text drafts and queued messages in a local JSON cache for each
+context, drafts and queued messages in a local JSON cache for each
 CLI account, outside Castle libraries and sync. The cache may contain
-source or note excerpts.
-Restore drafts from **Recent projects** and review them before sending.
+source, attached library text and Canvas diagrams.
+To restore a draft, start a new thread, right-click its header and choose
+**Projects…**. Review the draft before sending.
 Clipboard images expire on close. Optional notifications in the packaged
 Mac app report a status without including project or conversation text.
 
-Castle supplies no library search tool to agents. **Implement with an agent…**
-on a task fills a draft. Dropping a note or Canvas tab inserts a bounded
-excerpt, using selected Canvas nodes when available. **Save draft as
-context** in Agent settings stores text for that project. Use **Insert
-context** or the composer’s **+** menu to add it to a draft.
+Type `@` or open **+** to choose **Files**, **Tasks**, **Canvas**, **Notes**,
+**Events** or **People**. Type to narrow either list. Use ↑ and ↓ to
+highlight a result, Return or Tab to choose it, and Escape to go back.
+**Files** starts with up to 256 visible files and folders in the project root.
+Typing a path there asks the CLI for matches. All library searches stay
+in Castle. Agents receive no library search tool.
+
+Each library item becomes a removable attachment. Click its name to
+preview what will go to the agent. **Implement with an agent…** attaches
+the task and prepares a draft. Dropping a note, person or Canvas tab uses
+the same attachments. Choosing the item again refreshes its snapshot.
+Queued messages keep the version you attached. Each snapshot can contain
+up to 32,000 bytes of text.
+
+Tasks include descriptions, Markdown bodies with checklists, status,
+deadlines, people and task relationships. Notes include their Markdown
+body. Events include the schedule, description and participants. People
+include only the name, company and department.
+
+Canvas supplies a simplified diagram, card text, positions, groups and
+labelled connections. File cards identify the linked document without
+including its contents. Choose the active selection to share just those
+cards, the cards inside selected groups and the connections between them.
+Dropping a Canvas tab uses its selection when available.
+
+**Save draft as context** in Agent settings stores text for that project.
+Use **Insert context** or the composer’s **+** menu to add it to a draft.
 Review any private material before sending. **Save note** asks
 before storing a response in the current library. **New task** opens an
 editable task form.
@@ -225,9 +252,10 @@ editable task form.
 ### Local terminal
 
 The [terminal](../crates/castle_app/src/ui/coding/terminal.rs) opens on demand
-in the selected chat’s working folder. Click the terminal icon beside **Usage**
-or press **Control + backtick**. Drag its top edge to resize it. Select text
-and use ⌘C or ⌘V to copy or paste. Control-C interrupts a foreground command.
+in the selected chat’s working folder. Click **Terminal** beside **Usage**
+to open it. **⌘J** and **Control + backtick** both toggle the panel.
+Drag its top edge to resize it. Select text and use ⌘C or ⌘V to copy or paste.
+Control-C interrupts a foreground command.
 
 Each checkout has one shell per window. Hiding the panel or switching chats
 keeps its processes and scrollback. Return to that checkout to resume. After
@@ -319,10 +347,10 @@ reports either. The check repeats when a thread’s process starts, before
 the first message is sent. After an account change, Castle closes that
 account’s threads.
 
-**Processes.** Each open thread has its own process, started by the first
-message or by typing `@` or `$`. Changing the model or effort restarts it
-and resumes the conversation. Quitting Castle interrupts running turns. If
-Castle crashes or is forced to quit, Claude can still finish its current
+**Processes.** Each thread starts a process when you send its first
+message, search in **Files** or type `$`. Changing the model or effort
+restarts it and resumes the conversation. Quitting Castle interrupts
+running turns. If Castle crashes or is forced to quit, Claude can still finish its current
 turn. Background tasks and scheduled wake-ups are off, so no work starts
 after a turn ends.
 

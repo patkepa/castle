@@ -1,49 +1,25 @@
 //! The list of agents beside the page. Each project is one group, whichever
 //! worktrees its agents work in.
-use super::projects::{Group, name};
+use super::projects::{Saved, name};
 use super::view::{caption, column, row, worktree_mark};
 use super::*;
 use crate::{
     theme::*,
     ui::{
         actions::CycleAgentThread,
-        controls::{button, toolbar_button},
+        controls::{button, icon_button, toolbar_button},
         icons::{icon, motion::disclosure},
-        sidebar::sidebar_label,
     },
 };
-use gpui::{
-    Anchor, AnyElement, App, Div, FontWeight, Role, SharedString, Stateful, WeakEntity, div, rgb,
+use gpui::{Anchor, AnyElement, Div, FontWeight, Role, SharedString, Stateful, div, rgb};
+use gpui_kit::component::{
+    Disableable, Selectable,
+    menu::{ContextMenuExt, DropdownMenu, PopupMenu},
 };
-use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use std::path::Path;
 
 /// Width of each hover action at the end of a row.
 const MENU_ROOM: f32 = 28.;
-
-// A menu can outlive its row, so every action looks its target up again.
-fn item(
-    app: &WeakEntity<CastleApp>,
-    label: &'static str,
-    action: impl Fn(&mut CastleApp, &mut Window, &mut Context<CastleApp>) + 'static,
-) -> PopupMenuItem {
-    let app = app.clone();
-    PopupMenuItem::new(label).on_click(move |_, window, cx| {
-        let _ = app.update(cx, |app, cx| {
-            if app.route == Route::Code {
-                action(app, window, cx);
-            }
-        });
-    })
-}
-
-fn remove_item(app: &WeakEntity<CastleApp>, path: &Path) -> PopupMenuItem {
-    let path = path.to_owned();
-    item(app, "Remove worktree…", move |app, window, cx| {
-        app.remove_checkout(path.clone(), window, cx);
-    })
-    .danger()
-}
 
 /// Adds the same menu to a right click and to a button shown on hover. Folders
 /// can share a name, so `id` has to come from something unique.
@@ -54,7 +30,7 @@ fn with_menu(
     selector: String,
     label: &str,
     archive: Option<AnyElement>,
-    build: impl Fn(PopupMenu, &App) -> PopupMenu + Clone + 'static,
+    build: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + Clone + 'static,
 ) -> AnyElement {
     let id = id.into();
     let hover = id.clone();
@@ -106,25 +82,71 @@ fn with_menu(
                             .group_hover(hover, |glyph| glyph.opacity(1.))
                             .child(icon("more", 14, MUTED)),
                     )
-                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
-                        build(menu, cx)
-                    }),
+                    .dropdown_menu_with_anchor(Anchor::TopRight, build),
             ),
         )
-        .context_menu(move |menu, _, cx| context(menu, cx))
+        .context_menu(context)
         .into_any_element()
 }
 
+enum Category {
+    Pinned,
+    Threads,
+    Recent,
+    Project(PathBuf),
+}
+
+impl Category {
+    fn collapsed(&self, saved: &Saved) -> bool {
+        match self {
+            Self::Pinned => saved.pinned_collapsed,
+            Self::Threads => saved.threads_collapsed,
+            Self::Recent => saved.recent_collapsed,
+            Self::Project(path) => saved.collapsed.contains(path),
+        }
+    }
+
+    fn toggle(&self, saved: &mut Saved) {
+        let collapsed = !self.collapsed(saved);
+        match self {
+            Self::Pinned => saved.pinned_collapsed = collapsed,
+            Self::Threads => saved.threads_collapsed = collapsed,
+            Self::Recent => saved.recent_collapsed = collapsed,
+            Self::Project(path) => {
+                if collapsed {
+                    saved.collapsed.insert(path.clone());
+                } else {
+                    saved.collapsed.remove(path);
+                }
+            }
+        }
+    }
+}
+
 impl Coding {
-    fn adjacent_sidebar_thread(&self, forward: bool) -> Option<usize> {
+    fn sidebar_groups(&self) -> impl Iterator<Item = (Category, Vec<usize>)> + '_ {
         let groups = self.groups();
-        let mut order = groups.pinned;
-        order.extend(groups.loose);
-        for group in groups.projects {
-            if !group.collapsed {
-                order.extend(group.threads);
-            } else if group.threads.contains(&self.selected) {
-                // The selected chat is represented by its collapsed project header.
+        [
+            (Category::Pinned, groups.pinned),
+            (Category::Threads, groups.loose),
+        ]
+        .into_iter()
+        .filter(|(_, threads)| !threads.is_empty())
+        .chain(
+            groups
+                .projects
+                .into_iter()
+                .map(|group| (Category::Project(group.path.to_owned()), group.threads)),
+        )
+    }
+
+    fn adjacent_sidebar_thread(&self, forward: bool) -> Option<usize> {
+        let mut order = Vec::new();
+        for (category, threads) in self.sidebar_groups() {
+            if !category.collapsed(&self.projects.saved) {
+                order.extend(threads);
+            } else if threads.contains(&self.selected) {
+                // The selected chat is represented by its collapsed header.
                 order.push(self.selected);
             }
         }
@@ -167,46 +189,93 @@ impl CastleApp {
             .set(self.sidebar_visible());
     }
 
+    pub(in crate::ui) fn code_sidebar_actions(&self, cx: &Context<Self>) -> Div {
+        let coding = &self.coding;
+        let thread = coding.current();
+        let searching = thread.panel == Panel::Find;
+        let height = self.metrics().sidebar_row;
+        header::header_row()
+            .px_2()
+            .child(
+                toolbar_button("code-search")
+                    .debug_selector(|| "code-search".into())
+                    .flex_1()
+                    .h(height)
+                    .accessibility_label("Search threads and messages")
+                    .tooltip("Search threads and messages (⌘F)")
+                    .disabled(!coding.ready() || thread.folder.is_none() || thread.blocked())
+                    .selected(searching)
+                    .when(searching, |button| button.bg(rgb(ACTIVE)))
+                    .child(
+                        row()
+                            .w_full()
+                            .text_size(px(13.))
+                            .child(icon("search", 14, MUTED))
+                            .child("Search"),
+                    )
+                    .on_click(cx.listener(|app, _, window, cx| {
+                        app.close_sidebar_overlay(cx);
+                        app.search_code(window, cx);
+                    })),
+            )
+            .child(
+                icon_button("code-new", "plus", "New thread", false)
+                    .size(height)
+                    .disabled(!coding.open())
+                    .on_click(cx.listener(|app, _, window, cx| app.new_thread(window, cx))),
+            )
+    }
+
     pub(in crate::ui) fn code_sidebar(&self, cx: &mut Context<Self>) -> Div {
-        let groups = self.coding.groups();
         let mut list = column().gap_0();
-        for (label, threads) in [("Pinned", groups.pinned), ("Threads", groups.loose)] {
-            if !threads.is_empty() {
-                list = list.child(sidebar_label(label));
+        for (category, threads) in self.coding.sidebar_groups() {
+            let collapsed = category.collapsed(&self.coding.projects.saved);
+            list = list.child(self.category_header(category, threads.len(), &threads, cx));
+            if !collapsed {
+                for index in threads {
+                    list = list.child(self.code_thread_row(index, cx));
+                }
             }
-            for index in threads {
-                list = list.child(self.code_thread_row(index, cx));
-            }
-        }
-        for group in groups.projects {
-            list = list.child(self.code_project_group(group, cx));
         }
         list.child(self.code_recent(cx))
             .children(self.code_archived(cx))
     }
 
-    fn code_project_group(&self, group: Group<'_>, cx: &mut Context<Self>) -> Div {
+    fn category_header(
+        &self,
+        category: Category,
+        count: usize,
+        indices: &[usize],
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let coding = &self.coding;
-        let collapsed = group.collapsed;
-        let title = name(group.path);
-        let count = group.threads.len();
-        let threads = || {
-            let indices = group.threads.iter();
-            indices.map(|&index| (index, &coding.threads[index]))
+        let collapsed = category.collapsed(&coding.projects.saved);
+        let (title, id) = match &category {
+            Category::Pinned => ("Pinned".into(), "code-pinned".to_string()),
+            Category::Threads => ("Threads".into(), "code-threads".to_string()),
+            Category::Recent => (
+                format!(
+                    "Recent in {}",
+                    coding.current().folder_name().unwrap_or_default()
+                ),
+                "code-recent".to_string(),
+            ),
+            Category::Project(path) => (name(path), format!("code-project-{}", path.display())),
+        };
+        let selector = match &category {
+            Category::Project(_) => format!("code-project-{title}"),
+            _ => id.clone(),
         };
         // A hidden thread still has to be able to ask for attention.
-        let (status, color) = threads()
-            .filter(|(_, t)| collapsed && (t.waiting() || t.busy() || t.unread))
-            .min_by_key(|(_, t)| (!t.waiting(), !t.busy()))
-            .map_or(("", MUTED), |(_, t)| t.status(cx));
-        let contains_selected = group.threads.contains(&coding.selected);
-        let path = group.path.to_owned();
-        let selector = format!("code-project-{title}");
-        let header = div()
-            .id(SharedString::from(format!(
-                "code-project-{}",
-                group.path.display()
-            )))
+        let (status, color) = indices
+            .iter()
+            .map(|&index| &coding.threads[index])
+            .filter(|t| collapsed && (t.waiting() || t.busy() || t.unread))
+            .min_by_key(|t| (!t.waiting(), !t.busy()))
+            .map_or(("", MUTED), |t| t.status(cx));
+        let contains_selected = indices.contains(&coding.selected);
+        div()
+            .id(SharedString::from(id))
             .debug_selector(move || selector.clone())
             .role(Role::Button)
             .aria_label(format!("{title} {count} {status}"))
@@ -241,18 +310,13 @@ impl CastleApp {
                     .text_color(rgb(color))
             })
             .on_click(cx.listener(move |app, _, window, cx| {
-                app.toggle_code_project(&path, cx);
+                category.toggle(&mut app.coding.projects.saved);
+                app.save_code_projects();
+                cx.notify();
                 if contains_selected {
                     app.focus_regions.sidebar_selected.focus(window, cx);
                 }
-            }));
-        let mut view = column().gap_0().child(header);
-        if !collapsed {
-            for index in group.threads {
-                view = view.child(self.code_thread_row(index, cx));
-            }
-        }
-        view
+            }))
     }
 
     fn code_thread_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -282,24 +346,15 @@ impl CastleApp {
         };
         let key = thread.key();
         let archive = (status == "Done" && thread.can_archive(cx)).then(|| {
-            toolbar_button(SharedString::from(format!("code-thread-archive-{key}")))
-                .debug_selector(move || format!("code-thread-archive-{index}"))
-                .size(px(MENU_ROOM))
-                .p_0()
-                .tab_stop(false)
-                .accessibility_label(format!("Archive thread {label}"))
-                .tooltip("Archive thread")
-                .child(
-                    gpui::svg()
-                        .path(gpui_kit::assets::IconName::Archive.path())
-                        .size(px(14.))
-                        .text_color(rgb(MUTED)),
-                )
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    cx.stop_propagation();
-                    app.archive_thread(key, cx);
-                }))
-                .into_any_element()
+            self.code_archive_button(
+                SharedString::from(format!("code-thread-archive-{key}")),
+                key,
+                cx,
+            )
+            .debug_selector(move || format!("code-thread-archive-{index}"))
+            .tab_stop(false)
+            .accessibility_label(format!("Archive thread {label}"))
+            .into_any_element()
         });
         let action_width = if archive.is_some() {
             2. * MENU_ROOM
@@ -353,7 +408,6 @@ impl CastleApp {
                     app.select_thread(index, window, cx);
                 }
             }));
-        let app = cx.weak_entity();
         let reveal = index == coding.selected && coding.projects.reveal_selected.take();
         with_menu(
             Self::tab_drag_source(row, Document::AgentChat(key), label.clone(), cx),
@@ -362,23 +416,7 @@ impl CastleApp {
             format!("code-thread-menu-{index}"),
             &label,
             archive,
-            move |menu, cx| {
-                let Some(view) = app.upgrade() else {
-                    return menu;
-                };
-                let coding = &view.read(cx).coding;
-                let Some(thread) = coding.threads.iter().find(|t| t.key() == key) else {
-                    return menu;
-                };
-                let archive = item(&app, "Archive thread", move |app, _, cx| {
-                    app.archive_thread(key, cx);
-                });
-                let menu = menu.item(archive.disabled(!thread.can_archive(cx)));
-                match thread.place().filter(|place| place.in_worktree()) {
-                    Some(place) => menu.separator().item(remove_item(&app, place.checkout())),
-                    None => menu,
-                }
-            },
+            thread_menu::build(cx.weak_entity(), key),
         )
     }
 
@@ -442,13 +480,10 @@ impl CastleApp {
         if let Some(folder) = &coding.current().folder {
             let mut rows = coding.recent_threads(folder);
             if !rows.is_empty() {
-                list = list.child(
-                    sidebar_label(format!(
-                        "Recent in {}",
-                        coding.current().folder_name().unwrap_or_default()
-                    ))
-                    .truncate(),
-                );
+                list = list.child(self.category_header(Category::Recent, rows.len(), &[], cx));
+                if coding.projects.saved.recent_collapsed {
+                    return list;
+                }
             }
             let pins = |agent| &coding.backend(agent).preferences.pins;
             rows.sort_by_key(|(agent, r)| !pins(*agent).contains(&r.id));

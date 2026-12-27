@@ -96,6 +96,27 @@ pub(crate) fn bind_keys(cx: &mut gpui::App) {
 }
 
 #[cfg(test)]
+fn copy_example_library(target: &std::path::Path) {
+    use std::{fs, path::Path};
+    fn copy_fixture(source: &Path, target: &Path) {
+        fs::create_dir_all(target).unwrap();
+        for entry in fs::read_dir(source).unwrap() {
+            let entry = entry.unwrap();
+            let destination = target.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_fixture(&entry.path(), &destination);
+            } else {
+                fs::copy(entry.path(), destination).unwrap();
+            }
+        }
+    }
+    copy_fixture(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/library"),
+        target,
+    );
+}
+
+#[cfg(test)]
 fn import_test_project(folder: &std::path::Path) -> std::path::PathBuf {
     let project = folder.with_extension("castle");
     castle_runtime::import_project(folder, &project).unwrap();

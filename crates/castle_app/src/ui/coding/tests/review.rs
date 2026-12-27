@@ -2,6 +2,34 @@ use super::*;
 use gpui_kit::component::diff::{DiffLineRange, DiffSide};
 use std::process::Command;
 
+#[gpui::test]
+fn brackets_toggle_sidebars_outside_the_draft(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session) = open_example(cx, temp.path(), |_| {});
+    cx.simulate_keystrokes("[ ]");
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            assert_eq!(app.coding.current().draft.read(cx).value(), "[]");
+            assert!(app.coding.current().panel == Panel::None);
+            app.focus_shell(window, cx);
+        });
+    });
+    let visible = app.update(cx, |app, _| app.sidebar_visible());
+    for expected in [!visible, visible] {
+        cx.simulate_keystrokes("[");
+        assert_eq!(app.update(cx, |app, _| app.sidebar_visible()), expected);
+    }
+    for panel in [Panel::Changes, Panel::None] {
+        cx.simulate_keystrokes("]");
+        app.update(cx, |app, cx| {
+            assert!(app.coding.current().panel == panel);
+            assert_eq!(app.coding.current().draft.read(cx).value(), "[]");
+        });
+    }
+    session.shutdown();
+}
+
 fn lines(changed: &[(usize, &str)]) -> String {
     (1..=40)
         .map(|n| match changed.iter().find(|(line, _)| *line == n) {
@@ -417,7 +445,9 @@ fn large_files_start_collapsed_and_stay_as_they_are_left(cx: &mut gpui::TestAppC
     assert!(!collapsed(cx, "src/new.rs"));
 
     fs::write(temp.path().join("Example/src/b.rs"), lines(&[(20, "four")])).unwrap();
-    click(cx, "code-refresh");
+    assert!(cx.debug_bounds("code-refresh").is_none());
+    click(cx, "code-panel-close");
+    click(cx, "code-changes");
     assert!(!collapsed(cx, "src/new.rs"));
     session.shutdown();
 }

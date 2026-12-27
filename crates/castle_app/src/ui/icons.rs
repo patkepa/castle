@@ -58,6 +58,8 @@ gpui_kit::assets::icon_assets!(
         Eraser,
         Mic,
         Archive,
+        GitBranch,
+        Diff,
         SquareTerminal
     ]
 );

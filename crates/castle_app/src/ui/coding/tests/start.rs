@@ -180,9 +180,10 @@ fn new_threads_follow_the_selected_chat_project(cx: &mut gpui::TestAppContext) {
     choose_menu_item(cx, "code-project-menu", "repo");
     assert_eq!(checkout(&app, cx), Some(folder.join("repo")));
     projects::finish_turn(cx, &app, "one");
-    // The project is settled now, so the header names it instead.
+    // The project is settled. Neither the composer nor the header offers a switch.
     assert!(cx.debug_bounds("code-project-menu").is_none());
-    assert!(cx.debug_bounds("code-project").is_some());
+    assert!(cx.debug_bounds("code-project").is_none());
+    assert!(!menu_lists(cx, "code-thread-menu-0", "Projects…"));
     click(cx, "code-new");
     assert_eq!(checkout(&app, cx), Some(folder.join("repo")));
     check_menu_selection(cx, "code-project-menu", "repo");

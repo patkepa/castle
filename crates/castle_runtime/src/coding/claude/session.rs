@@ -101,6 +101,12 @@ fn content(folder: &Workspace, prompt: &str, attachments: &[Attachment]) -> Resu
     let mut parts = vec![];
     for attachment in attachments {
         match attachment {
+            Attachment::Castle(item) => {
+                if let Some(png) = &item.png {
+                    parts.push(json!({"type":"image",
+                        "source":{"type":"base64","media_type":"image/png","data":png}}));
+                }
+            }
             Attachment::Image(path) => {
                 let size = path
                     .metadata()
@@ -135,6 +141,7 @@ fn content(folder: &Workspace, prompt: &str, attachments: &[Attachment]) -> Resu
             }
         }
     }
+    crate::coding::context::append(&mut text, attachments);
     parts.push(json!({"type":"text","text":text}));
     Ok(Value::Array(parts))
 }

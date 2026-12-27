@@ -1,33 +1,64 @@
-//! Suggestions for commands, review bases, project files and skills.
+//! Suggestions for commands, review bases, project files, library items and skills.
+mod picker;
 use super::*;
 use super::{
     actions::attachment_label,
     commands::{self, COMMIT, REVIEW},
     view::{caption, column, row},
 };
-use crate::{theme::*, ui::controls::toolbar_button};
+use crate::{
+    theme::*,
+    ui::{controls::toolbar_button, icons::icon},
+};
 use gpui::{App, Div, ScrollStrategy, UniformListScrollHandle, div, rgb, uniform_list};
 use gpui_kit::component::Selectable;
-use std::ops::Range;
+pub(super) use picker::Category;
+use std::{cell::RefCell, ops::Range, rc::Rc};
+
+struct Matches {
+    sequence: u64,
+    choices: Rc<[Choice]>,
+}
 
 #[derive(Default)]
 pub(super) struct Suggestions {
     /// Typing opens the list. A choice or Escape closes it until the next edit.
     pub open: bool,
+    picker: Option<picker::Picker>,
+    project_root: Option<Rc<[Choice]>>,
+    // Discard on edit. Reuse local results while moving the highlight or
+    // redrawing for another thread's activity.
+    matches: RefCell<Option<Matches>>,
     selected: usize,
     scroll: UniformListScrollHandle,
 }
 
 impl Suggestions {
+    pub(super) fn close(&mut self) {
+        self.open = false;
+        self.picker = None;
+        self.project_root = None;
+        self.matches.get_mut().take();
+    }
+
     pub(super) fn reset(&mut self) {
         self.open = true;
         self.selected = 0;
+        self.matches.get_mut().take();
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
     }
 }
 
-enum Choice {
+#[derive(Clone, PartialEq)]
+pub(super) enum Choice {
+    Category(Category),
+    Library {
+        title: String,
+        detail: String,
+        source: library::Source,
+    },
     Attach(Attachment),
+    Folder(PathBuf),
     Command(&'static str, &'static str),
     Base(String),
 }
@@ -52,9 +83,9 @@ impl Thread {
         cx.notify();
     }
 
-    fn bases(&self, query: &str) -> Vec<Choice> {
+    fn bases(&self, query: &str) -> Rc<[Choice]> {
         let Some(status) = &self.repo.status else {
-            return vec![];
+            return Rc::default();
         };
         let query = query.to_lowercase();
         let mut matches: Vec<_> = status
@@ -75,9 +106,9 @@ impl Thread {
             .collect()
     }
 
-    fn suggested(&self, cx: &App) -> Vec<Choice> {
+    fn suggested(&self, app: &CastleApp, cx: &App) -> Rc<[Choice]> {
         if !self.suggestions.open {
-            return vec![];
+            return Rc::default();
         }
         let input = self.draft.read(cx);
         let text = input.value();
@@ -97,19 +128,12 @@ impl Thread {
                 .map(|&(name, help)| Choice::Command(name, help))
                 .collect();
         }
-        let (_, term) = term(input);
-        if let Some(query) = term.strip_prefix('@')
-            && self.query.as_deref() == Some(query)
-        {
-            return self
-                .files
-                .iter()
-                .cloned()
-                .map(|path| Choice::Attach(Attachment::Path(path)))
-                .collect();
+        if let Some(picker) = self.picker(cx) {
+            return app.code_picker_choices(self, picker, cx);
         }
+        let (_, term) = term(input);
         let Some(query) = term.strip_prefix('$') else {
-            return vec![];
+            return Rc::default();
         };
         self.skills
             .iter()
@@ -151,15 +175,7 @@ impl Thread {
         if !self.options.attachments.contains(&choice) {
             self.options.attachments.push(choice);
         }
-        self.draft.update(cx, |draft, cx| {
-            let (range, _) = term(draft);
-            let start = range.start;
-            let mut text = draft.value().to_string();
-            text.replace_range(range, "");
-            draft.set_value(text, window, cx);
-            draft.set_selected_range(start..start, cx);
-        });
-        self.suggestions.open = false;
+        self.clear_term(window, cx);
     }
 }
 
@@ -167,12 +183,12 @@ impl CastleApp {
     /// Moves the highlight. Returns false when nothing is offered, so the key
     /// can do its usual job.
     pub(super) fn move_suggestion(&mut self, step: isize, cx: &mut Context<Self>) -> bool {
-        let t = self.coding.current_mut();
-        let count = t.suggested(cx).len();
+        let t = self.coding.current();
+        let count = t.suggested(self, cx).len();
         if count == 0 {
-            return false;
+            return t.picker(cx).is_some();
         }
-        let list = &mut t.suggestions;
+        let list = &mut self.coding.current_mut().suggestions;
         let current = list.selected.min(count - 1) as isize;
         list.selected = (current + step).rem_euclid(count as isize) as usize;
         list.scroll
@@ -185,23 +201,43 @@ impl CastleApp {
     /// requires submitting the complete command with the normal send key.
     pub(super) fn accept_suggestion(
         &mut self,
-        index: Option<usize>,
+        clicked: Option<(usize, &Choice)>,
         submit: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let t = self.coding.current_mut();
-        let mut choices = t.suggested(cx);
+        let t = self.coding.current();
+        let choices = t.suggested(self, cx);
         if choices.is_empty() {
-            return false;
+            return t.picker(cx).is_some();
         }
-        let selected = index.unwrap_or(t.suggestions.selected);
-        let choice = choices.swap_remove(selected.min(choices.len() - 1));
-        match choice {
+        let choice = if let Some((index, shown)) = clicked {
+            // A late catalog or file result can replace a row under the pointer.
+            if choices.get(index) != Some(shown) {
+                return true;
+            }
+            shown
+        } else {
+            &choices[t.suggestions.selected.min(choices.len() - 1)]
+        };
+        let t = self.coding.current_mut();
+        match choice.clone() {
+            Choice::Category(category) => {
+                self.pick_category(Some(category), window, cx);
+                return true;
+            }
+            Choice::Library { source, .. } => {
+                t.clear_term(window, cx);
+                window.focus(&t.draft.focus_handle(cx), cx);
+                self.coding.dirty = true;
+                self.attach_source(source, cx);
+                return true;
+            }
             Choice::Attach(attachment) => t.attach_choice(attachment, window, cx),
+            Choice::Folder(path) => t.attach_choice(Attachment::Path(path), window, cx),
             Choice::Command(REVIEW, _) => t.choose_base(window, cx),
             Choice::Command(name, _) => {
-                if submit && index.is_none() && t.draft.read(cx).value() == COMMIT {
+                if submit && clicked.is_none() && t.draft.read(cx).value() == COMMIT {
                     return false;
                 }
                 t.set_draft(name.into(), window, cx);
@@ -220,34 +256,107 @@ impl CastleApp {
         true
     }
 
-    pub(super) fn dismiss_suggestions(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(t) = self.coding.threads.get_mut(self.coding.selected) else {
+    pub(super) fn dismiss_suggestions(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(t) = self.coding.threads.get(self.coding.selected) else {
             return false;
         };
-        let shown = !t.suggested(cx).is_empty() || t.empty_bases(cx).is_some();
-        t.suggestions.open = false;
-        if shown {
-            cx.notify();
+        if let Some(picker) = t.picker(cx) {
+            if picker.category.is_some() {
+                self.pick_category(None, window, cx);
+            } else {
+                let t = self.coding.current_mut();
+                if picker.query(t.draft.read(cx)).is_empty() {
+                    t.clear_term(window, cx);
+                    self.coding.dirty = true;
+                } else {
+                    t.suggestions.close();
+                }
+            }
+        } else if t.preview.is_some() {
+            self.coding.current_mut().preview = None;
+        } else if !t.suggested(self, cx).is_empty() || t.empty_bases(cx).is_some() {
+            self.coding.current_mut().suggestions.close();
+        } else {
+            return false;
         }
-        shown
+        cx.notify();
+        true
     }
 
     pub(super) fn code_suggestions(&self, t: &Thread, cx: &mut Context<Self>) -> Option<Div> {
-        let choices = t.suggested(cx);
+        let choices = t.suggested(self, cx);
+        let picker = t.picker(cx);
+        let category = picker.and_then(|p| p.category);
+        let mut view = column()
+            .gap_1()
+            .debug_selector(|| "code-suggestions".into());
+        if let Some(cat) = category {
+            let label = cat.label();
+            view = view.child(
+                row()
+                    .child(
+                        toolbar_button("code-picker-back")
+                            .debug_selector(|| "code-picker-back".into())
+                            .accessibility_label("Back to attachment types")
+                            .child(icon("chevron-left", 14, MUTED))
+                            .child(label)
+                            .on_click(cx.listener(|app, _, window, cx| {
+                                app.pick_category(None, window, cx)
+                            })),
+                    )
+                    .child(icon("search", 13, MUTED))
+                    .child(caption(format!("Type to search {}…", label.to_lowercase())).truncate()),
+            );
+        }
         let Some(first) = choices.first() else {
-            return t.empty_bases(cx).map(caption);
+            if picker.is_none() {
+                return t.empty_bases(cx).map(caption);
+            }
+            let status = match category {
+                None => "No matching attachment types.",
+                Some(Category::Files) if t.query.is_none() => {
+                    "File search will be available when the agent connects."
+                }
+                Some(Category::Files)
+                    if t.query.as_deref() == Some("") && t.suggestions.project_root.is_none() =>
+                {
+                    "Reading project folder…"
+                }
+                Some(Category::Files) => "Type part of a project path to find files.",
+                Some(Category::Library(_)) if self.library_state.snapshot().is_none() => {
+                    "Open a library to attach an item."
+                }
+                Some(Category::Library(ContextKind::Canvas)) => self
+                    .code_canvas_catalog()
+                    .err()
+                    .unwrap_or("No matching canvases."),
+                _ => "No matching items.",
+            };
+            return Some(view.child(caption(status).px_2()));
         };
         let selected = t.suggestions.selected.min(choices.len() - 1);
         let root = t.folder.as_ref().map(|f| f.path().to_owned());
         let current = t.repo.status.as_ref().map(|s| s.branch.clone());
         let hint = match first {
-            Choice::Attach(_) => "↑↓ to choose, Return to attach, Escape to dismiss",
+            Choice::Category(_) => "↑↓ Choose    Return Open    Esc Close",
+            Choice::Library { .. } | Choice::Attach(_) | Choice::Folder(_) => {
+                if category.is_some() {
+                    "↑↓ Choose    Return Attach    Esc Back"
+                } else {
+                    "↑↓ Choose    Return Attach    Esc Close"
+                }
+            }
             Choice::Base(_) => {
                 "Base branch   ·   ↑↓ Choose    Tab Complete    Return Review    Esc Close"
             }
             Choice::Command(..) => "↑↓ Choose    Tab Complete    Return Select    Esc Close",
         };
-        let height = px(28. * choices.len().min(4) as f32);
+        let height = px(28. * choices.len().min(if picker.is_some() { 6 } else { 4 }) as f32);
+        let key = t.key();
         let list = uniform_list(
             "code-suggestions",
             choices.len(),
@@ -255,23 +364,36 @@ impl CastleApp {
                 range
                     .map(|i| {
                         let (label, detail) = match &choices[i] {
+                            Choice::Category(cat) => (cat.label().to_string(), None),
+                            Choice::Library { title, detail, .. } => {
+                                (title.clone(), Some(detail.as_str()))
+                            }
                             Choice::Command(name, help) => (name.to_string(), Some(*help)),
                             Choice::Base(name) => (
                                 name.clone(),
                                 (current.as_ref() == Some(name)).then_some("Current"),
                             ),
-                            Choice::Attach(Attachment::Path(path)) => (
+                            Choice::Folder(path) | Choice::Attach(Attachment::Path(path)) => (
                                 root.as_ref()
                                     .and_then(|root| path.strip_prefix(root).ok())
                                     .unwrap_or(path)
                                     .display()
                                     .to_string(),
-                                None,
+                                matches!(choices[i], Choice::Folder(_)).then_some("Folder"),
                             ),
                             Choice::Attach(a) => (attachment_label(a), None),
                         };
+                        let is_category = matches!(choices[i], Choice::Category(_));
+                        let glyph = match &choices[i] {
+                            Choice::Category(cat) => Some(cat.icon()),
+                            Choice::Library { .. } => category.map(Category::icon),
+                            Choice::Folder(_) => Some("folder-open"),
+                            Choice::Attach(Attachment::Path(_)) => Some("document"),
+                            _ => None,
+                        };
                         let description =
                             detail.map_or_else(|| label.clone(), |d| format!("{label}  {d}"));
+                        let shown = choices[i].clone();
                         toolbar_button(("code-suggestion", i))
                             .debug_selector(move || format!("code-suggestion-{i}"))
                             .w_full()
@@ -282,6 +404,9 @@ impl CastleApp {
                             .child(
                                 row()
                                     .w_full()
+                                    .when_some(glyph, |r, glyph| {
+                                        r.child(icon(glyph, 15, TEXT_SECONDARY))
+                                    })
                                     .child(
                                         div()
                                             .min_w_0()
@@ -289,14 +414,25 @@ impl CastleApp {
                                             .when(matches!(choices[i], Choice::Command(..)), |d| {
                                                 d.w(px(72.)).flex_none()
                                             })
+                                            .when(picker.is_some(), |d| d.flex_1())
                                             .child(label),
                                     )
+                                    .when(is_category, |r| {
+                                        r.child(icon("chevron-right", 14, MUTED))
+                                    })
                                     .when_some(detail, |r, detail| {
-                                        r.child(caption(detail).min_w_0().truncate())
+                                        r.child(
+                                            caption(detail)
+                                                .min_w_0()
+                                                .truncate()
+                                                .max_w(gpui::relative(0.5)),
+                                        )
                                     }),
                             )
                             .on_click(cx.listener(move |app, _, window, cx| {
-                                app.accept_suggestion(Some(i), true, window, cx);
+                                if app.coding.current().key() == key {
+                                    app.accept_suggestion(Some((i, &shown)), true, window, cx);
+                                }
                             }))
                     })
                     .collect::<Vec<_>>()
@@ -305,12 +441,6 @@ impl CastleApp {
         .w_full()
         .h(height)
         .track_scroll(&t.suggestions.scroll);
-        Some(
-            column()
-                .debug_selector(|| "code-suggestions".into())
-                .gap_1()
-                .child(list)
-                .child(caption(hint).px_2().truncate()),
-        )
+        Some(view.child(list).child(caption(hint).px_2().truncate()))
     }
 }

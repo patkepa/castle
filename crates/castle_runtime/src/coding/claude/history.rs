@@ -102,6 +102,7 @@ fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
 
 /// What the person typed, or nothing for text the CLI added itself.
 fn prompt(text: &str) -> Option<String> {
+    let text = crate::coding::context::prompt(text);
     let start = text.trim_start();
     if start.starts_with("<command-") {
         let command = tag(start, "command-name")?;

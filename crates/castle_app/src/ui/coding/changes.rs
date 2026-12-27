@@ -25,6 +25,16 @@ use gpui_kit::component::{
 
 const COMMENT: &str = "code-comment";
 
+/// Use the same Git comparison for the chat header and the open diff.
+pub(super) fn line_counts(status: &castle_runtime::coding::git::Status) -> (usize, usize) {
+    status
+        .changes
+        .iter()
+        .fold((0, 0), |(added, removed), change| {
+            (added + change.added, removed + change.removed)
+        })
+}
+
 /// Draws one part of the diff, unless there is nothing to show there.
 type Draw<'a> =
     &'a mut dyn FnMut(&CastleApp, &Thread, &mut Context<CastleApp>) -> Option<AnyElement>;
@@ -49,9 +59,6 @@ impl CastleApp {
         let Some(status) = &t.repo.status else {
             return vec![];
         };
-        let sum = |count: fn(&castle_runtime::coding::git::Change) -> usize| {
-            status.changes.iter().map(count).sum::<usize>()
-        };
         let count = status.changes.len();
         let diff = t.review.diff.read(cx);
         let paths = t.repo.patches.iter().map(|patch| &patch.path);
@@ -64,7 +71,8 @@ impl CastleApp {
         let mut views = vec![];
         if count > 0 {
             let files = if count == 1 { "file" } else { "files" };
-            let counts = change_counts(sum(|c| c.added), sum(|c| c.removed));
+            let (added, removed) = line_counts(status);
+            let counts = change_counts(added, removed);
             views.push(
                 caption(format!("{count} {files}"))
                     .flex_none()
@@ -87,15 +95,6 @@ impl CastleApp {
                     .into_any_element(),
             );
         }
-        views.push(
-            icon_button("code-refresh", "refresh", "Refresh changes", false)
-                .disabled(t.repo.loading)
-                .on_click(cx.listener(|app, _, _, cx| {
-                    app.coding.current_mut().repo.refresh = true;
-                    cx.notify();
-                }))
-                .into_any_element(),
-        );
         views
     }
 

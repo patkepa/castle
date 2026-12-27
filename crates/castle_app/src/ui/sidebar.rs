@@ -304,18 +304,19 @@ impl CastleApp {
         }
         let library = self.library_state.snapshot()?;
         let sidebar = self.sidebar_app()?;
+        let inset = |actions: Div| Some(actions.px_2().pt_3());
         let (actions, body) = match sidebar {
             SidebarApp::Library => (None, self.library_sidebar(library, cx)),
             SidebarApp::People => (
-                Some(self.people_sidebar_search(library, cx)),
+                inset(self.people_sidebar_search(library, cx)),
                 self.people_sidebar(library, cx),
             ),
             SidebarApp::Tasks => (None, self.tasks_sidebar(library, cx)),
             SidebarApp::Calendar => (None, self.calendar_sidebar(library, cx)),
             SidebarApp::Code if self.policy().remote_agents => (None, self.remote_threads(cx)),
-            SidebarApp::Code => (None, self.code_sidebar(cx)),
+            SidebarApp::Code => (Some(self.code_sidebar_actions(cx)), self.code_sidebar(cx)),
             SidebarApp::Canvas => (
-                Some(self.canvas_sidebar_actions(cx)),
+                inset(self.canvas_sidebar_actions(cx)),
                 self.canvas_sidebar(cx),
             ),
         };
@@ -346,7 +347,7 @@ impl CastleApp {
                 .bg(rgb(NAV))
                 .border_r_1()
                 .border_color(rgb(LINE_SOFT))
-                .children(actions.map(|actions| actions.flex_none().px_2().pt_3()))
+                .children(actions.map(|actions| actions.flex_none()))
                 .child(
                     div()
                         .id("castle-sidebar-body")

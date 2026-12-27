@@ -170,7 +170,7 @@ impl Coding {
             generation: backend.generation,
             ..Default::default()
         };
-        self.pending_prompt = None;
+        self.pending_task = None;
     }
 }
 
@@ -304,12 +304,16 @@ impl CastleApp {
         if self.coding.visible {
             self.coding.current_mut().unread = false;
         }
-        if let Some(prompt) = self.coding.pending_prompt.take() {
+        if let Some(task) = self.coding.pending_task.take() {
             let t = self.coding.current();
             if t.id.is_some() || t.busy() || t.has_draft(cx) || !t.turns.is_empty() {
                 self.new_thread(window, cx);
             }
-            self.coding.current_mut().set_draft(prompt, window, cx);
+            let t = self.coding.current_mut();
+            t.add_context(Ok(task));
+            if !t.options.attachments.is_empty() {
+                t.set_draft("Implement this task.".into(), window, cx);
+            }
             self.coding.dirty = true;
         }
         if self.coding.threads.iter().any(|t| t.archived) {

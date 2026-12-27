@@ -53,7 +53,12 @@ pub(super) fn models(initialized: &Value, settings: &Value) -> Vec<Model> {
         let Some(id) = m["resolvedModel"].as_str().or_else(|| m["value"].as_str()) else {
             continue;
         };
-        let is_obsolete = Model::described_as_obsolete(m["description"].as_str());
+        let is_obsolete = ["description", "displayName"].iter().any(|key| {
+            m[*key].as_str().is_some_and(|text| {
+                text.split(['·', '('])
+                    .any(|part| Model::described_as_obsolete(Some(part)))
+            })
+        });
         if let Some(known) = models.iter_mut().find(|known| known.id == id) {
             known.is_default |= is_default;
             known.is_obsolete |= is_obsolete;
@@ -75,10 +80,46 @@ pub(super) fn models(initialized: &Value, settings: &Value) -> Vec<Model> {
             is_obsolete,
         });
     }
+    // A configured model may be absent from the CLI catalog. Compare it
+    // against the advertised releases without letting it supersede them.
+    let mut latest = std::collections::HashMap::new();
+    for model in &models {
+        if let Some((family, version)) = release(&model.id) {
+            let current = latest.entry(family.to_owned()).or_default();
+            *current = version.max(*current);
+        }
+    }
     if let Some(id) = settings["applied"]["model"].as_str() {
         mark_default(&mut models, id);
     }
+    for model in &mut models {
+        if let Some((family, version)) = release(&model.id) {
+            model.is_obsolete |= latest.get(family).is_some_and(|current| version < *current);
+        }
+    }
     models
+}
+
+fn release(id: &str) -> Option<(&str, (u16, u16))> {
+    let id = id.strip_prefix("claude-")?;
+    // Dated snapshots of the same release share a version.
+    let id = match id.rsplit_once('-') {
+        Some((base, date)) if date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()) => base,
+        _ => id,
+    };
+    // Older IDs put the family last, e.g. claude-3-5-sonnet.
+    let (first, rest) = id.split_once('-')?;
+    let (family, version) = if first.parse::<u16>().is_ok() {
+        let (version, family) = id.rsplit_once('-')?;
+        (family, version)
+    } else {
+        (first, rest)
+    };
+    if !matches!(family, "opus" | "sonnet" | "haiku" | "fable") {
+        return None;
+    }
+    let (major, minor) = version.split_once('-').unwrap_or((version, "0"));
+    Some((family, (major.parse().ok()?, minor.parse().ok()?)))
 }
 
 fn window(label: &str, used: f64, resets_at: Option<i64>) -> UsageWindow {
@@ -268,6 +309,36 @@ mod tests {
             .map(|m| m.id)
             .collect();
         assert_eq!(ids, ["opus"]);
+    }
+
+    #[test]
+    fn groups_older_claude_releases_even_when_selected_in_settings() {
+        let reply = json!({"models":[
+            {"value":"opus","resolvedModel":"claude-opus-5-10"},
+            {"value":"claude-opus-5-9"},
+            {"value":"claude-haiku-5-5"},
+            {"value":"claude-3-5-haiku-20241022"},
+            {"value":"claude-sonnet-5-6","description":"Sonnet 5.6 · Previous generation"},
+            {"value":"custom","displayName":"Custom (Legacy)"}
+        ]});
+        let settings = json!({"applied":{"model":"claude-opus-4-20250514"}});
+        let list = models(&reply, &settings);
+        assert!(list[0].is_default);
+        let obsolete: Vec<_> = list
+            .iter()
+            .filter(|m| m.is_obsolete)
+            .map(|m| m.id.as_str())
+            .collect();
+        assert_eq!(
+            obsolete,
+            [
+                "claude-opus-4-20250514",
+                "claude-opus-5-9",
+                "claude-3-5-haiku-20241022",
+                "claude-sonnet-5-6",
+                "custom"
+            ]
+        );
     }
 
     #[test]

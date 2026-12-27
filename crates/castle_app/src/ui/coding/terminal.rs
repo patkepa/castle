@@ -39,6 +39,7 @@ gpui::actions!(castle, [ToggleTerminal]);
 pub(in crate::ui) fn bind_keys(cx: &mut App) {
     let terminal = Some("CastleTerminal");
     cx.bind_keys([
+        KeyBinding::new("cmd-j", ToggleTerminal, Some("CastleAgents")),
         KeyBinding::new("ctrl-`", ToggleTerminal, Some("CastleAgents")),
         KeyBinding::new("cmd-c", Copy, terminal),
         KeyBinding::new("cmd-v", Paste, terminal),
@@ -46,7 +47,7 @@ pub(in crate::ui) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-v", Paste, terminal),
     ]);
     // GPUI resolves actions before key-down. Leave these keys for the PTY,
-    // including the Castle shortcuts for navigation and the search palette.
+    // except Shift+Up/Down, which switch chats across the Agents tab.
     cx.bind_keys(
         [
             "enter",
@@ -59,8 +60,6 @@ pub(in crate::ui) fn bind_keys(cx: &mut App) {
             "down",
             "shift-left",
             "shift-right",
-            "shift-up",
-            "shift-down",
             "alt-left",
             "alt-right",
             "ctrl-b",
@@ -134,9 +133,10 @@ impl CastleApp {
         toolbar_button("code-terminal-toggle")
             .debug_selector(|| "code-terminal-toggle".into())
             .accessibility_label("Toggle terminal")
-            .tooltip("Toggle terminal (Ctrl+`)")
-            .size(px(28.))
-            .flex_none()
+            .tooltip("Toggle terminal (⌘J or Ctrl+`)")
+            .flex_1()
+            .min_w_0()
+            .h(self.metrics().sidebar_row)
             .p_0()
             .toggled(open)
             .selected(open)
@@ -147,7 +147,9 @@ impl CastleApp {
                     .size(px(16.))
                     .text_color(rgb(if open { ACCENT_HOVER } else { MUTED })),
             )
+            .child(div().text_size(px(13.)).child("Terminal"))
             .on_click(cx.listener(|app, _, window, cx| {
+                app.close_sidebar_overlay(cx);
                 app.toggle_code_terminal(&ToggleTerminal, window, cx)
             }))
     }

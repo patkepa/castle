@@ -1,26 +1,67 @@
-//! Library content enters Code only through an explicit draft. Dropping a tab
-//! inserts a bounded snapshot for review, never a live library tool.
+//! All entry points take the same snapshot. Reading a task or dropping a
+//! linked card never grants the agent access to the rest of the library.
+mod diagram;
+mod snapshot;
+pub(super) use snapshot::company;
+
 use super::view::{caption, column, row};
 use super::*;
-use crate::ui::{canvas::Board, controls::button, document_tabs::Document};
+use crate::ui::{
+    canvas::{Board, board_title},
+    controls::button,
+    document_tabs::Document,
+};
+use anyhow::{Context as _, Result, ensure};
+use castle_runtime::{AppSnapshot, CatalogNote, Task};
 use gpui::{Div, PromptLevel};
 use gpui_kit::component::Disableable;
 
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Source {
+    Record(String),
+    Board { board: Board, selection: bool },
+}
+
+impl Thread {
+    pub(super) fn add_context(&mut self, result: Result<CastleContext>) {
+        let context = match result {
+            Ok(context) if context.text.len() > snapshot::MAX_BYTES => {
+                self.notice =
+                    Some("This item exceeds 32 KB. Copy the relevant passage instead.".into());
+                return;
+            }
+            Ok(context) => context,
+            Err(error) => {
+                self.notice = Some(format!("Couldn’t attach item. {error}"));
+                return;
+            }
+        };
+        let attachments = &mut self.options.attachments;
+        let existing = attachments
+            .iter()
+            .position(|a| matches!(a, Attachment::Castle(old) if old.id == context.id));
+        let attachment = Attachment::Castle(context.into());
+        if let Some(i) = existing {
+            attachments[i] = attachment;
+        } else {
+            attachments.push(attachment);
+        }
+        self.preview = None;
+        self.notice = None;
+    }
+}
+
 impl CastleApp {
-    pub(in crate::ui) fn code_from_task(
-        &mut self,
-        task: &castle_runtime::Task,
-        cx: &mut Context<Self>,
-    ) {
-        let prompt = format!(
-            "Implement this task.\n\n{}\n\n{}",
-            task.title, task.description
-        );
+    pub(in crate::ui) fn code_from_task(&mut self, task: &Task, cx: &mut Context<Self>) {
+        let Some(library) = self.library_state.snapshot() else {
+            return;
+        };
+        let context = snapshot::task(library, task);
         if self.navigate_with_history(
             crate::ui::route_history::Navigation::push(Route::Code, None),
             cx,
         ) {
-            self.coding.pending_prompt = Some(prompt);
+            self.coding.pending_task = Some(context);
             cx.notify();
         }
     }
@@ -28,79 +69,81 @@ impl CastleApp {
     pub(super) fn drop_code_document(
         &mut self,
         doc: &Document,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let source = match doc {
+            Document::Note(id) | Document::Person(id) => Source::Record(id.clone()),
+            Document::Canvas(board) => Source::Board {
+                selection: self
+                    .code_canvas_selection()
+                    .is_some_and(|(selected, _)| &selected == board),
+                board: board.clone(),
+            },
+            _ => {
+                self.coding.current_mut().notice =
+                    Some("Drop a note, person or Canvas tab here.".into());
+                cx.notify();
+                return;
+            }
+        };
+        self.attach_source(source, cx);
+    }
+
+    pub(super) fn attach_source(&mut self, source: Source, cx: &mut Context<Self>) {
+        let Some(library) = self.library_state.snapshot().cloned() else {
+            return;
+        };
+        let (board, selection) = match source {
+            Source::Board { board, selection } => (board, selection),
+            Source::Record(id) => {
+                self.coding
+                    .current_mut()
+                    .add_context(snapshot::record(&library, &id));
+                self.coding.dirty = true;
+                cx.notify();
+                return;
+            }
+        };
         let Some(client) = self.client.clone() else {
             return;
         };
-        let key = self.coding.current().key();
-        let title = doc.label(self, cx).1;
-        let epoch = client.epoch();
-        let document = doc.clone();
-        let selection = self.code_canvas_selection();
+        let current = self.code_canvas_data(&board, selection);
+        let epoch = library.epoch();
+        let thread = self.coding.current_mut();
+        let key = thread.key();
+        thread.loading_context += 1;
         let background = cx.background_executor().clone();
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let result = background
                 .spawn(async move {
-                    match document {
-                        Document::Note(id) => Ok(client.read_source(id)?.markdown),
-                        Document::Canvas(board) => {
-                            let mut canvas = match &board {
-                                Board::Managed(path) => client.open_canvas(path.clone())?,
-                                Board::Local(path) => {
-                                    castle_runtime::CanvasDocument::open_local(path)?
-                                }
+                    let data = match current {
+                        Some(data) => data,
+                        None if selection => anyhow::bail!("Select the cards again."),
+                        None => match &board {
+                            Board::Managed(path) => client.open_canvas(path.clone())?.data,
+                            Board::Local(path) => {
+                                castle_runtime::CanvasDocument::open_local(path)?.data
                             }
-                            .data;
-                            if let Some((selected_board, ids)) = selection
-                                && board == selected_board
-                                && !ids.is_empty()
-                            {
-                                canvas.nodes.retain(|node| ids.contains(&node.id));
-                                canvas.edges.retain(|edge| {
-                                    ids.contains(&edge.from_node) && ids.contains(&edge.to_node)
-                                });
-                            }
-                            canvas.serialize()
-                        }
-                        _ => anyhow::bail!("Drop a note or Canvas tab here."),
-                    }
+                        },
+                    };
+                    diagram::snapshot(&library, &board, data, selection)
                 })
                 .await;
-            let _ = this.update_in(cx, |app, window, cx| {
-                if app.library_state.active_epoch() != Some(epoch) {
-                    return;
-                }
+            let _ = this.update(cx, |app, cx| {
                 let Some(t) = app.coding.threads.iter_mut().find(|t| t.key() == key) else {
                     return;
                 };
-                match result {
-                    Ok(text) => {
-                        let old = t.draft.read(cx).value();
-                        let end = text.floor_char_boundary(32000.min(text.len()));
-                        let excerpt = &text[..end];
-                        let suffix = if end < text.len() {
-                            "\n[Excerpt truncated]"
-                        } else {
-                            ""
-                        };
-                        t.set_draft(
-                            format!("{old}\n\nAttached context from {title}\n{excerpt}{suffix}"),
-                            window,
-                            cx,
-                        );
-                        t.notice = Some(format!(
-                            "Review the attached text before sending it to {}.",
-                            t.agent.name()
-                        ));
-                    }
-                    Err(error) => t.notice = Some(error.to_string()),
+                t.loading_context -= 1;
+                if app.library_state.active_epoch() == Some(epoch) {
+                    t.add_context(result);
+                    app.coding.dirty = true;
                 }
                 cx.notify();
             });
         })
         .detach();
+        cx.notify();
     }
 
     pub(super) fn insert_code_context(&mut self, window: &mut Window, cx: &mut Context<Self>) {

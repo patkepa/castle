@@ -113,11 +113,24 @@ impl Render for CastleApp {
                     && !self.policy().remote_agents
                     && self.can_navigate_from_shell(),
                 |shell| {
+                    // A disappearing control can leave GPUI without a dispatch
+                    // path for the Agents shortcuts. Keep typing opt-in.
+                    window.use_keyed_state("agents-focus", cx, |window, cx| {
+                        cx.on_focus_lost(window, |shell: &mut gpui::FocusHandle, window, cx| {
+                            // A diff comment can keep focus while it scrolls into view.
+                            if window.focused(cx).is_none() {
+                                window.focus(shell, cx);
+                            }
+                        })
+                        .detach();
+                        self.shell_focus.clone()
+                    });
                     #[cfg(not(target_os = "ios"))]
                     let shell = shell.on_action(cx.listener(Self::toggle_code_terminal));
                     shell
                         .key_context("Castle CastleAgents")
                         .on_action(cx.listener(Self::cycle_agent_thread))
+                        .on_action(cx.listener(Self::toggle_agent_changes))
                 },
             )
             .track_focus(&self.shell_focus)
