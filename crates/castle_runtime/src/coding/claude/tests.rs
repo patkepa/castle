@@ -27,9 +27,14 @@ case "$*" in *--safe-mode*)
 esac
 echo "$*" >> '{log}'
 test -z "$ANTHROPIC_API_KEY" || exit 3
-id=
+id= mode= sandbox=true
 while [ $# -gt 0 ]; do
-    case "$1" in --session-id) id=$2 ;; --resume) [ -n "$id" ] || id=$2 ;; esac
+    case "$1" in
+        --session-id) id=$2 ;;
+        --resume) [ -n "$id" ] || id=$2 ;;
+        --permission-mode) mode=$2 ;;
+        --settings) case "$2" in *'"enabled":false'*) sandbox=false ;; esac ;;
+    esac
     shift
 done
 ready() {{
@@ -37,7 +42,7 @@ ready() {{
     echo '{{"type":"control_response","response":{{"subtype":"success","request_id":"castle-1","response":'"$account"'}}}}'
 }}
 init() {{
-    echo '{{"type":"system","subtype":"init","session_id":"'"$id"'","cwd":"'"$(pwd -P)"'","permissionMode":"acceptEdits","sandbox_enabled":true,"apiKeySource":"none","model":"claude-opus-5-6"}}'
+    echo '{{"type":"system","subtype":"init","session_id":"'"$id"'","cwd":"'"$(pwd -P)"'","permissionMode":"'"$mode"'","sandbox_enabled":'"$sandbox"',"apiKeySource":"none","model":"claude-opus-5-6"}}'
 }}
 say() {{ echo '{{"type":"assistant","uuid":"'"$1"'","message":{{"id":"m","content":[{{"type":"text","text":"'"$2"'"}}]}}}}'; }}
 finish() {{ echo '{{"type":"result","subtype":"success","is_error":false}}'; }}
@@ -86,6 +91,7 @@ fn message(key: Key, folder: &Workspace, id: Option<String>, model: Option<&str>
         folder: folder.clone(),
         id,
         prompt: "Edit the library\nthen test it".into(),
+        permissions: Permissions::Workspace,
         options: Options {
             model: model.map(String::from),
             ..Default::default()
@@ -129,6 +135,7 @@ cat >/dev/null
                         checkout: checkout.clone(),
                     },
                     options: Options::default(),
+                    permissions: Permissions::Workspace,
                 })
                 .unwrap(),
             Event::Thread(7, Update::Finished(error)) => {
@@ -212,6 +219,52 @@ cat >/dev/null
     ] {
         assert!(starts[0].contains(flag), "{flag}");
     }
+}
+
+#[tokio::test]
+async fn changing_permissions_restarts_claude_in_the_same_conversation() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = project(temp.path());
+    let cli = cli(
+        temp.path(),
+        "ready; expect Edit; init; finish; cat >/dev/null",
+    );
+    let mut id = None;
+    let mut modes = [
+        Permissions::Workspace,
+        Permissions::FullAccess,
+        Permissions::Workspace,
+    ]
+    .into_iter();
+    host(cli, |event, send| {
+        match event {
+            Event::Ready { .. } | Event::Thread(1, Update::Finished(None)) => {
+                let Some(next) = modes.next() else {
+                    return true;
+                };
+                let mut action = message(1, &folder, id.clone(), None);
+                if let Action::Send { permissions, .. } = &mut action {
+                    *permissions = next;
+                }
+                send.send(action).unwrap();
+            }
+            Event::Thread(1, Update::Opened { id: opened, .. }) => {
+                assert!(id.replace(opened.clone()).is_none_or(|old| old == opened));
+            }
+            Event::Thread(1, Update::Finished(Some(reason))) => panic!("{reason}"),
+            _ => {}
+        }
+        false
+    })
+    .await;
+    let starts = starts(temp.path());
+    assert_eq!(starts.len(), 3);
+    let resume = format!("--resume {}", id.unwrap());
+    assert!(starts[1].contains(&resume) && starts[2].contains(&resume));
+    assert!(starts[1].contains("--permission-mode bypassPermissions"));
+    assert!(starts[1].contains(r#""sandbox":{"enabled":false}"#));
+    assert!(starts[2].contains("--permission-mode acceptEdits"));
+    assert!(starts[2].contains("failIfUnavailable"));
 }
 
 #[tokio::test]
@@ -333,6 +386,7 @@ async fn reopens_and_forks_stored_conversations_without_starting_the_cli() {
                         key,
                         folder: folder.clone(),
                         id: id.into(),
+                        permissions: Permissions::Workspace,
                     })
                     .unwrap();
                 }

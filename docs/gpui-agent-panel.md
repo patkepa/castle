@@ -105,12 +105,30 @@ refreshes credentials. Signing in affects the shared CLI account.
 [ChatGPT plan usage](https://developers.openai.com/codex/auth/) is subject
 to the account’s limits. Castle chat settings do not control Agents.
 
-An agent working in the default folder can edit every project in it.
-Use trusted folders. Castle requests workspace
-writes, restricted command network access and on-request approvals for
-every turn. It checks the permissions returned when opening a thread.
-Codex can edit files and run ordinary commands without a prompt. Asking
-for a plan or review leaves these permissions unchanged.
+Use the [permissions menu in the composer](screenshots/agent-composer.png) or
+[**Agent settings → Permissions**](screenshots/agent-permissions.png)
+to choose how much access to give Codex or Claude. Change it while the thread
+is idle. The choice applies when you send a message, including a queued
+follow-up. Castle remembers it for that thread, project folder and agent
+account on this device. New threads and forks start with default permissions.
+
+- **Default permissions** allow edits to project files and sandboxed
+  commands. Codex uses workspace writes, restricted network access and
+  on-request approvals. An agent in the default folder can edit every
+  project in it.
+- **Full access** lets the agent run commands, use the network and change
+  files outside the project without routine approvals. Only enable it for
+  trusted work. After you confirm, the composer shows **Full access**.
+  Choose **Default permissions** there to turn it off. Agent questions
+  and restrictions imposed by the CLI or your organization still apply.
+
+Castle checks the permissions Codex reports when opening a thread and
+reopens it when the mode changes. If a thread fails to reopen with full
+access, Castle clears that grant so you can try again with default
+permissions. Full access requests Codex’s
+[`danger-full-access` mode](https://developers.openai.com/codex/agent-approvals-security/)
+with the approval policy set to `never`.
+Messages sent from a paired device always use default permissions.
 
 The sandbox can allow reads outside the project. Local CLI configuration,
 project instructions, tools, hooks and command rules can affect execution.
@@ -130,7 +148,7 @@ forms are declined. Unsupported callbacks return an error.
   the model from `config.toml`, or else the one Codex marks as its default.
   Select a model to see the reasoning efforts it offers.
   **This thread** and the composer menus change only the selected thread.
-  Existing queued messages retain their original options. **Refresh**
+  Existing queued messages retain their original model and effort. **Refresh**
   requests available models and usage again.
 - By default, **Return** sends a new turn or queues a follow-up.
   **Shift-Return** adds a line. Turn off **Send with Return** to add
@@ -348,16 +366,18 @@ the first message is sent. After an account change, Castle closes that
 account’s threads.
 
 **Processes.** Each thread starts a process when you send its first
-message, search in **Files** or type `$`. Changing the model or effort
+message, search in **Files** or type `$`. Changing the model, effort or permissions
 restarts it and resumes the conversation. Quitting Castle interrupts
 running turns. If Castle crashes or is forced to quit, Claude can still finish its current
 turn. Background tasks and scheduled wake-ups are off, so no work starts
 after a turn ends.
 
-**Permissions.** Castle requests the CLI’s `acceptEdits` mode and its
-sandbox, and stops the turn if the CLI doesn’t confirm both. Claude edits
-project files and runs sandboxed commands without a prompt. Network access,
-commands outside the sandbox and files outside the project ask each time.
+**Permissions.** By default Castle requests `acceptEdits` and the CLI’s
+sandbox. Claude can ask before using the network, running unsandboxed
+commands or editing files outside the project. **Full access** requests
+[`bypassPermissions`](https://code.claude.com/docs/en/permission-modes)
+with the sandbox off. Castle stops the turn if the CLI doesn’t confirm
+the selected mode and sandbox setting.
 **Allow once** never saves a rule. Your `CLAUDE.md`, settings, permission
 rules, hooks, plugins and MCP servers apply as in Terminal, so a rule of
 your own can allow more.

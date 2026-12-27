@@ -29,13 +29,113 @@ fn opened(folder: &Workspace, id: &str) -> Value {
 }
 
 fn send(server: &mut Server<'_>, folder: &Workspace, key: Key, id: Option<&str>) {
+    send_with_permissions(server, folder, key, id, Permissions::Workspace);
+}
+
+fn send_with_permissions(
+    server: &mut Server<'_>,
+    folder: &Workspace,
+    key: Key,
+    id: Option<&str>,
+    permissions: Permissions,
+) {
     server.action(Action::Send {
         key,
         folder: folder.clone(),
         id: id.map(String::from),
         prompt: "Run cargo xtask check".into(),
+        permissions,
         options: Default::default(),
     });
+}
+
+fn full_access(folder: &Workspace, id: &str) -> Value {
+    let mut result = opened(folder, id);
+    result["sandbox"] = json!({"type":"dangerFullAccess"});
+    result["approvalPolicy"] = json!("never");
+    result
+}
+
+#[test]
+fn full_access_is_scoped_to_one_thread_and_checked_before_sending() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = Workspace::open(temp.path()).unwrap();
+    let mut server = connected(&|_| {}, json!({"type":"chatgpt"}));
+    send_with_permissions(&mut server, &folder, 1, None, Permissions::FullAccess);
+    let params = reply(&mut server, "thread/start", full_access(&folder, "one"));
+    assert_eq!(params["sandbox"], "danger-full-access");
+    assert_eq!(params["approvalPolicy"], "never");
+    let turn = reply(&mut server, "turn/start", json!({"turn":{"id":"a"}}));
+    assert_eq!(turn["sandboxPolicy"], json!({"type":"dangerFullAccess"}));
+    assert_eq!(turn["approvalPolicy"], "never");
+
+    send(&mut server, &folder, 2, None);
+    let params = reply(&mut server, "thread/start", opened(&folder, "two"));
+    assert_eq!(params["sandbox"], "workspace-write");
+    let turn = reply(&mut server, "turn/start", json!({"turn":{"id":"b"}}));
+    assert_eq!(turn["approvalPolicy"], "on-request");
+    assert_eq!(turn["sandboxPolicy"]["networkAccess"], false);
+
+    for field in ["sandbox", "approvalPolicy"] {
+        send_with_permissions(
+            &mut server,
+            &folder,
+            3,
+            Some("three"),
+            Permissions::FullAccess,
+        );
+        let mut mismatch = full_access(&folder, "three");
+        mismatch[field] = opened(&folder, "three")[field].clone();
+        let params = reply(&mut server, "thread/resume", mismatch);
+        assert_eq!(params["approvalPolicy"], "never");
+        assert!(server.outbox.is_empty() && !server.runs.contains_key(&3));
+    }
+}
+
+#[test]
+fn changes_permissions_before_a_review_and_restores_the_sandbox_on_revocation() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = Workspace::open(temp.path()).unwrap();
+    let mut server = connected(&|_| {}, json!({"type":"chatgpt"}));
+    send(&mut server, &folder, 1, None);
+    reply(&mut server, "thread/start", opened(&folder, "one"));
+    reply(&mut server, "turn/start", json!({"turn":{"id":"a"}}));
+    server.message(json!({"method":"turn/completed","params":{"threadId":"one","turn":{"id":"a","status":"completed"}}})).unwrap();
+
+    server.action(Action::Review {
+        key: 1,
+        folder: folder.clone(),
+        id: Some("one".into()),
+        target: BranchReview {
+            branch: "main".into(),
+            checkout: folder.clone(),
+        },
+        options: Options::default(),
+        permissions: Permissions::FullAccess,
+    });
+    let unsubscribe = reply(
+        &mut server,
+        "thread/unsubscribe",
+        json!({"status":"unsubscribed"}),
+    );
+    assert_eq!(unsubscribe["threadId"], "one");
+    let resume = reply(&mut server, "thread/resume", full_access(&folder, "one"));
+    assert_eq!(resume["sandbox"], "danger-full-access");
+    assert_eq!(resume["approvalPolicy"], "never");
+    reply(&mut server, "review/start", json!({"turn":{"id":"b"}}));
+    server.message(json!({"method":"turn/completed","params":{"threadId":"one","turn":{"id":"b","status":"completed"}}})).unwrap();
+
+    send(&mut server, &folder, 1, Some("one"));
+    reply(
+        &mut server,
+        "thread/unsubscribe",
+        json!({"status":"unsubscribed"}),
+    );
+    let resume = reply(&mut server, "thread/resume", opened(&folder, "one"));
+    assert_eq!(resume["sandbox"], "workspace-write");
+    let turn = reply(&mut server, "turn/start", json!({"turn":{"id":"c"}}));
+    assert_eq!(turn["approvalPolicy"], "on-request");
+    assert_eq!(turn["sandboxPolicy"]["type"], "workspaceWrite");
 }
 
 #[test]
@@ -49,6 +149,7 @@ fn castle_snapshots_ride_with_the_turn_and_stay_out_of_recalled_text() {
         folder: folder.clone(),
         id: None,
         prompt: "Plan".into(),
+        permissions: Permissions::Workspace,
         options: Options {
             attachments: attachments.clone(),
             ..Default::default()
@@ -240,6 +341,7 @@ fn resumes_only_castle_history_in_the_selected_project_and_reconciles_items() {
         key: 1,
         folder: folder.clone(),
         id: "one".into(),
+        permissions: Permissions::Workspace,
     });
     let mut result = opened(&folder, "one");
     result["thread"]["turns"] = json!([{"status":"completed","items":[
@@ -309,6 +411,7 @@ fn branch_reviews_start_inline_and_deliver_findings_to_the_originating_thread() 
                 checkout: checkout.clone(),
             },
             options: Default::default(),
+            permissions: Permissions::Workspace,
         });
         if i == 0 {
             reply(&mut server, "thread/start", opened(&folder, "thread"));
@@ -363,6 +466,7 @@ fn sends_prompts_verbatim_with_the_same_workspace_permissions_on_followups() {
             folder: folder.clone(),
             id: (i > 0).then(|| "thread".into()),
             prompt: prompt.into(),
+            permissions: Permissions::Workspace,
             options: Options {
                 model: Some("chosen".into()),
                 effort: Some("high".into()),

@@ -70,8 +70,11 @@ fn remote_agents_share_live_turns_without_replaying_or_using_the_mac_draft(
         assert!(matches!(tablet.handle(app, action(&tablet, answer), 3, None, window, cx), Reply::Rejected(_)));
         assert!(matches!(app.coding.commands.last(), Some(Action::Answer { request: 124, .. })));
         app.coding.current_mut().update(Update::Finished(None));
+        app.coding.current_mut().permissions = Permissions::FullAccess;
         let send = Command::Send { thread: thread.clone(), turn: turn.clone(), prompt: "Fix it".into() };
         assert!(matches!(phone.handle(app, action(&phone, send), 4, None, window, cx), Reply::Accepted { .. }));
+        assert!(matches!(app.coding.commands.last(), Some(Action::Send { permissions: Permissions::Workspace, .. })));
+        assert_eq!(app.coding.current().permissions, Permissions::FullAccess);
         let stop = Command::Stop { thread: thread.clone(), turn };
         assert!(matches!(tablet.handle(app, action(&tablet, stop), 4, None, window, cx), Reply::Rejected(_)));
         let stop = Command::Stop { thread, turn: app.coding.current().remote_turn.clone() };

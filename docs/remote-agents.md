@@ -22,8 +22,9 @@
 **Grant control only to a device you trust.** A prompt can run commands,
 modify files and use the Mac’s signed-in agent accounts. Folder selection
 controls which threads Castle shares. The CLI’s own permissions determine
-which files and tools it can use. Messages, command descriptions and patches
-can contain sensitive information.
+which files and tools it can use. Messages sent from a paired device use
+default permissions even when the thread has **Full access** on the Mac.
+Messages, command descriptions and patches can contain sensitive information.
 
 The Mac must be awake with the hosting window open. You can switch tabs.
 The Mac keeps working if a mobile device sleeps or loses its connection.

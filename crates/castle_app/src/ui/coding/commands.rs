@@ -80,6 +80,7 @@ impl Message {
             folder: folder.clone(),
             id: thread.id.clone(),
             options: self.options.clone(),
+            permissions: thread.permissions,
             prompt,
         };
         let Some(command) = &self.command else {
@@ -104,6 +105,7 @@ impl Message {
                     folder: folder.clone(),
                     id: thread.id.clone(),
                     options: self.options.clone(),
+                    permissions: thread.permissions,
                     target: target.clone(),
                 })
             }

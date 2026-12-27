@@ -305,6 +305,8 @@ impl Grant {
                     id: t.id.clone(),
                     prompt: prompt.clone(),
                     options,
+                    // A device grant never includes the Mac user's full access.
+                    permissions: Permissions::Workspace,
                 };
                 if !coding.send(action) {
                     if created {

@@ -92,16 +92,26 @@ impl Coding {
         }
     }
 
-    pub(super) fn remember_model(&mut self, index: usize) {
+    pub(super) fn remember_settings(&mut self, index: usize) {
         let t = &self.threads[index];
         let Some(id) = t.id.clone() else { return };
         let choice = (!t.archived && (t.options.model.is_some() || t.options.effort.is_some()))
             .then(|| Selection::from_thread(t));
-        let selections = &mut self.backend_mut(t.agent).preferences.selections;
-        if let Some(choice) = choice {
-            selections.insert(id, choice);
+        let grant = t
+            .folder
+            .as_ref()
+            .filter(|_| !t.archived && t.permissions == Permissions::FullAccess)
+            .map(|folder| folder.path().to_owned());
+        let prefs = &mut self.backend_mut(t.agent).preferences;
+        if let Some(path) = grant {
+            prefs.full_access.insert(id.clone(), path);
         } else {
-            selections.remove(&id);
+            prefs.full_access.remove(&id);
+        }
+        if let Some(choice) = choice {
+            prefs.selections.insert(id, choice);
+        } else {
+            prefs.selections.remove(&id);
         }
         self.dirty = true;
     }
@@ -188,7 +198,7 @@ fn choice_item(
             if scope == Scope::Composer {
                 window.focus(&t.draft.focus_handle(cx), cx);
             }
-            coding.remember_model(coding.selected);
+            coding.remember_settings(coding.selected);
         }
         app.coding.dirty = true;
         cx.notify();
@@ -576,16 +586,13 @@ impl CastleApp {
         }
         settings = settings
             .child(models)
-            .child(behavior)
-            .child(self.code_default_folder(cx));
+            .child(self.code_permissions(t, cx))
+            .child(behavior);
         if t.folder.is_some() {
             settings = settings.child(section("Project context").child(self.code_memory(t, cx)));
         }
-        settings.child(section("Workspace access")
-            .child(caption(match agent {
-                Agent::Codex => "Codex can edit project files and run commands without asking first. Network access is restricted.",
-                Agent::Claude => "Claude can edit project files and run sandboxed commands without asking first. Network access and anything outside the project need approval. Your Claude Code settings, hooks, plugins and MCP servers also apply.",
-            })))
+        settings
+            .child(self.code_default_folder(cx))
             .child(self.code_shortcuts())
     }
 }

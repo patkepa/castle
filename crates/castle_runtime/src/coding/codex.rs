@@ -15,12 +15,42 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
 use super::{
-    Action, BranchReview, Event, Key, Options, Recent, Turn, Update, Workspace, place::Place,
+    Action, BranchReview, Event, Key, Options, Permissions, Recent, Turn, Update, Workspace,
+    place::Place,
 };
 
 enum Input {
-    Prompt(String),
-    Review(BranchReview),
+    Prompt(String, Options),
+    Review(BranchReview, Options),
+    Compact,
+}
+
+impl Permissions {
+    fn codex_sandbox(self) -> &'static str {
+        match self {
+            Self::Workspace => "workspace-write",
+            Self::FullAccess => "danger-full-access",
+        }
+    }
+
+    fn codex_approval(self) -> &'static str {
+        match self {
+            Self::Workspace => "on-request",
+            Self::FullAccess => "never",
+        }
+    }
+
+    fn confirmed_by_codex(self, result: &Value) -> bool {
+        let sandbox = &result["sandbox"];
+        result["approvalPolicy"] == self.codex_approval()
+            && result["approvalsReviewer"] == "user"
+            && match self {
+                Self::Workspace => {
+                    sandbox["type"] == "workspaceWrite" && sandbox["networkAccess"] != true
+                }
+                Self::FullAccess => sandbox["type"] == "dangerFullAccess",
+            }
+    }
 }
 
 enum Pending {
@@ -42,6 +72,7 @@ enum Pending {
     Older(Key, Option<String>),
     History(Key, String, String),
 
+    Reload(Key, Value),
     Open(Key),
     Start(Key),
     Stop(Key),
@@ -55,13 +86,18 @@ struct Run {
     turn: Option<String>,
     // None for a history-only resume, or once the turn has started.
     input: Option<Input>,
-    options: Options,
+    permissions: Permissions,
     resuming: bool,
     compacting: bool,
     questions: HashMap<u64, (Value, Vec<String>)>,
     stopping: bool,
     patches: HashMap<String, String>,
     approvals: HashMap<u64, Value>,
+}
+
+struct Loaded {
+    id: String,
+    permissions: Permissions,
 }
 
 pub(super) struct Server<'a> {
@@ -72,7 +108,7 @@ pub(super) struct Server<'a> {
     login: Option<String>,
     account: Option<String>,
     limits: limits::Limits,
-    loaded: HashMap<Key, String>,
+    loaded: HashMap<Key, Loaded>,
     runs: HashMap<Key, Run>,
 }
 
@@ -148,9 +184,12 @@ impl<'a> Server<'a> {
             Action::SignIn => {}
             Action::List(folder) => self.list(folder, None),
             Action::More { folder, cursor } => self.list(folder, Some(cursor)),
-            Action::Resume { key, folder, id } => {
-                self.open(key, folder, Some(id), None, Options::default(), None)
-            }
+            Action::Resume {
+                key,
+                folder,
+                id,
+                permissions,
+            } => self.open(key, folder, Some(id), None, permissions, None),
             Action::Fork {
                 key,
                 folder,
@@ -161,7 +200,7 @@ impl<'a> Server<'a> {
                 folder,
                 None,
                 None,
-                Options::default(),
+                Permissions::Workspace,
                 Some((id, last_turn)),
             ),
             Action::Send {
@@ -170,14 +209,51 @@ impl<'a> Server<'a> {
                 id,
                 prompt,
                 options,
-            } => self.open(key, folder, id, Some(Input::Prompt(prompt)), options, None),
+                permissions,
+            } => self.open(
+                key,
+                folder,
+                id,
+                Some(Input::Prompt(prompt, options)),
+                permissions,
+                None,
+            ),
             Action::Review {
                 key,
                 folder,
                 id,
                 target,
                 options,
-            } => self.open(key, folder, id, Some(Input::Review(target)), options, None),
+                permissions,
+            } => self.open(
+                key,
+                folder,
+                id,
+                Some(Input::Review(target, options)),
+                permissions,
+                None,
+            ),
+            Action::Compact {
+                key,
+                folder,
+                permissions,
+            } => {
+                if let Some(thread) = self.loaded.get(&key) {
+                    self.open(
+                        key,
+                        folder,
+                        Some(thread.id.clone()),
+                        Some(Input::Compact),
+                        permissions,
+                        None,
+                    );
+                } else {
+                    self.update(
+                        key,
+                        Update::Finished(Some("Reopen the thread to compact it.".into())),
+                    );
+                }
+            }
             Action::Stop(key) => self.stop(key),
             Action::Decide {
                 key,
@@ -199,9 +275,13 @@ impl<'a> Server<'a> {
             }
             Action::Close(key) => {
                 if !self.runs.contains_key(&key)
-                    && let Some(id) = self.loaded.remove(&key)
+                    && let Some(thread) = self.loaded.remove(&key)
                 {
-                    self.call(Pending::Close, "thread/unsubscribe", json!({"threadId":id}));
+                    self.call(
+                        Pending::Close,
+                        "thread/unsubscribe",
+                        json!({"threadId":thread.id}),
+                    );
                 }
             }
             other => self.extra_action(other),
@@ -214,7 +294,7 @@ impl<'a> Server<'a> {
         folder: Workspace,
         id: Option<String>,
         input: Option<Input>,
-        options: Options,
+        permissions: Permissions,
         fork: Option<(String, Option<String>)>,
     ) {
         if self.runs.contains_key(&key) {
@@ -232,8 +312,10 @@ impl<'a> Server<'a> {
             return;
         }
         let mut params = json!({"cwd":folder.path(), "modelProvider":"openai",
-            "sandbox":"workspace-write", "approvalPolicy":"on-request", "approvalsReviewer":"user"});
-        if let Some(model) = &options.model {
+            "sandbox":permissions.codex_sandbox(), "approvalPolicy":permissions.codex_approval(), "approvalsReviewer":"user"});
+        if let Some(Input::Prompt(_, options) | Input::Review(_, options)) = &input
+            && let Some(model) = &options.model
+        {
             params["model"] = json!(model);
         }
         let method = if let Some((parent, last_turn)) = &fork {
@@ -254,11 +336,15 @@ impl<'a> Server<'a> {
             params["excludeTurns"] = json!(true);
         }
         let mut place = Place::new(folder.clone());
-        if input.is_some() {
+        let compacting = matches!(input, Some(Input::Compact));
+        if input.is_some() && !compacting {
             place.begin_turn();
         }
-        let loaded = input.is_some() && id.is_some() && self.loaded.get(&key) == id.as_ref();
-        let resuming = id.is_some() || fork.is_some();
+        let loaded = self
+            .loaded
+            .get(&key)
+            .filter(|thread| Some(&thread.id) == id.as_ref());
+        let resuming = (id.is_some() && (loaded.is_none() || input.is_none())) || fork.is_some();
         self.runs.insert(
             key,
             Run {
@@ -267,16 +353,28 @@ impl<'a> Server<'a> {
                 thread: id,
                 turn: None,
                 input,
-                options,
+                permissions,
                 resuming,
-                compacting: false,
+                compacting,
                 questions: HashMap::new(),
                 stopping: false,
                 patches: HashMap::new(),
                 approvals: HashMap::new(),
             },
         );
-        if loaded {
+        if let Some(thread) = loaded
+            && thread.permissions != permissions
+        {
+            // Codex ignores resume overrides on loaded threads. Unsubscribe first
+            // so even review/start, which has no policy fields, uses the new grant.
+            let unsubscribe = json!({"threadId":thread.id});
+            self.loaded.remove(&key);
+            self.call(
+                Pending::Reload(key, params),
+                "thread/unsubscribe",
+                unsubscribe,
+            );
+        } else if loaded.is_some() && !resuming {
             self.start(key);
         } else {
             self.call(Pending::Open(key), method, params);
@@ -291,8 +389,14 @@ impl<'a> Server<'a> {
             self.finish(key, Some(error.to_string()));
         } else if let Some(input) = run.input.take() {
             let (method, params) = match input {
-                Input::Prompt(prompt) => ("turn/start", requests::turn(run, &prompt)),
-                Input::Review(review) => ("review/start", requests::review(run, &review)),
+                Input::Prompt(prompt, options) => {
+                    ("turn/start", requests::turn(run, &prompt, &options))
+                }
+                Input::Review(review, _) => ("review/start", requests::review(run, &review)),
+                Input::Compact => {
+                    let params = json!({"threadId":run.thread});
+                    return self.call(Pending::Compact(key), "thread/compact/start", params);
+                }
             };
             match params {
                 Ok(params) => self.call(Pending::Start(key), method, params),
@@ -438,6 +542,9 @@ impl<'a> Server<'a> {
                     Event::Recent(folder.path, recent)
                 });
             }
+            Pending::Reload(key, params) => {
+                self.call(Pending::Open(key), "thread/resume", params);
+            }
             Pending::Open(key) => {
                 if let Err(error) = self.opened(key, result) {
                     self.finish(key, Some(error.to_string()));
@@ -474,17 +581,25 @@ impl<'a> Server<'a> {
                 && result["cwd"].as_str() == run.folder.path().to_str()
                 && thread["cwd"].as_str() == run.folder.path().to_str()
                 && result["modelProvider"] == "openai"
-                && result["sandbox"]["type"] == "workspaceWrite"
-                && result["approvalPolicy"] == "on-request"
-                && result["sandbox"]["networkAccess"] != true
-                && result["approvalsReviewer"] == "user",
-            "Codex could not confirm the project, OpenAI provider or workspace permissions."
+                && run.permissions.confirmed_by_codex(result),
+            "Codex could not confirm the project, OpenAI provider or requested permissions."
         );
         ensure!(
             thread["status"]["type"] != "active",
             "This thread is already working."
         );
-        self.loaded.insert(key, id.clone());
+        self.loaded.insert(
+            key,
+            Loaded {
+                id: id.clone(),
+                permissions: run.permissions,
+            },
+        );
+        if !run.resuming && run.thread.is_some() {
+            // Only the permissions changed. Keep the existing transcript intact.
+            self.start(key);
+            return Ok(());
+        }
         run.thread = Some(id.clone());
         let model = result["model"].as_str().unwrap_or("Codex").to_owned();
         if run.resuming && thread["turns"].as_array().is_none_or(Vec::is_empty) {

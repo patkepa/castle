@@ -123,6 +123,14 @@ pub enum Attachment {
     Castle(Arc<CastleContext>),
 }
 
+/// A grant belongs to one conversation, never to a model default or a saved draft.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Permissions {
+    #[default]
+    Workspace,
+    FullAccess,
+}
+
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Options {
     pub model: Option<String>,
@@ -246,6 +254,7 @@ pub enum Action {
         key: Key,
         folder: Workspace,
         id: String,
+        permissions: Permissions,
     },
     Send {
         key: Key,
@@ -253,6 +262,7 @@ pub enum Action {
         id: Option<String>,
         prompt: String,
         options: Options,
+        permissions: Permissions,
     },
     Review {
         key: Key,
@@ -260,6 +270,7 @@ pub enum Action {
         id: Option<String>,
         target: BranchReview,
         options: Options,
+        permissions: Permissions,
     },
     Steer {
         key: Key,
@@ -301,6 +312,7 @@ pub enum Action {
     Compact {
         key: Key,
         folder: Workspace,
+        permissions: Permissions,
     },
     Older {
         key: Key,

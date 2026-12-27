@@ -406,6 +406,7 @@ impl CastleApp {
             if self.coding.send(Action::Compact {
                 key: t.key(),
                 folder,
+                permissions: t.permissions,
             }) {
                 self.coding.current_mut().activity = Activity::Compacting;
             }
