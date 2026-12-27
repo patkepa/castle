@@ -1,3 +1,4 @@
+pub mod pairing;
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use castle_sync::{
@@ -197,6 +198,18 @@ async fn push(db: &Connection, p: &str, author: &str, c: Change) -> Result<Value
     }))
 }
 
+pub async fn known_device(db: &Connection, secret: &str) -> Result<bool> {
+    Ok(db
+        .query(
+            "SELECT 1 FROM device WHERE credential=?",
+            [digest(secret.as_bytes())],
+        )
+        .await?
+        .next()
+        .await?
+        .is_some())
+}
+
 async fn run(db: &Connection, credential: &str, request: Request) -> Result<Value> {
     if let Request::SignIn { ticket, device } = request {
         ensure!(device.len() <= 256, "Device name too long");
@@ -224,16 +237,27 @@ async fn run(db: &Connection, credential: &str, request: Request) -> Result<Valu
             .await?;
         return Ok(json!({"token":secret,"account":account,"device":id}));
     }
-    let account = db
+    if let Request::PairDevice { id, device } = &request {
+        return pairing::claim(db, credential, id, device).await;
+    }
+    if let Request::CancelPairing { id } = &request {
+        let hash = digest(credential.as_bytes());
+        db.execute(
+            "DELETE FROM pairing WHERE id=? AND (credential=? OR issuer IN (SELECT id FROM device WHERE credential=?))",
+            params![id.as_str(), hash.as_str(), hash.as_str()],
+        ).await?;
+        return Ok(json!(true));
+    }
+    let session = db
         .query(
-            "SELECT account FROM device WHERE credential=?",
+            "SELECT account,id FROM device WHERE credential=?",
             [digest(credential.as_bytes())],
         )
         .await?
         .next()
         .await?
-        .context("Sign in required")?
-        .get::<String>(0)?;
+        .context("Sign in required")?;
+    let account = session.get::<String>(0)?;
     let a = account.as_str();
     let (project, write, owner) = match &request {
         Request::Resolve { project, .. }
@@ -637,6 +661,13 @@ async fn run(db: &Connection, credential: &str, request: Request) -> Result<Valu
             db.execute("DELETE FROM invitation WHERE ticket=?", [hash])
                 .await?;
         }
+        Request::StartPairing => return pairing::start(db, &session.get::<String>(1)?).await,
+        Request::CheckPairing { id } => {
+            return pairing::check(db, &session.get::<String>(1)?, &id).await;
+        }
+        Request::ApprovePairing { id, code } => {
+            return pairing::approve(db, &session.get::<String>(1)?, a, &id, &code).await;
+        }
         Request::Devices => {
             let mut rows = db
                 .query(
@@ -656,13 +687,21 @@ async fn run(db: &Connection, credential: &str, request: Request) -> Result<Valu
             return Ok(json!(devices));
         }
         Request::Revoke { device } => {
-            db.execute(
-                "DELETE FROM device WHERE id=? AND account=?",
-                params![device, a],
-            )
-            .await?;
+            if db
+                .execute(
+                    "DELETE FROM device WHERE id=? AND account=?",
+                    params![device.as_str(), a],
+                )
+                .await?
+                > 0
+            {
+                db.execute("DELETE FROM pairing WHERE issuer=?", [device])
+                    .await?;
+            }
         }
-        Request::SignIn { .. } => bail!("Unexpected sign-in"),
+        Request::SignIn { .. } | Request::PairDevice { .. } | Request::CancelPairing { .. } => {
+            bail!("Unexpected sign-in")
+        }
     }
     Ok(json!(true))
 }

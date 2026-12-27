@@ -8,8 +8,8 @@ mod sync;
 pub use castle_sync::{
     Client as CloudClient, ConflictReview as CloudConflict, Content as CloudContent,
     DeviceInfo as CloudDevice, Entry as CloudEntry, HistoryPage as CloudHistory,
-    MemberInfo as CloudMember, ProjectInfo as CloudProjectInfo, Request as CloudRequest,
-    Revision as CloudRevision,
+    MemberInfo as CloudMember, PAIRING_SECONDS, PairingDevice, PairingLink, PairingStatus,
+    ProjectInfo as CloudProjectInfo, Request as CloudRequest, Revision as CloudRevision,
 };
 pub use media::mime as media_mime;
 pub use recovery::{RecoverySummary, import_recovery};

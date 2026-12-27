@@ -2,6 +2,8 @@
 
 Castle Server hosts private projects for Castle on macOS, iPhone and iPad. Each device keeps a portable local project. The service operator can read project contents.
 
+For a new personal setup, [pair with Iroh](#pair-an-iphone-or-ipad-with-iroh). If you already run Tailscale, [use a private HTTPS address](#use-tailscale-serve). Both options use the same Castle accounts, permissions, device list and offline recovery.
+
 ## Upgrade from the browser client
 
 Before replacing a server that still serves the browser client, save any open drafts. Check **each browser profile and installed app** that was used to edit a project. Pending edits live on that device and a server backup cannot capture them.
@@ -13,18 +15,59 @@ Before replacing a server that still serves the browser client, save any open dr
 
 Back up the server database before upgrading. The new server serves only the synchronization and authenticated project export APIs. Browser sessions and installed browser apps can no longer sync. Connect the GPUI app with a new ticket and revoke old browser devices in **Manage devices**.
 
-## Start the server
+## Pair an iPhone or iPad with Iroh
 
-Build from the repository root with its Rust toolchain. The server requires a persistent, writable directory for the database, its journal and the local administration socket.
+Update Castle on the computer and mobile devices together with Castle Server. Run the server on a computer that can stay awake and online. Build from the repository root and keep the database on durable local storage.
 
 ```sh
 cargo xtask build server
 mkdir -p "$HOME/castle-cloud"
 chmod 700 "$HOME/castle-cloud"
-target/release/castle-server --database "$HOME/castle-cloud/workspace.db" serve
+target/release/castle-server --database "$HOME/castle-cloud/workspace.db" serve --iroh
 ```
 
-The service listens on `127.0.0.1:8941`. For remote devices, put an HTTPS reverse proxy in front of this listener. For example, with Caddy, replace the example hostname with a domain pointed at your server.
+Leave this running. On Unix, open another terminal in the same repository and issue a single-use ticket for your account. On a host without the Unix administration socket, issue the ticket before starting the server.
+
+```sh
+target/release/castle-server --database "$HOME/castle-cloud/workspace.db" login-ticket alice
+```
+
+1. On the computer, choose **Cloud projects → Use this computer**. Enter the ticket and choose **Connect**. The app uses `http://127.0.0.1:8941` locally. On subsequent connections leave the ticket blank.
+2. Open the project you want to share with your devices and choose **Enable sync for this project** if needed. Let the first upload finish.
+3. Choose **Pair a device**. Scan the QR code with Camera on the phone or iPad and open Castle. Compare the full Iroh server ID on both screens, then tap **Request pairing**.
+4. Only if the six digits match on both screens, choose **Codes match · Approve** on the computer. Keep both apps open until the project list appears. Open the project on the new device. Generate a fresh QR code for each additional device.
+
+The QR holds a server address and a random, five-minute request ID. Opening a link displays a review first. Only the first scanner to request pairing can reserve it. Only the original signed-in device can approve that reservation. If the code differs, cancel it and start again. A new code supersedes the old one. The new device generates its own credential, which Castle saves to Keychain on Apple devices after approval.
+
+**Pairing grants full account access**, including the ability to pair more devices. Use a project invitation for someone else. If approval was interrupted or a device is lost, check **Manage devices** and revoke the unwanted entry. Revocation stops future access and leaves downloaded files on that device.
+
+### What keeps sync working away from home
+
+- The QR identifies the server by its persistent public key. Iroh uses authenticated QUIC, with a relay path available while trying to establish a direct route. A relay forwards encrypted traffic. Castle Server still sees the project. No Tailscale app, public HTTP listener or router port forwarding is required.
+- The server publishes its relay information via n0 address lookup. The mobile app resolves the ID and does not publish its own lookup record. Discovery and relay operators can observe routing metadata. Someone who knows the server ID can attempt a connection. Castle restricts unpaired peers to claiming or cancelling a pairing. Administrative commands and HTTP exports stay off Iroh.
+- Keep the server running under a process supervisor for unattended use. A sleeping host cannot accept sync. iOS can [suspend the app in the background](https://developer.apple.com/documentation/uikit/preparing-your-ui-to-run-in-the-background). Castle saves edits locally, retries failed transfers and requests a fresh sync on foregrounding or a usable network change. It can resume from the last acknowledged revision even if the old connection is gone. **Sync now** requests an immediate retry.
+- A fresh connection by server ID depends on discovery and a reachable relay. The [public Iroh relays](https://docs.iroh.computer/add-a-relay) are rate limited and intended for development. For regular use, provision managed or self-hosted relays. Supply a comma-separated list such as `--iroh-relays https://relay1.example.org,https://relay2.example.org` after `serve --iroh`. To set home relays on clients as well, set `CASTLE_IROH_RELAYS` to that list **when building** the app and server. The server flag overrides its build default. This changes relay selection and still uses n0 discovery.
+- **Back up the identity separately.** The server creates `workspace.db.iroh-key` beside the database. Keep it private (mode 600 on Unix). The database backup command excludes it. Restore the key alongside the restored database under the matching name, for example `backup.db.iroh-key`. Run only one server with that identity. Losing the key changes the server ID and requires fresh pairing.
+- Existing projects retain their saved endpoint. For a computer already using an HTTPS address, pairing from that session shares the HTTPS address. To issue an Iroh QR from that host, choose **Connect to another server → Use this computer** and sign in locally to the same database and account. Before opening a new replica on mobile, sync or export pending edits from the old one. Castle keeps replicas and credentials separate by endpoint.
+
+### Check the handoff on real devices
+
+Start with a test project. After the first download, turn off Wi-Fi on a cellular phone or move a Wi-Fi-only iPad to a hotspot. Edit on mobile, then edit a different note on the computer. Confirm both changes arrive and the status returns to **Synced**. Repeat once with the phone offline during the edit and Castle backgrounded before reconnecting. Reopen Castle, check that the edit arrives once, then restart the server with the same database and key. No new QR should be needed. Finally revoke the test device and confirm subsequent sync requests require sign-in.
+
+## Use Tailscale Serve
+
+For an existing tailnet, run the same server command without `--iroh`. Connect the computer and mobile devices to the same tailnet and restrict access to the intended devices. Check existing Serve settings before dedicating a free HTTPS port to Castle.
+
+```sh
+tailscale serve status
+tailscale serve --bg --https=8443 http://127.0.0.1:8941
+```
+
+Use [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) for tailnet-only access. Avoid public Funnel. In **Cloud projects**, choose **Find Tailscale server on this computer** or enter the full HTTPS origin, then use a local ticket to sign in and follow the same QR steps. Discovery reads the local Serve configuration and accepts a dedicated private HTTPS route to the default loopback listener. On iOS, enable [VPN On Demand](https://tailscale.com/docs/features/client/ios-vpn-on-demand) for Wi-Fi and cellular if you want automatic reconnects.
+
+## Use another HTTPS proxy
+
+Start Castle Server with `serve` and forward HTTPS to `127.0.0.1:8941`. For example, with Caddy, replace the example hostname with a domain pointed at your server.
 
 ```caddyfile
 castle.example.org {
@@ -32,9 +75,9 @@ castle.example.org {
 }
 ```
 
-Run the server under your usual process supervisor. Keep the data directory on durable local storage and restrict operating-system access to the service account. Use the same URL on each device. Loopback HTTP is supported for development.
+Run the server under your usual process supervisor. Keep the data directory on durable local storage and restrict operating-system access to the service account. Use the same URL on each device. For QR pairing use a dedicated HTTPS origin without a path prefix. A LAN-only hostname will stop working off that LAN.
 
-## Connect a device
+## Connect with a ticket over HTTP on loopback or HTTPS
 
 1. Issue a single-use ticket on the host. Repeat for each device, using the same account name for devices belonging to one person. Unix hosts accept this command while the service is running.
 2. In Castle, open **Cloud projects**, enter the server URL and ticket, then choose **Connect**.
@@ -105,7 +148,7 @@ target/release/castle-server --database "$HOME/castle-cloud/backup.db" serve --l
 - Open clients keep an authenticated change request pending for up to 25 seconds. A committed edit wakes clients watching that project. They fetch revisions after their last saved cursor, including any missed while offline. Older servers and interrupted notification connections fall back to periodic sync.
 - The project owner applies incoming changes and refreshes the compiler and editor working directory. Background network transfers let local saves continue while the server is unreachable.
 
-The multi-replica integration tests create temporary projects, start a loopback service, exercise disconnected editing, retry uploads, recover conflicts, check authorization and restore a server backup.
+The Iroh test pairs over direct loopback QUIC, restarts the server with the same key and only a local test relay, sends a duplicate edit and verifies revocation. The multi-replica integration tests create temporary projects, start a loopback service, exercise disconnected editing, retry uploads, recover conflicts, check authorization and restore a server backup.
 
 ```sh
 cargo test --locked -p castle-sync -p castle-project -p castle-server

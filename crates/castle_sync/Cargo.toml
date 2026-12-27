@@ -11,6 +11,12 @@ publish.workspace = true
 castle-contracts = { path = "../castle_contracts" }
 unicode-normalization.workspace = true
 anyhow.workspace = true
+getrandom = { version = "0.4", features = ["std"] }
+iroh.workspace = true
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
 serde.workspace = true
 serde_yaml.workspace = true
 sha2.workspace = true

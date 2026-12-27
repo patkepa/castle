@@ -810,6 +810,7 @@ enum LibraryCommand {
         reply: Reply<PersonMutationResult>,
     },
     CloudWake,
+    CloudReconnect,
     Shutdown,
 }
 
@@ -829,7 +830,7 @@ pub struct LibraryClient {
 
 pub use castle_project::{
     CloudClient, CloudConflict, CloudContent, CloudDevice, CloudEntry, CloudHistory, CloudMember,
-    CloudProjectInfo, CloudRequest,
+    CloudProjectInfo, CloudRequest, PAIRING_SECONDS, PairingDevice, PairingLink, PairingStatus,
 };
 pub use castle_project::{RecoverySummary, import_recovery, is_project};
 pub fn import_project(source: &Path, destination: &Path) -> Result<()> {
@@ -866,6 +867,12 @@ impl LibraryClient {
     }
     pub fn pin_attachment(&self, path: String) -> Result<()> {
         self.request(|reply| LibraryCommand::PinCloud { path, reply })
+    }
+
+    pub fn reconnect_cloud(&self) -> Result<()> {
+        self.commands
+            .try_send(LibraryCommand::CloudReconnect)
+            .map_err(|error| anyhow!("Could not queue sync: {error}"))
     }
 
     pub fn cloud_status(&self) -> Result<serde_json::Value> {
@@ -1302,6 +1309,7 @@ fn run_library_session(
             LibraryCommand::CloudStatus { reply } => {
                 let status = service.project_library.sync_status().map(|mut v| {
                     v["error"] = serde_json::json!(cloud.error);
+                    v["signInRequired"] = serde_json::json!(cloud.sign_in_required);
                     v
                 });
                 send_reply(reply, status);
@@ -1601,6 +1609,7 @@ fn run_library_session(
                 });
                 updates.finish_mutation(&service, reply, result);
             }
+            LibraryCommand::CloudReconnect => cloud.reconnect(),
             LibraryCommand::CloudWake => {}
             LibraryCommand::Shutdown => break,
         }

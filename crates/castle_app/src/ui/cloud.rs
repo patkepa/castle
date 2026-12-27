@@ -1,4 +1,7 @@
 mod management;
+mod pairing;
+#[cfg(not(target_os = "ios"))]
+mod tailscale;
 
 use super::*;
 use castle_runtime::{CloudClient, CloudProjectInfo};
@@ -29,6 +32,8 @@ impl SyncStatus {
         }
         let label = if status["conflicts"].as_u64().unwrap_or(0) > 0 {
             "Review sync conflicts"
+        } else if status["signInRequired"] == true {
+            "Sign in again"
         } else if status["error"].is_string() {
             "Offline · saved on device"
         } else if status["pending"].as_u64().unwrap_or(0) > 0 {
@@ -77,6 +82,7 @@ pub(super) struct CloudPanel {
     ticket: Entity<TextInput>,
     code: Entity<TextInput>,
     screen: Screen,
+    pairing: Option<pairing::Pairing>,
     confirm: Option<(String, castle_runtime::CloudRequest)>,
     job: Option<Task<()>>,
     projects: Vec<CloudProjectInfo>,
@@ -113,6 +119,7 @@ impl CloudPanel {
                 .fill_width()
             }),
             screen: Screen::Projects,
+            pairing: None,
             confirm: None,
             job: None,
             projects: Vec::new(),
@@ -129,30 +136,70 @@ impl CastleApp {
         let Some(panel) = &self.cloud else {
             return div().into_any_element();
         };
+        if let Some(pair) = &panel.pairing {
+            return self.pairing_view(panel, pair, cx);
+        }
         if !matches!(panel.screen, Screen::Projects) {
             return self.cloud_management(panel, cx);
         }
-        let mut view = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .text_2xl()
-                    .font_weight(FontWeight::BOLD)
-                    .child("Cloud projects"),
-            )
-            .child("Server URL")
-            .child(panel.endpoint.clone())
-            .child("Sign-in ticket")
-            .child(panel.ticket.clone())
-            .child(
-                Button::new("cloud-connect")
-                    .primary()
-                    .label("Connect")
-                    .disabled(panel.busy)
-                    .on_click(cx.listener(|app, _, _, cx| app.cloud_connect(cx))),
-            );
+        let mut view = div().flex().flex_col().gap_3().child(
+            div()
+                .text_2xl()
+                .font_weight(FontWeight::BOLD)
+                .child("Cloud projects"),
+        );
+        if panel.loaded_from.is_some() {
+            view = view
+                .child(
+                    Button::new("cloud-pair-device")
+                        .primary()
+                        .label("Pair a device")
+                        .disabled(panel.busy)
+                        .on_click(cx.listener(|app, _, _, cx| app.begin_pairing(cx))),
+                )
+                .child(
+                    Button::new("cloud-change-server")
+                        .label("Connect to another server")
+                        .disabled(panel.busy)
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            app.cloud = Some(CloudPanel::new(cx));
+                            cx.notify();
+                        })),
+                );
+        } else {
+            view = view.child("To pair an iPhone or iPad, choose Pair a device on your signed-in computer and scan the QR code with Camera.");
+            #[cfg(not(target_os = "ios"))]
+            {
+                view = view
+                    .child(Button::new("cloud-local").label("Use this computer").disabled(panel.busy)
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            let Some(panel) = &mut app.cloud else { return };
+                            panel.ticket.update(cx, |input,cx| input.clear(cx));
+                            panel.endpoint.update(cx, |input,cx| input.set_text("http://127.0.0.1:8941",cx));
+                            panel.message = "For QR pairing, start Castle Server with --iroh. Enter a ticket the first time you connect.".into();
+                            cx.notify();
+                        })))
+                    .child(self.tailscale_button(panel, cx));
+            }
+            view = view
+                .child("Server URL")
+                .child(panel.endpoint.clone())
+                .child("Sign-in ticket")
+                .child(panel.ticket.clone())
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(TEXT_SECONDARY))
+                        .child("Leave blank to use your saved sign-in."),
+                )
+                .child(
+                    Button::new("cloud-connect")
+                        .primary()
+                        .label("Connect")
+                        .disabled(panel.busy)
+                        .on_click(cx.listener(|app, _, _, cx| app.cloud_connect(cx))),
+                );
+        }
         if panel.loaded_from.is_some()
             && self.client.is_some()
             && self.project_cloud.status.project.is_none()
@@ -165,6 +212,17 @@ impl CastleApp {
             );
         }
         if self.project_cloud.status.project.is_some() {
+            view = view.child(Button::new("cloud-sync-now").label("Sync now").on_click(
+                cx.listener(|app, _, _, cx| {
+                    if let (Some(client), Some(panel)) = (&app.client, &mut app.cloud) {
+                        panel.message = match client.reconnect_cloud() {
+                            Ok(()) => "Sync requested".into(),
+                            Err(e) => e.to_string(),
+                        };
+                        cx.notify();
+                    }
+                }),
+            ));
             view = view.child(
                 Button::new("cloud-conflicts")
                     .label("Review conflicts")
@@ -279,12 +337,17 @@ impl CastleApp {
         view.into_any_element()
     }
     fn cloud_connect(&mut self, cx: &mut Context<Self>) {
+        let device = self.device_name();
         let Some(panel) = &mut self.cloud else { return };
         if panel.busy {
             return;
         }
         let endpoint = panel.endpoint.read(cx).text().trim().to_owned();
         let ticket = panel.ticket.read(cx).text().trim().to_owned();
+        let server_file = self
+            .launcher
+            .cache_root()
+            .join("desktop-state/cloud-server");
         panel.ticket.update(cx, |field, cx| field.set_text("", cx));
         panel.busy = true;
         panel.loaded_from = None;
@@ -299,9 +362,19 @@ impl CastleApp {
                     let client = if ticket.is_empty() {
                         CloudClient::saved(&endpoint)?
                     } else {
-                        CloudClient::sign_in(&endpoint, ticket, "Castle".into())?
+                        CloudClient::sign_in(&endpoint, ticket, device.into())?
                     };
-                    Ok::<_, anyhow::Error>((client.endpoint().to_owned(), client.projects()?))
+                    let items = client.projects()?;
+                    // Remember only the address. Tickets and device secrets never go in recents.
+                    if let Some(parent) = server_file.parent()
+                        && std::fs::create_dir_all(parent).is_ok()
+                        && (client.endpoint().starts_with("iroh://")
+                            || url::Url::parse(client.endpoint())
+                                .is_ok_and(|url| url.path() == "/"))
+                    {
+                        let _ = std::fs::write(server_file, client.endpoint());
+                    }
+                    Ok::<_, anyhow::Error>((client.endpoint().to_owned(), items))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -309,6 +382,11 @@ impl CastleApp {
                     panel.busy = false;
                     match result {
                         Ok((endpoint, items)) => {
+                            if this.project_cloud.status.endpoint.as_ref() == Some(&endpoint)
+                                && let Some(client) = &this.client
+                            {
+                                let _ = client.reconnect_cloud();
+                            }
                             panel.loaded_from = Some(endpoint);
                             panel.projects = items;
                             panel.message = if panel.projects.is_empty() {
@@ -452,6 +530,8 @@ impl CastleApp {
     }
 
     pub(super) fn observe_cloud(cx: &mut Context<Self>) {
+        #[cfg(target_os = "ios")]
+        let mut network_revision = 0;
         let bg = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             loop {
@@ -460,6 +540,20 @@ impl CastleApp {
                     break;
                 };
                 let Some(client) = client else { continue };
+                #[cfg(target_os = "ios")]
+                if this
+                    .update(cx, |app, _| app.project_cloud.status.endpoint.is_some())
+                    .unwrap_or(false)
+                {
+                    unsafe extern "C" {
+                        fn castle_cloud_network_revision() -> u64;
+                    }
+                    // Called by the GPUI foreground executor on the main queue.
+                    let current = unsafe { castle_cloud_network_revision() };
+                    if current != network_revision && client.reconnect_cloud().is_ok() {
+                        network_revision = current;
+                    }
+                }
                 let epoch = client.epoch();
                 let result = bg.spawn(async move { client.cloud_status() }).await;
                 let Ok(status) = result else { continue };
@@ -484,7 +578,16 @@ impl CastleApp {
 
     pub(super) fn show_cloud(&mut self, cx: &mut Context<Self>) {
         let panel = CloudPanel::new(cx);
-        if let Some(endpoint) = &self.project_cloud.status.endpoint {
+        let endpoint = self.project_cloud.status.endpoint.clone().or_else(|| {
+            let file = self
+                .launcher
+                .cache_root()
+                .join("desktop-state/cloud-server");
+            let saved = std::fs::read_to_string(file).ok()?;
+            let client = CloudClient::new(&saved, String::new()).ok()?;
+            Some(client.endpoint().to_owned())
+        });
+        if let Some(endpoint) = endpoint {
             panel
                 .endpoint
                 .update(cx, |field, cx| field.set_text(endpoint, cx));

@@ -1,6 +1,7 @@
 #[cfg(unix)]
 mod admin;
 mod export;
+mod peer;
 mod store;
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
@@ -24,10 +25,16 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Command {
-    /// Serve behind an HTTPS reverse proxy.
+    /// Serve on loopback with optional Iroh access or an HTTPS reverse proxy.
     Serve {
         #[arg(long, default_value = "127.0.0.1:8941")]
         listen: SocketAddr,
+        /// Allow remote sync over Iroh using n0 address lookup.
+        #[arg(long)]
+        iroh: bool,
+        /// Comma-separated HTTPS home relays. Defaults to the build setting or public relays.
+        #[arg(long, requires = "iroh")]
+        iroh_relays: Option<String>,
     },
     /// Issue a single-use device sign-in ticket for this account.
     LoginTicket { account: String },
@@ -85,9 +92,16 @@ async fn sync_request(
     }
     Ok(value)
 }
+#[derive(Clone, Copy)]
+enum Access {
+    Http(Option<iroh::EndpointId>),
+    Peer,
+}
+
 async fn route(
     db: Rc<Mutex<Connection>>,
     changes: Changes,
+    access: Access,
     request: Request<Incoming>,
 ) -> Result<Response<HttpBody>, Infallible> {
     let path = request.uri().path();
@@ -98,7 +112,8 @@ async fn route(
         .and_then(|s| s.strip_prefix("Bearer "))
         .unwrap_or("")
         .to_owned();
-    if request.method() == Method::GET
+    if matches!(access, Access::Http(_))
+        && request.method() == Method::GET
         && let Some(id) = path.strip_prefix("/v1/export/")
     {
         let mut db = db.lock().await;
@@ -140,10 +155,15 @@ async fn route(
             json!({"error":"Use a same-origin JSON request"}),
         ));
     }
-    let body = match Limited::new(request.into_body(), 100 * 1024 * 1024)
-        .collect()
-        .await
-    {
+    // Bound a new peer to a tiny pairing message until it has a valid
+    // Castle credential. The transaction always rechecks authorization.
+    let unpaired = matches!(access, Access::Peer)
+        && (!castle_sync::valid_id(&credential, 64)
+            || !store::known_device(&*db.lock().await, &credential)
+                .await
+                .unwrap_or(false));
+    let limit = if unpaired { 4096 } else { 100 * 1024 * 1024 };
+    let body = match Limited::new(request.into_body(), limit).collect().await {
         Ok(v) => v.to_bytes(),
         Err(_) => {
             return Ok(response(
@@ -161,13 +181,33 @@ async fn route(
             ));
         }
     };
+    if unpaired
+        && !matches!(
+            request,
+            castle_sync::Request::PairDevice { .. } | castle_sync::Request::CancelPairing { .. }
+        )
+    {
+        return Ok(response(
+            StatusCode::UNAUTHORIZED,
+            json!({"error":"Pair this device first"}),
+        ));
+    }
+    let starting = matches!(request, castle_sync::Request::StartPairing);
     Ok(
         match sync_request(&db, &changes, &credential, request).await {
+            Ok(id) if starting => {
+                let endpoint = match access {
+                    Access::Http(Some(id)) => Some(format!("iroh://{id}")),
+                    _ => None,
+                };
+                response(StatusCode::OK, json!({"id":id, "iroh":endpoint}))
+            }
             Ok(value) => response(StatusCode::OK, value),
             Err(error) => {
                 let message = error.to_string();
                 let status = match message.as_str() {
                     "Sign in required" | "Invalid sign-in ticket" => StatusCode::UNAUTHORIZED,
+                    store::pairing::GONE => StatusCode::GONE,
                     "Project access denied" => StatusCode::FORBIDDEN,
                     _ => StatusCode::BAD_REQUEST,
                 };
@@ -210,8 +250,22 @@ async fn main() -> Result<()> {
             std::io::copy(&mut std::fs::File::open(args.database)?, &mut out)?;
             out.sync_all()?;
         }
-        Command::Serve { listen } => {
+        Command::Serve {
+            listen,
+            iroh,
+            iroh_relays,
+        } => {
+            ensure!(
+                !iroh || listen.ip().is_loopback(),
+                "Use a loopback listener with Iroh"
+            );
             let listener = TcpListener::bind(listen).await?;
+            let endpoint = if iroh {
+                Some(peer::bind(&args.database, iroh_relays.as_deref()).await?)
+            } else {
+                None
+            };
+            let access = Access::Http(endpoint.as_ref().map(iroh::Endpoint::id));
             eprintln!("Castle sync listening on {}", listener.local_addr()?);
             let db = Rc::new(Mutex::new(db));
             let (changes, _) = tokio::sync::broadcast::channel(256);
@@ -221,6 +275,13 @@ async fn main() -> Result<()> {
                 .run_until(async move {
                     #[cfg(unix)]
                     tokio::task::spawn_local(admin::serve(control, db.clone()));
+                    if let Some(endpoint) = endpoint {
+                        tokio::task::spawn_local(peer::serve(
+                            endpoint,
+                            db.clone(),
+                            changes.clone(),
+                        ));
+                    }
                     loop {
                         let (stream, _) = listener.accept().await?;
                         let db = db.clone();
@@ -228,7 +289,9 @@ async fn main() -> Result<()> {
                         tokio::task::spawn_local(async move {
                             let connection = http1::Builder::new().serve_connection(
                                 TokioIo::new(stream),
-                                service_fn(move |req| route(db.clone(), changes.clone(), req)),
+                                service_fn(move |req| {
+                                    route(db.clone(), changes.clone(), access, req)
+                                }),
                             );
                             let _ =
                                 tokio::time::timeout(Duration::from_secs(120), connection).await;

@@ -17,7 +17,7 @@ impl CastleApp {
                 div()
                     .text_sm()
                     .text_color(rgb(TEXT_SECONDARY))
-                    .child(format!("Connected to {endpoint}")),
+                    .child(format!("Connected to {}", pairing::server_label(endpoint))),
             )
             .child(panel.code.clone())
             .child(

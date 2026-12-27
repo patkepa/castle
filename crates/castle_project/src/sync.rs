@@ -926,6 +926,10 @@ pub struct CloudPoller {
     wake: Wake,
     next: std::time::Instant,
     watch_retry: std::time::Instant,
+    watch_stale: bool,
+    reconnect_requested: bool,
+    failures: u32,
+    pub sign_in_required: bool,
     pub error: Option<String>,
 }
 impl Default for CloudPoller {
@@ -942,8 +946,36 @@ impl CloudPoller {
             wake: std::sync::Arc::new(wake),
             next: now,
             watch_retry: now,
+            watch_stale: false,
+            reconnect_requested: false,
+            failures: 0,
+            sign_in_required: false,
             error: None,
         }
+    }
+
+    /// Queue a fresh transfer after a network change, even if an old watch
+    /// is still asleep. Never run two transfers against the same cursor.
+    pub fn reconnect(&mut self) {
+        if !self.reconnect_requested {
+            Client::network_change();
+        }
+        self.reconnect_requested = true;
+        self.watch_stale = self.watch.is_some();
+        self.watch_retry = std::time::Instant::now();
+        self.failures = 0;
+    }
+
+    fn failed(&mut self, reason: &anyhow::Error, now: std::time::Instant) {
+        self.sign_in_required = castle_sync::is_unauthorized(reason);
+        self.error = Some(format!("{reason:#}"));
+        let seconds = if self.sign_in_required || castle_sync::is_forbidden(reason) {
+            60
+        } else {
+            (1 << self.failures.min(5)).min(30)
+        };
+        self.failures = self.failures.saturating_add(1);
+        self.next = now + Duration::from_secs(seconds);
     }
 
     pub fn tick(&mut self, library: &mut Library) -> Result<bool> {
@@ -953,9 +985,10 @@ impl CloudPoller {
     pub fn tick_update(&mut self, library: &mut Library) -> Result<SyncUpdate> {
         let now = std::time::Instant::now();
         if let Some(result) = completed(&mut self.watch) {
-            if result.is_err() {
+            if result.is_err() && !self.watch_stale {
                 self.watch_retry = now + Duration::from_secs(60);
             }
+            self.watch_stale = false;
             if self.error.is_none() {
                 self.next = now;
             }
@@ -964,6 +997,8 @@ impl CloudPoller {
             match result {
                 Ok(page) => {
                     self.error = None;
+                    self.sign_in_required = false;
+                    self.failures = 0;
                     library.cloud_error = None;
                     self.next = now;
                     if !page.is_empty() {
@@ -984,18 +1019,22 @@ impl CloudPoller {
                             },
                         )?);
                     }
-                    self.next =
-                        now + Duration::from_secs(if self.watch.is_some() { 65 } else { 3 });
+                    self.next = now
+                        + Duration::from_secs(if self.watch.is_some() && !self.watch_stale {
+                            65
+                        } else {
+                            3
+                        });
                 }
                 Err(reason) => {
-                    self.error = Some(format!("{reason:#}"));
+                    self.failed(&reason, now);
                     library.cloud_error = self.error.clone();
-                    self.next = now + Duration::from_secs(8);
                 }
             }
         }
         let upload_due = library.upload_requested && self.error.is_none();
-        if self.worker.is_none() && (upload_due || now >= self.next) {
+        if self.worker.is_none() && (self.reconnect_requested || upload_due || now >= self.next) {
+            self.reconnect_requested = false;
             self.next = now + Duration::from_secs(3);
             if let Some(transfer) = library.transfer()? {
                 self.worker = Some(background(
@@ -1175,5 +1214,47 @@ impl Library {
         }
         Project::import(root, destination)?;
         Ok(unavailable.len())
+    }
+}
+
+#[cfg(test)]
+mod poller_tests {
+    use super::*;
+    use std::{sync::mpsc::channel, time::Instant};
+
+    #[test]
+    fn path_change_bypasses_backoff_and_does_not_duplicate_a_transfer() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("test.castle");
+        Project::create(&path)?;
+        let mut library = Library::open(&path)?;
+        let mut poll = CloudPoller::default();
+        let now = Instant::now();
+        for delay in [1, 2, 4, 8, 16, 30, 30] {
+            poll.failed(&anyhow::anyhow!("offline"), now);
+            assert_eq!(poll.next - now, Duration::from_secs(delay));
+        }
+        let (watch, pending_watch) = channel();
+        let (transfer, pending_transfer) = channel();
+        poll.watch = Some(pending_watch);
+        poll.worker = Some(pending_transfer);
+        poll.reconnect();
+        poll.reconnect();
+        poll.tick(&mut library)?;
+        assert!(poll.reconnect_requested && poll.watch_stale);
+        assert!(poll.worker.is_some());
+        assert_eq!(poll.failures, 0);
+        transfer
+            .send(Err(anyhow::anyhow!("stale connection")))
+            .unwrap();
+        poll.tick(&mut library)?;
+        assert!(poll.worker.is_none() && !poll.reconnect_requested);
+        assert!(poll.watch_stale);
+        let retry = poll.watch_retry;
+        watch.send(Err(anyhow::anyhow!("old path"))).unwrap();
+        poll.tick(&mut library)?;
+        assert!(!poll.watch_stale);
+        assert_eq!(poll.watch_retry, retry);
+        Ok(())
     }
 }

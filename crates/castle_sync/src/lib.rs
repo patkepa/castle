@@ -2,7 +2,11 @@
 mod credentials;
 mod drawings;
 mod frontmatter;
+mod pairing;
+mod peer;
 pub use drawings::{drawing_identity, is_drawing};
+pub use pairing::{PAIRING_SECONDS, PairingDevice, PairingLink, PairingStatus};
+pub use peer::{ALPN as IROH_ALPN, relay_mode as iroh_relay_mode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -336,6 +340,21 @@ pub enum Request {
         ticket: String,
         device: String,
     },
+    StartPairing,
+    CheckPairing {
+        id: String,
+    },
+    PairDevice {
+        id: String,
+        device: String,
+    },
+    ApprovePairing {
+        id: String,
+        code: String,
+    },
+    CancelPairing {
+        id: String,
+    },
     Projects,
     Conflicts {
         project: String,
@@ -461,10 +480,21 @@ pub fn validate_change(change: &Change) -> anyhow::Result<()> {
     Ok(())
 }
 
+enum Transport {
+    Http(ureq::Agent),
+    Iroh(iroh::EndpointId),
+}
+
 pub struct Client {
     endpoint: String,
     credential: String,
-    agent: ureq::Agent,
+    transport: Transport,
+}
+pub fn is_unauthorized(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<ureq::Error>(),
+        Some(ureq::Error::StatusCode(401))
+    )
 }
 /// An editor can lose write access while retaining permission to pull.
 pub fn is_forbidden(error: &anyhow::Error) -> bool {
@@ -482,6 +512,13 @@ pub fn is_rejected(error: &anyhow::Error) -> bool {
 }
 impl Client {
     pub fn new(endpoint: &str, credential: String) -> anyhow::Result<Self> {
+        if endpoint.starts_with("iroh://") {
+            return Ok(Self {
+                endpoint: endpoint.into(),
+                credential,
+                transport: Transport::Iroh(peer::parse(endpoint)?),
+            });
+        }
         let url = url::Url::parse(endpoint)?;
         anyhow::ensure!(
             url.username().is_empty()
@@ -509,30 +546,59 @@ impl Client {
         Ok(Self {
             endpoint: url.as_str().trim_end_matches('/').to_owned(),
             credential,
-            agent: agent
-                .max_redirects(0)
-                .timeout_global(Some(std::time::Duration::from_secs(60)))
-                .build()
-                .into(),
+            transport: Transport::Http(
+                agent
+                    .max_redirects(0)
+                    .timeout_resolve(Some(std::time::Duration::from_secs(8)))
+                    .timeout_connect(Some(std::time::Duration::from_secs(10)))
+                    .timeout_global(Some(std::time::Duration::from_secs(60)))
+                    .build()
+                    .into(),
+            ),
         })
+    }
+    pub fn network_change() {
+        peer::network_change();
     }
     pub fn endpoint(&self) -> &str {
         &self.endpoint
     }
     pub fn call<T: serde::de::DeserializeOwned>(&self, request: &Request) -> anyhow::Result<T> {
-        let mut req = self
-            .agent
+        let pairing = matches!(
+            request,
+            Request::StartPairing
+                | Request::PairDevice { .. }
+                | Request::CheckPairing { .. }
+                | Request::ApprovePairing { .. }
+                | Request::CancelPairing { .. }
+        );
+        let data = serde_json::to_vec(request)?;
+        let agent = match &self.transport {
+            Transport::Iroh(id) => {
+                let body = peer::call(*id, &self.credential, data, pairing)?;
+                return Ok(serde_json::from_slice(&body)?);
+            }
+            Transport::Http(agent) => agent,
+        };
+        let mut req = agent
             .post(format!("{}/v1/sync", self.endpoint))
             .header("content-type", "application/json");
         if !self.credential.is_empty() {
             req = req.header("authorization", format!("Bearer {}", self.credential));
         }
-        let mut response = req.send(serde_json::to_vec(request)?)?;
+        if pairing {
+            req = req
+                .config()
+                .timeout_global(Some(std::time::Duration::from_secs(12)))
+                .build();
+        }
+        let mut response = req.send(data)?;
+        anyhow::ensure!(response.status().is_success(), "Unexpected server response");
         Ok(serde_json::from_reader(
             response
                 .body_mut()
                 .with_config()
-                .limit(256 * 1024 * 1024)
+                .limit(if pairing { 4096 } else { 256 * 1024 * 1024 })
                 .reader(),
         )?)
     }
