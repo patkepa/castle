@@ -4,6 +4,8 @@ const {readFileSync,writeFileSync,mkdirSync} = require('node:fs');
 const {join,resolve} = require('node:path');
 const {geometry} = require('./rig.cjs');
 const peek = require('../peek');
+const hands = require('../hands');
+const encounters = require('../encounters');
 const root = join(__dirname,'..');
 const leaders = resolve(process.argv[2] || join(root,'../../../merwath'),'assets/leaders');
 const {compile} = require(join(leaders,'extritto/moc.cjs'));
@@ -33,7 +35,8 @@ async function pack() {
     }
     const heights = new Uint16Array(atlas);
     const margin=9;
-    for(const part of [...parts.values()].sort((a,b)=>b.box[3]-a.box[3])) {
+    const longest=part=>Math.max(part.box[2],part.box[3]);
+    for(const part of [...parts.values()].sort((a,b)=>longest(b)-longest(a))) {
         const [left,top,width,height]=part.box;
         const span=width+margin*2;
         let x=0, y=Infinity;
@@ -56,14 +59,14 @@ async function pack() {
 
 // Export the same choreography as 60 fps linear keys, folding constant holds.
 // Resting physics controls stay out of the motion curves.
-function peekMotion(edge) {
+function motionClip(duration,sample,loop) {
     const {parameters}=require(join(leaders,'live/cubism'));
-    const fps=60, count=fps*peek.duration;
-    const poses=Array.from({length:count},(_,i)=>{
-        const pose=peek.sample(edge,i/fps);
-        return {...parameters(pose,'performance'),...peek.parameters(pose)};
+    const fps=60, count=fps*duration;
+    const poses=Array.from({length:count+1},(_,i)=>{
+        const pose=sample(i/fps);
+        return {...parameters(pose,'performance'),...peek.parameters(pose),...hands.parameters(pose)};
     });
-    poses.push(poses[0]);
+    if (loop) poses[count]=poses[0];
     let segments=0;
     const curves=Object.keys(poses[0]).map(Id=>{
         const values=poses.map(p=>+p[Id].toFixed(4));
@@ -75,7 +78,7 @@ function peekMotion(edge) {
         }
         return {Target:'Parameter',Id,Segments};
     });
-    return {Version:3,Meta:{Duration:peek.duration,Fps:fps,Loop:true,AreBeziersRestricted:true,
+    return {Version:3,Meta:{Duration:duration,Fps:fps,Loop:loop,AreBeziersRestricted:true,
         CurveCount:curves.length,TotalSegmentCount:segments,TotalPointCount:segments+curves.length,
         UserDataCount:0,TotalUserDataSize:0,FadeInTime:0,FadeOutTime:0},Curves:curves,UserData:[]};
 }
@@ -114,7 +117,14 @@ async function build() {
         const File='Attrea.peek-'+edge+'.motion3.json';
         const group='Peek'+edge[0].toUpperCase()+edge.slice(1);
         manifest.FileReferences.Motions[group]=[{File}];
-        save(File,JSON.stringify(peekMotion(edge))+'\n');
+        save(File,JSON.stringify(motionClip(peek.duration,t=>peek.sample(edge,t),true))+'\n');
+    }
+    for (const {id,duration} of encounters.takes) {
+        const File='Attrea.'+id+'.motion3.json';
+        const group=id[0].toUpperCase()+id.slice(1);
+        manifest.FileReferences.Motions[group]=[{File}];
+        const clip=motionClip(duration,t=>encounters.sample(id,t),false);
+        save(File,JSON.stringify(clip)+'\n');
     }
     take.files.set('Attrea.model3.json',JSON.stringify(manifest,null,2)+'\n');
     for(const [file,data] of take.files) save(file,data);

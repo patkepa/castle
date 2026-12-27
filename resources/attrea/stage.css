@@ -624,3 +624,211 @@ form svg { width: 1em; stroke-width: 2 }
 @media (prefers-reduced-motion: reduce) {
     * { transition: none !important }
 }
+
+/* Encounters. Both layers of scenery share the actor's 1254-unit canvas.
+   The glass only receives input inside the audition, above the controls. */
+.effects, .twin { display: none }
+[data-scene=encounters] {
+    --top: max(10dvh, 68px + env(safe-area-inset-top));
+    --floor: 69dvh;
+    --room: calc(var(--floor) - var(--top));
+    --middle: calc(var(--top) + var(--room)*.5);
+    --size: min(1.09 * var(--room), 96vw);
+}
+[data-scene=encounters] #astrolabe { display: none }
+[data-scene=encounters] #performer, .twin {
+    position: absolute;
+    top: calc(var(--floor) - var(--size));
+    height: var(--size);
+    width: var(--size);
+    pointer-events: none;
+    transform-origin: 50% 100%;
+    transform: translateX(-50%) scale(var(--zoom,1));
+}
+[data-scene=encounters] #touch {
+    opacity: 1;
+    width: 100%;
+    left: 0;
+    mask-image: linear-gradient(black 88%,transparent);
+    transform-origin: 50% 68%;
+    overflow: hidden;
+    cursor: default;
+}
+[data-scene=encounters] .effects, #copy {
+    display: block;
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    overflow: visible;
+    stroke: none;
+    fill: white;
+}
+#copy { overflow: hidden; fill: none }
+[data-act=breach] { --size: min(2.42 * var(--room),134vw) }
+[data-act=breach] #performer { top: calc(var(--middle) - var(--size)*.546) }
+[data-act=breach] #touch { background: #060609 }
+[data-act=breach] #in-front { filter: drop-shadow(0 1px 5px #11111b77) }
+[data-act=caught] { --size: min(var(--room)*1.13,105vw) }
+[data-act=duplicate] { --size: min(var(--room)*1.08,63vw) }
+body:is([data-act=duplicate],[data-act=caught]) #performer {
+    left: 100%;
+    top: calc(var(--middle) - var(--size)*.5);
+    transform: translateX(-100%);
+}
+[data-act=duplicate] .twin {
+    display: block;
+    top: calc(var(--middle) - var(--size)*.5);
+    left: 0;
+    transform: none;
+}
+[data-act=gravity] { --size: min(.86*var(--room),88vw) }
+[data-act=gravity] #performer { top: var(--top); z-index: 2 }
+[data-act=gravity] #touch {
+    transform: translateY(calc(var(--drop,0)*var(--room) + var(--fall-offset,0)*100%));
+}
+[data-act=sleep] { --size: min(var(--room)*1.28,95vw) }
+[data-act=sleep] #performer { top: calc(var(--floor) - var(--size)*.843) }
+[data-act=sleep] #touch { clip-path: inset(0 0 25.3% 0) }
+body:is([data-act=breach],[data-act=sleep],[data-act=gravity],[data-act=caught],[data-act=duplicate]) #touch { mask: none }
+[data-act=key] { --size: min(var(--room)*1.04,71vw) }
+[data-act=key] #performer { left: calc(50% - .17*var(--size)) }
+#encounters { position: absolute; inset: 0; pointer-events: none }
+body[data-act=gravity] #touch { mask-image: linear-gradient(transparent, black 10%) }
+#glass {
+    position: absolute;
+    inset: var(--top) 0 auto;
+    height: var(--room);
+    width: 100%;
+    pointer-events: auto;
+    cursor: default;
+}
+#glass:focus-visible { outline-offset: -6px; outline-color: #ffffff47 }
+body:is([data-act=knock],[data-act=caught],[data-act=sleep]) #glass { cursor: pointer }
+.program {
+    position: absolute;
+    bottom: max(3.2dvh, env(safe-area-inset-bottom));
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(91vw,131dvh);
+    text-align: center;
+    text-shadow: 0 1px 10px #020205;
+}
+.program button { pointer-events: auto }
+.act-heading { display: flex; align-items: center; justify-content: center; gap: 1.2em }
+.act-heading button {
+    position: relative;
+    min-width: 40px;
+    min-height: 40px;
+    color: #ceccd5;
+}
+.act-heading svg { width: 1.34em; height: 1.34em; stroke-linecap: round; stroke-linejoin: round }
+#tour[aria-pressed=true]::after {
+    content: "";
+    position: absolute;
+    top: calc(50% + .81em);
+    height: .2em;
+    width: .2em;
+    background: white;
+    transform: rotate(45deg);
+    box-shadow: 0 0 6px #fff8;
+}
+#tour[aria-pressed=false] { opacity: .53 }
+#act-name {
+    font: 400 min(5.2dvh,4.7vw)/1.07 var(--display);
+    letter-spacing: -.025em;
+    margin: 0;
+}
+#hint {
+    min-height: 1.3em;
+    font: italic 400 clamp(16px,2.52dvh,30px)/1.28 var(--book);
+    color: #e2dfe7;
+    margin: .25em auto 0;
+    text-wrap: balance;
+}
+#playlist {
+    margin: 3.8dvh auto 0;
+    display: grid;
+    grid-template-columns: repeat(8,1fr);
+    border-top: 1px solid #ffffff47;
+}
+#playlist button {
+    position: relative;
+    padding: 2dvh 0 .45dvh;
+    min-height: 44px;
+    gap: .55em;
+    flex-direction: column;
+    color: #c3c0cc;
+    font-size: clamp(14px,1.98dvh,26px);
+    line-height: 1;
+    white-space: nowrap;
+}
+#playlist button::before {
+    content: "";
+    height: 2px;
+    width: 100%;
+    position: absolute;
+    top: -1px;
+    opacity: 0;
+    background: white;
+    box-shadow: 0 0 14px #fff7;
+}
+#playlist button::after {
+    content: "";
+    position: absolute;
+    top: -1px;
+    width: .54em;
+    height: .8em;
+    opacity: 0;
+    transform: translateY(-45%);
+    background: white;
+    clip-path: polygon(50% 0,68% 34%,100% 50%,68% 66%,50% 100%,32% 66%,0 50%,32% 34%);
+}
+#playlist svg { width: 1.71em; height: 1.71em; stroke-linejoin: round; stroke-linecap: round }
+#playlist button[aria-pressed=true]::before, #playlist button[aria-pressed=true]::after { opacity: 1 }
+#playlist button[aria-pressed=true], #playlist button:hover, .act-heading button:hover { color: white; filter: drop-shadow(0 0 .46em #fff6) }
+@media (max-aspect-ratio: 6/5), (max-width: 735px) and (orientation: portrait) {
+    [data-scene=encounters] { --top: max(16dvh,116px + env(safe-area-inset-top)); --floor: 67dvh }
+    [data-act=breach] { --size: min(2.5 * var(--room),111vw) }
+    .act-heading { gap: .4em }
+    #act-name { font-size: min(7.23vw,4.45dvh) }
+    #hint { font-size: min(4.5vw,2.7dvh); min-height: 2.56em; margin-top: .38em }
+    .program { width: min(95vw,78dvh); bottom: max(3.75dvh, env(safe-area-inset-bottom)) }
+    #playlist { margin-top: 2.7dvh }
+    #playlist button { font-size: clamp(13px,3.8vw,22px) }
+}
+@media (max-width: 640px) {
+    nav button svg, #playlist span { display: none }
+    nav { font-size: min(4.15vw,18px) }
+    #playlist button { padding: .93em 0; min-height: 44px }
+}
+@media (min-aspect-ratio: 6/5) and (max-width: 890px) {
+    nav { gap: 1.4vw }
+    nav button { font-size: .92em; padding-inline: .2em; gap: .35em }
+    .transport { gap: .2em }
+    .brand { font-size: 1.4em }
+}
+@media (max-height: 630px) {
+    [data-scene=encounters] { --top: max(12dvh,47px + env(safe-area-inset-top)); --floor: 65dvh }
+    .program { bottom: max(1dvh, env(safe-area-inset-bottom)) }
+    #act-name { font-size: min(7.2vw,5.25dvh) }
+    #playlist { margin-top: 1.25dvh }
+    #playlist button { padding: .6em 0; font-size: min(4vw,14px) }
+    #playlist span { display: none }
+    #hint { font-size: min(4vw,3.75dvh); margin-top: 0 }
+}
+@media (max-height: 630px) and (orientation: portrait) {
+    [data-scene=encounters] { --top: max(19dvh,108px + env(safe-area-inset-top)) }
+}
+@media (max-height: 430px) and (orientation: landscape) {
+    #hint { min-height: 0 }
+    .act-heading button { min-height: 31px }
+    #playlist { width: min(100%,108dvh) }
+    #playlist button { font-size: 12px; min-height: 37px }
+    nav button { padding-inline: .1em; gap: .2em }
+}
+.encounter-overlay, .encounter-overlay main { background: transparent }
+.encounter-overlay :is(header,.sky,.program) { display:none }
+.encounter-overlay #glass { pointer-events: none }
+.encounter-overlay[data-scene=encounters] { --top: 0px; --floor: 100dvh }

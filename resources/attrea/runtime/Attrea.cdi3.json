@@ -77,6 +77,61 @@
       "GroupId": ""
     },
     {
+      "Id": "ParamShock",
+      "Name": "Wide eyes",
+      "GroupId": ""
+    },
+    {
+      "Id": "ParamKeyOff",
+      "Name": "Unhook pendant",
+      "GroupId": ""
+    },
+    {
+      "Id": "ParamHand",
+      "Name": "Raise sleeve",
+      "GroupId": ""
+    },
+    {
+      "Id": "ParamHandX",
+      "Name": "Wrist across",
+      "GroupId": ""
+    },
+    {
+      "Id": "ParamHandY",
+      "Name": "Wrist down",
+      "GroupId": ""
+    },
+    {
+      "Id": "ParamHandSize",
+      "Name": "Reach toward glass",
+      "GroupId": ""
+    },
+    {
+      "Id": "ParamForearm",
+      "Name": "Elbow",
+      "GroupId": ""
+    },
+    {
+      "Id": "ParamReach",
+      "Name": "Sleeve length",
+      "GroupId": ""
+    },
+    {
+      "Id": "ParamWrist",
+      "Name": "Wrist angle",
+      "GroupId": ""
+    },
+    {
+      "Id": "ParamGrip",
+      "Name": "Knock, pinch, release",
+      "GroupId": ""
+    },
+    {
+      "Id": "ParamKeyTurn",
+      "Name": "Turn loose key",
+      "GroupId": ""
+    },
+    {
       "Id": "ParamHairFront",
       "Name": "Lightning fringe",
       "GroupId": ""
@@ -223,6 +278,31 @@
     {
       "Id": "Star",
       "Name": "Star",
+      "GroupId": ""
+    },
+    {
+      "Id": "Sleeve_Hand",
+      "Name": "Sleeve-Hand",
+      "GroupId": ""
+    },
+    {
+      "Id": "Knock_Hand",
+      "Name": "Knock-Hand",
+      "GroupId": ""
+    },
+    {
+      "Id": "Pinch_Hand",
+      "Name": "Pinch-Hand",
+      "GroupId": ""
+    },
+    {
+      "Id": "Release_Hand",
+      "Name": "Release-Hand",
+      "GroupId": ""
+    },
+    {
+      "Id": "LooseKey_Hand",
+      "Name": "LooseKey-Hand",
       "GroupId": ""
     }
   ]

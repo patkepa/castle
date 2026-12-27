@@ -21,6 +21,7 @@
     let edge=cycle ? 'sill' : requested;
     let level = Number($('#level').value)/100;
     const paint = createPortrait($('#stage'));
+    const theater = createTheater(paint,params,()=>paused);
 
     function sky() {
         let detail = '';
@@ -89,6 +90,7 @@
     // freezes the spring samples so resuming can't introduce a time jump.
     function draw(dt=0) {
         time += dt;
+        if (scene==='encounters') return theater.draw(dt);
         if (retreat && time-retreat.at>=.31) startPeek(retreat.next);
         if (scene==='peek' && !retreat && time-peekStart>=Peek.duration) {
             if (edge==='sill') peekSide*=-1;
@@ -153,6 +155,7 @@
     function pause(value) {
         paused=value;
         document.body.classList.toggle('paused',paused);
+        if (scene==='encounters') theater.draw();
         icon($('#toggle'),paused?'play':'pause',paused?'Play':'Pause','Space');
         run();
     }
@@ -170,6 +173,7 @@
         draw();
     }
     function switchScene(next) {
+        if (scene==='encounters') theater.clean();
         scene=next;
         document.body.dataset.scene=scene;
         for (const button of scenes) {
@@ -185,6 +189,7 @@
             return;
         }
         delete document.body.dataset.edge;
+        if (scene==='encounters') return theater.start();
         if (scene==='chat') {
             spoken=time; duration=1.75;
             $('#thread').scrollTop=$('#thread').scrollHeight;
@@ -225,7 +230,7 @@
         } else play.tap();
     };
     window.addEventListener('pointermove',event=>{
-        if (paused || event.pointerType==='touch') return;
+        if (scene==='encounters' || paused || event.pointerType==='touch') return;
         const {left,top,width,height}=$('#stage').getBoundingClientRect();
         // Invert the root transform before aiming. Screen down is local up
         // while she hangs from the ceiling.
@@ -237,7 +242,7 @@
         const y=(dy*cos-dx*sin-.05)/.49;
         play.aim(Math.tanh(x),Math.tanh(y));
     },{passive:true});
-    document.documentElement.addEventListener('pointerleave',()=>play.leave());
+    document.documentElement.addEventListener('pointerleave',()=>play?.leave());
     document.addEventListener('visibilitychange',run);
     reduce.addEventListener('change',()=>pause(reduce.matches));
     const screenButton=$('#screen');
@@ -258,6 +263,10 @@
         if (e.target.closest('input') || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
         if (e.code==='Space' && !e.target.closest('button')) {e.preventDefault();pause(!paused);}
         if (e.code==='KeyF') screenButton.click();
+        if (scene==='encounters') {
+            if (e.key==='Escape') switchScene('portrait');
+            else theater.key(e);
+        }
         if (scene==='peek') {
             const direction=directions.find(b=>b.getAttribute('aria-keyshortcuts')===e.key);
             if (direction) {
@@ -271,7 +280,8 @@
     const view=params.get('scene');
     const overlay=params.has('transparent');
     if (view==='peek' && overlay) document.body.classList.add('peek-overlay');
-    switchScene(view==='peek' ? 'peek' : overlay ? 'transparent' : view==='chat' ? 'chat' : 'portrait');
+    if (view==='encounters' && overlay) document.body.classList.add('encounter-overlay');
+    switchScene(['peek','encounters'].includes(view) ? view : overlay ? 'transparent' : view==='chat' ? 'chat' : 'portrait');
     pause(paused);
 
     // A private character audition. No library reads, network calls or saved messages.

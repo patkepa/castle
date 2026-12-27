@@ -2,6 +2,7 @@
 // her crown and the tips of the bob to swing inside the square canvas.
 function attrea({path, move, turn, scale, num}) {
     const peek = typeof module === 'undefined' ? Peek : require('./peek');
+    const hands = typeof module === 'undefined' ? Hands : require('./hands');
     const black = '#060609', white = '#fff', silver = '#b6b8c5', slate = '#656775';
     const ink = d => path(d,black);
     const paper = d => path(d,white);
@@ -42,6 +43,8 @@ function attrea({path, move, turn, scale, num}) {
         ink('M1004 631C953 653 934 586 975 574C969 541 1022 522 1036 563C1077 555 1083 627 1032 625L1041 661L1070 653L1074 670L1048 678L1050 687L1074 681L1078 700L1052 707L1055 720L1026 728Z') +
         paper('M1007 589C984 569 999 552 1011 557C1023 559 1023 571 1017 585C1049 563 1062 605 1032 608Q1020 610 1012 600Q1002 625 982 613C970 601 980 583 1007 589Z');
 
+
+    const drawArm=hands.artwork({move,turn,scale,path},key);
 
     // The white lash is independent of the aperture. Keep the star pupils
     // full height behind their own masks, even during a half blink.
@@ -128,19 +131,21 @@ function attrea({path, move, turn, scale, num}) {
         mouth(add,p,face);
         add('Fringe',hair+turn(.67*lag-.24*bounce+.64*gravity.bob+.75*gravity.spread,624,407),fringe);
         add('Keep',hair,pin);
-        add('Key',hair+turn(gravity.key-.75*roll-1.6*swing+3*sway,997,455),key);
+        add('Key',hair+turn(gravity.key-.75*roll-1.6*swing+3*sway,997,455),p.keyOff ? '' : key);
         add('North-pixels',hair+move(-6*sway,5*breath),square(327,103,37));
         add('West-pixels',head+move(7*sway,9*breath),square(80,508,37)+square(121,478,26));
         add('East-pixels',head+move(-8*sway,-9*breath),
             square(1126,534,51)+square(1178,498,25)+square(1047,867,27));
         add('Star',chest+turn(.38*lag,540,1109),brooch);
+        drawArm(add,p);
     }
     return {
         title:'Attrea', draw, viewBox:[0,0,1254,1254], sheetBox:[0,0,1254,1254],
         avatarBox:[165,225,918,918],
         variants:[
             ['Open',{open:1},['Mouth']], ['Round',{open:.8,round:1},['Mouth']],
-            ['Closed',{blink:1},['Near-lash','Far-lash']]
+            ['Closed',{blink:1},['Near-lash','Far-lash']],
+            ['Hand',{handSheet:true},hands.names]
         ]
     };
 }

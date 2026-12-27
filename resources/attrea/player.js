@@ -1,5 +1,5 @@
 // Merwath's drawing interface with persistent SVG groups and pupil masks.
-function createPortrait(stage) {
+function createPortrait(stage,prefix='') {
     const num = n => Math.round(n*1000)/1000;
     const move = (x,y) => `translate(${num(x)} ${num(y)}) `;
     const model = attrea({
@@ -8,24 +8,24 @@ function createPortrait(stage) {
         turn: (a,x,y) => `rotate(${num(a)} ${x} ${y}) `,
         scale: (a,b,x,y) => move(x,y) + `scale(${num(a)} ${num(b)}) ` + move(-x,-y)
     });
-    const paints = stage.querySelector('#paints');
-    const drawing = stage.querySelector('#drawing');
+    const paints = stage.querySelector('#'+prefix+'paints');
+    const drawing = stage.querySelector('#'+prefix+'drawing');
     const layers = new Map();
     const svg = name => document.createElementNS(stage.namespaceURI, name);
 
     function add(name, transform, art, mask) {
         if (!layers.has(name)) {
             const node = svg('g');
-            node.id = name;
+            node.id = prefix+name;
             drawing.append(node);
             if (mask) {
                 const clip = svg('clipPath');
-                clip.id = name+'-mask';
+                clip.id = prefix+name+'-mask';
                 clip.append(svg('path'));
                 paints.append(clip);
                 node.setAttribute('clip-path', `url(#${clip.id})`);
             }
-            layers.set(name,{node,clip:mask && paints.querySelector('#'+name+'-mask path')});
+            layers.set(name,{node,clip:mask && paints.querySelector('#'+prefix+name+'-mask path')});
         }
         const layer = layers.get(name);
         layer.node.setAttribute('transform',transform);
@@ -36,13 +36,13 @@ function createPortrait(stage) {
         if (mask) layer.clip.setAttribute('d',mask);
     }
 
-    const echoes = stage.querySelector('#echoes');
+    const echoes = stage.querySelector('#'+prefix+'echoes');
     const strips = [-1,1].map((dir,i)=>{
-        const id = 'displace'+i;
+        const id = prefix+'displace'+i;
         paints.insertAdjacentHTML('beforeend',`<clipPath id="${id}"><path/></clipPath>`);
         const group = svg('g');
         group.setAttribute('clip-path',`url(#${id})`);
-        group.innerHTML = `<use href="#${i?'Right':'Left'}-trail"/><use href="#Crown"/><use href="#Cape"/>`;
+        group.innerHTML = `<use href="#${prefix}${i?'Right':'Left'}-trail"/><use href="#${prefix}Crown"/><use href="#${prefix}Cape"/>`;
         echoes.append(group);
         return {dir,group,mask:paints.querySelector('#'+id+' path')};
     });
@@ -94,14 +94,14 @@ function createPortrait(stage) {
     }
     function drawLive(pose,dt) {
         try {
-            const values={...CubismPose.parameters(pose,'performance'),...Peek.parameters(pose)};
+            const values={...CubismPose.parameters(pose,'performance'),...Peek.parameters(pose),...Hands.parameters(pose)};
             if (renderer.drawParameters(values,dt,false)) stage.dataset.renderer='live2d';
         } catch (error) {
             fallback();
             console.warn('Using the vector portrait',error);
         }
     }
-    if (window.openCubism && window.AttreaData && !new URLSearchParams(location.search).has('svg')) {
+    if (!prefix && window.openCubism && window.AttreaData && !new URLSearchParams(location.search).has('svg')) {
         canvas=document.createElement('canvas');
         canvas.id='cubism';
         canvas.setAttribute('aria-hidden','true');
@@ -123,7 +123,7 @@ function createPortrait(stage) {
         const placement=Peek.transform(pose);
         drawing.setAttribute('transform',placement);
         echoes.setAttribute('transform',placement);
-        model.draw(add,pose);
+        model.draw(add,{hand:0,...pose});
         if (renderer) drawLive(pose,dt);
         glitch(pose.clock,amount);
     };

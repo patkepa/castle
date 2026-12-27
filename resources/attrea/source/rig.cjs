@@ -1,6 +1,7 @@
 // Cubism keyforms in PSD coordinates. The parent of a mesh moves its
 // local coordinate system, so gaze stays relative to the turning face.
 const peek = require('../peek');
+const hands = require('../hands');
 const unit = [-1,0,1];
 const angles = [-30,0,30];
 const lids = [0,.055,.12,.55,1];
@@ -13,6 +14,13 @@ const parameters = [
     ['Breath','Breathing',[0,.5,1],.5],
     ['PeekX','Window offset X',[-1.2,0,1.2]], ['PeekY','Window offset Y',[-1.2,0,1.2]],
     ['PeekAngle','Lean and inversion',Array.from({length:19},(_,i)=>(i-5)*15)],
+    ['Shock','Wide eyes',[0,1]], ['KeyOff','Unhook pendant',[0,1]],
+    ['Hand','Raise sleeve',[0,1]], ['HandX','Wrist across',[-650,0,350]],
+    ['HandY','Wrist down',[-480,0,760]], ['HandSize','Reach toward glass',[.6,1,1.65],1],
+    ['Forearm','Elbow',[-75,-50,-25,0,25,50,75]], ['Reach','Sleeve length',[.1,1,2.4],1],
+    ['Wrist','Wrist angle',[-90,-60,-30,0,30,60,90]],
+    ['Grip','Knock, pinch, release',[0,.99,1,1.99,2]],
+    ['KeyTurn','Turn loose key',[-90,-60,-30,0,30,60,90]],
     ['HairFront','Lightning fringe'], ['HairSide','Bob and pixels'], ['HairBack','Key chain']
 ].map(([key,name,keys=unit,rest=0])=>({id:'Param'+key,name,keys,rest}));
 
@@ -34,8 +42,8 @@ function rotate(x,y,cx,cy,angle) {
 
 function geometry(parts) {
     const warps=[],meshes=[];
-    function warp(id,parent,box,cols,rows,bind,shape) {
-        warps.push({id,parent,box,...grid(box,cols,rows),bind,shape});
+    function warp(id,parent,box,cols,rows,bind,shape,opacity) {
+        warps.push({id,parent,box,...grid(box,cols,rows),bind,shape,opacity});
     }
     const label=name=>name.replaceAll('-','_');
     function mesh(name,parent,cols,rows,bind=[],shape=(x,y)=>[x,y],opacity) {
@@ -88,16 +96,16 @@ function geometry(parts) {
     for(const [name,id,cx,cy,dir] of [['Near','L',699,684,1],['Far','R',473,709,-1]]) {
         const lid='ParamEye'+id+'Open', brow='ParamBrow'+id+'Y';
         const show=v=>v<.10 ? 0 : 1;
-        const crease=(x,y,v,k)=>{
+        const crease=(x,y,v,k,shock)=>{
             const f=Math.max(0,-k);
             const line=cy+16-dir*.12*(x-cx);
-            const open=Math.max(.012,v)*(1-.3*f);
+            const open=Math.max(.012,v)*(1-.3*f+.18*shock);
             return rotate(x,line+(y-line)*open+18*f,cx,cy,-dir*f*14);
         };
-        mesh(name+'-sclera','Features',12,9,[lid,brow],crease,show);
-        mesh(name+'-iris','Features',4,7,['ParamEyeBallX','ParamEyeBallY'],
-            (x,y,a,b)=>[x+(dir>0?34:22)*a,y-20*b]);
-        mesh(name+'-lash','Features',15,9,[lid,brow],crease,show);
+        mesh(name+'-sclera','Features',12,9,[lid,brow,'ParamShock'],crease,show);
+        mesh(name+'-iris','Features',4,7,['ParamEyeBallX','ParamEyeBallY','ParamShock'],
+            (x,y,a,b,s)=>[x+(dir>0?34:22)*a-.26*s*(x-cx),y-20*b-.24*s*(y-cy)]);
+        mesh(name+'-lash','Features',15,9,[lid,brow,'ParamShock'],crease,show);
         mesh(name+'-lash-Closed','Features',15,6,[lid,brow],
             (x,y,v,k)=>[x,y-9*k],v=>1-show(v));
         mesh(name+'-brow','Features',9,4,[brow],
@@ -121,13 +129,29 @@ function geometry(parts) {
         return rotate(x,y,624,431,k*3.4*Math.max(0,(y-415)/405)+.64*bob+.75*spread);
     });
     mesh('Keep','HeadTurn',7,6);
-    mesh('Key','HeadTurn',6,9,['ParamHairBack','ParamAngleZ','ParamPeekAngle'],(x,y,k,z,a)=>
+    warp('Clasp','HeadTurn',[740,288,500,680],2,2,['ParamKeyOff'],(x,y)=>[x,y],v=>1-v);
+    mesh('Key','Clasp',6,9,['ParamHairBack','ParamAngleZ','ParamPeekAngle'],(x,y,k,z,a)=>
         rotate(x,y,960,476,10*k-z*.18+peek.gravity(a).key));
     for (const [part,dir] of [['North',0],['West',-1],['East',1]]) {
         mesh(part+'-pixels','HeadTurn',4,6,['ParamHairSide','ParamBreath'],
             (x,y,k,v)=>[x+14*k+dir*6*(2*v-1),y+9*(2*v-1)*(dir||1)]);
     }
     mesh('Star','Shoulder',8,6,['ParamAngleZ'],(x,y,z)=>rotate(x,y,550,1062,z*.09));
+    // The wrist is the common seam. Rotate the forearm about that point
+    // and let the hand foreshorten without stretching the clover on the key.
+    const {x:wx,y:wy,pin:[px,py]}=hands;
+    const glove=[480,295,936,975];
+    warp('Arm','Lean',stage,2,2,['ParamHand','ParamHandX','ParamHandY'],
+        (x,y,on,u,v)=>[x+u,y+v],on=>on);
+    warp('Wrist','Arm',glove,2,2,['ParamWrist','ParamHandSize'],(x,y,a,k)=>
+        rotate(wx+(x-wx)*k,wy+(y-wy)*k,wx,wy,a));
+    mesh('Sleeve-Hand','Arm',4,7,['ParamForearm','ParamReach'],(x,y,a,k)=>
+        rotate(x,wy+(y-wy)*k,wx,wy,a));
+    for(const [i,name] of hands.names.slice(1,4).entries()) {
+        mesh(name+'-Hand','Wrist',4,4,['ParamGrip'],undefined,g=>Number(Math.floor(g)===i));
+    }
+    mesh('LooseKey-Hand','Wrist',4,6,['ParamKeyTurn','ParamKeyOff','ParamGrip'],(x,y,a)=>
+        rotate(x,y,wx+px,wy+py,a),(_,off,grip)=>off*Number(Math.floor(grip)===1));
     return {warps,meshes,parameters,canvas:[627,627,1254,1254]};
 }
-module.exports={geometry};
+module.exports={geometry,parameters};

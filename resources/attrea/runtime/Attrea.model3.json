@@ -62,6 +62,46 @@
         {
           "File": "Attrea.peek-ceiling.motion3.json"
         }
+      ],
+      "Breach": [
+        {
+          "File": "Attrea.breach.motion3.json"
+        }
+      ],
+      "Caught": [
+        {
+          "File": "Attrea.caught.motion3.json"
+        }
+      ],
+      "Knock": [
+        {
+          "File": "Attrea.knock.motion3.json"
+        }
+      ],
+      "Thief": [
+        {
+          "File": "Attrea.thief.motion3.json"
+        }
+      ],
+      "Gravity": [
+        {
+          "File": "Attrea.gravity.motion3.json"
+        }
+      ],
+      "Sleep": [
+        {
+          "File": "Attrea.sleep.motion3.json"
+        }
+      ],
+      "Duplicate": [
+        {
+          "File": "Attrea.duplicate.motion3.json"
+        }
+      ],
+      "Key": [
+        {
+          "File": "Attrea.key.motion3.json"
+        }
       ]
     },
     "Expressions": [

@@ -21,7 +21,8 @@ for(const name of ['idle','smile','pensive','stern','talk']) {
 }
 const scripts=[read('live/motion.js'),sdk,readFileSync(join(live,'cubism.js'),'utf8'),host,
     'window.AttreaData='+JSON.stringify(actor)+';window.AttreaThumbs='+JSON.stringify(thumbs)+';',
-    read('peek.js'),read('model.js'),read('player.js'),read('stage.js')];
+    read('peek.js'),read('hands.js'),read('model.js'),read('player.js'),
+    read('encounters.js'),read('effects.js'),read('theater.js'),read('stage.js')];
 const tag=code=>'<script>'+code.replace(/<\/script/gi,'<\\/script')+'\n</script>';
 const css=read('stage.css').replace('keep.png','data:image/png;base64,'+bytes('keep.png'));
 const html=read('index.html')
