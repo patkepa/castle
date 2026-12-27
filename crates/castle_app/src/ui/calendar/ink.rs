@@ -84,7 +84,7 @@ impl CalendarInk {
         }
     }
 
-    fn on(&self) -> bool {
+    pub(super) fn on(&self) -> bool {
         self.tools.tool.is_some()
     }
 

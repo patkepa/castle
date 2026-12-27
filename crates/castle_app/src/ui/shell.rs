@@ -22,6 +22,14 @@ use crate::theme::{CANVAS, LINE, NAV, TEXT};
 
 impl Render for CastleApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(target_os = "ios")]
+        if self.on_tablet() {
+            unsafe extern "C" {
+                fn castle_reduce_motion() -> bool;
+            }
+            // UIKit settings can change while the scene is backgrounded.
+            cx.set_reduce_motion(unsafe { castle_reduce_motion() });
+        }
         if cfg!(target_os = "macos") {
             let title = self
                 .project_name()
@@ -294,10 +302,15 @@ impl Render for CastleApp {
                             .when(!self.view_settings.narrow, |row| {
                                 row.children(self.render_sidebar_beside(cx))
                             })
-                            .child(self.render_main(heading.as_deref(), window, cx))
+                            .child(self.tablet_page(
+                                self.render_main(heading.as_deref(), window, cx),
+                                window,
+                                cx,
+                            ))
                             .when(self.view_settings.narrow, |row| {
                                 row.children(self.render_sidebar_overlay(cx))
-                            }),
+                            })
+                            .map(|body| self.tablet_body(body, cx)),
                     ),
             ),
         }

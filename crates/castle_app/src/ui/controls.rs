@@ -51,6 +51,7 @@ pub(super) fn button(id: &'static str, label: &'static str) -> Button {
 /// Workspace view choices use the same moving selection as the app tabs.
 /// Kit keeps each button's keyboard navigation and pressed state.
 pub(super) fn view_switcher(
+    app: &super::CastleApp,
     id: &'static str,
     selected: usize,
     buttons: impl IntoIterator<Item = Button>,
@@ -63,12 +64,14 @@ pub(super) fn view_switcher(
             .children(buttons.into_iter().enumerate().map(|(index, button)| {
                 button
                     .h(px(28.))
+                    .when(app.on_tablet(), |button| button.h(px(40.)).min_w(px(40.)))
                     .rounded(px(6.))
                     .toggled(index == selected)
                     .selected(index == selected)
                     .when(index == selected, |button| {
                         button.bg(gpui::transparent_black())
                     })
+                    .map(|button| app.lift((id, index), button))
             }));
     super::motion::selection(id, choices, Some(selected))
 }

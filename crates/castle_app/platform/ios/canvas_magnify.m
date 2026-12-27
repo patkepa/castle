@@ -125,6 +125,10 @@ void castle_canvas_magnify_stop(void *pointer) {
     [monitor.pan.view removeGestureRecognizer:monitor.pan];
 }
 
+bool castle_reduce_motion(void) {
+    return UIAccessibilityIsReduceMotionEnabled();
+}
+
 bool castle_is_phone(void) {
     return UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone;
 }

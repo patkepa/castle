@@ -595,18 +595,24 @@ impl CastleApp {
                     .items_center()
                     .child(
                         icon_button("calendar-previous", "chevron-left", previous, false)
-                            .on_click(cx.listener(|this, _, _, cx| this.step_calendar(false, cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.step_calendar(false, cx)))
+                            .when(self.on_tablet(), |button| button.min_w(px(44.)).h(px(44.)))
+                            .map(|button| self.lift("calendar-previous-target", button)),
                     )
                     .child(
                         Button::new("calendar-today")
                             .ghost()
                             .small()
                             .label("Today")
-                            .on_click(cx.listener(|this, _, _, cx| this.show_calendar_today(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.show_calendar_today(cx)))
+                            .when(self.on_tablet(), |button| button.min_w(px(44.)).h(px(44.)))
+                            .map(|button| self.lift("calendar-today-target", button)),
                     )
                     .child(
                         icon_button("calendar-next", "chevron-right", next, false)
-                            .on_click(cx.listener(|this, _, _, cx| this.step_calendar(true, cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.step_calendar(true, cx)))
+                            .when(self.on_tablet(), |button| button.min_w(px(44.)).h(px(44.)))
+                            .map(|button| self.lift("calendar-next-target", button)),
                     ),
             )
             .child(div().flex_1())
@@ -616,6 +622,7 @@ impl CastleApp {
                     .items_center()
                     .gap_1()
                     .child(super::controls::view_switcher(
+                        self,
                         "calendar-view-selection",
                         View::ALL
                             .iter()

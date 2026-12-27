@@ -50,8 +50,14 @@ impl CastleApp {
         };
         let tabs = reserved > 0.;
         let document = self.selected_document_tab();
+        let tablet = self.on_tablet();
         let names = width >= NAMES_MIN_WIDTH + reserved;
-        let roomy = width >= ROOMY_MIN_WIDTH;
+        let scroll_apps = if tablet {
+            width < 500. + if tabs { 130. } else { 0. }
+        } else {
+            (tabs && width < 560.) || width < top_bar_inset(window, tablet) + 375.
+        };
+        let roomy = width >= if tablet { 520. } else { ROOMY_MIN_WIDTH };
         let active = self.library_state.snapshot().is_some();
         div()
             .id("top-bar")
@@ -65,29 +71,46 @@ impl CastleApp {
             .bg(rgb(NAV))
             .border_b_1()
             .border_color(rgb(LINE_SOFT))
-            .child(window_drag_area().flex_none().w(px(top_bar_inset(window))))
+            .child(
+                window_drag_area()
+                    .flex_none()
+                    .w(px(top_bar_inset(window, tablet))),
+            )
             .when(active, |bar| {
                 let trigger = self.castle_button(width >= PROJECT_NAME_MIN_WIDTH + reserved);
-                bar.child(self.settings_popover(trigger, window, cx))
-                    .child(self.sidebar_toggle(cx))
+                bar.child(self.lift("project-target", self.settings_popover(trigger, window, cx)))
+                    .child(if self.sidebar_app().is_some() {
+                        self.lift("sidebar-target", self.sidebar_toggle(cx))
+                    } else {
+                        self.sidebar_toggle(cx).into_any_element()
+                    })
                     .when(roomy, |bar| bar.child(div().w_1().flex_none()))
                     .child({
                         let apps = self.app_tabs(names, roomy, document.is_none(), cx);
                         // Let the app icons scroll in a narrow split view so
                         // the drop target and search stay on screen.
-                        if (tabs && width < 560.) || width < top_bar_inset(window) + 375. {
+                        if scroll_apps {
                             div()
                                 .id("scrollable-apps")
                                 .flex_none()
                                 .max_w(px((width
-                                    - top_bar_inset(window)
-                                    - if tabs { 260. } else { 170. })
+                                    - top_bar_inset(window, tablet)
+                                    - if tablet {
+                                        if tabs { 340. } else { 228. }
+                                    } else if tabs {
+                                        260.
+                                    } else {
+                                        170.
+                                    })
                                 .max(40.)))
                                 .overflow_x_scroll()
                                 .child(apps)
                                 .into_any_element()
                         } else {
-                            apps.into_any_element()
+                            apps.when(tablet && self.can_navigate_from_shell(), |apps| {
+                                apps.on_scroll(cx.listener(Self::swipe_apps))
+                            })
+                            .into_any_element()
                         }
                     })
             })
@@ -96,8 +119,8 @@ impl CastleApp {
             })
             .when(!tabs, |bar| bar.child(window_drag_area().flex_1()))
             .when(active, |bar| {
-                bar.child(self.chat_button(cx))
-                    .child(self.search_button(cx))
+                bar.child(self.lift("chat-target", self.chat_button(cx)))
+                    .child(self.lift("search-target", self.search_button(cx)))
             })
     }
 
@@ -110,7 +133,11 @@ impl CastleApp {
             .track_focus(self.view_settings.trigger())
             .ghost()
             .flex_none()
-            .when(!show_name, |button| button.size(px(26.)).p_0())
+            .when(!show_name, |button| {
+                button
+                    .size(px(if self.on_tablet() { 44. } else { 26. }))
+                    .p_0()
+            })
             .rounded(px(6.))
             .when(open, |button| button.bg(rgb(ACTIVE)))
             .accessibility_label("Castle settings")
@@ -119,7 +146,7 @@ impl CastleApp {
             .child(self.project_icon().render(TEXT))
             .when(show_name, |button| {
                 button
-                    .h(px(28.))
+                    .h(px(if self.on_tablet() { 44. } else { 28. }))
                     .px_2()
                     .child(
                         div()
@@ -160,6 +187,7 @@ impl CastleApp {
             div()
                 .flex()
                 .gap_1()
+                .when(self.on_tablet() && !roomy, |tabs| tabs.gap(px(2.)))
                 .children(SidebarApp::available().iter().copied().enumerate().map(
                     |(index, app)| {
                         let button = self
@@ -168,13 +196,13 @@ impl CastleApp {
                         div()
                             .id(("app-source", index))
                             .flex()
-                            .child(button)
+                            .child(self.lift("app-target", button))
                             .when(current == Some(index), |bar| {
                                 self.document_drag_source(bar, cx)
                             })
                     },
                 ));
-        super::motion::selection("top-bar-selection", buttons, selected)
+        super::motion::selection_at("top-bar-selection", buttons, self.preview_app(selected))
     }
 
     fn app_button(
@@ -190,7 +218,7 @@ impl CastleApp {
             .debug_selector(move || format!("app-{}", app.id()))
             .ghost()
             .flex_none()
-            .h(px(28.))
+            .h(px(if self.on_tablet() { 44. } else { 28. }))
             .px_3()
             .rounded(px(6.))
             .accessibility_label(app.label())
@@ -210,6 +238,7 @@ impl CastleApp {
             .when(!names, |button| {
                 button
                     .px_2()
+                    .when(self.on_tablet(), |button| button.w(px(44.)).p_0())
                     .tooltip(app.label())
                     .child(icon(app.icon(), 16, color))
             })
@@ -321,7 +350,7 @@ impl CastleApp {
             .debug_selector(move || id.into())
             .ghost()
             .flex_none()
-            .size(px(30.))
+            .size(px(if self.on_tablet() { 44. } else { 30. }))
             .p_0()
             .rounded(px(6.))
             .accessibility_label(label)
@@ -332,8 +361,8 @@ impl CastleApp {
 }
 
 /// Where the Castle button starts: past the window buttons, when shown.
-fn top_bar_inset(window: &Window) -> f32 {
-    if cfg!(target_os = "macos") && !window.is_fullscreen() {
+fn top_bar_inset(window: &Window, tablet: bool) -> f32 {
+    if !tablet && cfg!(target_os = "macos") && !window.is_fullscreen() {
         WINDOW_BUTTONS_WIDTH
     } else {
         10.
@@ -366,6 +395,8 @@ pub(super) mod tests {
     use super::*;
     use crate::ui::{form_factor::FormFactor, people};
 
+    mod tablet;
+
     struct Fixture {
         session: LibrarySession,
         events: std::sync::mpsc::Receiver<RuntimeEvent>,
@@ -397,6 +428,14 @@ pub(super) mod tests {
         cx: &mut TestAppContext,
         add_notes: impl FnOnce(&Path),
     ) -> (Entity<CastleApp>, &mut VisualTestContext, Fixture) {
+        open_layout(cx, FormFactor::Desktop, add_notes)
+    }
+
+    fn open_layout(
+        cx: &mut TestAppContext,
+        layout: FormFactor,
+        add_notes: impl FnOnce(&Path),
+    ) -> (Entity<CastleApp>, &mut VisualTestContext, Fixture) {
         let folder = tempfile::tempdir().unwrap();
         let library = folder.path().join("library");
         let cache = folder.path().join("cache");
@@ -425,7 +464,7 @@ pub(super) mod tests {
                     SessionLauncher::new(&repo, &cache),
                     Ok(vec![]),
                     Ok(None),
-                    FormFactor::Desktop,
+                    layout,
                     cx,
                 );
                 app.library_chooser_visible = false;

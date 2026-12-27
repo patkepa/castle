@@ -155,6 +155,14 @@ pub(super) struct Reveal {
 }
 
 impl Reveal {
+    pub(super) fn seek(&mut self, shown: f32) {
+        self.spring = SpringState {
+            position: shown.clamp(0., 1.),
+            velocity: 0.,
+        };
+        self.drawn_at = None;
+    }
+
     pub(super) fn advance(
         &mut self,
         config: SpringConfig,
@@ -188,6 +196,10 @@ impl Reveal {
 /// index so resizing the window or switching to icons immediately uses the
 /// new button positions. The buttons themselves never leave their hit areas.
 pub(super) fn selection(id: &'static str, buttons: Div, selected: Option<usize>) -> Div {
+    selection_at(id, buttons, selected.map(|index| index as f32))
+}
+
+pub(super) fn selection_at(id: &'static str, buttons: Div, selected: Option<f32>) -> Div {
     let Some(selected) = selected else {
         return buttons;
     };
@@ -200,7 +212,7 @@ pub(super) fn selection(id: &'static str, buttons: Div, selected: Option<usize>)
         .flex_none()
         .child(div().absolute().inset_0().with_spring(
             id,
-            SpringAnimation::new(SELECTION).to(selected as f32),
+            SpringAnimation::new(SELECTION).to(selected),
             move |layer, position| {
                 layer.child(
                     canvas(

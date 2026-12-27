@@ -93,6 +93,7 @@ impl CastleApp {
     }
 
     pub(in crate::ui) fn reset_task_selection(&mut self, cx: &mut Context<Self>) {
+        self.tasks.swipe = None;
         self.tasks.completing.clear();
         let id = self.library_state.snapshot().and_then(|library| {
             let today = Local::now().date_naive();
@@ -339,13 +340,22 @@ impl CastleApp {
                                     ))
                                     .focus(|style| style.border_color(rgb(ACCENT)))
                                     .on_click(cx.listener(move |this, _, window, cx| {
+                                        if this.on_tablet() && this.close_task_swipe(cx) {
+                                            return;
+                                        }
                                         if this.select_task(&id, window, cx) {
                                             this.task_list_focus.focus(window, cx);
                                         }
                                     })),
                             );
                         let row = self.task_reorderable(row, task, TaskFace::Row, cx);
-                        self.task_context_menu(row, task, cx).into_any_element()
+                        let row = if self.on_tablet() {
+                            self.swipeable_task(task, row, cx)
+                        } else {
+                            row
+                        };
+                        let row = self.task_context_menu(row, task, cx).into_any_element();
+                        self.lift(SharedString::from(format!("task-target-{}", task.id)), row)
                     }
                 }
             }))

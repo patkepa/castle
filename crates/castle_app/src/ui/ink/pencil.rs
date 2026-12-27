@@ -103,7 +103,7 @@ mod ipad {
                         self.hover = next;
                         cx.notify();
                     }
-                    true
+                    next.is_some()
                 }
                 Event::Action(action, at) => {
                     if !self.focus.is_focused(window) || !window.is_window_active() {

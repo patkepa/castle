@@ -20,6 +20,21 @@ to browse other items at that level. With a menu open, hover over another
 name to switch levels. Choose **Open** to go up to that folder, or
 **Shift-click** its name to go there directly. **Esc** closes the menu.
 
+## iPad controls
+
+- Swipe left or right across the app names to switch apps. In a narrow window
+  where the icons scroll, swipe to reveal more icons and tap one to switch.
+- Swipe left on the sidebar to hide it. Swipe in from the leading edge to bring
+  it back. With the sidebar beside the page, the same edge gesture goes back
+  in your history.
+- Swipe across the calendar to move by a day, week, month or year, depending
+  on the view. Drawing mode keeps the grid available for ink.
+- Swipe a task right to complete or reopen it. Swipe left for **Edit** and
+  **Trash**. Tap **Trash**, then **Confirm** to remove the task.
+- Point at app buttons, sidebar rows and library tiles with a mouse, trackpad
+  or a hover-capable Apple Pencil to lift them. With **Reduce Motion** enabled
+  in iPad Settings, the highlight stays in place.
+
 ## Document tabs
 
 On Mac and iPad, drag the toolbar above a note, person, canvas or project

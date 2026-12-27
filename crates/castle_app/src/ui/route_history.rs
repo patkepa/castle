@@ -1,5 +1,5 @@
 use gpui::{Context, Div, Window, div, prelude::*};
-use gpui_kit::component::{Disableable, button::Button};
+use gpui_kit::component::Disableable;
 
 use super::{CastleApp, controls::icon_button};
 use crate::route::Route;
@@ -244,18 +244,28 @@ impl CastleApp {
             .child(self.route_history_button(HistoryDirection::Forward, cx))
     }
 
-    fn route_history_button(&self, direction: HistoryDirection, cx: &mut Context<Self>) -> Button {
+    fn route_history_button(
+        &self,
+        direction: HistoryDirection,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let (id, icon, label) = match direction {
             HistoryDirection::Back => ("chrome-Back", "arrow-left", "Back"),
             HistoryDirection::Forward => ("chrome-Forward", "arrow-right", "Forward"),
         };
         let enabled = self.history().step(direction).is_some() && !self.library_chooser_visible;
-        icon_button(id, icon, label, false)
+        let button = icon_button(id, icon, label, false)
+            .when(self.on_tablet(), |button| button.size(gpui::px(40.)))
             .disabled(!enabled)
             .when(!enabled, |button| button.opacity(0.45))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.traverse_route_history(direction, window, cx);
-            }))
+            }));
+        if enabled {
+            self.lift(id, button)
+        } else {
+            button.into_any_element()
+        }
     }
 }
 

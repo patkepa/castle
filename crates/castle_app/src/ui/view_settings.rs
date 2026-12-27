@@ -52,6 +52,9 @@ impl CastleApp {
         let resized = std::mem::replace(&mut self.view_settings.narrow, narrow) != narrow;
         let auto_hidden =
             self.library_state.preferences().auto_hide_sidebar && window.is_window_active();
+        if self.on_tablet() && (resized || !self.can_navigate_from_shell()) {
+            self.tablet = Default::default();
+        }
         if resized || self.library_chooser_visible || !(narrow || auto_hidden) {
             self.view_settings.sidebar_revealed = false;
         }

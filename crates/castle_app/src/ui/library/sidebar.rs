@@ -11,7 +11,7 @@ use crate::{
         icons::{icon, motion},
         library::title_case,
         preferences::preference_button,
-        sidebar::{SIDEBAR_ROW_HEIGHT, sidebar_label, sidebar_message},
+        sidebar::{sidebar_label, sidebar_message},
     },
 };
 
@@ -61,6 +61,7 @@ impl CastleApp {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.navigate(destination.clone(), cx);
                     }))
+                    .map(|row| self.lift_row(row))
             }))
             .when(!folders.is_empty(), |list| {
                 list.child(sidebar_label("Pinned folders"))
@@ -80,6 +81,7 @@ impl CastleApp {
                 self.library_context_target(row, route.clone(), true, cx)
                     .debug_selector(|| format!("pinned-folder-{}", folder.path))
                     .on_click(cx.listener(move |this, _, _, cx| this.navigate(route.clone(), cx)))
+                    .map(|row| self.lift_row(row))
             }))
     }
 
@@ -98,7 +100,7 @@ impl CastleApp {
             .id("sidebar-notes")
             .debug_selector(|| "sidebar-notes".into())
             .track_scroll(&self.focus_regions.sidebar_notes_scroll)
-            .h(SIDEBAR_ROW_HEIGHT * SIDEBAR_NOTES as f32 + bottom_space)
+            .h(self.metrics().sidebar_row * SIDEBAR_NOTES as f32 + bottom_space)
             .overflow_y_scroll()
             .px_2()
             .pb(bottom_space)
@@ -126,6 +128,7 @@ impl CastleApp {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.navigate(destination.clone(), cx);
                 }))
+                .map(|row| self.lift_row(row))
             }));
         div()
             .border_t_1()

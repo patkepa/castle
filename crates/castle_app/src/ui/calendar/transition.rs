@@ -59,6 +59,28 @@ impl CastleApp {
                 stage = stage.child(div().absolute().inset_0().occlude());
             }
         }
+        if self.on_tablet()
+            && !self.calendar_ink.on()
+            && self.calendar.form.is_none()
+            && !self.calendar.busy()
+            && self.calendar.event_drag.is_none()
+            && self.can_navigate_from_shell()
+        {
+            if let Some(dx) = self.tablet.calendar.filter(|_| !cx.reduce_motion()) {
+                page = page.w_full().left(px(dx.clamp(-104., 104.) * 0.5));
+            }
+            stage = stage.on_scroll(cx.listener(|app, event: &gpui::ScrollEvent, _, cx| {
+                let Some(dx) = crate::ui::tablet::horizontal(&mut app.tablet.calendar, event)
+                else {
+                    return;
+                };
+                cx.stop_propagation();
+                if event.touch_phase == gpui::TouchPhase::Ended && dx.abs() >= 52. {
+                    app.step_calendar(dx < 0., cx);
+                }
+                cx.notify();
+            }));
+        }
         stage
             .child(page.child(self.calendar_body(library, view, anchor, cx)))
             .children(self.calendar_ink_surface(window, cx))

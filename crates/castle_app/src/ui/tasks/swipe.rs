@@ -1,8 +1,8 @@
 //! Swiping a task row sideways, as in Mail and Reminders.
 //!
 //! A swipe to the right completes the task, or reopens a completed one, when
-//! the finger lets go past a threshold. A swipe to the left uncovers Date
-//! and Delete; a long swipe to the left deletes at once. The Taptic Engine
+//! the finger lets go past a threshold. A swipe to the left uncovers actions.
+//! Only iPhone offers a full swipe to delete with Undo. The Taptic Engine
 //! taps as the finger crosses a threshold that would act on release.
 //!
 //! GPUI locks a touch pan to its first direction, so a sideways swipe
@@ -21,7 +21,7 @@ use gpui_kit::component::{
     menu::{DropdownMenu, PopupMenuItem},
 };
 
-use super::super::form::quick::date_choices;
+use super::form::quick::date_choices;
 use crate::{
     theme::*,
     ui::{
@@ -108,22 +108,39 @@ impl RowSwipe {
 }
 
 impl CastleApp {
+    pub(super) fn swipe_open_for(&self, id: &str) -> bool {
+        self.tasks
+            .swipe
+            .as_ref()
+            .is_some_and(|swipe| swipe.id == id && swipe.is_open())
+    }
+
     fn can_swipe(&self, id: &str) -> bool {
         self.client.is_some() && !self.tasks.busy.contains(id) && !self.task_form_edits(id)
     }
 
     /// Follows a sideways pan on the row of task `id`.
-    fn phone_row_scroll(&mut self, id: &str, event: &ScrollEvent, cx: &mut Context<Self>) {
+    fn task_row_scroll(&mut self, id: &str, event: &ScrollEvent, cx: &mut Context<Self>) {
         let (ScrollSource::Touch, ScrollDelta::Pixels(delta)) = (event.source, event.delta) else {
             return;
         };
         let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
+        // A tablet keeps the inspector’s two-tap Trash confirmation, even
+        // on a full swipe. Stop at the width of the actions.
+        let confirm = self.policy().confirms_task_delete;
+        let travel = |distance: f32| {
+            if confirm {
+                distance.max(-ACTIONS)
+            } else {
+                distance
+            }
+        };
         match event.touch_phase {
             TouchPhase::Started => {
                 if dx == 0. || dy != 0. {
                     // Scrolling the list puts any open row away.
                     if dy != 0. {
-                        self.close_phone_swipe(cx);
+                        self.close_task_swipe(cx);
                     }
                     return;
                 }
@@ -137,8 +154,11 @@ impl CastleApp {
                     .as_ref()
                     .filter(|swipe| swipe.id == id && !swipe.dragging)
                     .map_or(0., |swipe| swipe.to);
-                let travel = rest + dx;
+                let travel = travel(rest + dx);
                 let started_open = rest < 0.;
+                if confirm && !started_open {
+                    self.tasks.pending_delete = None;
+                }
                 self.tasks.swipe = Some(RowSwipe {
                     id: id.to_owned(),
                     travel,
@@ -161,7 +181,7 @@ impl CastleApp {
                     return;
                 };
                 cx.stop_propagation();
-                swipe.travel += dx;
+                swipe.travel = travel(swipe.travel + dx);
                 let now = release(swipe.travel, swipe.started_open);
                 if now != swipe.armed {
                     let acts = |release| matches!(release, Release::Complete | Release::Delete);
@@ -178,14 +198,14 @@ impl CastleApp {
                     };
                 }
                 if event.touch_phase != TouchPhase::Moved {
-                    self.release_phone_swipe(cx);
+                    self.release_task_swipe(cx);
                 }
                 cx.notify();
             }
         }
     }
 
-    fn release_phone_swipe(&mut self, cx: &mut Context<Self>) {
+    fn release_task_swipe(&mut self, cx: &mut Context<Self>) {
         self.tasks.swipe_serial += 1;
         let serial = self.tasks.swipe_serial;
         let Some(swipe) = self.tasks.swipe.as_mut() else {
@@ -201,15 +221,34 @@ impl CastleApp {
             Release::Close | Release::Complete => 0.,
         };
         let id = swipe.id.clone();
-        match swipe.armed {
+        let armed = swipe.armed;
+        match armed {
+            Release::Complete if self.on_tablet() => {
+                if self.can_swipe(&id)
+                    && let Some(task) = self
+                        .library_state
+                        .snapshot()
+                        .and_then(|library| library.tasks.iter().find(|task| task.id == id))
+                {
+                    let status = if task.status == TaskStatus::Done {
+                        TaskStatus::Todo
+                    } else {
+                        TaskStatus::Done
+                    };
+                    self.change_task_status(id, status, cx);
+                }
+            }
             Release::Complete => self.toggle_phone_task_done(id, cx),
             Release::Delete => self.request_delete_task(id, cx),
+            Release::Close if self.tasks.pending_delete.as_ref() == Some(&id) => {
+                self.tasks.pending_delete = None;
+            }
             Release::Open | Release::Close => {}
         }
     }
 
     /// Slides an open row shut, returning whether one was open.
-    pub(super) fn close_phone_swipe(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn close_task_swipe(&mut self, cx: &mut Context<Self>) -> bool {
         self.tasks.swipe_serial += 1;
         let serial = self.tasks.swipe_serial;
         let Some(swipe) = self.tasks.swipe.as_mut().filter(|swipe| swipe.is_open()) else {
@@ -220,6 +259,9 @@ impl CastleApp {
         } else {
             swipe.to
         };
+        if self.tasks.pending_delete.as_ref() == Some(&swipe.id) {
+            self.tasks.pending_delete = None;
+        }
         swipe.to = 0.;
         swipe.dragging = false;
         swipe.serial = serial;
@@ -229,7 +271,7 @@ impl CastleApp {
 
     /// Puts `row` on a track that slides sideways, over the actions a swipe
     /// uncovers.
-    pub(super) fn phone_swipeable(
+    pub(super) fn swipeable_task(
         &self,
         task: &Task,
         row: Stateful<Div>,
@@ -248,11 +290,14 @@ impl CastleApp {
         };
         let armed = swipe.map(|swipe| swipe.armed);
         let row = row.relative().w_full();
+        let row = row.when(self.on_tablet() && !self.task_selected(&id), |row| {
+            row.bg(rgb(CANVAS))
+        });
         let row = match swipe {
             Some(swipe) if swipe.dragging => row.left(px(offset(swipe.travel))).into_any_element(),
             Some(swipe) => row
                 .with_spring(
-                    SharedString::from(format!("phone-swipe-settle-{}", swipe.serial)),
+                    SharedString::from(format!("task-swipe-settle-{}", swipe.serial)),
                     SpringAnimation::new(SETTLE)
                         .to(swipe.to)
                         .from(swipe.from)
@@ -263,13 +308,13 @@ impl CastleApp {
             None => row.into_any_element(),
         };
         div()
-            .id(SharedString::from(format!("phone-swipe-{id}")))
+            .id(SharedString::from(format!("task-swipe-{id}")))
             .relative()
             .flex_none()
             .w_full()
             .overflow_hidden()
             .on_scroll(cx.listener(move |this, event: &ScrollEvent, _, cx| {
-                this.phone_row_scroll(&id, event, cx);
+                this.task_row_scroll(&id, event, cx);
             }))
             .when(leading, |track| {
                 track.child(leading_action(
@@ -283,8 +328,8 @@ impl CastleApp {
             .child(row)
     }
 
-    /// Date and Delete, uncovered by a swipe to the left. Past the point
-    /// where letting go deletes, Delete alone fills the space.
+    /// On iPad the actions use the existing inspector and Trash confirmation.
+    /// On iPhone, a long swipe replaces the date menu with Delete.
     fn trailing_actions(&self, task: &Task, deleting: bool, cx: &mut Context<Self>) -> Div {
         let layer = div()
             .absolute()
@@ -298,13 +343,48 @@ impl CastleApp {
                 .pr_6()
                 .child(action_label("trash", "Delete"));
         }
+        if self.on_tablet() {
+            // While the row springs shut, paint the colors underneath it but
+            // remove the covered buttons from hit testing and VoiceOver.
+            if !self.swipe_open_for(&task.id) {
+                return layer
+                    .child(div().w(px(ACTION)).h_full().bg(rgb(DATE)))
+                    .child(div().w(px(ACTION)).h_full());
+            }
+            let edit = task.id.clone();
+            let trash = task.id.clone();
+            let confirm = self.tasks.pending_delete.as_deref() == Some(&trash);
+            let label = if confirm { "Confirm" } else { "Trash" };
+            return layer
+                .child(
+                    action_button("swipe-edit", DATE, cx)
+                        .accessibility_label(format!("Edit {}", task.title))
+                        .child(action_label("edit", "Edit"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.close_task_swipe(cx);
+                            this.open_task_form(Some(&edit), window, cx);
+                        })),
+                )
+                .child(
+                    action_button("swipe-trash", DELETE, cx)
+                        .debug_selector(|| "swipe-trash".into())
+                        .accessibility_label(format!("{label} {}", task.title))
+                        .child(action_label("trash", label))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.request_delete_task(trash.clone(), cx);
+                            if confirm {
+                                this.close_task_swipe(cx);
+                            }
+                        })),
+                );
+        }
         let delete = {
             let id = task.id.clone();
             action_button("phone-swipe-delete", DELETE, cx)
                 .accessibility_label(format!("Delete {}", task.title))
                 .child(action_label("trash", "Delete"))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.close_phone_swipe(cx);
+                    this.close_task_swipe(cx);
                     this.request_delete_task(id.clone(), cx);
                 }))
         };
@@ -327,7 +407,7 @@ impl CastleApp {
                         let id = id.clone();
                         menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
                             let _ = app.update(cx, |view, cx| {
-                                view.close_phone_swipe(cx);
+                                view.close_task_swipe(cx);
                                 view.set_phone_task_date(&id, date, label, cx);
                             });
                         }))
@@ -339,10 +419,10 @@ impl CastleApp {
                     .item(
                         PopupMenuItem::new("Pick a date…").on_click(move |_, window, cx| {
                             let _ = app.update(cx, |view, cx| {
-                                view.close_phone_swipe(cx);
+                                view.close_task_swipe(cx);
                                 view.open_phone_task_detail(
                                     &id,
-                                    Some(super::DetailRow::Due),
+                                    Some(super::phone::DetailRow::Due),
                                     window,
                                     cx,
                                 );

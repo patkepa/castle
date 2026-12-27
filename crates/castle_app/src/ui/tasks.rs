@@ -13,6 +13,7 @@ mod transitions;
 pub(crate) use reminders::install_task_notifications;
 pub(super) mod relations;
 mod sidebar;
+mod swipe;
 mod toolbar;
 
 use std::collections::{HashMap, HashSet};
@@ -64,8 +65,8 @@ pub(super) struct TasksState {
     drafts: HashMap<String, phone::TaskDraft>,
     /// A mutation reply can arrive before its ContentChanged event.
     acknowledged: HashMap<String, castle_runtime::TaskMutationResult>,
-    /// The phone row being swiped, or the last one, while it settles.
-    swipe: Option<phone::RowSwipe>,
+    /// The task row being swiped, or the last one, while it settles.
+    swipe: Option<swipe::RowSwipe>,
     swipe_serial: u64,
     form: Option<form::TaskForm>,
     forms: form::FormRecovery,
@@ -95,6 +96,7 @@ impl TasksState {
     /// controls, leaving the selected row and scroll position intact.
     pub(super) fn leave(&mut self) {
         self.completing.clear();
+        self.swipe = None;
         self.reveal_selection.set(false);
         self.keyboard_landing = None;
         self.card_drag = None;
@@ -475,8 +477,13 @@ impl CastleApp {
         {
             self.delete_task(task_id, cx);
         } else {
+            // The revealed Trash button changes to Confirm in place. Adding
+            // a banner above the list would move it away from the finger.
+            if !self.swipe_open_for(&task_id) {
+                self.tasks.notice =
+                    Some("Choose Confirm move to Trash to remove this task.".into());
+            }
             self.tasks.pending_delete = Some(task_id);
-            self.tasks.notice = Some("Choose Confirm move to Trash to remove this task.".into());
             cx.notify();
         }
     }

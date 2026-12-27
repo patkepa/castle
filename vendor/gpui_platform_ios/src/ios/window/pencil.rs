@@ -4,14 +4,13 @@ use super::{IosWindowState, MetalView, touch_force, touch_id, touch_phase};
 use gpui::{Pixels, PlatformInput, Point, TouchEvent, TouchId, TouchPhase, Window, point, px};
 use objc2::{
     DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::ProtocolObject,
-    sel,
 };
-use objc2_foundation::{NSArray, NSNumber, NSObject, NSObjectProtocol, NSSet};
+use objc2_foundation::{NSObject, NSObjectProtocol, NSSet};
 use objc2_ui_kit::{
-    UIDevice, UIEvent, UIGestureRecognizerState, UIHoverGestureRecognizer, UIPencilHoverPose,
-    UIPencilInteraction, UIPencilInteractionDelegate, UIPencilInteractionPhase,
-    UIPencilInteractionSqueeze, UIPencilInteractionTap, UIPencilPreferredAction as Action,
-    UISelectionFeedbackGenerator, UITouch, UITouchType, UIUserInterfaceIdiom, UIView,
+    UIDevice, UIEvent, UIHoverGestureRecognizer, UIPencilHoverPose, UIPencilInteraction,
+    UIPencilInteractionDelegate, UIPencilInteractionPhase, UIPencilInteractionSqueeze,
+    UIPencilInteractionTap, UIPencilPreferredAction as Action, UISelectionFeedbackGenerator,
+    UITouch, UITouchType, UIUserInterfaceIdiom, UIView,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
@@ -67,6 +66,26 @@ pub(super) struct Handler {
 }
 
 impl Handler {
+    pub(super) fn drawing(&self) -> bool {
+        self.claimed.get().is_some()
+    }
+
+    /// Let the drawing surface own the nib preview over its page. Outside it
+    /// the same Pencil can point at ordinary controls.
+    pub(super) fn hover(&self, hover: &UIHoverGestureRecognizer, show: bool) -> bool {
+        (self.send)(Event::Hover(show.then(|| {
+            let view = hover.view();
+            let p = hover.locationInView(view.as_deref());
+            Sample {
+                position: point(px(p.x as f32), px(p.y as f32)),
+                angle: (hover.azimuthAngleInView(view.as_deref()) + hover.rollAngle()) as f32,
+                altitude: hover.altitudeAngle() as f32,
+                force: None,
+                index: None,
+            }
+        })))
+    }
+
     pub(super) fn handle(
         &self,
         window: &IosWindowState,
@@ -164,26 +183,6 @@ define_class!(
         }
     }
 
-    impl Delegate {
-        #[unsafe(method(handlePencilHover:))]
-        fn hover(&self, hover: &UIHoverGestureRecognizer) {
-            let handler = self.ivars();
-            if handler.claimed.get().is_some() { return; }
-            let show = matches!(hover.state(), UIGestureRecognizerState::Began | UIGestureRecognizerState::Changed)
-                && UIPencilInteraction::prefersHoverToolPreview(self.mtm());
-            (handler.send)(Event::Hover(show.then(|| {
-                let view = hover.view();
-                let p = hover.locationInView(view.as_deref());
-                Sample {
-                    position: point(px(p.x as f32), px(p.y as f32)),
-                    angle: (hover.azimuthAngleInView(view.as_deref()) + hover.rollAngle()) as f32,
-                    altitude: hover.altitudeAngle() as f32,
-                    force: None,
-                    index: None,
-                }
-            })));
-        }
-    }
 );
 
 impl Delegate {
@@ -214,7 +213,7 @@ impl Delegate {
     }
 }
 
-fn ipad() -> Option<objc2::MainThreadMarker> {
+pub(in crate::ios) fn ipad() -> Option<objc2::MainThreadMarker> {
     let mtm = gpui_platform_apple::main_thread_marker()?;
     (UIDevice::currentDevice(mtm).userInterfaceIdiom() == UIUserInterfaceIdiom::Pad).then_some(mtm)
 }
@@ -229,12 +228,10 @@ pub struct Subscription {
     view: Retained<MetalView>,
     _delegate: Retained<Delegate>,
     interaction: Retained<UIPencilInteraction>,
-    hover: Retained<UIHoverGestureRecognizer>,
 }
 
 impl Drop for Subscription {
     fn drop(&mut self) {
-        self.view.removeGestureRecognizer(&self.hover);
         self.view
             .removeInteraction(ProtocolObject::from_ref(&*self.interaction));
     }
@@ -269,23 +266,9 @@ pub fn listen(window: &Window, send: impl Fn(Event) -> bool + 'static) -> Option
         ProtocolObject::from_ref(&*delegate),
     );
     view.addInteraction(ProtocolObject::from_ref(&*interaction));
-    // SAFETY: Delegate implements this selector for a UIHoverGestureRecognizer.
-    let hover = unsafe {
-        UIHoverGestureRecognizer::initWithTarget_action(
-            UIHoverGestureRecognizer::alloc(mtm),
-            Some(&delegate),
-            Some(sel!(handlePencilHover:)),
-        )
-    };
-    hover.setAllowedTouchTypes(&NSArray::from_retained_slice(&[
-        NSNumber::numberWithInteger(UITouchType::Pencil.0),
-    ]));
-    hover.setCancelsTouchesInView(false);
-    view.addGestureRecognizer(&hover);
     Some(Subscription {
         view,
         _delegate: delegate,
         interaction,
-        hover,
     })
 }
