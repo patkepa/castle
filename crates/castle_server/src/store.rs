@@ -699,6 +699,7 @@ async fn run(db: &Connection, credential: &str, request: Request) -> Result<Valu
                     .await?;
             }
         }
+        Request::Present { .. } | Request::WatchPresence { .. } => bail!("Presence is ephemeral"),
         Request::SignIn { .. } | Request::PairDevice { .. } | Request::CancelPairing { .. } => {
             bail!("Unexpected sign-in")
         }

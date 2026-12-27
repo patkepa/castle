@@ -125,7 +125,7 @@ async fn pair_from_loopback_sync_over_iroh_reconnect_and_revoke() -> Result<()> 
             Client::use_iroh_endpoint(endpoint.clone())?;
             let storage = Builder::new_local(":memory:").build().await?;
             let db = Rc::new(Mutex::new(storage.connect()?));
-            let (changes, _) = tokio::sync::broadcast::channel(16);
+            let changes = Changes::default();
             let host = desktop(db.clone(), id, changes.clone()).await?;
             tokio::task::spawn_local(serve(server.clone(), db.clone(), changes.clone()));
             let (host, phone) = tokio::task::spawn_blocking(move || -> Result<_> {
@@ -181,10 +181,25 @@ async fn pair_from_loopback_sync_over_iroh_reconnect_and_revoke() -> Result<()> 
                 })?;
                 assert_eq!(page.len(), 1);
                 assert_eq!(page[0].change, change);
+                let host = Arc::new(host);
+                let phone = Arc::new(phone);
+                live_pair(host.clone(), phone.clone())?;
                 let devices: Vec<DeviceInfo> = phone.call(&Rpc::Devices)?;
                 let device = devices.into_iter().find(|d| d.current).unwrap().id;
                 host.call::<bool>(&Rpc::Revoke { device })?;
                 assert!(castle_sync::is_unauthorized(&phone.projects().unwrap_err()));
+                let watch = Rpc::WatchPresence {
+                    project: "a".repeat(32),
+                    after: None,
+                };
+                assert!(castle_sync::is_unauthorized(
+                    &phone.call::<castle_sync::PresencePage>(&watch).unwrap_err()
+                ));
+                assert!(
+                    host.call::<castle_sync::PresencePage>(&watch)?
+                        .peers
+                        .is_empty()
+                );
                 Ok(())
             })
             .await??;
@@ -193,4 +208,126 @@ async fn pair_from_loopback_sync_over_iroh_reconnect_and_revoke() -> Result<()> 
             Ok(())
         })
         .await
+}
+
+/// Exercise the same watch + owner wake loop that drives the two open apps.
+/// These disposable clients never touch the user's Keychain.
+fn live_pair(host: Arc<Client>, ipad: Arc<Client>) -> Result<()> {
+    use castle_project::{CloudPoller, Library, Project, SyncUpdate};
+    use castle_sync::{LiveView, NoteCaret, PresencePage};
+    use std::{fs, sync::mpsc};
+
+    let project = "a".repeat(32);
+    let watch = |after| Rpc::WatchPresence {
+        project: project.clone(),
+        after,
+    };
+    let initial: PresencePage = host.call(&watch(None))?;
+    assert!(initial.peers.is_empty());
+    let first = serde_json::json!({"id":"stroke","kind":"pen","points":"10,20 30,40","color":"#55bbff","version":1,"width":2});
+    let drawing = LiveView::Canvas {
+        path: "test.canvas".into(),
+        cursor: Some((30., 40.)),
+        ink: vec![first.clone()],
+    };
+    let present = |session: &str, view| Rpc::Present {
+        project: project.clone(),
+        session: session.repeat(32),
+        view,
+    };
+    // A watch woken by a peer has no dependency on the durable cursor.
+    let pending = watch(Some(initial.version));
+    let reader = host.clone();
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = send.send(reader.call::<PresencePage>(&pending));
+    });
+    ipad.call::<bool>(&present("1", Some(drawing.clone())))?;
+    let preview = receive.recv_timeout(Duration::from_secs(2))??;
+    assert_eq!(preview.peers.len(), 1);
+    assert_eq!(preview.peers[0].view, drawing);
+    assert_eq!(preview.peers[0].label, "iPhone");
+    assert!(ipad.call::<PresencePage>(&watch(None))?.peers.is_empty());
+    let note = LiveView::Note {
+        id: "notes/mobile".into(),
+        caret: Some(NoteCaret {
+            block: 1,
+            cell: None,
+            offset: 2,
+            upstream: false,
+        }),
+    };
+    host.call::<bool>(&present("2", Some(note.clone())))?;
+    assert_eq!(ipad.call::<PresencePage>(&watch(None))?.peers[0].view, note);
+    let history: Vec<castle_sync::Revision> = ipad.call(&Rpc::Pull {
+        project: project.clone(),
+        after: 0,
+    })?;
+    assert_eq!(history.len(), 1, "presence must not create revisions");
+
+    let dir = tempfile::tempdir()?;
+    let (desktop, tablet) = (
+        dir.path().join("Mac.castle"),
+        dir.path().join("iPad.castle"),
+    );
+    let root = dir.path().join("source");
+    fs::create_dir_all(root.join("canvas"))?;
+    fs::create_dir_all(root.join("notes"))?;
+    fs::write(
+        root.join("canvas/test.canvas"),
+        r#"{"nodes":[],"edges":[]}"#,
+    )?;
+    fs::write(root.join("notes/a.md"), "Before\n")?;
+    Project::import(&root, &desktop)?;
+    let mut origin = Project::open(&desktop)?;
+    origin.publish(&host, "Whiteboard")?;
+    Project::download(&ipad, &origin.project_id()?, &tablet)?;
+    drop(origin);
+    let mut libraries = [Library::open(&desktop)?, Library::open(&tablet)?];
+    let (wake, events) = mpsc::channel();
+    let mut pollers = [host, ipad]
+        .into_iter()
+        .enumerate()
+        .map(|(index, client)| {
+            let sender = wake.clone();
+            CloudPoller::new(move || {
+                let _ = sender.send(index);
+            })
+            .with_client(client)
+        })
+        .collect::<Vec<_>>();
+    for (poller, library) in pollers.iter_mut().zip(&mut libraries) {
+        poller.tick(library)?;
+    }
+    for _ in 0..2 {
+        let device = events.recv_timeout(Duration::from_secs(3))?;
+        pollers[device].tick(&mut libraries[device])?;
+        assert!(pollers[device].error.is_none());
+    }
+    let board = serde_json::json!({"nodes":[],"edges":[],"castleDrawings":[first]}).to_string();
+    for (writer, path, source) in [
+        (1, "canvas/test.canvas", board.as_str()),
+        (0, "notes/a.md", "Live\n"),
+    ] {
+        let reader = 1 - writer;
+        let file = libraries[reader].root().join(path);
+        fs::write(libraries[writer].root().join(path), source)?;
+        libraries[writer].commit_live_edit()?;
+        pollers[writer].tick(&mut libraries[writer])?;
+        // No reconnect or periodic fallback. Only worker notifications.
+        loop {
+            let device = events.recv_timeout(Duration::from_secs(3))?;
+            let update = pollers[device].tick_update(&mut libraries[device])?;
+            ensure!(
+                pollers[device].error.is_none(),
+                "{:?}",
+                pollers[device].error
+            );
+            if device == reader && update == SyncUpdate::ReplacedFile(path.into()) {
+                break;
+            }
+        }
+        assert_eq!(fs::read_to_string(file)?, source);
+    }
+    Ok(())
 }

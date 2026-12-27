@@ -334,6 +334,13 @@ impl CastleApp {
     }
 
     fn apply_runtime_event(&mut self, event: RuntimeEvent, cx: &mut Context<Self>) {
+        if let RuntimeEvent::FilesSynced { epoch, path } = event {
+            if self.library_state.active_epoch() == Some(epoch) {
+                self.synced_canvas(path.as_deref(), cx);
+                self.synced_sheet(path.as_deref(), cx);
+            }
+            return;
+        }
         let opened_library = match &event {
             RuntimeEvent::LibraryReady { snapshot, .. } => Some(snapshot.project_path.clone()),
             _ => None,

@@ -73,6 +73,22 @@ enum OpenSheet {
 }
 
 impl CastleApp {
+    pub(super) fn synced_sheet(&mut self, changed: Option<&str>, cx: &mut Context<Self>) {
+        if changed.is_some_and(|path| !path.starts_with("sheets/")) {
+            return;
+        }
+        self.sheets.files = None;
+        if let Route::Sheet(parts) = &self.route
+            && self.sheets.local_path.is_none()
+            && !self.sheets.opening
+            && !self.sheet_has_unsaved(cx)
+            && changed.is_none_or(|path| path == format!("sheets/{}", parts.join("/")))
+        {
+            self.sheets.requested = false;
+        }
+        cx.notify();
+    }
+
     fn install_sheet_document(&mut self, document: SpreadsheetDocument, cx: &mut Context<Self>) {
         let document = Arc::new(document);
         self.sheets.history.reset(document.clone());
@@ -161,6 +177,9 @@ impl CastleApp {
                     return;
                 }
                 this.sheets.opening = false;
+                if this.sheet_has_unsaved(cx) {
+                    return;
+                }
                 match result {
                     Ok((document, local_path)) => {
                         this.sheets.local_path = local_path;

@@ -133,6 +133,20 @@ impl Mark {
         self.kind != Kind::Arrow || (self.points.len() == 2 && self.points[0] != self.points[1])
     }
 
+    /// Keep a full centerline in each preview, even if a long gesture needs
+    /// fewer samples on the wire. The committed mark always uses every point.
+    pub(in crate::ui) fn preview(&self, id: &str) -> Value {
+        const LIMIT: usize = 512;
+        if self.points.len() <= LIMIT {
+            return self.write(id);
+        }
+        let mut sample = Self::new(self.kind, self.color, self.width, self.points[0]);
+        let indices = (0..LIMIT).map(|i| i * (self.points.len() - 1) / (LIMIT - 1));
+        sample.points = indices.clone().map(|i| self.points[i]).collect();
+        sample.nibs = indices.filter_map(|i| self.nibs.get(i).copied()).collect();
+        sample.write(id)
+    }
+
     // SVG-style point pairs keep long strokes compact even in pretty-printed
     // JSON and avoid allocating two JSON values per sample in every undo step.
     pub(in crate::ui) fn write(&self, id: &str) -> Value {

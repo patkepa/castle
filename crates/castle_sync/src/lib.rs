@@ -1,12 +1,17 @@
 //! Wire types shared by replicas and the sync service.
+mod canvas;
 mod credentials;
 mod drawings;
 mod frontmatter;
 mod pairing;
 mod peer;
+mod presence;
+pub use canvas::merge_canvas;
 pub use drawings::{drawing_identity, is_drawing};
+pub use frontmatter::merge_markdown;
 pub use pairing::{PAIRING_SECONDS, PairingDevice, PairingLink, PairingStatus};
 pub use peer::{ALPN as IROH_ALPN, relay_mode as iroh_relay_mode};
+pub use presence::{LivePeer, LiveView, NoteCaret, PresencePage};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -135,7 +140,7 @@ fn merge_lines(base: &str, local: &str, remote: &str, prefer_local: bool) -> Opt
 // A line merge can splice coordinates (or any other structured value)
 // from two independently valid documents. Inspect all three revisions,
 // including before a rename or removal of the last widget.
-fn has_canvas_elements(entries: [&Entry; 3]) -> bool {
+fn structured_canvas(entries: [&Entry; 3]) -> bool {
     entries.iter().any(|entry| {
         entry
             .path
@@ -149,9 +154,13 @@ fn has_canvas_elements(entries: [&Entry; 3]) -> bool {
             // Be conservative for malformed or unusually deeply nested data.
             return true;
         };
-        value["nodes"]
-            .as_array()
-            .is_some_and(|nodes| nodes.iter().any(|node| node.get("castleElement").is_some()))
+        value.get("edges").is_some()
+            || value.get("castleDrawings").is_some()
+            || value["nodes"].as_array().is_some_and(|nodes| {
+                nodes.iter().any(|node| {
+                    node.get("castleElement").is_some() || node.get("castleDrawings").is_some()
+                })
+            })
     })
 }
 
@@ -196,15 +205,19 @@ pub fn reconcile(
     let path = field(&b.path, &l.path, &r.path)?;
     let content = if let Some(value) = field(&b.content, &l.content, &r.content) {
         value
-    } else if has_canvas_elements([b, l, r]) {
-        return None;
     } else if let (
-        Content::Text { source: b },
-        Content::Text { source: l },
-        Content::Text { source: r },
+        Content::Text { source: before },
+        Content::Text { source: mine },
+        Content::Text { source: theirs },
     ) = (&b.content, &l.content, &r.content)
     {
-        let source = frontmatter::merge(b, l, r, false)?;
+        let source = if structured_canvas([b, l, r]) {
+            canvas::reconcile(before, mine, theirs)?
+        } else if path.ends_with(".md") {
+            merge_markdown(before, mine, theirs)?
+        } else {
+            frontmatter::merge(before, mine, theirs, false)?
+        };
         if source.len() > MAX_DOCUMENT_BYTES {
             return None;
         }
@@ -225,7 +238,7 @@ pub fn resolve_overlap(
     let (Some(b), Some(p), Some(o)) = (base, preferred.as_ref(), other.as_ref()) else {
         return preferred;
     };
-    if has_canvas_elements([b, p, o]) {
+    if structured_canvas([b, p, o]) {
         return preferred;
     }
     if let (
@@ -393,6 +406,15 @@ pub enum Request {
     Watch {
         project: String,
         after: i64,
+    },
+    Present {
+        project: String,
+        session: String,
+        view: Option<LiveView>,
+    },
+    WatchPresence {
+        project: String,
+        after: Option<u64>,
     },
     History {
         project: String,
@@ -564,18 +586,25 @@ impl Client {
         &self.endpoint
     }
     pub fn call<T: serde::de::DeserializeOwned>(&self, request: &Request) -> anyhow::Result<T> {
-        let pairing = matches!(
-            request,
+        let (timeout, limit) = match request {
             Request::StartPairing
-                | Request::PairDevice { .. }
-                | Request::CheckPairing { .. }
-                | Request::ApprovePairing { .. }
-                | Request::CancelPairing { .. }
-        );
+            | Request::PairDevice { .. }
+            | Request::CheckPairing { .. }
+            | Request::ApprovePairing { .. }
+            | Request::CancelPairing { .. } => (15, 4096),
+            Request::Present { .. } | Request::WatchPresence { .. } => (12, 2 * 1024 * 1024),
+            _ => (60, 256 * 1024 * 1024),
+        };
         let data = serde_json::to_vec(request)?;
         let agent = match &self.transport {
             Transport::Iroh(id) => {
-                let body = peer::call(*id, &self.credential, data, pairing)?;
+                let body = peer::call(
+                    *id,
+                    &self.credential,
+                    data,
+                    std::time::Duration::from_secs(timeout),
+                    limit,
+                )?;
                 return Ok(serde_json::from_slice(&body)?);
             }
             Transport::Http(agent) => agent,
@@ -586,7 +615,7 @@ impl Client {
         if !self.credential.is_empty() {
             req = req.header("authorization", format!("Bearer {}", self.credential));
         }
-        if pairing {
+        if timeout < 60 {
             req = req
                 .config()
                 .timeout_global(Some(std::time::Duration::from_secs(12)))
@@ -598,7 +627,7 @@ impl Client {
             response
                 .body_mut()
                 .with_config()
-                .limit(if pairing { 4096 } else { 256 * 1024 * 1024 })
+                .limit(limit as u64)
                 .reader(),
         )?)
     }

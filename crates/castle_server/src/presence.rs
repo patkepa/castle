@@ -1,0 +1,328 @@
+//! One transient view per authenticated device and project. The hub lives
+//! alongside the server (shared by HTTP, Iroh and the desktop host).
+use super::*;
+use castle_sync::{LivePeer, LiveView, PresencePage, digest, valid_id};
+use serde_json::Value;
+use std::{cell::RefCell, collections::BTreeMap, time::Instant};
+use tokio::sync::broadcast;
+
+const TTL: Duration = Duration::from_secs(10);
+const MAX_PEERS: usize = 32;
+
+struct Device {
+    id: String,
+    label: String,
+    can_draw: bool,
+}
+
+// Do not expose a device's account-management ID across projects.
+fn peer_id(project: &str, device: &str) -> String {
+    digest(format!("{project}/{device}").as_bytes())[..16].into()
+}
+
+async fn access(db: &Mutex<Connection>, credential: &str, project: &str) -> Result<Device> {
+    ensure!(valid_id(project, 32), "Invalid project");
+    let db = db.lock().await;
+    let row = db.query(
+        "SELECT d.id,d.label,m.role FROM device d LEFT JOIN member m ON m.account=d.account AND m.project=? WHERE d.credential=?",
+        turso::params![project, digest(credential.as_bytes())],
+    ).await?.next().await?.context("Sign in required")?;
+    let role = row
+        .get::<Option<String>>(2)?
+        .context("Project access denied")?;
+    let id = row.get::<String>(0)?;
+    let label = row.get::<String>(1)?;
+    Ok(Device {
+        id: peer_id(project, &id),
+        label: label
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(48)
+            .collect(),
+        can_draw: role != "viewer",
+    })
+}
+
+struct Entry {
+    session: String,
+    peer: LivePeer,
+    expires: Instant,
+}
+
+#[derive(Default)]
+struct Room {
+    entries: BTreeMap<String, Entry>,
+    version: u64,
+}
+
+#[derive(Default)]
+struct State {
+    rooms: BTreeMap<String, Room>,
+    sequence: u64,
+}
+
+pub(super) struct Presence {
+    state: RefCell<State>,
+    // No frames in the queue. A lagging watcher just gets the latest snapshot.
+    changed: broadcast::Sender<(String, String)>,
+}
+
+impl Default for Presence {
+    fn default() -> Self {
+        Self {
+            state: RefCell::default(),
+            changed: broadcast::channel(128).0,
+        }
+    }
+}
+
+impl Presence {
+    pub fn membership_changed(&self, project: String) {
+        // Recheck viewers and writers on the next heartbeat.
+        self.state.borrow_mut().rooms.remove(&project);
+        let _ = self.changed.send((project, String::new()));
+    }
+
+    pub fn revoke(&self, device: &str) {
+        let State { rooms, sequence } = &mut *self.state.borrow_mut();
+        for (project, room) in rooms {
+            if room.entries.remove(&peer_id(project, device)).is_some() {
+                *sequence += 1;
+                room.version = *sequence;
+            }
+        }
+        // A sleeping reader may have no published view. Wake it to
+        // recheck authorization before returning any more data.
+        let _ = self.changed.send(Default::default());
+    }
+
+    fn expire(&self, now: Instant) {
+        let State { rooms, sequence } = &mut *self.state.borrow_mut();
+        rooms.retain(|project, room| {
+            let count = room.entries.len();
+            room.entries.retain(|_, entry| entry.expires > now);
+            if count != room.entries.len() {
+                *sequence += 1;
+                room.version = *sequence;
+                let _ = self.changed.send((project.clone(), String::new()));
+            }
+            !room.entries.is_empty()
+        });
+    }
+
+    pub async fn present(
+        &self,
+        db: &Mutex<Connection>,
+        credential: &str,
+        project: String,
+        session: String,
+        view: Option<LiveView>,
+    ) -> Result<Value> {
+        ensure!(valid_id(&session, 32), "Invalid presence session");
+        let device = access(db, credential, &project).await?;
+        let now = Instant::now();
+        self.expire(now);
+        let State { rooms, sequence } = &mut *self.state.borrow_mut();
+        if let Some(mut view) = view {
+            ensure!(view.valid(), "Invalid presence");
+            if let LiveView::Canvas { ink, .. } = &mut view
+                && !device.can_draw
+            {
+                ink.clear();
+            }
+            ensure!(
+                rooms.len() < 128 || rooms.contains_key(&project),
+                "Presence busy"
+            );
+            let room = rooms.entry(project.clone()).or_default();
+            if let Some(entry) = room.entries.get_mut(&device.id) {
+                if entry.peer.view == view {
+                    entry.session = session;
+                    entry.expires = now + TTL;
+                    return Ok(json!(true));
+                }
+            } else {
+                ensure!(room.entries.len() < MAX_PEERS, "Presence busy");
+            }
+            room.entries.insert(
+                device.id.clone(),
+                Entry {
+                    session,
+                    expires: now + TTL,
+                    peer: LivePeer {
+                        id: device.id.clone(),
+                        label: device.label,
+                        view,
+                    },
+                },
+            );
+        } else {
+            // A late close from a previous project window must not evict a new one.
+            let Some(room) = rooms.get_mut(&project) else {
+                return Ok(json!(true));
+            };
+            if room
+                .entries
+                .get(&device.id)
+                .is_none_or(|entry| entry.session != session)
+            {
+                return Ok(json!(true));
+            }
+            room.entries.remove(&device.id);
+        }
+        *sequence += 1;
+        rooms.get_mut(&project).unwrap().version = *sequence;
+        let _ = self.changed.send((project, device.id));
+        Ok(json!(true))
+    }
+
+    fn version(&self, project: &str) -> u64 {
+        self.state
+            .borrow()
+            .rooms
+            .get(project)
+            .map_or(0, |room| room.version)
+    }
+
+    pub async fn watch(
+        &self,
+        db: &Mutex<Connection>,
+        credential: &str,
+        project: String,
+        after: Option<u64>,
+    ) -> Result<Value> {
+        let mut events = self.changed.subscribe();
+        let mut reader = access(db, credential, &project).await?;
+        self.expire(Instant::now());
+        if after == Some(self.version(&project)) {
+            let _ = tokio::time::timeout(Duration::from_secs(5), async {
+                while let Ok((room, sender)) = events.recv().await {
+                    if room.is_empty() || room == project && sender != reader.id {
+                        break;
+                    }
+                }
+            })
+            .await;
+            reader = access(db, credential, &project).await?;
+            self.expire(Instant::now());
+        }
+        let peers = self
+            .state
+            .borrow()
+            .rooms
+            .get(&project)
+            .into_iter()
+            .flat_map(|room| room.entries.values())
+            .filter(|entry| entry.peer.id != reader.id)
+            .map(|entry| entry.peer.clone())
+            .collect();
+        Ok(serde_json::to_value(PresencePage {
+            version: self.version(&project),
+            peers,
+        })?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use castle_sync::Request;
+
+    #[tokio::test]
+    async fn private_presence_expires_and_late_departures_do_not_remove_a_new_session() -> Result<()>
+    {
+        let storage = Builder::new_local(":memory:").build().await?;
+        let mut connection = storage.connect()?;
+        store::init(&connection).await?;
+        let mut tokens = Vec::new();
+        for user in ["writer", "writer", "stranger"] {
+            let ticket = store::login_ticket(&connection, user).await?;
+            let result = store::handle(
+                &mut connection,
+                "",
+                Request::SignIn {
+                    ticket,
+                    device: user.into(),
+                },
+            )
+            .await?;
+            tokens.push(result["token"].as_str().unwrap().to_owned());
+        }
+        let project = "b".repeat(32);
+        let other = "c".repeat(32);
+        for id in [&project, &other] {
+            store::handle(
+                &mut connection,
+                &tokens[0],
+                Request::Create {
+                    project: id.clone(),
+                    name: "Private".into(),
+                },
+            )
+            .await?;
+        }
+        let db = Mutex::new(connection);
+        let hub = Presence::default();
+        let show = |user: usize, session: &str, view| {
+            hub.present(
+                &db,
+                &tokens[user],
+                project.clone(),
+                session.repeat(32),
+                view,
+            )
+        };
+        let peers = |user: usize, project: String| hub.watch(&db, &tokens[user], project, None);
+        assert!(show(2, "c", Some(LiveView::Calendar)).await.is_err());
+        assert!(peers(2, project.clone()).await.is_err());
+        show(0, "a", Some(LiveView::Library)).await?;
+        show(0, "b", Some(LiveView::Tasks)).await?;
+        show(0, "a", None).await?;
+        assert_eq!(
+            peers(1, project.clone()).await?["peers"][0]["view"]["kind"],
+            "tasks"
+        );
+        assert_eq!(peers(0, project.clone()).await?["peers"], json!([]));
+        assert_eq!(peers(1, other).await?["peers"], json!([]));
+        hub.expire(Instant::now() + TTL);
+        assert_eq!(peers(1, project.clone()).await?["peers"], json!([]));
+        show(0, "b", Some(LiveView::Tasks)).await?;
+        show(0, "b", None).await?;
+        assert_eq!(peers(1, project.clone()).await?["peers"], json!([]));
+
+        let invite = store::handle(
+            &mut *db.lock().await,
+            &tokens[0],
+            Request::Invite {
+                project: project.clone(),
+                role: "viewer".into(),
+            },
+        )
+        .await?;
+        store::handle(
+            &mut *db.lock().await,
+            &tokens[2],
+            Request::Accept {
+                ticket: invite.as_str().unwrap().into(),
+            },
+        )
+        .await?;
+        let canvas = |ink| LiveView::Canvas {
+            path: "test.canvas".into(),
+            cursor: Some((4., 7.)),
+            ink,
+        };
+        show(2, "c", Some(canvas(vec![json!({"id":"preview"})]))).await?;
+        assert_eq!(
+            peers(0, project.clone()).await?["peers"][0]["view"],
+            serde_json::to_value(canvas(Vec::new()))?
+        );
+        assert!(
+            show(0, "b", Some(canvas(vec![json!({"id":"x".repeat(32768)})])))
+                .await
+                .is_err()
+        );
+        Ok(())
+    }
+}

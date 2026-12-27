@@ -171,7 +171,8 @@ pub(super) fn call(
     id: EndpointId,
     credential: &str,
     data: Vec<u8>,
-    pairing: bool,
+    deadline: Duration,
+    limit: usize,
 ) -> Result<Bytes> {
     ensure!(
         super::valid_id(credential, 64),
@@ -179,8 +180,6 @@ pub(super) fn call(
     );
     let credential = credential.to_owned();
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let deadline = Duration::from_secs(if pairing { 15 } else { 60 });
-    let limit = if pairing { 4096 } else { 256 * 1024 * 1024 };
     runtime()?.spawn(async move {
         let mut used = None;
         let result = tokio::time::timeout(deadline, async {

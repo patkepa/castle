@@ -38,7 +38,21 @@ fn moved(ours: &[Block], theirs: &[Block]) -> HashMap<BlockId, BlockId> {
 
 impl EditorState {
     /// Shows another version of the note. Undo brings back what was there.
-    pub fn take_in(&mut self, mut other: NoteDocument) {
+    pub fn take_in(&mut self, other: NoteDocument) {
+        self.apply_version(other, false);
+    }
+
+    /// Remote edits are not local undo steps. If we were typing, replay
+    /// just the outstanding local change on top of the shared version.
+    pub fn take_in_shared(&mut self, other: NoteDocument, merged: Option<NoteDocument>) {
+        self.apply_version(other, true);
+        self.history = Default::default();
+        if let Some(merged) = merged {
+            self.apply_version(merged, true);
+        }
+    }
+
+    fn apply_version(&mut self, mut other: NoteDocument, shared: bool) {
         if let Some(title) = &self.document.frame.title {
             other.lift_title(&title.file);
         }
@@ -84,6 +98,34 @@ impl EditorState {
             }
         }
 
+        // A live edit to the current paragraph replaces its block ID.
+        // Follow the unchanged prefix or suffix that contains the caret.
+        let follow = |at: Position| -> Option<Position> {
+            if !shared || ours.len() != blocks.len() || before + after + 1 != ours.len() {
+                return None;
+            }
+            let (old, new) = (&ours[before], &blocks[before]);
+            if at.block != old.id || !leaves(new).contains(&at.cell) {
+                return None;
+            }
+            let (from, to) = (leaf_text(old, at.cell), leaf_text(new, at.cell));
+            let suffix = from.get(at.offset..)?;
+            let offset = if to.ends_with(suffix) {
+                to.len() - suffix.len()
+            } else if to.starts_with(&from[..at.offset]) {
+                at.offset
+            } else {
+                return None;
+            };
+            Some(Position {
+                block: new.id,
+                offset,
+                ..at
+            })
+        };
+        let anchor = follow(self.selection.anchor);
+        let head = follow(self.selection.head);
+
         // Those that were read from the same lines need no change at all.
         let is_kept = |(ours, theirs): &(&Block, &Block)| ours.is_as_read(theirs);
         let start = ours.iter().zip(&blocks).take_while(is_kept).count();
@@ -103,10 +145,9 @@ impl EditorState {
                 Some(_) => at,
                 None => state.place_near(before),
             };
-            let Selection { anchor, head } = state.selection;
             state.selection = Selection {
-                anchor: place(anchor),
-                head: place(head),
+                anchor: anchor.unwrap_or_else(|| place(state.selection.anchor)),
+                head: head.unwrap_or_else(|| place(state.selection.head)),
             };
         });
         self.pending = None;

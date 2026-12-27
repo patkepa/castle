@@ -1,0 +1,304 @@
+//! Presence never enters the library command queue. Both directions have a
+//! single replaceable slot so slow links don't accumulate pointer samples.
+use super::*;
+use castle_runtime::{CloudRequest, LivePeer, LiveView, PresencePage};
+use gpui::{App, Bounds, Pixels, Point, fill, point, size};
+use std::time::{Duration, Instant};
+
+pub(super) struct Session {
+    outgoing: async_channel::Sender<Option<LiveView>>,
+    _incoming: Task<()>,
+    _activation: gpui::Subscription,
+    sample: Option<Task<()>>,
+    last: Option<(Option<LiveView>, Instant)>,
+    active: bool,
+}
+
+// Older servers reject the new requests. Leave revision sync running
+// and probe for an upgrade infrequently. Avoid repeated Keychain reads
+// during a network outage.
+fn retry(error: &anyhow::Error, client: &mut Option<CloudClient>) {
+    let seconds = match error.downcast_ref::<ureq::Error>() {
+        Some(ureq::Error::StatusCode(400 | 404)) => 60,
+        Some(ureq::Error::StatusCode(401 | 403)) => {
+            *client = None;
+            15
+        }
+        _ => 2,
+    };
+    std::thread::sleep(Duration::from_secs(seconds));
+}
+
+fn publish(endpoint: String, project: String, outgoing: async_channel::Receiver<Option<LiveView>>) {
+    let session = uuid::Uuid::new_v4().simple().to_string();
+    let mut client = None;
+    loop {
+        let view = outgoing.recv_blocking();
+        let switching = view.is_err() || outgoing.is_closed();
+        if client.is_none() && !switching {
+            client = CloudClient::saved(&endpoint).ok();
+        }
+        if let Some(connection) = &client {
+            let request = CloudRequest::Present {
+                project: project.clone(),
+                session: session.clone(),
+                view: if switching { None } else { view.ok().flatten() },
+            };
+            if let Err(error) = connection.call::<bool>(&request)
+                && !switching
+            {
+                retry(&error, &mut client);
+            }
+        } else if !switching {
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        if switching {
+            return;
+        }
+    }
+}
+
+fn listen(
+    endpoint: String,
+    project: String,
+    incoming: async_channel::Sender<Option<Vec<LivePeer>>>,
+) {
+    let mut after = None;
+    let mut client = None;
+    while !incoming.is_closed() {
+        let result = (|| -> anyhow::Result<PresencePage> {
+            if client.is_none() {
+                client = Some(CloudClient::saved(&endpoint)?);
+            }
+            client.as_ref().unwrap().call(&CloudRequest::WatchPresence {
+                project: project.clone(),
+                after,
+            })
+        })();
+        match result {
+            Ok(page) => {
+                after = Some(page.version);
+                let peers = page
+                    .peers
+                    .into_iter()
+                    .take(32)
+                    .filter(|peer| peer.view.valid() && peer.label.len() <= 256)
+                    .collect();
+                let _ = incoming.force_send(Some(peers));
+            }
+            Err(error) => {
+                if incoming.force_send(None).is_err() {
+                    break;
+                }
+                after = None;
+                retry(&error, &mut client);
+            }
+        }
+    }
+}
+
+impl CastleApp {
+    pub(in crate::ui) fn observe_presence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cloud = &mut self.project_cloud;
+        let (Some(endpoint), Some(project)) = (&cloud.status.endpoint, &cloud.status.project)
+        else {
+            return;
+        };
+        if cloud.live.is_none() {
+            let (send, outgoing) = async_channel::bounded(1);
+            let (incoming, receive) = async_channel::bounded(1);
+            let (server, id) = (endpoint.clone(), project.clone());
+            let writer = std::thread::Builder::new()
+                .name("castle-presence-send".into())
+                .spawn(move || publish(server, id, outgoing));
+            let (server, id) = (endpoint.clone(), project.clone());
+            let reader = std::thread::Builder::new()
+                .name("castle-presence-watch".into())
+                .spawn(move || listen(server, id, incoming));
+            if writer.is_err() || reader.is_err() {
+                return;
+            }
+            let epoch = self.library_state.active_epoch();
+            cloud.live = Some(Session {
+                outgoing: send,
+                _incoming: cx.spawn(async move |this, cx| {
+                    let mut interrupted = false;
+                    while let Ok(page) = receive.recv().await {
+                        let recovered = interrupted && page.is_some();
+                        interrupted = page.is_none();
+                        let peers = page.unwrap_or_default();
+                        if !matches!(
+                            this.update(cx, |app, cx| {
+                                if app.library_state.active_epoch() != epoch {
+                                    return false;
+                                }
+                                if recovered
+                                    && app.project_cloud.status.offline
+                                    && let Some(client) = &app.client
+                                {
+                                    let _ = client.reconnect_cloud();
+                                }
+                                if app.project_cloud.peers != peers {
+                                    app.project_cloud.peers = peers;
+                                    cx.notify();
+                                }
+                                true
+                            }),
+                            Ok(true)
+                        ) {
+                            break;
+                        }
+                    }
+                }),
+                _activation: cx.observe_window_activation(window, |app, window, cx| {
+                    if let Some(session) = &mut app.project_cloud.live {
+                        session.active = window.is_window_active();
+                        if session.active
+                            && let Some(client) = &app.client
+                        {
+                            let _ = client.reconnect_cloud();
+                        }
+                        app.schedule_presence(cx);
+                    }
+                }),
+                active: window.is_window_active(),
+                sample: None,
+                last: None,
+            });
+        }
+        self.schedule_presence(cx);
+    }
+
+    /// Called by input, navigation and the existing status heartbeat. Sample
+    /// at most 25 times a second while moving, without an idle frame loop.
+    pub(in crate::ui) fn schedule_presence(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = &mut self.project_cloud.live else {
+            return;
+        };
+        if session.sample.is_some() {
+            return;
+        }
+        let wait = cx.background_executor().timer(Duration::from_millis(40));
+        session.sample = Some(cx.spawn(async move |this, cx| {
+            wait.await;
+            let _ = this.update(cx, |app, cx| {
+                let active = app.project_cloud.live.as_ref().is_some_and(|s| s.active);
+                let view = (active && !app.library_chooser_visible).then(|| app.live_view(cx));
+                let Some(session) = &mut app.project_cloud.live else {
+                    return;
+                };
+                session.sample = None;
+                let now = cx.background_executor().now();
+                if let Some((last, sent)) = &session.last
+                    && last == &view
+                    && (view.is_none() || now.duration_since(*sent) < Duration::from_secs(3))
+                {
+                    return;
+                }
+                let _ = session.outgoing.force_send(view.clone());
+                session.last = Some((view, now));
+            });
+        }));
+    }
+
+    fn live_view(&self, cx: &App) -> LiveView {
+        match &self.route {
+            Route::Canvas => self.canvas_presence(cx).unwrap_or(LiveView::Project),
+            Route::Note(id) => LiveView::Note {
+                id: id.clone(),
+                caret: self
+                    .open_note
+                    .as_ref()
+                    .and_then(|note| note.live_caret(id, cx)),
+            },
+            Route::Library { .. } => LiveView::Library,
+            Route::Tasks => LiveView::Tasks,
+            Route::Calendar { .. } => LiveView::Calendar,
+            Route::Sheet(_) | Route::SheetLibrary(_) => LiveView::Sheets,
+            Route::RelationshipGraph => LiveView::People,
+            _ => LiveView::Project,
+        }
+    }
+
+    pub(in crate::ui) fn presence_badge(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let peers = &self.project_cloud.peers;
+        let first = peers.first()?;
+        let description = peers.iter().map(describe).collect::<Vec<_>>().join("\n");
+        let summary = if peers.len() == 1 && (1..=12).contains(&first.label.chars().count()) {
+            first.label.clone()
+        } else {
+            format!("{} here", peers.len())
+        };
+        Some(
+            Button::new("live-peers")
+                .ghost()
+                .accessibility_label(description.clone())
+                .tooltip(description)
+                .h(px(if self.on_tablet() { 44. } else { 28. }))
+                .px_2()
+                .child(div().size(px(8.)).rounded_full().bg(rgb(peer_color(first))))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(TEXT))
+                        .child(summary),
+                )
+                .on_click(cx.listener(|app, _, _, cx| app.show_cloud(cx)))
+                .into_any_element(),
+        )
+    }
+}
+
+pub(super) fn describe(peer: &LivePeer) -> String {
+    let place = match &peer.view {
+        LiveView::Note { id, .. } => id.rsplit('/').next().unwrap_or("Note"),
+        LiveView::Canvas { path, .. } => path.strip_suffix(".canvas").unwrap_or(path),
+        LiveView::Library => "Library",
+        LiveView::Tasks => "Tasks",
+        LiveView::Calendar => "Calendar",
+        LiveView::People => "People",
+        LiveView::Sheets => "Sheets",
+        LiveView::Project => "Project",
+    };
+    format!("{} · {place}", peer.label)
+}
+
+pub(in crate::ui) fn peer_color(peer: &LivePeer) -> u32 {
+    const COLORS: [u32; 6] = [0x73ddbd, 0x78baff, 0xffae76, 0xcda0ff, 0xff93ad, 0xe7d36e];
+    let hash = peer
+        .id
+        .bytes()
+        .fold(0usize, |n, b| n.wrapping_mul(31).wrapping_add(b as usize));
+    COLORS[hash % COLORS.len()]
+}
+
+/// Painted directly so a collaborator's name cannot intercept a tap.
+pub(in crate::ui) fn paint_label(
+    label: &str,
+    color: u32,
+    mut at: Point<Pixels>,
+    area: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let text = label.chars().take(20).collect::<String>();
+    let mut run = gpui::TextStyle::default().to_run(text.len());
+    run.color = rgb(CANVAS).into();
+    run.font.weight = FontWeight::SEMIBOLD;
+    let line = window
+        .text_system()
+        .shape_line(text.into(), px(11.), &[run], None);
+    let extent = size(line.width + px(12.), px(18.));
+    at.x = at.x.min(area.right() - extent.width).max(area.left());
+    at.y = at.y.min(area.bottom() - extent.height).max(area.top());
+    let bounds = Bounds::new(at, extent);
+    window.paint_quad(fill(bounds, rgb(color)).corner_radii(px(4.)));
+    let _ = line.paint(
+        at + point(px(6.), px(0.)),
+        px(18.),
+        gpui::TextAlign::Left,
+        None,
+        window,
+        cx,
+    );
+}

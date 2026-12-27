@@ -1507,6 +1507,7 @@ dependencies = [
  "unicode-segmentation",
  "ureq",
  "url",
+ "uuid",
  "wry",
 ]
 

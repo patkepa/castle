@@ -1,5 +1,6 @@
 #[cfg(not(target_os = "ios"))]
 mod hosting;
+pub(super) mod live;
 mod management;
 mod pairing;
 #[cfg(not(target_os = "ios"))]
@@ -15,6 +16,8 @@ use management::Screen;
 #[derive(Default)]
 pub(super) struct ProjectCloud {
     status: SyncStatus,
+    live: Option<live::Session>,
+    pub(super) peers: Vec<castle_runtime::LivePeer>,
     reviews: Vec<castle_runtime::CloudConflict>,
     reviews_more: bool,
 }
@@ -25,6 +28,7 @@ struct SyncStatus {
     tasks: Vec<String>,
     endpoint: Option<String>,
     project: Option<String>,
+    offline: bool,
 }
 
 impl SyncStatus {
@@ -53,11 +57,19 @@ impl SyncStatus {
                 .collect(),
             endpoint: status["endpoint"].as_str().map(str::to_owned),
             project: status["project"].as_str().map(str::to_owned),
+            offline: status["error"].is_string(),
         }
     }
 }
 
 impl ProjectCloud {
+    #[cfg(test)]
+    pub(super) fn simulate_linked_project(&mut self) {
+        self.update(SyncStatus::from_response(
+            &serde_json::json!({"enabled": true, "project": "test"}),
+        ));
+    }
+
     fn update(&mut self, status: SyncStatus) -> bool {
         if self.status == status {
             return false;
@@ -65,6 +77,8 @@ impl ProjectCloud {
         if self.status.endpoint != status.endpoint || self.status.project != status.project {
             self.reviews.clear();
             self.reviews_more = false;
+            self.live = None;
+            self.peers.clear();
         }
         self.status = status;
         true
@@ -72,6 +86,10 @@ impl ProjectCloud {
 
     pub(super) fn label(&self) -> Option<&'static str> {
         self.status.label
+    }
+
+    pub(super) fn linked(&self) -> bool {
+        self.status.project.is_some()
     }
 
     pub(super) fn task_has_conflict(&self, id: &str) -> bool {
@@ -226,17 +244,33 @@ impl CastleApp {
             );
         }
         if self.project_cloud.status.project.is_some() {
-            view = view.child(Button::new("cloud-sync-now").label("Sync now").on_click(
-                cx.listener(|app, _, _, cx| {
-                    if let (Some(client), Some(panel)) = (&app.client, &mut app.cloud) {
-                        panel.message = match client.reconnect_cloud() {
-                            Ok(()) => "Sync requested".into(),
-                            Err(e) => e.to_string(),
-                        };
-                        cx.notify();
-                    }
-                }),
-            ));
+            view = view
+                .child(
+                    div()
+                        .mt_2()
+                        .text_sm()
+                        .text_color(rgb(TEXT_SECONDARY))
+                        .child("Changes save on this device and sync automatically."),
+                )
+                .children(self.project_cloud.peers.iter().map(|peer| {
+                    div()
+                        .text_sm()
+                        .text_color(rgb(live::peer_color(peer)))
+                        .child(live::describe(peer))
+                }));
+            if self.project_cloud.status.offline {
+                view = view.child(Button::new("cloud-sync-now").label("Retry sync").on_click(
+                    cx.listener(|app, _, _, cx| {
+                        if let (Some(client), Some(panel)) = (&app.client, &mut app.cloud) {
+                            panel.message = match client.reconnect_cloud() {
+                                Ok(()) => "Sync requested".into(),
+                                Err(e) => e.to_string(),
+                            };
+                            cx.notify();
+                        }
+                    }),
+                ));
+            }
             view = view.child(
                 Button::new("cloud-conflicts")
                     .label("Review conflicts")
@@ -358,6 +392,7 @@ impl CastleApp {
         }
         let endpoint = panel.endpoint.read(cx).text().trim().to_owned();
         let ticket = panel.ticket.read(cx).text().trim().to_owned();
+        let signing_in = !ticket.is_empty();
         let server_file = self
             .launcher
             .cache_root()
@@ -399,6 +434,10 @@ impl CastleApp {
                             if this.project_cloud.status.endpoint.as_ref() == Some(&endpoint)
                                 && let Some(client) = &this.client
                             {
+                                if signing_in {
+                                    this.project_cloud.live = None;
+                                    this.project_cloud.peers.clear();
+                                }
                                 let _ = client.reconnect_cloud();
                             }
                             panel.loaded_from = Some(endpoint);
@@ -548,8 +587,12 @@ impl CastleApp {
         let mut network_revision = 0;
         let bg = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
+            let mut first = true;
             loop {
-                bg.timer(std::time::Duration::from_secs(2)).await;
+                if !first {
+                    bg.timer(std::time::Duration::from_secs(2)).await;
+                }
+                first = false;
                 let Ok(client) = this.update(cx, |app, _| app.client.clone()) else {
                     break;
                 };
@@ -580,6 +623,7 @@ impl CastleApp {
                         if app.project_cloud.update(status) {
                             cx.notify();
                         }
+                        app.schedule_presence(cx);
                     })
                     .is_err()
                 {

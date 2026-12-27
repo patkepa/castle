@@ -336,7 +336,7 @@ async fn run(
     let db = database.connect()?;
     store::init(&db).await?;
     let db = Rc::new(Mutex::new(db));
-    let (changes, _) = tokio::sync::broadcast::channel(256);
+    let changes = Changes::default();
     let (local, mut requests) = mpsc::channel(32);
     Client::register_host(endpoint.id(), local)?;
     let remote = peer::serve(endpoint.clone(), db.clone(), changes.clone());

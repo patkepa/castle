@@ -767,3 +767,123 @@ fn pencil_cancellation_and_card_ink_share_board_history(cx: &mut TestAppContext)
     cx.simulate_keystrokes("cmd-shift-z");
     assert_eq!(data(&app, cx), drawn);
 }
+
+#[gpui::test]
+fn live_ink_previews_then_merges_an_incoming_board_without_moving_the_camera(
+    cx: &mut TestAppContext,
+) {
+    use castle_runtime::{LivePeer, LiveView};
+    let (app, cx, (_dir, session), _events) = task_canvas_window(cx);
+    let client = session.client();
+    let file = client.create_canvas("Sketch".into()).unwrap();
+    let path = file.file.relative_path.clone();
+    app.update(cx, |view, cx| {
+        view.project_cloud.simulate_linked_project();
+        view.canvas.active = Some(OpenCanvas::new(file.clone(), None, cx.focus_handle()));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.render_frame(cx));
+    app.update(cx, |view, cx| view.restore_canvas_view(cx));
+    cx.run_until_parked();
+    click(cx, "canvas-pen");
+    let start = position(&app, cx, 20, 20);
+    let end = position(&app, cx, 90, 50);
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+    let live = app.read_with(cx, |view, cx| view.canvas_presence(cx).unwrap());
+    let LiveView::Canvas { cursor, ink, .. } = &live else {
+        panic!("no preview")
+    };
+    assert!(cursor.is_some());
+    assert_eq!(ink.len(), 1);
+    assert_eq!(ink[0]["points"], "20,20 90,50");
+    assert_eq!(data(&app, cx), file.data);
+    let camera = app.read_with(cx, |view, _| view.canvas.active.as_ref().unwrap().viewport);
+
+    // A second device draws while our pen is still down.
+    let mut other = file.data;
+    let mut stroke = ink[0].clone();
+    stroke["id"] = json!("other");
+    stroke["points"] = json!("0,0 30,30");
+    other
+        .extensions
+        .insert("castleDrawings".into(), json!([stroke.clone()]));
+    client
+        .save_canvas(path.clone(), file.revision, other)
+        .unwrap();
+    app.update(cx, |view, cx| {
+        view.project_cloud.peers = vec![LivePeer {
+            id: "another".into(),
+            label: "iPad".into(),
+            view: LiveView::Canvas {
+                path: path.clone(),
+                cursor: Some((30., 30.)),
+                ink: vec![stroke],
+            },
+        }];
+        view.apply_runtime_event(
+            RuntimeEvent::FilesSynced {
+                epoch: session.epoch(),
+                path: Some(format!("canvas/{path}")),
+            },
+            cx,
+        );
+        assert!(
+            view.canvas_peers(view.canvas.active.as_ref().unwrap())
+                .is_some()
+        );
+    });
+    cx.run_until_parked();
+    let remote_at = position(&app, cx, 30, 30);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let color = crate::ui::cloud::live::peer_color(&app.read(cx).project_cloud.peers[0]);
+        let at = remote_at.scale(window.scale_factor());
+        assert!(window.painted_quads().iter().any(|q| {
+            q.background == rgb(color).into()
+                && q.bounds.contains(&at)
+                && q.content_mask.bounds.contains(&at)
+        }));
+    });
+    assert!(!data(&app, cx).extensions.contains_key("castleDrawings"));
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    let preview = app.read_with(cx, |view, cx| view.canvas_presence(cx).unwrap());
+    assert!(matches!(preview, LiveView::Canvas {ink: ref recent, ..} if recent == ink));
+    cx.executor().advance_clock(Duration::from_millis(150));
+    cx.run_until_parked();
+    let saved = client.open_canvas(path).unwrap().data;
+    assert_eq!(saved, data(&app, cx));
+    assert_eq!(saved.extensions["castleDrawings"][0]["id"], "other");
+    assert_eq!(saved.extensions["castleDrawings"][1]["id"], ink[0]["id"]);
+    app.read_with(cx, |view, cx| {
+        let board = view.canvas.active.as_ref().unwrap();
+        assert_eq!(board.viewport, camera);
+        assert!(!board.dirty(cx));
+    });
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(
+        data(&app, cx).extensions["castleDrawings"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        data(&app, cx).extensions["castleDrawings"][0]["id"],
+        "other"
+    );
+}
+
+#[gpui::test]
+fn standalone_canvas_never_shares_its_path_pointer_or_ink(cx: &mut TestAppContext) {
+    let (app, cx, _dir) = canvas_window(cx);
+    click(cx, "canvas-pen");
+    cx.simulate_mouse_down(
+        position(&app, cx, 20, 20),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    assert!(app.read_with(cx, |view, cx| view.canvas_presence(cx).is_none()));
+}

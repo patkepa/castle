@@ -119,8 +119,11 @@ impl CastleApp {
             })
             .when(!tabs, |bar| bar.child(window_drag_area().flex_1()))
             .when(active, |bar| {
-                bar.child(self.lift("chat-target", self.chat_button(cx)))
-                    .child(self.lift("search-target", self.search_button(cx)))
+                bar.when(width >= NAMES_MIN_WIDTH, |bar| {
+                    bar.children(self.presence_badge(cx))
+                })
+                .child(self.lift("chat-target", self.chat_button(cx)))
+                .child(self.lift("search-target", self.search_button(cx)))
             })
     }
 

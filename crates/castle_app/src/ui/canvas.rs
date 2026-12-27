@@ -14,6 +14,7 @@ mod browser;
 mod card_scale;
 mod card_view;
 mod cards;
+mod collaboration;
 mod connections;
 mod context_menu;
 mod drawing;
@@ -81,6 +82,7 @@ pub(super) struct CanvasState {
     files: Vec<ManagedCanvas>,
     views: HashMap<viewport::Board, viewport::SavedView>,
     catalog_started: bool,
+    catalog_changed: bool,
     restore_pending: bool,
     loading: bool,
     opening: bool,
@@ -96,6 +98,7 @@ pub(super) struct CanvasState {
 
 struct OpenCanvas {
     document: CanvasDocument,
+    synced: collaboration::SyncedBoard,
     local_path: Option<PathBuf>,
     change: u64,
     saved: u64,
@@ -151,7 +154,6 @@ struct OpenCanvas {
     focus: gpui::FocusHandle,
     blur: Option<gpui::Subscription>,
     activation: Option<gpui::Subscription>,
-    next_id: u64,
     autosave: Option<gpui::Task<()>>,
     undo: VecDeque<JsonCanvas>,
     redo: Vec<JsonCanvas>,
@@ -177,6 +179,7 @@ impl CanvasState {
             files: Vec::new(),
             views: HashMap::new(),
             catalog_started: false,
+            catalog_changed: false,
             restore_pending: true,
             loading: false,
             opening: false,
@@ -194,6 +197,7 @@ impl CanvasState {
         self.files.clear();
         self.views.clear();
         self.catalog_started = false;
+        self.catalog_changed = false;
         self.restore_pending = true;
         self.loading = false;
         self.opening = false;
@@ -236,6 +240,7 @@ impl OpenCanvas {
         );
         Self {
             drawing,
+            synced: collaboration::SyncedBoard::new(&document, local_path.is_none()),
             document,
             local_path,
             focus,
@@ -283,7 +288,6 @@ impl OpenCanvas {
             initial_fit: true,
             space_pan: false,
             touch: Default::default(),
-            next_id: 1,
             autosave: None,
             undo: VecDeque::new(),
             redo: Vec::new(),
@@ -414,13 +418,15 @@ impl OpenCanvas {
 
 impl CastleApp {
     pub(super) fn ensure_canvas_catalog(&mut self, cx: &mut Context<Self>) {
+        self.refresh_synced_board(cx);
         if self.route != Route::Canvas
             || self.library_chooser_visible
+            || self.canvas.opening
             || self.library_state.snapshot().is_none()
         {
             return;
         }
-        if !self.canvas.catalog_started {
+        if !self.canvas.catalog_started || self.canvas.catalog_changed {
             self.refresh_canvas_catalog(cx);
         } else if self.canvas.restore_pending
             && !self.canvas.loading
@@ -449,6 +455,7 @@ impl CastleApp {
             return;
         };
         self.canvas.loading = true;
+        self.canvas.catalog_changed = false;
         self.canvas.catalog_started = true;
         let epoch = client.epoch();
         let background = cx.background_executor().clone();
@@ -661,8 +668,12 @@ impl CastleApp {
                                 cx,
                             );
                         }
-                        this.canvas.active =
-                            Some(OpenCanvas::new(document, local_path, cx.focus_handle()));
+                        let mut board = OpenCanvas::new(document, local_path, cx.focus_handle());
+                        // A sync event may have landed between the open
+                        // request and its callback.
+                        board.synced.pending =
+                            this.canvas.catalog_changed && board.local_path.is_none();
+                        this.canvas.active = Some(board);
                         if let Some(tab) = close {
                             this.document_tabs.remove(&tab);
                         }
@@ -766,6 +777,7 @@ impl CastleApp {
     }
 
     fn schedule_canvas_save(&mut self, cx: &mut Context<Self>) {
+        let shared = self.project_cloud.linked();
         let Some(active) = self
             .canvas
             .active
@@ -774,9 +786,15 @@ impl CastleApp {
         else {
             return;
         };
+        // A continuous series of strokes should not postpone publication.
+        if shared && active.autosave.is_some() {
+            return;
+        }
         let background = cx.background_executor().clone();
         active.autosave = Some(cx.spawn(async move |this, cx| {
-            background.timer(Duration::from_millis(450)).await;
+            background
+                .timer(Duration::from_millis(if shared { 90 } else { 450 }))
+                .await;
             let _ = this.update(cx, |this, cx| this.save_canvas(cx));
         }));
     }
@@ -785,12 +803,22 @@ impl CastleApp {
         let Some(client) = self.client.clone() else {
             return;
         };
-        let Some(active) = self.canvas.active.as_mut().filter(|canvas| {
-            canvas.local_path.is_none() && !canvas.saving && canvas.change != canvas.saved
-        }) else {
+        let Some(active) = self
+            .canvas
+            .active
+            .as_mut()
+            .filter(|canvas| canvas.local_path.is_none())
+        else {
             return;
         };
         active.autosave = None;
+        if active.saving || active.change == active.saved {
+            return;
+        }
+        if active.synced.pending || active.synced.reading.is_some() {
+            self.refresh_synced_board(cx);
+            return;
+        }
         active.saving = true;
         let path = active.document.file.relative_path.clone();
         let revision = active.document.revision.clone();
@@ -815,8 +843,16 @@ impl CastleApp {
                     Ok(document) => {
                         active.document.revision = document.revision;
                         active.document.file = document.file;
+                        active.synced.base = Some(document.data);
                         active.saved = saved;
                         this.continue_after_canvas_save(cx);
+                    }
+                    Err(error)
+                        if error.is::<castle_runtime::SourceConflict>()
+                            && this.project_cloud.linked() =>
+                    {
+                        active.synced.pending = true;
+                        this.refresh_synced_board(cx);
                     }
                     Err(error) => {
                         active.after_save = None;
@@ -1095,8 +1131,7 @@ fn canvas_button(
 impl OpenCanvas {
     pub(super) fn unique_id(&mut self, prefix: &str) -> String {
         loop {
-            let id = format!("{prefix}-{}", self.next_id);
-            self.next_id = self.next_id.wrapping_add(1);
+            let id = format!("{prefix}-{}", uuid::Uuid::new_v4().simple());
             if !self.document.data.nodes.iter().any(|node| node.id == id)
                 && !self.document.data.edges.iter().any(|edge| edge.id == id)
             {

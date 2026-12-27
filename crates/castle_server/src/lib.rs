@@ -4,6 +4,7 @@ pub use desktop::{DesktopHost, HostStatus};
 mod admin;
 mod export;
 mod peer;
+mod presence;
 mod store;
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
@@ -57,7 +58,20 @@ fn response(status: StatusCode, body: serde_json::Value) -> Response<HttpBody> {
         .body(full(Bytes::from(body.to_string())))
         .unwrap()
 }
-type Changes = tokio::sync::broadcast::Sender<String>;
+#[derive(Clone)]
+struct Changes {
+    commits: tokio::sync::broadcast::Sender<String>,
+    live: Rc<presence::Presence>,
+}
+
+impl Default for Changes {
+    fn default() -> Self {
+        Self {
+            commits: tokio::sync::broadcast::channel(256).0,
+            live: Rc::default(),
+        }
+    }
+}
 
 async fn sync_request(
     db: &Mutex<Connection>,
@@ -66,9 +80,25 @@ async fn sync_request(
     request: castle_sync::Request,
 ) -> Result<serde_json::Value> {
     use castle_sync::Request as Rpc;
+    match request {
+        Rpc::Present {
+            project,
+            session,
+            view,
+        } => {
+            return changes
+                .live
+                .present(db, credential, project, session, view)
+                .await;
+        }
+        Rpc::WatchPresence { project, after } => {
+            return changes.live.watch(db, credential, project, after).await;
+        }
+        _ => {}
+    }
     if let Rpc::Watch { project, after } = &request {
         // Subscribe before checking the durable cursor so a concurrent commit cannot be missed.
-        let mut events = changes.subscribe();
+        let mut events = changes.commits.subscribe();
         let cursor = store::handle(&mut *db.lock().await, credential, request.clone()).await?;
         if cursor.as_i64().context("Invalid cursor")? > *after {
             return Ok(cursor);
@@ -88,9 +118,23 @@ async fn sync_request(
         Rpc::Push { project, .. } | Rpc::Resolve { project, .. } => Some(project.clone()),
         _ => None,
     };
+    let membership = match &request {
+        Rpc::RemoveMember { project, .. } | Rpc::SetRole { project, .. } => Some(project.clone()),
+        _ => None,
+    };
+    let revoked = match &request {
+        Rpc::Revoke { device } => Some(device.clone()),
+        _ => None,
+    };
     let value = store::handle(&mut *db.lock().await, credential, request).await?;
+    if let Some(project) = membership {
+        changes.live.membership_changed(project);
+    }
+    if let Some(device) = revoked {
+        changes.live.revoke(&device);
+    }
     if let Some(project) = project {
-        let _ = changes.send(project);
+        let _ = changes.commits.send(project);
     }
     Ok(value)
 }
@@ -269,7 +313,7 @@ pub async fn run_cli() -> Result<()> {
             let access = Access::Http(endpoint.as_ref().map(iroh::Endpoint::id));
             eprintln!("Castle sync listening on {}", listener.local_addr()?);
             let db = Rc::new(Mutex::new(db));
-            let (changes, _) = tokio::sync::broadcast::channel(256);
+            let changes = Changes::default();
             #[cfg(unix)]
             let control = admin::listener(&args.database)?;
             tokio::task::LocalSet::new()

@@ -765,12 +765,20 @@ pub struct Transfer {
 }
 impl Transfer {
     pub fn fetch(self) -> Result<Vec<Revision>> {
+        let client = Client::saved(&self.endpoint)?;
+        self.fetch_with(&client)
+    }
+
+    fn fetch_with(self, client: &Client) -> Result<Vec<Revision>> {
+        ensure!(
+            client.endpoint() == self.endpoint,
+            "Choose the project's sync server"
+        );
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
         let db = self.database.connect()?;
-        let client = Client::saved(&self.endpoint)?;
-        allow_read_only(upload(&rt, &db, &client, &self.project, &self.uploaded))?;
+        allow_read_only(upload(&rt, &db, client, &self.project, &self.uploaded))?;
         let page: Vec<Revision> = client.call(&Request::Pull {
             project: self.project.clone(),
             after: self.cursor,
@@ -780,7 +788,7 @@ impl Transfer {
                 && page.windows(2).all(|p| p[1].cursor > p[0].cursor),
             "Invalid server cursor"
         );
-        rt.block_on(stage(&db, &client, &self.project, &page))?;
+        rt.block_on(stage(&db, client, &self.project, &page))?;
         Ok(page)
     }
 }
@@ -920,8 +928,10 @@ fn completed<T>(job: &mut Option<Completion<T>>) -> Option<Result<T>> {
     Some(result)
 }
 
+type SharedClient = std::sync::Arc<Client>;
 pub struct CloudPoller {
-    worker: Option<Completion<Vec<Revision>>>,
+    client: Option<SharedClient>,
+    worker: Option<Completion<(Vec<Revision>, SharedClient)>>,
     watch: Option<Completion<i64>>,
     wake: Wake,
     next: std::time::Instant,
@@ -941,6 +951,7 @@ impl CloudPoller {
     pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Self {
         let now = std::time::Instant::now();
         Self {
+            client: None,
             worker: None,
             watch: None,
             wake: std::sync::Arc::new(wake),
@@ -954,6 +965,12 @@ impl CloudPoller {
         }
     }
 
+    /// Use a signed-in client for this session without storing a credential.
+    pub fn with_client(mut self, client: std::sync::Arc<Client>) -> Self {
+        self.client = Some(client);
+        self
+    }
+
     /// Queue a fresh transfer after a network change, even if an old watch
     /// is still asleep. Never run two transfers against the same cursor.
     pub fn reconnect(&mut self) {
@@ -961,6 +978,7 @@ impl CloudPoller {
             Client::network_change();
         }
         self.reconnect_requested = true;
+        self.client = None;
         self.watch_stale = self.watch.is_some();
         self.watch_retry = std::time::Instant::now();
         self.failures = 0;
@@ -986,7 +1004,7 @@ impl CloudPoller {
         let now = std::time::Instant::now();
         if let Some(result) = completed(&mut self.watch) {
             if result.is_err() && !self.watch_stale {
-                self.watch_retry = now + Duration::from_secs(60);
+                self.watch_retry = now + Duration::from_secs(5);
             }
             self.watch_stale = false;
             if self.error.is_none() {
@@ -995,14 +1013,21 @@ impl CloudPoller {
         }
         if let Some(result) = completed(&mut self.worker) {
             match result {
-                Ok(page) => {
+                Ok((page, client)) => {
+                    if !self.reconnect_requested {
+                        self.client = Some(client.clone());
+                    }
                     self.error = None;
                     self.sign_in_required = false;
                     self.failures = 0;
                     library.cloud_error = None;
                     self.next = now;
                     if !page.is_empty() {
-                        return library.accept_page_update(&page);
+                        let update = library.accept_page_update(&page)?;
+                        // The owner needs to publish this page before taking
+                        // another. Don't wait for its idle timer to resume.
+                        (self.wake)();
+                        return Ok(update);
                     }
                     if self.watch.is_none()
                         && now >= self.watch_retry
@@ -1010,23 +1035,24 @@ impl CloudPoller {
                     {
                         // Only the project owner applies revisions. The independent watcher can
                         // sleep on the server while another worker uploads new local edits.
-                        let (endpoint, project, after) = (t.endpoint, t.project, t.cursor);
+                        let (project, after) = (t.project, t.cursor);
                         self.watch = Some(background(
                             "castle-cloud-watch",
                             self.wake.clone(),
-                            move || {
-                                Client::saved(&endpoint)?.call(&Request::Watch { project, after })
-                            },
+                            move || client.call(&Request::Watch { project, after }),
                         )?);
                     }
                     self.next = now
                         + Duration::from_secs(if self.watch.is_some() && !self.watch_stale {
-                            65
+                            12
                         } else {
-                            3
+                            1
                         });
                 }
                 Err(reason) => {
+                    if castle_sync::is_unauthorized(&reason) {
+                        self.client = None;
+                    }
                     self.failed(&reason, now);
                     library.cloud_error = self.error.clone();
                 }
@@ -1037,10 +1063,18 @@ impl CloudPoller {
             self.reconnect_requested = false;
             self.next = now + Duration::from_secs(3);
             if let Some(transfer) = library.transfer()? {
+                let cached = self.client.clone();
                 self.worker = Some(background(
                     "castle-cloud-transfer",
                     self.wake.clone(),
-                    move || transfer.fetch(),
+                    move || {
+                        let client = match cached {
+                            Some(client) => client,
+                            None => std::sync::Arc::new(Client::saved(&transfer.endpoint)?),
+                        };
+                        let page = transfer.fetch_with(&client)?;
+                        Ok((page, client))
+                    },
                 )?);
                 library.upload_requested = false;
             }

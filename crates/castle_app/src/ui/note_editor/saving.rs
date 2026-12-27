@@ -141,8 +141,18 @@ impl Saving {
     }
 
     /// When the next save is due by itself.
-    pub(super) fn due(&self) -> Option<Instant> {
+    #[cfg(test)]
+    fn due(&self) -> Option<Instant> {
+        self.due_for(false)
+    }
+
+    pub(super) fn due_for(&self, shared: bool) -> Option<Instant> {
         let (first, last) = self.since.filter(|_| !self.is_blocked())?;
+        if shared {
+            return Some(
+                (last + Duration::from_millis(130)).min(first + Duration::from_millis(400)),
+            );
+        }
         Some((last + PAUSE).min(first + LONGEST))
     }
 

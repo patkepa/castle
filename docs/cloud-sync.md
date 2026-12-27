@@ -29,6 +29,16 @@ Keep Castle running and the computer awake for remote access. Hosting resumes on
 
 The desktop server uses Iroh and an in-process connection. It opens no HTTP port or administrative socket. Its data is separate from any command-line server. The packaged Mac app stores it in `~/Library/Application Support/Castle/Server`. Development builds on Mac use the adjacent `Development Server` folder. An explicit desktop data root uses its `server` subfolder. Quit Castle before backing up the whole folder, including the database, journal and private identity. Keep the backup private. Restore it as a unit with Castle closed. A second Castle instance cannot host the same directory.
 
+### Work together
+
+Update Castle on both devices and on the host. Open the same synced project on each device. Changes save locally and transfer automatically while the host is reachable. On larger screens the top bar shows the other device’s name or a count of active devices. Open **Cloud projects** to see their names and what they have open.
+
+- Open the same project canvas on both devices. Move the pointer or draw with Apple Pencil. The other screen shows a labeled pointer and the stroke as it forms. Each device keeps its own pan and zoom. A standalone canvas opened from outside the project stays private.
+- Open the same note to see the other device’s caret. Text follows after a short pause or during continuous typing. Castle can combine changes to different parts of a paragraph. If edits overlap, the editor or **Review conflicts** lets you choose what to keep.
+- You can keep editing offline. On reconnect, Castle sends pending changes and catches up on missed revisions. Live pointers and stroke previews require a connection. Older hosts still exchange saved revisions.
+
+Other project members can see your device name and active project location, including the note or canvas you have open. This also applies to viewers. Only writers can send ink previews. The host keeps these updates in memory. They expire after ten seconds without a heartbeat and stay out of project files, backups and change history.
+
 ### Pairing and account access
 
 The QR holds a server address and a random, five-minute request ID. Opening a link displays a review first. Only the first scanner to request pairing can reserve it. Only the original signed-in device can approve that reservation. If the code differs, cancel it and start again. A new code supersedes the old one. The new device generates its own credential, which Castle saves to Keychain on Apple devices after approval.
@@ -63,7 +73,7 @@ target/release/castle-server --database "$HOME/castle-cloud/workspace.db" login-
 
 - The QR identifies the server by its persistent public key. Iroh uses authenticated QUIC, with a relay path available while trying to establish a direct route. A relay forwards encrypted traffic. Castle Server still sees the project. No Tailscale app, public HTTP listener or router port forwarding is required.
 - The server publishes its relay information via n0 address lookup. The mobile app resolves the ID and does not publish its own lookup record. Discovery and relay operators can observe routing metadata. Someone who knows the server ID can attempt a connection. Castle restricts unpaired peers to claiming or cancelling a pairing. Administrative commands and HTTP exports stay off Iroh.
-- Keep the server running under a process supervisor for unattended use. A sleeping host cannot accept sync. iOS can [suspend the app in the background](https://developer.apple.com/documentation/uikit/preparing-your-ui-to-run-in-the-background). Castle saves edits locally, retries failed transfers and requests a fresh sync on foregrounding or a usable network change. It can resume from the last acknowledged revision even if the old connection is gone. **Sync now** requests an immediate retry.
+- Keep the server running under a process supervisor for unattended use. A sleeping host cannot accept sync. iOS can [suspend the app in the background](https://developer.apple.com/documentation/uikit/preparing-your-ui-to-run-in-the-background). Castle saves edits locally, retries failed transfers and requests a fresh sync on foregrounding or a usable network change. It can resume from the last acknowledged revision even if the old connection is gone. **Retry sync** is available after a transfer error.
 - A fresh connection by server ID depends on discovery and a reachable relay. The [public Iroh relays](https://docs.iroh.computer/add-a-relay) are rate limited and intended for development. For regular use, provision managed or self-hosted relays. Supply a comma-separated list such as `--iroh-relays https://relay1.example.org,https://relay2.example.org` after `serve --iroh`. To set home relays on clients as well, set `CASTLE_IROH_RELAYS` to that list **when building** the app and server. The server flag overrides its build default. This changes relay selection and still uses n0 discovery.
 - **Back up the identity separately.** The server creates `workspace.db.iroh-key` beside the database. Keep it private (mode 600 on Unix). The database backup command excludes it. Restore the key alongside the restored database under the matching name, for example `backup.db.iroh-key`. Run only one server with that identity. Losing the key changes the server ID and requires fresh pairing.
 - Existing projects retain their saved endpoint. For a computer already using an HTTPS address, pairing from that session shares the HTTPS address. To issue an Iroh QR from that host, choose **Connect to another server → Use local CLI server** and sign in locally to the same database and account. Before opening a new replica on mobile, sync or export pending edits from the old one. Castle keeps replicas and credentials separate by endpoint.
@@ -122,13 +132,13 @@ In **Cloud projects**, the owner opens **Members** for a project, chooses **Invi
 
 **Change history** lists the most recent changes first. Choose **Older changes** for earlier entries. **Review conflicts** shows both versions of overlapping edits. Choose **Next conflicts** to review another page. Selecting a version records a new revision. Unrelated Markdown edits and independent task fields merge automatically. If merging would exceed the 16 MiB document limit, Castle asks you to choose a version and keeps that version intact.
 
-**Update the sync server before editing widgets across devices.** Older
-servers can combine individual lines of structured data such as latitude
-and longitude from different edits. On an updated server, if two devices
-change a board differently and any version contains `castleElement`, choose
-one complete version in **Review conflicts**. This applies even when the
-edits touch different cards. Matching and one-sided changes still sync
-automatically.
+**Update the sync server before editing canvases across devices.** Older
+servers can combine individual coordinates from different edits or ask you
+to choose a whole board. Updated servers merge independent cards, edges and
+strokes by ID, including ink on cards. Incompatible edits to the same card,
+conflicting stacking order or an edge pointing to a removed card require
+review. Receiving a shared edit resets older undo steps so undoing pending
+work cannot restore an obsolete copy over someone else's changes.
 
 **Update the sync server before drawing on the calendar or notes across
 devices.** An updated server keeps the strokes from both devices, and a
@@ -166,7 +176,7 @@ target/release/castle-server --database "$HOME/castle-cloud/backup.db" serve --l
 - Open clients keep an authenticated change request pending for up to 25 seconds. A committed edit wakes clients watching that project. They fetch revisions after their last saved cursor, including any missed while offline. Older servers and interrupted notification connections fall back to periodic sync.
 - The project owner applies incoming changes and refreshes the compiler and editor working directory. Background network transfers let local saves continue while the server is unreachable.
 
-The Iroh test pairs over direct loopback QUIC, restarts the server with the same key and only a local test relay, sends a duplicate edit and verifies revocation. The multi-replica integration tests create temporary projects, start a loopback service, exercise disconnected editing, retry uploads, recover conflicts, check authorization and restore a server backup.
+The Iroh test pairs over direct loopback QUIC, restarts the server with the same key and only a local test relay, verifies automatic two-way edits and transient presence, sends a duplicate edit and verifies revocation. The multi-replica integration tests create temporary projects, start a loopback service, exercise disconnected editing, retry uploads, recover conflicts, check authorization and restore a server backup.
 
 ```sh
 cargo test --locked -p castle-sync -p castle-project -p castle-server

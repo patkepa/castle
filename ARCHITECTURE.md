@@ -104,6 +104,13 @@ authorization as remote requests. Only a private control channel can enroll the
 host. iOS builds include the client only.
 See [hosting and recovery](docs/cloud-sync.md) for upgrade instructions.
 
+Project presence travels on separate authenticated requests over the same
+transport. The server keeps an expiring view per device in memory. A view
+contains the current location and, where applicable, a logical text caret
+or a board-space pointer and bounded stroke previews. Sender and receiver
+each keep only the latest pending view. The project journal remains the
+authority for saved changes. A committed stroke ID replaces its preview.
+
 The project owner reconciles all ready changes, including deferred revisions,
 before updating the editor's working directory. Matching acknowledgements
 leave files alone. A single replacement at the same path swaps just that file.

@@ -610,6 +610,12 @@ pub enum RuntimeEvent {
         epoch: SessionEpoch,
         snapshot: Arc<AppSnapshot>,
     },
+    /// Project files edited outside the Markdown catalog. A tree swap can
+    /// affect several files, including new, removed and renamed boards.
+    FilesSynced {
+        epoch: SessionEpoch,
+        path: Option<String>,
+    },
 }
 
 impl RuntimeEvent {
@@ -619,6 +625,7 @@ impl RuntimeEvent {
             | Self::ServiceStatus { epoch, .. }
             | Self::LibraryReady { epoch, .. }
             | Self::ViewPreferencesChanged { epoch, .. }
+            | Self::FilesSynced { epoch, .. }
             | Self::ContentChanged { epoch, .. } => *epoch,
         }
     }
@@ -830,7 +837,8 @@ pub struct LibraryClient {
 
 pub use castle_project::{
     CloudClient, CloudConflict, CloudContent, CloudDevice, CloudEntry, CloudHistory, CloudMember,
-    CloudProjectInfo, CloudRequest, PAIRING_SECONDS, PairingDevice, PairingLink, PairingStatus,
+    CloudProjectInfo, CloudRequest, LivePeer, LiveView, NoteCaret, PAIRING_SECONDS, PairingDevice,
+    PairingLink, PairingStatus, PresencePage, merge_canvas, merge_markdown,
 };
 pub use castle_project::{RecoverySummary, import_recovery, is_project};
 pub fn import_project(source: &Path, destination: &Path) -> Result<()> {
@@ -1282,6 +1290,22 @@ fn run_library_session(
         if let Err(error) = cloud
             .tick_update(&mut service.project_library)
             .and_then(|update| {
+                use castle_project::SyncUpdate;
+                let notify_files = |path| {
+                    events
+                        .send(RuntimeEvent::FilesSynced { epoch, path })
+                        .map_err(|_| anyhow!("Castle's runtime event receiver was closed."))
+                };
+                match &update {
+                    SyncUpdate::ReplacedFile(path)
+                        if path.starts_with("canvas/") || path.starts_with("sheets/") =>
+                    {
+                        // Drawing a stroke does not change the Markdown catalog.
+                        return notify_files(Some(path.clone()));
+                    }
+                    SyncUpdate::Rebuilt => notify_files(None)?,
+                    _ => {}
+                }
                 if service.refresh_after_sync(update)? {
                     updates.publish_current(&service)?;
                 }
@@ -1739,6 +1763,7 @@ mod tests {
             match events.recv_timeout(Duration::from_secs(30)).unwrap() {
                 RuntimeEvent::LibraryReady { snapshot, .. } => return snapshot,
                 RuntimeEvent::ServiceStatus { .. }
+                | RuntimeEvent::FilesSynced { .. }
                 | RuntimeEvent::CheckpointChanged { .. }
                 | RuntimeEvent::ViewPreferencesChanged { .. } => {}
                 RuntimeEvent::ContentChanged { .. } => {
@@ -1760,6 +1785,7 @@ mod tests {
                     return snapshot;
                 }
                 RuntimeEvent::ServiceStatus { .. }
+                | RuntimeEvent::FilesSynced { .. }
                 | RuntimeEvent::CheckpointChanged { .. }
                 | RuntimeEvent::ViewPreferencesChanged { .. } => {}
                 RuntimeEvent::LibraryReady { .. } => panic!("received two ready snapshots"),

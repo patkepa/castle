@@ -650,3 +650,88 @@ fn a_failed_save_offers_to_try_again(cx: &mut TestAppContext) {
     assert_eq!(offered(cx), [""; 0]);
     assert_eq!(library.read("notes/walk.md", cx), mine());
 }
+
+#[gpui::test]
+fn shared_typing_keeps_the_caret_and_only_undoes_local_text(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(WALK, cx);
+    library
+        .app
+        .update(cx, |app, _| app.project_cloud.simulate_linked_project());
+    type_at(&library, "harbor|", "!", cx);
+    let theirs = WALK.replace("To   the", "Near the");
+    change_elsewhere(&library, &theirs, cx);
+    assert!(offered(cx).is_empty());
+    assert_eq!(shown(&library.editor(cx), cx), "Near the harbor!|");
+    wait(&library, 180, cx);
+    assert_eq!(
+        library.read("notes/walk.md", cx),
+        theirs.replace("harbor", "harbor!")
+    );
+    cx.simulate_keystrokes("cmd-z cmd-z");
+    wait(&library, 180, cx);
+    assert_eq!(library.read("notes/walk.md", cx), theirs);
+    type_at(&library, "harbor|", "!", cx);
+    change_elsewhere(&library, &theirs.replace("harbor", "harbor?"), cx);
+    assert!(offered(cx).contains(&"Keep both"));
+    assert_eq!(shown(&library.editor(cx), cx), "Near the harbor!|");
+}
+
+#[gpui::test]
+fn live_carets_stay_in_their_note_and_do_not_move_the_local_selection(cx: &mut TestAppContext) {
+    use castle_runtime::{LivePeer, LiveView, NoteCaret};
+    let (library, cx) = open_in_app(WALK, cx);
+    let editor = library.editor(cx);
+    type_at(&library, "harbor|", "é", cx);
+    library.settle(cx);
+    let selection = editor.read_with(cx, |editor, _| editor.state.selection());
+    let caret = library.app.read_with(cx, |app, cx| {
+        let open = app.open_note.as_ref().unwrap();
+        assert!(open.live_caret("notes/other", cx).is_none());
+        open.live_caret("notes/walk", cx).unwrap()
+    });
+    assert_eq!(caret.offset, selection.head.offset);
+    library.app.update(cx, |app, cx| {
+        app.project_cloud.peers = ["notes/walk", "notes/other"]
+            .into_iter()
+            .map(|id| LivePeer {
+                id: id.into(),
+                label: "iPad".into(),
+                view: LiveView::Note {
+                    id: id.into(),
+                    caret: Some(NoteCaret {
+                        offset: caret.offset - 1,
+                        ..caret
+                    }),
+                },
+            })
+            .collect();
+        cx.notify();
+    });
+    library.settle(cx);
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.peers.len(), 1);
+        assert_eq!(editor.state.selection(), selection);
+        assert_eq!(
+            editor
+                .peer_position(editor.peers[0].0)
+                .unwrap()
+                .position
+                .offset,
+            caret.offset - 2
+        );
+        assert!(
+            editor
+                .peer_position(NoteCaret {
+                    block: usize::MAX,
+                    ..caret
+                })
+                .is_none()
+        );
+    });
+    library.app.update(cx, |app, cx| {
+        app.project_cloud.peers.clear();
+        cx.notify();
+    });
+    library.settle(cx);
+    assert!(editor.read_with(cx, |editor, _| editor.peers.is_empty()));
+}
