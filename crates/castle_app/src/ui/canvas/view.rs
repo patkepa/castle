@@ -375,15 +375,6 @@ impl CastleApp {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let status = if self.canvas.importing {
-            "Importing media…"
-        } else if active.saving {
-            "Saving…"
-        } else if active.dirty(cx) {
-            "Unsaved changes"
-        } else {
-            "Saved"
-        };
         let toolbar = self
             .canvas_toolbar()
             .id("board-toolbar")
@@ -397,8 +388,13 @@ impl CastleApp {
             .child(
                 self.document_drag_source(toolbar, cx)
                     .child(self.render_board_title(active, cx))
-                    .when(status != "Saved", |bar| {
-                        bar.child(div().text_xs().text_color(rgb(MUTED)).child(status))
+                    .when(self.canvas.importing, |bar| {
+                        bar.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .child("Importing media…"),
+                        )
                     })
                     .children(
                         [
@@ -439,21 +435,6 @@ impl CastleApp {
                             .tooltip("Find on board")
                             .child(icon("search", 16, MUTED))
                             .on_click(cx.listener(|this, _, w, cx| this.open_canvas_find(w, cx))),
-                    )
-                    .when(
-                        active.dirty(cx) && !active.saving && !self.canvas.importing,
-                        |bar| {
-                            bar.child(
-                                canvas_button("canvas-discard", "Discard changes…", false)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(active) = &mut this.canvas.active {
-                                            active.autosave = None;
-                                        }
-                                        this.canvas.confirm_reload = true;
-                                        cx.notify();
-                                    })),
-                            )
-                        },
                     ),
             )
             .when(self.canvas.confirm_reload, |canvas| {
@@ -602,6 +583,23 @@ impl CastleApp {
                         }
                     },
                 )),
+            )
+            .when(
+                active.dirty(cx) && !active.saving && !self.canvas.importing,
+                |menu| {
+                    menu.child(
+                        canvas_button("canvas-discard", "Discard changes…", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.close_canvas_menu(cx);
+                                if let Some(active) = &mut this.canvas.active {
+                                    active.autosave = None;
+                                }
+                                this.canvas.confirm_reload = true;
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                },
             )
     }
 
