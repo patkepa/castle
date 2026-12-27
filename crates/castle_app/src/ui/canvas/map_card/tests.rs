@@ -95,6 +95,14 @@ fn pinch_keeps_its_initial_target_and_stops_at_map_zoom_limits(cx: &mut gpui::Te
     let center = cx.debug_bounds("canvas-map-a").unwrap().center();
     let outside = center - point(px(220.), px(0.));
     cx.simulate_click(center, Modifiers::default());
+    // The first finger may already have started a map pan.
+    cx.simulate_mouse_down(center, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(
+        center + point(px(10.), px(5.)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    assert!(cx.read(|cx| app.read(cx).canvas.active.as_ref().unwrap().drag.is_some()));
     for (position, phase, delta) in [
         (center, TouchPhase::Started, 0.),
         (center, TouchPhase::Moved, 0.25),
@@ -108,9 +116,11 @@ fn pinch_keeps_its_initial_target_and_stops_at_map_zoom_limits(cx: &mut gpui::Te
             ..Default::default()
         });
     }
+    cx.simulate_mouse_up(center, MouseButton::Left, Modifiers::default());
     cx.read(|cx| {
         let active = app.read(cx).canvas.active.as_ref().unwrap();
         let place = Location::read(active.selected_node().unwrap()).unwrap();
+        assert_eq!((place.point.lat, place.point.lon), (0., 0.));
         assert!((place.zoom - 11.).abs() < 1e-6);
         assert_eq!(active.viewport.zoom, 0.75);
         assert_eq!(active.undo.len(), 1);

@@ -79,6 +79,7 @@ impl CastleApp {
             lines.push(Arrow::wire(curve));
         }
         let initial_fit = active.initial_fit;
+        let drawing = active.drawing.tool.is_some();
         let board = active.focus.clone();
         let previews_changed = active.previews_changed(&nodes);
         let start_previews = active.web_previews.available_slots() > 0;
@@ -159,7 +160,13 @@ impl CastleApp {
                             if phase != gpui::DispatchPhase::Capture {
                                 return;
                             }
-                            let on_board = hitbox.should_handle_scroll(window);
+                            // The drawing overlay blocks hover but lets scroll
+                            // through. GPUI hit-tests drags at their start.
+                            let on_board = if drawing {
+                                hitbox.should_handle_scroll(window)
+                            } else {
+                                hitbox.is_hovered_at(event.start_position, window)
+                            };
                             let _ = touch_owner.update(cx, |this, cx| {
                                 this.track_canvas_pointer(on_board.then_some(event.position), cx);
                                 this.touch_canvas(event, on_board, window, cx);

@@ -37,6 +37,15 @@ struct MapData {
 }
 
 impl CastleApp {
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
+    pub(in crate::ui) fn people_map_surface(&self) -> Option<&Entity<MapView>> {
+        self.people
+            .map
+            .surface
+            .get()
+            .filter(|_| self.people.shows_map())
+    }
+
     pub(super) fn render_people_map(
         &self,
         library: &AppSnapshot,
@@ -108,33 +117,40 @@ impl CastleApp {
             .read(cx)
             .selected()
             .and_then(|id| locations.iter().find(|location| location.id == id));
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .child(
-                div()
-                    .px_4()
-                    .py_2()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .border_b_1()
-                    .border_color(rgb(LINE))
-                    .child(muted(data.summary.clone()))
-                    .child(muted("● Exact address    ◯ City only")),
+        let pane = div().flex().flex_col().flex_1().min_h_0();
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
+        let pane = {
+            let owner = cx.weak_entity();
+            pane.child(
+                gpui::canvas(
+                    move |_, window, cx| super::super::canvas::listen_magnify(owner, window, cx),
+                    |_, _, _, _| {},
+                )
+                .absolute(),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .min_w_0()
-                    .child(map.clone())
-                    .child(self.render_map_locations(locations, selected, cx)),
-            )
+        };
+        pane.child(
+            div()
+                .px_4()
+                .py_2()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .border_b_1()
+                .border_color(rgb(LINE))
+                .child(muted(data.summary.clone()))
+                .child(muted("● Exact address    ◯ City only")),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .child(map.clone())
+                .child(self.render_map_locations(locations, selected, cx)),
+        )
     }
 
     fn render_map_locations(

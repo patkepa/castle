@@ -126,17 +126,22 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> Option<PanKind> {
         let active = self.canvas.active.as_ref()?;
-        let start = active.touch.drag_start()?;
+        // The widget can claim the initial touch before the board sees
+        // it. UIKit still supplies the pan origin (midpoint for two fingers).
+        let origin = active.touch.drag_start();
+        let start = if multiple_fingers {
+            position
+        } else {
+            origin.unwrap_or(position)
+        };
         let bounds = active.scroll.bounds();
-        if active.card_dialog.is_some()
-            || active.menu_open()
-            || !bounds.contains(&if multiple_fingers { position } else { start })
-        {
+        if active.card_dialog.is_some() || active.menu_open() || !bounds.contains(&start) {
             return None;
         }
         if active.live_widget_at(start, cx) {
             return Some(PanKind::Widget);
         }
+        origin?;
         if multiple_fingers {
             return Some(PanKind::Surface);
         }

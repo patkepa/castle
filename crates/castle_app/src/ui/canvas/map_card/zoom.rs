@@ -120,6 +120,29 @@ impl CastleApp {
                 Some(Target::Board) if active.live_widget_at(position, cx) => Some(Target::Widget),
                 target => target,
             };
+            // A second finger can start a pinch before UIKit cancels
+            // the first finger's pan. Discard only that map's draft.
+            match &active.map_zoom.pinch {
+                Some(Target::Card(id))
+                    if active
+                        .drag
+                        .as_ref()
+                        .and_then(|drag| drag.map_pan_for(id))
+                        .is_some() =>
+                {
+                    active.drag = None;
+                    cx.notify();
+                }
+                Some(Target::Preview) => {
+                    if let Some(dialog) = &mut active.card_dialog
+                        && let CardPurpose::Map(picker) = &mut dialog.purpose
+                        && picker.drag.take().is_some()
+                    {
+                        cx.notify();
+                    }
+                }
+                _ => {}
+            }
             active.map_zoom.last_edit = None;
         }
         let Some(target) = active.map_zoom.pinch.clone() else {

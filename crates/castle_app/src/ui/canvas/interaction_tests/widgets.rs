@@ -45,6 +45,18 @@ fn active_map_owns_gestures_and_pin_edits_share_the_board_history(cx: &mut TestA
         })
     };
     wheel(cx);
+    for (phase, delta) in [
+        (gpui::TouchPhase::Started, 0.),
+        (gpui::TouchPhase::Moved, 0.5),
+        (gpui::TouchPhase::Ended, 0.),
+    ] {
+        cx.simulate_event(gpui::PinchEvent {
+            position: center,
+            phase,
+            delta,
+            ..Default::default()
+        });
+    }
     cx.simulate_mouse_down(center, MouseButton::Left, Modifiers::default());
     let end = center + point(px(20.), px(10.));
     cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
