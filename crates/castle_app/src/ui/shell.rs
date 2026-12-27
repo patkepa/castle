@@ -83,6 +83,7 @@ impl Render for CastleApp {
             self.hide_provider_player();
         }
         let fullscreen = self.prepare_playlist_fullscreen(window, cx);
+        self.sync_attrea(fullscreen.is_some(), window, cx);
         let shell = div()
             .key_context(self.playlist_key_context())
             .map(|shell| self.task_browse_keys(shell, cx))
@@ -97,6 +98,7 @@ impl Render for CastleApp {
                 },
             )
             .track_focus(&self.shell_focus)
+            .capture_key_down(cx.listener(|this, _, _, cx| this.attrea.step_aside(cx)))
             .on_action(cx.listener(Self::toggle_dictation))
             .capture_key_down(cx.listener(Self::dictation_down))
             .capture_key_up(cx.listener(Self::dictation_up))

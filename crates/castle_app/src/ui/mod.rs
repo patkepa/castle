@@ -1,6 +1,7 @@
 mod actions;
 mod ai_chat;
 pub(crate) mod app_menu;
+mod attrea;
 mod breadcrumb;
 mod calendar;
 mod canvas;
@@ -139,6 +140,7 @@ pub struct CastleApp {
     search_diagnostics: search_palette::diagnostics::SearchDiagnostics,
     view_settings: view_settings::ViewSettings,
     ai_chat: ai_chat::AiChat,
+    attrea: attrea::Attrea,
     coding: coding::Coding,
     dictation: dictation::Dictation,
     knowledge_insights: knowledge_insights::InsightsState,
@@ -260,6 +262,7 @@ impl CastleApp {
             .route
             .clone();
         Self {
+            attrea: attrea::Attrea::new(launcher.cache_root()),
             dictation: dictation::Dictation::new(launcher.cache_root()),
             launcher,
             session,
@@ -884,6 +887,7 @@ impl CastleApp {
             && self.library_state.error().is_none()
             && self.library_state.snapshot().is_some();
         div()
+            .relative()
             .track_focus(&self.focus_regions.main)
             .tab_index(0)
             .tab_stop(false)
@@ -943,6 +947,9 @@ impl CastleApp {
                 )
             })
             .child(self.render_content(heading, window, cx))
+            .when(self.route != Route::Canvas, |main| {
+                main.children(self.attrea.visit(cx))
+            })
     }
 
     /// A row above the page: history and breadcrumbs, with room for the page's own controls.

@@ -144,6 +144,13 @@ impl CastleApp {
                 preferences.auto_hide_sidebar,
                 || UpdateViewPreference::ToggleAutoHideSidebar,
                 cx,
+            ))
+            .child(setting(
+                "view-attrea",
+                "Show Attrea",
+                self.attrea.enabled,
+                true,
+                cx.listener(|this, enabled: &bool, _, cx| this.set_attrea(*enabled, cx)),
             ));
         let cloud = self.project_cloud.label().unwrap_or("Not connected");
         let notes = settings_section("Notes")

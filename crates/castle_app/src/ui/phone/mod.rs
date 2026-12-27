@@ -301,6 +301,8 @@ impl CastleApp {
         // In landscape the bar's column keeps its strip of the screen's width
         // clear, and the screen keeps its full height.
         let gutter = |edge: Dock| px(if dock == edge { dock::GUTTER } else { 0. });
+        // Sit low, inside the home indicator's safe area, like iOS 26.
+        let bottom = (insets.safe_area.bottom - px(12.)).max(px(10.));
         let stage = div()
             .id("phone-stage")
             .absolute()
@@ -312,11 +314,26 @@ impl CastleApp {
             .bg(rgb(BACKDROP))
             .children(beneath)
             .child(top)
+            .when(tab != PhoneTab::Canvas, |stage| {
+                stage.when_some(self.attrea.visit(cx), |stage, player| {
+                    let clearance = if dock.is_side() {
+                        px(0.)
+                    } else {
+                        bottom + px(tab_bar::TAB_BAR_HEIGHT)
+                    };
+                    stage.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .top(px(TOP_BAR_HEIGHT))
+                            .bottom(clearance)
+                            .child(player),
+                    )
+                })
+            })
             .when(depth > 0 && phone.popping.is_none(), |stage| {
                 stage.on_back_gesture(cx.listener(Self::phone_back_gesture))
             });
-        // Sit low, inside the home indicator's safe area, like iOS 26.
-        let bottom = (insets.safe_area.bottom - px(12.)).max(px(10.));
         // Hidden while a swipe or a pop moves the screen it belongs to.
         let orb = self
             .phone_orb(tab, cx)

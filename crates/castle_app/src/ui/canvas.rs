@@ -586,6 +586,31 @@ impl CastleApp {
         Some((active.board(), active.selected.clone()))
     }
 
+    pub(super) fn board_open(&self) -> bool {
+        self.canvas.active.is_some()
+    }
+
+    pub(super) fn canvas_busy(&self) -> bool {
+        self.canvas.creating
+            || self.canvas.opening
+            || self.canvas.confirm_reload
+            || self.canvas.active.as_ref().is_some_and(|board| {
+                board.menu_open()
+                    || board.document_menu
+                    || board.card_dialog.is_some()
+                    || board.details_open
+                    || board.find.is_some()
+                    || board.inline_text
+                    || board.space_pan
+                    || board.drag.is_some()
+                    || board.gesture.is_some()
+                    || board.drawing.tool.is_some()
+                    || board.tool.is_some()
+                    || board.live.is_some()
+                    || board.value.is_some()
+            })
+    }
+
     pub(super) fn current_board(&self) -> Option<Board> {
         self.canvas.active.as_ref().map(OpenCanvas::board)
     }

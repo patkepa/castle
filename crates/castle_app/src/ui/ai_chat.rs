@@ -17,6 +17,7 @@ use gpui::{
 use super::{
     CastleApp,
     actions::{OpenSelected, SubmitAiChat},
+    attrea::Scene,
     controls::{button, switch},
     form_factor::Policy,
     motion::{PANEL_SLIDE, Reveal},
@@ -54,6 +55,22 @@ struct Exchange {
 }
 
 impl AiChat {
+    pub(super) fn attrea_scene(&self) -> Option<Scene> {
+        if !self.composing() {
+            return None;
+        }
+        let Some(last) = self.messages.last() else {
+            return Some(Scene::Welcome);
+        };
+        self.active.as_ref().map(|_| {
+            if self.activity.is_some() || last.answer.is_empty() {
+                Scene::Thinking
+            } else {
+                Scene::Speaking
+            }
+        })
+    }
+
     pub(super) fn new(policy: &Policy, cx: &mut Context<CastleApp>) -> Self {
         let draft = cx.new(|cx| TextInput::new(cx, TextInputKind::Editor, "Ask your Castle…"));
         cx.observe(&draft, |this, _, cx| {
@@ -518,7 +535,24 @@ impl CastleApp {
             .flex()
             .items_center()
             .justify_between()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .when(
+                        self.attrea.enabled && !self.ai_chat.messages.is_empty(),
+                        |row| row.child(self.attrea.chat_face(cx)),
+                    )
+                    .child(
+                        if self.attrea.enabled && !self.ai_chat.messages.is_empty() {
+                            "Attrea"
+                        } else {
+                            title
+                        },
+                    ),
+            )
             .child(
                 div()
                     .flex()
@@ -679,15 +713,18 @@ impl CastleApp {
             .flex_col()
             .gap_3()
             .when(self.ai_chat.messages.is_empty(), |messages| {
-                messages.child(div().text_sm().text_color(rgb(MUTED)).child(
-                    if self.ai_chat.account.provider().is_some() {
+                let hint = if self.ai_chat.account.provider().is_some() {
                         "Ask a question. Attach a note or enable library or web search for this message."
                     } else if self.ai_chat.search_library {
                         "Ask a question about your library."
                     } else {
                         "Attach a note or turn on library search to answer from your notes."
-                    },
-                ))
+                    };
+                if self.attrea.enabled {
+                    messages.child(self.attrea.welcome(hint, cx))
+                } else {
+                    messages.child(div().text_sm().text_color(rgb(MUTED)).child(hint))
+                }
             })
             .children(
                 self.ai_chat
@@ -864,6 +901,40 @@ fn external_scope(request: &ChatRequest, kind: ChatProviderKind) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn attrea_responds_to_the_current_exchange_only(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::theme::init_kit);
+        let temp = tempfile::tempdir().unwrap();
+        let app = cx.new(|cx| {
+            CastleApp::with_layout(
+                castle_app::SessionLauncher::new(temp.path(), temp.path().join("cache")),
+                Ok(vec![]),
+                Ok(None),
+                crate::ui::form_factor::FormFactor::Desktop,
+                cx,
+            )
+        });
+        app.update(cx, |app, _| {
+            let chat = &mut app.ai_chat;
+            assert!(matches!(chat.attrea_scene(), Some(Scene::Welcome)));
+            chat.messages.push(Exchange {
+                question: "Hello".into(),
+                answer: String::new(),
+                citations: vec![],
+                web_citations: vec![],
+                unsupported_citation_handles: vec![],
+            });
+            chat.active = Some(chat.audit.begin(ChatProviderKind::Local));
+            assert!(matches!(chat.attrea_scene(), Some(Scene::Thinking)));
+            chat.messages[0].answer.push_str("Welcome");
+            assert!(matches!(chat.attrea_scene(), Some(Scene::Speaking)));
+            chat.activity = Some("search".into());
+            assert!(matches!(chat.attrea_scene(), Some(Scene::Thinking)));
+            chat.cancel();
+            assert!(chat.attrea_scene().is_none());
+        });
+    }
 
     #[gpui::test]
     fn phone_chat_preserves_draft_and_opens_citations_in_document_history(

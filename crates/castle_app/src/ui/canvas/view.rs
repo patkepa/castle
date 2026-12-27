@@ -273,6 +273,7 @@ impl CastleApp {
             .flex_col()
             .gap_3()
             .child(super::surface::canvas_grid(24., 0., 0.))
+            .children(self.attrea.visit(cx))
             .child(mark)
             .child(
                 div()
@@ -483,6 +484,7 @@ impl CastleApp {
                     .min_w_0()
                     .overflow_hidden()
                     .child(self.render_canvas_surface(library, active, window, cx))
+                    .children(self.attrea.visit(cx))
                     .child(self.render_canvas_tools(active, cx))
                     .child(self.render_drawing_tools(active, cx))
                     .when_some(active.tool, |stage, tool| {

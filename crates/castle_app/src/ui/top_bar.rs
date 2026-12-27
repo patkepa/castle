@@ -288,9 +288,15 @@ impl CastleApp {
 
     fn chat_button(&self, cx: &mut Context<Self>) -> Button {
         let open = self.chat_visible();
-        self.top_bar_icon("top-bar-chat", "Castle chat", open)
-            .child(icon("chat", 16, if open { TEXT } else { MUTED }))
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_ai_chat(window, cx)))
+        let button = self.top_bar_icon("top-bar-chat", "Castle chat", open);
+        let button = if self.attrea.enabled {
+            button
+                .tooltip("Chat with Attrea")
+                .child(super::attrea::portrait(26.))
+        } else {
+            button.child(icon("chat", 16, if open { TEXT } else { MUTED }))
+        };
+        button.on_click(cx.listener(|this, _, window, cx| this.toggle_ai_chat(window, cx)))
     }
 
     fn search_button(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1372,6 +1378,54 @@ pub(super) mod tests {
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert!(cx.debug_bounds("castle-icon").is_some());
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn attrea_follows_the_workspace_and_yields_to_chat_and_settings(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open(cx);
+        let visiting =
+            |cx: &VisualTestContext| app.read_with(cx, |app, cx| app.attrea.visit(cx).is_some());
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert!(!visiting(cx)); // Reduce Motion
+        cx.update(|window, cx| {
+            cx.set_reduce_motion(false);
+            window.refresh();
+        });
+        draw_frames(cx, 1);
+        assert!(visiting(cx));
+        app.update(cx, |app, cx| {
+            app.navigate(Route::Note("notes/trip".into()), cx)
+        });
+        cx.run_until_parked();
+        assert!(visiting(cx));
+        for id in ["app-canvas", "app-code", "app-tasks", "app-calendar"] {
+            click(cx, id);
+            assert!(visiting(cx), "{id}");
+        }
+        click(cx, "top-bar-chat");
+        draw_frames(cx, 30);
+        assert!(!visiting(cx));
+        assert!(cx.debug_bounds("attrea-welcome").is_some());
+        click(cx, "greet-attrea");
+        click(cx, "top-bar-chat");
+        draw_frames(cx, 30);
+        click(cx, "castle-settings");
+        assert!(!visiting(cx));
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("view-attrea").checked(), Some(true));
+            window.click("view-attrea", cx);
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!app.read_with(cx, |app, _| app.attrea.enabled));
+        assert!(!crate::ui::attrea::Attrea::new(&fixture._folder.path().join("cache")).enabled);
+        click(cx, "top-bar-chat");
+        draw_frames(cx, 30);
+        assert!(cx.debug_bounds("attrea-welcome").is_none());
+        assert!(cx.debug_bounds("chat-panel").is_some());
         fixture.session.shutdown();
     }
 

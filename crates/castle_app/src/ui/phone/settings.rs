@@ -222,6 +222,17 @@ impl CastleApp {
                         .value(cloud)
                         .on_click(cx.listener(|this, _, _, cx| this.show_cloud(cx))),
                 ),
+            Section::new("Interface").row(
+                Row::new("settings-attrea", "chat", ACCENT_HOVER, "Show Attrea").trailing(
+                    Switch::new("settings-attrea-switch")
+                        .checked(self.attrea.enabled)
+                        .accessibility_label("Show Attrea")
+                        .color(Hsla::from(rgb(ACCENT)))
+                        .on_change(cx.listener(|this, enabled: &bool, _, cx| {
+                            this.set_attrea(*enabled, cx);
+                        })),
+                ),
+            ),
             Section::new("Tab Bar")
                 .row(
                     Row::new(

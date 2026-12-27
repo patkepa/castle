@@ -1191,6 +1191,11 @@ impl CastleApp {
         cx.notify();
     }
 
+    pub(super) fn code_needs_input(&self) -> bool {
+        let thread = self.coding.current();
+        thread.waiting() || thread.panel != Panel::None
+    }
+
     pub(super) fn code_activity(&self) -> Option<(&'static str, u32)> {
         if self.coding.threads.iter().any(Thread::waiting) {
             Some(("Input needed", crate::theme::WAITING))

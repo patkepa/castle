@@ -373,6 +373,13 @@ impl PhoneNavigation {
         }
     }
 
+    pub(in crate::ui) fn hides_attrea(&self) -> bool {
+        matches!(self.active, PhoneTab::Settings | PhoneTab::Search)
+            || self.more.is_some()
+            || self.back_progress.is_some()
+            || self.popping.is_some()
+    }
+
     /// Whether the Chat tab is showing.
     pub(in crate::ui) fn chat_open(&self) -> bool {
         self.active == PhoneTab::Chat

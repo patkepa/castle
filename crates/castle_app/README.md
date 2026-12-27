@@ -173,8 +173,15 @@ storage and undo limits.
 
 ## Castle chat
 
-Open Castle chat in the top bar or **Castle chat** on iPhone. You can
-retrieve local excerpts and follow note citations without an account.
+Select Attrea’s portrait in the top bar or **Castle chat** on iPhone. You
+can retrieve local excerpts and follow note citations without an account.
+Tap her portrait in an empty chat for a wink, then again for a knock.
+
+[Attrea](../../resources/attrea/README.md) also peeks into the workspace.
+Move the pointer toward her or continue working to send her away. Turn off
+**Settings → Interface → Show Attrea** to hide her on this device and restore
+the chat icon. With Reduce Motion on, the portrait stays still and she
+skips visits.
 
 Open **AI settings** to choose how the built-in Rig agent connects.
 

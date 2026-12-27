@@ -6,6 +6,16 @@ Attrea keeps the keys to Castle. All but one.
 
 The white zigzag between her eyes, the castle pin and the key on the viewer’s right identify Attrea even when she is peeking over a window. The eyes move first, then the head. The key lags behind each turn. The two small squares below her left eye stay with her cheek while the pixels on her hair drift.
 
+## In Castle
+
+[Watch Attrea in the native app](castle.mp4) for a 25-second tour of Notes, Canvas, Agents and chat.
+
+Select Attrea’s portrait beside search, or open Castle chat on iPhone. Tap the portrait in an empty conversation to alternate between a wink and a knock on the glass. During a response she looks around as the app retrieves information and speaks as text streams in. Her animation follows the chat state locally. It adds nothing to prompts, permissions or conversation history.
+
+She peeks in briefly when you switch areas. Open a note for the right edge, enter Canvas for the left edge, open a board for the ceiling or visit Agents for the screen breach. After 95 seconds without typing, clicking or scrolling she can visit again. The artwork lets input pass through to the page. Hide her with **Settings → Interface → Show Attrea**. Reduce Motion keeps her still in chat and turns off visits.
+
+[Note](../../docs/screenshots/attrea-note.png) · [Canvas](../../docs/screenshots/attrea-canvas.png) · [Agents](../../docs/screenshots/attrea-agents.png) · [Chat](../../docs/screenshots/attrea-chat.png) · [iPhone layout](../../docs/screenshots/attrea-phone.png)
+
 ## Preview
 
 Open `index.html` directly for the SVG version. The local Cubism build at `target/portrait-exports/Attrea-browser/index.html` contains everything needed to play offline, including Merwath’s local Web SDK. Keep that generated file local. With a WebGL 2 context it plays the compiled model, and it falls back to the SVG rig on context loss. Append `?svg` to compare the drawings.
@@ -83,6 +93,13 @@ node resources/attrea/source/cubism.cjs
 node resources/attrea/source/preview.cjs
 ```
 
+Castle embeds ten transparent WebP clips in `crates/castle_app/assets/attrea`. GPUI decodes the current clip off the UI thread and plays its frames locally. To regenerate them after changing the rig, use Merwath’s local dependencies and Playwright Chromium with WebGL 2. The exporter builds the offline preview first and requires its Live2D renderer.
+
+```sh
+node resources/attrea/source/native.cjs ../merwath
+cargo test --locked -p castle-app attrea
+```
+
 The preview builder reads the local `apps/client/cubism/sdk.js` from Merwath. The SDK stays outside the tracked assets. To serve the offline build on this machine, run `python3 -m http.server 4318 --bind 127.0.0.1 --directory target/portrait-exports/Attrea-browser`. The SVG site can be served directly from `resources/attrea`.
 
 To check the rebuild, use a fresh destination for each render. The movie and Core checks need FFmpeg and Playwright Chromium with WebGL 2.
@@ -99,6 +116,6 @@ node "$leaders/studio/runtime.cjs" resources/attrea/runtime/Attrea.model3.json "
 
 Inspect `art/attrea/proof.png`, `art/attrea/complete.json`, `core/controls.json` and `core/showreel.mp4` inside the new review directory. The import copy comes from `art/attrea/import.psd`. The portrait reel comes from the Core pass. The 24-second window reel shows the browser’s Live2D animations with the window and hands. The 65-second encounter reel was captured from the Live2D browser player with a response to Knock.
 
-Merwath’s Extritto compiler writes the runtime model directly from the layered painting and scripted rig. There is no Cubism Editor `.cmo3` project. The Web SDK accepted the binary and both pupil masks, and all 29 parameters moved the expected parts. Headless Chromium exercised the scenes, pause, controls, offline playback, small views and WebGL fallback. Native Viewer, Editor import and GPUI integration were outside this browser review.
+Merwath’s Extritto compiler writes the runtime model directly from the layered painting and scripted rig. There is no Cubism Editor `.cmo3` project. The Web SDK accepted the binary and both pupil masks, and all 29 parameters moved the expected parts. Headless Chromium exercised the scenes, pause, controls, offline playback, small views and WebGL fallback. The GPUI screenshots above were captured separately in Castle with a temporary project. Native Viewer and Editor import remain unverified.
 
 See [art notes](source/art-notes.md) for design references and prompts.

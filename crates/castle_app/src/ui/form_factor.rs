@@ -83,6 +83,7 @@ pub(in crate::ui) struct Metrics {
     /// Height of a row listing a related task, and of a picker choice.
     pub task_relation_row: Pixels,
     pub canvas_action: Pixels,
+    pub attrea_size: Pixels,
 }
 
 const DESKTOP_METRICS: Metrics = Metrics {
@@ -104,6 +105,7 @@ const DESKTOP_METRICS: Metrics = Metrics {
     controls_fill_width: false,
     task_relation_row: px(28.),
     canvas_action: px(32.),
+    attrea_size: px(122.),
 };
 
 const PHONE_METRICS: Metrics = Metrics {
@@ -125,6 +127,7 @@ const PHONE_METRICS: Metrics = Metrics {
     controls_fill_width: true,
     task_relation_row: px(44.),
     canvas_action: px(36.),
+    attrea_size: px(84.),
 };
 
 /// Behaviour that differs between layouts.
