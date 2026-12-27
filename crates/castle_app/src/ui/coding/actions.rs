@@ -147,11 +147,7 @@ impl CastleApp {
     }
 
     pub(super) fn send_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.chat_visible()
-            || self.chooser_open
-            || self.search_palette.is_some()
-            || !self.coding.open()
-        {
+        if self.chooser_open || self.search_palette.is_some() || !self.coding.open() {
             return;
         }
         let thread = self.coding.current();

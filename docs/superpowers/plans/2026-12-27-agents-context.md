@@ -61,8 +61,7 @@ attachment is too large, ask for a smaller selection before sending.
   version. Review local draft recovery, restored CLI history and Remote
   Agents transcript display so private context is never silently reattached.
 - [x] Exercise the picker in GPUI and both adapters with recorded requests.
-  Run `cargo xtask check-gpui`. Keep Castle chat and mobile remote-control
-  permissions unchanged.
+  Run `cargo xtask check-gpui`. Keep mobile remote-control permissions unchanged.
 
 ## Acceptance check
 

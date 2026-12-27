@@ -10,7 +10,6 @@ pub(in crate::ui) enum PhoneTab {
     Todo,
     Calendar,
     Documents,
-    Chat,
     Agents,
     People,
     Canvas,
@@ -20,12 +19,11 @@ pub(in crate::ui) enum PhoneTab {
 
 impl PhoneTab {
     /// Every tab, in the order a fresh install shows them.
-    pub(super) const ALL: [Self; 9] = [
+    pub(super) const ALL: [Self; 8] = [
         Self::Todo,
         Self::Calendar,
         Self::Documents,
         Self::People,
-        Self::Chat,
         Self::Agents,
         Self::Canvas,
         Self::Search,
@@ -36,7 +34,6 @@ impl PhoneTab {
         match route {
             Route::Tasks => Self::Todo,
             Route::Calendar { .. } => Self::Calendar,
-            Route::AgentsChat => Self::Chat,
             Route::Code => Self::Agents,
             Route::RelationshipGraph => Self::People,
             Route::Canvas => Self::Canvas,
@@ -54,7 +51,6 @@ impl PhoneTab {
             Self::Todo => "Todo",
             Self::Calendar => "Calendar",
             Self::Documents => "Documents",
-            Self::Chat => "Castle chat",
             Self::Agents => "Agents",
             Self::People => "People",
             Self::Canvas => "Canvas",
@@ -69,7 +65,6 @@ impl PhoneTab {
             Self::Todo => "todo",
             Self::Calendar => "calendar",
             Self::Documents => "documents",
-            Self::Chat => "chat",
             Self::Agents => "agents",
             Self::People => "people",
             Self::Canvas => "canvas",
@@ -83,7 +78,6 @@ impl PhoneTab {
             Self::Todo => "tick-circle",
             Self::Calendar => "calendar",
             Self::Documents => "document",
-            Self::Chat => "chat",
             Self::Agents => "diagram-tree",
             Self::People => "people",
             Self::Canvas => "grid-view",
@@ -100,11 +94,9 @@ impl PhoneTab {
 
 pub(in crate::ui) struct PhoneNavigation {
     pub(in crate::ui) active: PhoneTab,
-    pub(in crate::ui) chat_origin: PhoneTab,
     todo: RouteHistory,
     calendar: RouteHistory,
     documents: RouteHistory,
-    chat: RouteHistory,
     agents: RouteHistory,
     people: RouteHistory,
     canvas: RouteHistory,
@@ -355,14 +347,12 @@ impl PhoneNavigation {
     pub(in crate::ui) fn with_order(order: TabOrder) -> Self {
         Self {
             active: order[0],
-            chat_origin: order[0],
             todo: RouteHistory::new(Route::Tasks),
             calendar: RouteHistory::new(Route::Calendar {
                 date: None,
                 event: None,
             }),
             documents: RouteHistory::default(),
-            chat: RouteHistory::new(Route::AgentsChat),
             agents: RouteHistory::new(Route::Code),
             people: RouteHistory::new(Route::RelationshipGraph),
             canvas: RouteHistory::new(Route::Canvas),
@@ -380,24 +370,11 @@ impl PhoneNavigation {
         }
     }
 
-    /// Whether the Chat tab is showing.
-    pub(in crate::ui) fn chat_open(&self) -> bool {
-        self.active == PhoneTab::Chat
-    }
-
-    /// While the chat shows, the route it answers about: where the chat was
-    /// opened from.
-    pub(in crate::ui) fn chat_context_route(&self) -> Option<&Route> {
-        self.chat_open()
-            .then(|| &self.history(self.chat_origin).current().route)
-    }
-
     pub(in crate::ui) fn history(&self, tab: PhoneTab) -> &RouteHistory {
         match tab {
             PhoneTab::Todo => &self.todo,
             PhoneTab::Calendar => &self.calendar,
             PhoneTab::Documents => &self.documents,
-            PhoneTab::Chat => &self.chat,
             PhoneTab::Agents => &self.agents,
             PhoneTab::People => &self.people,
             PhoneTab::Canvas => &self.canvas,
@@ -411,7 +388,6 @@ impl PhoneNavigation {
             PhoneTab::Todo => &mut self.todo,
             PhoneTab::Calendar => &mut self.calendar,
             PhoneTab::Documents => &mut self.documents,
-            PhoneTab::Chat => &mut self.chat,
             PhoneTab::Agents => &mut self.agents,
             PhoneTab::People => &mut self.people,
             PhoneTab::Canvas => &mut self.canvas,
@@ -421,9 +397,6 @@ impl PhoneNavigation {
     }
 
     pub(super) fn select(&mut self, tab: PhoneTab) -> Route {
-        if tab == PhoneTab::Chat && self.active != PhoneTab::Chat {
-            self.chat_origin = self.active;
-        }
         if tab != self.active {
             self.back_progress = None;
             self.popping = None;
@@ -440,12 +413,11 @@ mod tests {
 
     #[test]
     fn a_saved_order_keeps_known_tabs_and_appends_the_rest() {
-        let order = parse_order("canvas\nchat\nunknown\ncanvas\n people \n");
+        let order = parse_order("chat\ncanvas\nunknown\ncanvas\n people \n");
         assert_eq!(
             order,
             [
                 PhoneTab::Canvas,
-                PhoneTab::Chat,
                 PhoneTab::People,
                 PhoneTab::Todo,
                 PhoneTab::Calendar,

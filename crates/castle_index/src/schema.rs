@@ -1,6 +1,6 @@
-pub const INDEX_SCHEMA_VERSION: u32 = 4;
+pub const INDEX_SCHEMA_VERSION: u32 = 5;
 
-pub const SCHEMA_V2: &str = r#"
+pub const INDEX_SCHEMA: &str = r#"
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE index_metadata (
@@ -92,15 +92,9 @@ CREATE TABLE note_chunks (
   end_line INTEGER NOT NULL,
   plain_text TEXT NOT NULL,
   search_text TEXT NOT NULL,
-  content_hash TEXT NOT NULL,
-  estimated_tokens INTEGER NOT NULL,
-  embedding BLOB,
-  embedding_model TEXT,
-  embedding_dimensions INTEGER,
   UNIQUE (note_id, ordinal)
 );
 CREATE INDEX note_chunks_note ON note_chunks(note_id, ordinal);
-CREATE INDEX note_chunks_content_hash ON note_chunks(content_hash);
 
 CREATE TABLE domain_entities (
   kind TEXT NOT NULL,

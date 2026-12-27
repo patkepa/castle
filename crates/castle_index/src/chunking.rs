@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub const CHUNKING_VERSION: u32 = 1;
-const TARGET_TOKENS: usize = 600;
-const MAXIMUM_TOKENS: usize = 800;
+const TARGET_CHARS: usize = 2_400;
+const MAXIMUM_CHARS: usize = 3_200;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -17,8 +17,6 @@ pub struct KnowledgeChunk {
     pub end_line: usize,
     pub plain_text: String,
     pub search_text: String,
-    pub content_hash: String,
-    pub estimated_tokens: usize,
 }
 
 #[derive(Debug)]
@@ -33,7 +31,7 @@ pub fn chunk_note(note: &IndexNote) -> Vec<KnowledgeChunk> {
     let blocks = structural_blocks(note);
     let mut packed = Vec::<StructuralBlock>::new();
     for block in blocks {
-        if estimate_tokens(&block.text) <= MAXIMUM_TOKENS {
+        if block.text.chars().count() <= MAXIMUM_CHARS {
             packed.push(block);
         } else {
             packed.extend(split_large_block(block));
@@ -41,23 +39,20 @@ pub fn chunk_note(note: &IndexNote) -> Vec<KnowledgeChunk> {
     }
 
     let mut groups = Vec::<Vec<StructuralBlock>>::new();
+    let mut group_chars = 0;
     for block in packed {
-        let can_append = groups.last().is_some_and(|group| {
-            group.last().is_some_and(|previous| {
-                previous.heading_path == block.heading_path
-                    && estimate_tokens(
-                        &group
-                            .iter()
-                            .map(|item| item.text.as_str())
-                            .chain(std::iter::once(block.text.as_str()))
-                            .collect::<Vec<_>>()
-                            .join("\n\n"),
-                    ) <= TARGET_TOKENS
-            })
-        });
-        if can_append {
-            groups.last_mut().unwrap().push(block);
+        let chars = block.text.chars().count();
+        // Adjacent paragraphs in the same section share a passage, separated by two newlines.
+        if let Some(group) = groups.last_mut()
+            && group
+                .last()
+                .is_some_and(|previous| previous.heading_path == block.heading_path)
+            && group_chars + 2 + chars <= TARGET_CHARS
+        {
+            group_chars += 2 + chars;
+            group.push(block);
         } else {
+            group_chars = chars;
             groups.push(vec![block]);
         }
     }
@@ -75,7 +70,6 @@ pub fn chunk_note(note: &IndexNote) -> Vec<KnowledgeChunk> {
                 .collect::<Vec<_>>()
                 .join("\n\n");
             let heading_path = first.heading_path.clone();
-            let content_hash = format!("{:x}", Sha256::digest(text.as_bytes()));
             let heading_key = if heading_path.is_empty() {
                 "root".to_owned()
             } else {
@@ -92,9 +86,7 @@ pub fn chunk_note(note: &IndexNote) -> Vec<KnowledgeChunk> {
                 start_line: note.source_line_offset + first.start_line,
                 end_line: note.source_line_offset + last.end_line,
                 search_text: normalize_search_text(&text),
-                estimated_tokens: estimate_tokens(&text),
                 plain_text: text,
-                content_hash,
             }
         })
         .filter(|chunk| !chunk.plain_text.is_empty())
@@ -175,8 +167,13 @@ fn split_large_block(block: StructuralBlock) -> Vec<StructuralBlock> {
     let mut start = 0;
     while start < lines.len() {
         let mut end = start + 1;
-        while end < lines.len() && estimate_tokens(&lines[start..=end].join("\n")) <= MAXIMUM_TOKENS
-        {
+        let mut chars = lines[start].chars().count();
+        while end < lines.len() {
+            let next = 1 + lines[end].chars().count();
+            if chars + next > MAXIMUM_CHARS {
+                break;
+            }
+            chars += next;
             end += 1;
         }
         blocks.push(StructuralBlock {
@@ -188,10 +185,6 @@ fn split_large_block(block: StructuralBlock) -> Vec<StructuralBlock> {
         start = end;
     }
     blocks
-}
-
-fn estimate_tokens(value: &str) -> usize {
-    value.chars().count().div_ceil(4).max(1)
 }
 
 #[cfg(test)]
@@ -236,6 +229,23 @@ mod tests {
             backlinks: Vec::new(),
             frontmatter: json!({}),
         }
+    }
+
+    #[test]
+    fn splits_passages_by_character_count_and_keeps_source_lines() {
+        let mut note = note();
+        note.headings.clear();
+        note.compiled_markdown = format!(
+            "{}\n\nx\n\n{}\nb",
+            "ż".repeat(TARGET_CHARS - 3),
+            "ą".repeat(MAXIMUM_CHARS)
+        );
+        let chunks = chunk_note(&note);
+        assert_eq!(chunks.len(), 3);
+        assert_eq!(chunks[0].plain_text.chars().count(), TARGET_CHARS);
+        assert_eq!(chunks[1].plain_text.chars().count(), MAXIMUM_CHARS);
+        assert_eq!(chunks[2].plain_text, "b");
+        assert_eq!(chunks[2].start_line, note.source_line_offset + 6);
     }
 
     #[test]

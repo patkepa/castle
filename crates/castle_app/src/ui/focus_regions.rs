@@ -40,7 +40,6 @@ impl CastleApp {
             && self.library_context.is_none()
             && !self.view_settings.open
             && !self.library_chooser_visible
-            && !self.chat_visible()
     }
 
     pub(super) fn focus_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {

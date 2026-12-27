@@ -26,10 +26,9 @@ use castle_core::{
     write_incremental_note_resources, write_incremental_snapshot, write_snapshot,
 };
 use castle_index::{
-    CastleToolService, EmbeddingRuntime, EntityKind, EntityQuery, IndexPublisher,
-    IndexPublisherOptions, IndexStatus, KnowledgeIndex, LocalEmbeddingOptions,
-    LocalEmbeddingProvider, NoteContextRequest, RelatedNotesRequest, SearchRequest,
-    TursoKnowledgeIndex, create_library_key, run_capability_probe,
+    CastleToolService, EntityKind, EntityQuery, IndexPublisher, IndexPublisherOptions, IndexStatus,
+    KnowledgeIndex, NoteContextRequest, RelatedNotesRequest, SearchRequest, TursoKnowledgeIndex,
+    create_library_key, run_capability_probe,
 };
 use clap::{Parser, Subcommand};
 use notify::{Event, EventKind, RecursiveMode, Watcher};
@@ -360,16 +359,7 @@ fn run_migrations(paths: MigrationPaths) -> Result<()> {
 
 fn run_mcp(location: IndexLocation) -> Result<()> {
     let publisher = index_publisher(&location)?;
-    let index = Arc::new(TursoKnowledgeIndex::open(&publisher)?);
-    let mut tools = castle_index::CastleToolService::new(index.clone());
-    if index.metadata().semantic_available {
-        let model_cache = mcp_model_cache(&location.indexes);
-        if let Ok(provider) = LocalEmbeddingProvider::open(LocalEmbeddingOptions::new(model_cache))
-        {
-            tools = tools.with_embedding_provider(Arc::new(provider));
-        }
-    }
-    let tools = Arc::new(tools);
+    let tools = Arc::new(index_tools(&publisher)?);
     let server = castle_mcp::CastleMcpServer::new(tools);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -417,16 +407,6 @@ fn index_publisher(location: &IndexLocation) -> Result<IndexPublisher> {
     })
 }
 
-fn mcp_model_cache(indexes_root: &Path) -> PathBuf {
-    if indexes_root
-        .file_name()
-        .is_some_and(|name| name == "indexes")
-    {
-        return indexes_root.parent().unwrap_or(indexes_root).join("models");
-    }
-    indexes_root.join("models")
-}
-
 fn run_index_probe(paths: IndexProbePaths) -> Result<()> {
     let report = run_capability_probe(&paths.database)?;
     println!("{}", serde_json::to_string_pretty(&report)?);
@@ -443,8 +423,6 @@ fn run_daemon(paths: DaemonPaths) -> Result<()> {
         indexes_root: cache_root.join("knowledge/indexes"),
         library_key: create_library_key(&library_root)?,
     })?);
-    let embedding_runtime =
-        EmbeddingRuntime::start_local(publisher.as_ref().clone(), &cache_root.join("knowledge"))?;
     let service = Arc::new(Mutex::new(CastleService::open(ServiceOptions {
         library_root: library_root.clone(),
         repository_root: repository,
@@ -479,7 +457,6 @@ fn run_daemon(paths: DaemonPaths) -> Result<()> {
     let index_publisher = Arc::clone(&publisher);
     let index_writer = Arc::clone(&writer);
     let indexer_status = Arc::clone(&index_status);
-    let indexer_embedding_runtime = embedding_runtime.clone();
     let indexer = thread::spawn(move || -> Result<()> {
         while let Ok(Some(mut projection)) = index_receiver.recv() {
             loop {
@@ -493,12 +470,6 @@ fn run_daemon(paths: DaemonPaths) -> Result<()> {
             match index_publisher.publish(&projection) {
                 Ok(result) => {
                     *indexer_status.lock().map_err(lock_error)? = index_publisher.status()?;
-                    if let Err(reason) = indexer_embedding_runtime.schedule(projection) {
-                        let _ = emit(
-                            &index_writer,
-                            &json!({ "event": "embeddingError", "error": rpc_error(&reason) }),
-                        );
-                    }
                     let _ = emit(
                         &index_writer,
                         &json!({ "event": "indexChanged", "data": result }),
@@ -529,15 +500,8 @@ fn run_daemon(paths: DaemonPaths) -> Result<()> {
     let index_is_current = current_index.manifest.as_ref().is_some_and(|manifest| {
         manifest.source_fingerprint == initial_projection.source_fingerprint
     });
-    let semantic_is_current = current_index
-        .manifest
-        .as_ref()
-        .is_some_and(|manifest| manifest.semantic_available);
     if index_is_current {
         *index_status.lock().map_err(lock_error)? = current_index;
-        if !semantic_is_current {
-            embedding_runtime.schedule(initial_projection)?;
-        }
     } else {
         index_sender.send(Some(initial_projection))?;
     }
@@ -869,14 +833,7 @@ fn run_daemon(paths: DaemonPaths) -> Result<()> {
         let (mut result, generation, warning) =
             service.lock().map_err(lock_error).map(|mut service| {
                 let handle = |service: &mut CastleService| {
-                    handle_request(
-                        service,
-                        &publisher,
-                        &index_status,
-                        &embedding_runtime,
-                        method,
-                        params,
-                    )
+                    handle_request(service, &publisher, &index_status, method, params)
                 };
                 let result = if is_source_mutation(method) {
                     service.commit_write(handle)
@@ -946,7 +903,6 @@ fn run_daemon(paths: DaemonPaths) -> Result<()> {
     indexer
         .join()
         .map_err(|_| anyhow!("Castle native indexer stopped unexpectedly"))??;
-    embedding_runtime.shutdown()?;
     Ok(())
 }
 
@@ -1009,7 +965,6 @@ fn handle_request(
     service: &mut CastleService,
     publisher: &IndexPublisher,
     index_status: &Arc<Mutex<IndexStatus>>,
-    embedding_runtime: &EmbeddingRuntime,
     method: &str,
     params: Value,
 ) -> Result<Value> {
@@ -1105,18 +1060,17 @@ fn handle_request(
             service.refresh()?;
             Ok(serde_json::to_value(service.state()?)?)
         }
-        "getIndexStatus" => daemon_index_status(publisher, index_status, embedding_runtime),
-        "searchKnowledge" => Ok(serde_json::to_value(daemon_search(
-            publisher,
-            embedding_runtime,
-            serde_json::from_value::<SearchRequest>(params)?,
-        )?)?),
+        "getIndexStatus" => daemon_index_status(publisher, index_status),
+        "searchKnowledge" => Ok(serde_json::to_value(
+            index_tools(publisher)?
+                .search_knowledge(serde_json::from_value::<SearchRequest>(params)?)?,
+        )?),
         "readNoteContext" => Ok(serde_json::to_value(
-            daemon_tools(publisher)?
+            index_tools(publisher)?
                 .read_note(serde_json::from_value::<NoteContextRequest>(params)?)?,
         )?),
         "relatedNotes" => Ok(serde_json::to_value(
-            daemon_tools(publisher)?
+            index_tools(publisher)?
                 .related_notes(serde_json::from_value::<RelatedNotesRequest>(params)?)?,
         )?),
         "queryTasks" => Ok(serde_json::to_value(
@@ -1162,45 +1116,23 @@ fn building_index_status(publisher: &IndexPublisher) -> Result<IndexStatus> {
     })
 }
 
-fn daemon_tools(publisher: &IndexPublisher) -> Result<CastleToolService> {
+fn index_tools(publisher: &IndexPublisher) -> Result<CastleToolService> {
     Ok(CastleToolService::new(Arc::new(TursoKnowledgeIndex::open(
         publisher,
     )?)))
 }
 
-fn daemon_search(
-    publisher: &IndexPublisher,
-    embedding_runtime: &EmbeddingRuntime,
-    request: SearchRequest,
-) -> Result<castle_index::SearchResponse> {
-    let index = Arc::new(TursoKnowledgeIndex::open(publisher)?);
-    let mut tools = CastleToolService::new(index);
-    if let Some(provider) = embedding_runtime.provider()? {
-        tools = tools.with_embedding_provider(provider);
-    }
-    tools.search_knowledge(request)
-}
-
 fn daemon_index_status(
     publisher: &IndexPublisher,
     index_status: &Arc<Mutex<IndexStatus>>,
-    embedding_runtime: &EmbeddingRuntime,
 ) -> Result<Value> {
     let cached = index_status.lock().map_err(lock_error)?.clone();
-    let current = if matches!(cached.state, "ready" | "degraded") {
+    let current = if cached.state == "ready" {
         publisher.status().unwrap_or(cached)
     } else {
         cached
     };
-    let mut value = serde_json::to_value(current)?;
-    value
-        .as_object_mut()
-        .ok_or_else(|| anyhow!("Castle generated an invalid index status"))?
-        .insert(
-            "embedding".to_owned(),
-            serde_json::to_value(embedding_runtime.status()?)?,
-        );
-    Ok(value)
+    Ok(serde_json::to_value(current)?)
 }
 
 fn source_mutation_changed(method: &str, requested_revision: Option<&str>, result: &Value) -> bool {
@@ -1357,7 +1289,7 @@ fn run(paths: Paths, write: bool) -> Result<()> {
 mod tests {
     use super::{
         configured_paths, event_requires_full_snapshot, is_library_content_event,
-        is_source_mutation, load_castle_configuration, mcp_model_cache, source_mutation_changed,
+        is_source_mutation, load_castle_configuration, source_mutation_changed,
     };
     use notify::{
         Event, EventKind,
@@ -1438,17 +1370,5 @@ mod tests {
         assert!(!event_requires_full_snapshot(&directory, root));
         assert!(!event_requires_full_snapshot(&markdown, root));
         assert!(event_requires_full_snapshot(&asset, root));
-    }
-
-    #[test]
-    fn mcp_reuses_the_desktop_model_cache_next_to_knowledge_indexes() {
-        assert_eq!(
-            mcp_model_cache(Path::new("/private/castle/knowledge/indexes")),
-            Path::new("/private/castle/knowledge/models")
-        );
-        assert_eq!(
-            mcp_model_cache(Path::new("/private/custom")),
-            Path::new("/private/custom/models")
-        );
     }
 }

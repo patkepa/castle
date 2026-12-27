@@ -145,7 +145,6 @@ impl CastleApp {
             || self.library_creation.is_some()
             || self.removal_pending
             || self.search_palette.is_some()
-            || self.chat_visible()
             || self.view_settings.open
         {
             return;

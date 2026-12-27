@@ -54,11 +54,11 @@ These rules are non-negotiable throughout the migration:
 - `.castle/` settings and caches are per canonical library path and are not
   knowledge backups.
 - A stale background result may never update a newly selected library.
-- Filesystem, compilation, index, model, network, and media work may not block
+- Filesystem, compilation, index, network, and media work may not block
   the GPUI thread.
 - The web build receives no desktop filesystem or mutation capability.
-- Private library content is not sent to an external provider without the
-  existing explicit AI privacy policy and audit behavior.
+- Library search runs locally. In Agents, users can attach selected library
+  items to a message.
 - Feature modules communicate through shared application commands, events, and
   domain selectors rather than importing one another's UI state.
 
@@ -68,7 +68,6 @@ These rules are non-negotiable throughout the migration:
 flowchart LR
     UI[castle-app<br/>GPUI views and feature models]
     RT[castle-runtime<br/>library session and application services]
-    AI[castle-ai<br/>chat policy and orchestration]
     CORE[castle-core<br/>compiler and source mutations]
     IDX[castle-index<br/>search and rebuildable index]
     CONTRACTS[castle-contracts<br/>versioned domain DTOs]
@@ -79,10 +78,8 @@ flowchart LR
     RT -->|events and snapshots| UI
     RT --> CORE
     RT --> IDX
-    RT --> AI
     CORE --> CONTRACTS
     IDX --> CORE
-    AI --> IDX
     CORE <--> FS
     RT <--> CACHE
     IDX <--> CACHE
@@ -97,8 +94,7 @@ foundation milestone is establishing these stable layers:
 native/
   castle_contracts/   Existing versioned domain and mutation types
   castle_core/        Existing compiler, source storage, records, and mutations
-  castle_index/       Existing lexical, semantic, and structured queries
-  castle_ai/          New provider-neutral chat policy, orchestration, and audit
+  castle_index/       Existing keyword search and structured queries
   castle_runtime/     New long-lived desktop application/session layer
   castle_app/     New GPUI executable and native feature views
   castle_cli/         Existing CLI and daemon; not used by castle_app
@@ -106,20 +102,16 @@ native/
   castle_snapshot/    Application snapshot builder with Public and Desktop profiles
 ```
 
-`castle_ai` can be introduced when AI migration begins; it does not need to be
-an empty crate during the early milestones. `castle_app` should not be a
-default workspace member until desktop dependencies are supported on every
-normal native CI runner. It must have its own explicit format, test, clippy,
-build, and packaging jobs from the start.
+`castle_app` should not be a default workspace member until desktop
+dependencies are supported on every normal native CI runner. It must have
+its own explicit format, test, clippy, build, and packaging jobs from the start.
 
 ### Dependency rules
 
 - `castle_contracts` depends on no Castle crate.
 - `castle_core` may depend on `castle_contracts`, never on runtime or UI code.
 - `castle_index` may depend on core and contracts, never on GPUI.
-- `castle_ai` may depend on index-facing interfaces and contracts, never on
-  GPUI.
-- `castle_runtime` composes core, index, AI, preferences, file watching, and
+- `castle_runtime` composes core, index, preferences, file watching, and
   platform ports. It has no GPUI elements, colors, focus handles, or view state.
 - `castle_app` depends on runtime and shared domain types. It does not call
   the filesystem or index database directly.
@@ -168,7 +160,7 @@ implementation publicly. The important properties are:
 - expensive work runs off the GPUI thread;
 - results carry a monotonically increasing `SessionEpoch`;
 - the GPUI store ignores events from an old epoch after library switching;
-- shutdown cancels watchers, index work, chat streams, and queued commands.
+- shutdown cancels watchers, index work, and queued commands.
 
 ### State ownership
 
@@ -176,7 +168,7 @@ implementation publicly. The important properties are:
 | --- | --- | --- |
 | Authoritative library data | `castle_runtime` snapshot | notes, sections, folders, tasks, events, relationships |
 | Source mutation state | library session actor | revisions, trash IDs, compilation and publication |
-| Search state | index service | generation, embedding readiness, results |
+| Search state | index service | generation, results |
 | Durable UI preferences | runtime preferences service | pins, hidden app sidebars, list/grid/board choices |
 | Window and navigation state | GPUI app model | route history, active overlay, focus, window geometry |
 | Feature interaction state | GPUI feature model | selection, filters, drafts, inspector visibility |
@@ -270,7 +262,7 @@ castle_app/src/
     icons.rs              Stable Castle icon identifiers and vector paths
   ui/
     shell.rs              Window root, actions, workspace slots
-    top_bar.rs            App switcher, settings, chat and search buttons
+    top_bar.rs            App switcher, settings and search
     sidebar.rs            Shared frame for each app's sidebar
     sidebar/motion.rs     Slide shared by the sidebar and its top bar button
     button.rs
@@ -292,7 +284,6 @@ castle_app/src/
     canvas/
     sheets/
     playlists/
-    ai_chat/
     settings/
 ```
 
@@ -353,7 +344,7 @@ enum Route {
 }
 ```
 
-Modal and panel state—search, settings, AI chat, context menus, inspectors—does
+Modal and panel state—search, settings, context menus, inspectors—does
 not belong in `Route`. Internal Markdown links and search results resolve to a
 typed route before navigation. Route formatting remains covered by shared
 golden fixtures so native and web destinations do not drift.
@@ -450,7 +441,6 @@ containment and privacy policies for convenience.
 | Electron IPC contracts | direct Rust APIs plus `castle_contracts` | Keep versioned DTOs for web generation, fixtures, daemon, and MCP boundaries |
 | `electron/canvas_library.ts` and media library | runtime canvas/media stores | Port validation and atomic file operations |
 | `electron/sheet_library.ts` | runtime sheet store | Port archive limits and path checks before UI |
-| `electron/ai/*` | `castle_ai` plus runtime stream events | Preserve provider policy, cancellation, citations, and memory-only audit |
 | React Router | typed GPUI router | Preserve stable Castle path serialization |
 | Kantzen UI and Castle CSS | native theme and `ui/` controls | Match behavior and states, not DOM structure |
 | React feature hooks/components | GPUI feature models/views | Promote domain logic to Rust; port presentation by vertical slice |
@@ -530,11 +520,9 @@ place.
 Exit gate: representative canvases and workbooks round-trip without losing
 supported data, and unsupported media behavior is explicit rather than broken.
 
-### Milestone 5 — search, AI, and desktop polish
+### Milestone 5 — search and desktop polish
 
-- Semantic/hybrid search readiness and progress UI.
-- Rust AI chat orchestration, streaming, cancellation, citations, provider
-  consent, and audit diagnostics.
+- Keyword search, index status and recovery from stale indexes.
 - Accessibility audit, localization-safe layout, multi-window decision, menus,
   file-open/deep-link handling, icons, packaging, signing, and notarization.
 - Startup, memory, scrolling, input-latency, and large-library profiling.
@@ -546,8 +534,8 @@ all release artifacts pass platform security and packaging checks.
 
 - Run the complete desktop parity checklist on `examples/library` and at least
   one large, representative private library.
-- Perform a recovery rehearsal from invalid Markdown, stale index, unavailable
-  model, missing library, external source conflict, and interrupted mutation.
+- Perform a recovery rehearsal from invalid Markdown, stale index, missing
+  library, external source conflict, and interrupted mutation.
 - Change `dev:desktop`, package, and make scripts to the native application.
 - Remove Electron runtime dependencies, bridge code, Forge configuration, and
   Electron-only tests only after their native replacements pass.
@@ -600,7 +588,7 @@ Electron can be removed when all of the following are true:
 - every desktop route has a native implementation or an explicitly approved
   product-level replacement;
 - editing and structured mutations meet the data-safety gate;
-- search, AI privacy, preferences, library switching, assets, and external-file
+- search, preferences, library switching, assets, and external-file
   refresh meet their parity checks;
 - keyboard, focus, IME, clipboard, accessibility, and large-library behavior
   pass on the supported operating systems;

@@ -69,14 +69,14 @@ On macOS 26, iOS 26 and later, focus a text field and press **Control-Shift-D**
 to start dictation. Wait for **Listening**, then speak. Press the shortcut again
 or **Return** to insert the text. You can also hold the shortcut while speaking
 and release to finish. **Escape** or the × button discards the recording.
-On Mac, **Edit → Toggle Dictation** also works. Agents and Castle chat have
-microphone buttons, and the note toolbar above the software keyboard has one too.
+On Mac, **Edit → Toggle Dictation** also works. The Agents composer and the
+note toolbar above the software keyboard both have microphone buttons.
 
 Castle shows a live preview and replaces the selection once when you finish.
-Undo restores the original text. Review chat drafts and send them yourself.
+Undo restores the original text. Review dictated prompts in Agents before sending.
 Changing fields, switching documents or leaving the window cancels dictation.
-If the selection or text changed, Castle skips insertion. Passwords, API
-keys, sign-in tickets and invitation codes are excluded.
+If the selection or text changed, Castle skips insertion. Masked fields and
+invitation codes are excluded.
 
 **Settings → Dictation** cycles between the system language, English (US)
 and Polish. On Mac and iPad you can switch to **Control-Shift-R**. Agents can
@@ -208,30 +208,6 @@ or start a worktree from a local branch or HEAD. In a new thread, this
 menu also offers **Projects…** to recover local text drafts.
 See [coding sessions](../../docs/gpui-agent-panel.md#agents) for permissions,
 storage and undo limits.
-
-## Castle chat
-
-Open Castle chat in the top bar or **Castle chat** on iPhone. You can
-retrieve local excerpts and follow note citations without an account.
-
-Open **AI settings** to choose how the built-in Rig agent connects.
-
-- **Continue with ChatGPT** opens the browser for sign-in. Eligible requests
-  use your ChatGPT plan or credits. Use **Manage usage** to review limits.
-- **OpenAI API key** uses your OpenAI API billing account.
-- **Anthropic API key** connects to Claude through the Anthropic API. A Claude
-  subscription alone does not provide API access.
-
-For either API, paste the key and choose **Save key**. API charges can
-include web searches. Castle keeps credentials in Apple Keychain.
-**Use local retrieval** switches back to offline search. You can sign
-out of ChatGPT or forget an API key independently.
-
-Each question starts fresh. Add notes with `@`, enable **Library search**
-for read-only lookups, or enable **Web search** for public sources.
-Review the scope and choose **Send question**. If both switches are on,
-details from your library could appear in web queries. The switches reset
-after sending. See [agent and data access](../../docs/gpui-agent-panel.md).
 
 ## Canvas
 
@@ -450,10 +426,9 @@ Press **⌥⌘←** or **⌥⌘→** to move to the previous or next app in the 
 The shortcuts wrap between Library and the last available app. Switching tabs keeps your place.
 Select Library again to return to its home page.
 
-Keyword search works immediately. On macOS, enable **Semantic search for chat**
-in the project chooser or Settings to let chat find notes by meaning. The next project you
-open uses a one-time model download of about 129 MiB. This setting stays on
-your device. Existing full-precision installations reuse their cached model offline. New downloads use 8-bit weights.
+Press **⌘K** to search the current project by keyword. Open
+**Settings → Knowledge Insights** to see counts for the indexed notes,
+links and records.
 
 ## Package for macOS
 
@@ -504,8 +479,7 @@ scrolling and animating. Pass `--debug` for a faster compile when frame rate
 does not matter.
 
 On iPhone, the bottom tabs open Todo, Calendar, Documents and People by
-default. **More** includes Castle chat, Canvas, Search and Settings.
-Castle chat opens note citations in Documents.
+default. **More** includes Agents, Canvas, Search and Settings.
 
 In **Switch Project**, **Open a copy from Files** imports a project into
 Castle’s Documents folder. New and recovered projects also live there.
@@ -525,8 +499,6 @@ Change the Todo screen in `src/ui/tasks/phone.rs`, the Calendar screen in
 `src/ui/people/phone.rs`. Each composes its own layout and calls the shared
 feature's state and edit commands. For example, a phone agenda can replace the
 day grid there while continuing to use the calendar event editor and save path.
-The phone chat destination and desktop chat overlay share the conversation
-and composer.
 
 ## iPhone and iPad simulators
 
@@ -545,7 +517,7 @@ For iPad, pass `tablet` to the packager, install `castle-ipad-simulator/Castle.a
 on a booted iPad, and launch `app.castle.ipad`.
 
 The app copies `examples/Library.castle` into its sandbox on first launch. Reinstalling
-over an existing installation preserves edits to that copy. Mobile builds use lexical search.
+over an existing installation preserves edits to that copy.
 
 ## Editing notes
 
