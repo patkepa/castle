@@ -105,7 +105,7 @@ refreshes credentials. Signing in affects the shared CLI account.
 [ChatGPT plan usage](https://developers.openai.com/codex/auth/) is subject
 to the account’s limits. Castle chat settings do not control Agents.
 
-Use the [shield in the composer](screenshots/agent-composer.png) or
+Use the [permissions menu in the composer](screenshots/agent-composer.png) or
 [**Agent settings → Permissions**](screenshots/agent-permissions.png)
 to choose how much access to give Codex or Claude. Change it while the thread
 is idle. The choice applies when you send a message, including a queued

@@ -7,13 +7,10 @@ use super::{
 };
 use crate::{
     theme::*,
-    ui::{controls::toolbar_button, icons::icon},
+    ui::{controls::button, icons::icon},
 };
-use gpui::{Anchor, Div, PromptLevel, div, rgb, svg};
-use gpui_kit::{
-    assets::IconName,
-    component::{Disableable, Side, menu::DropdownMenu},
-};
+use gpui::{Anchor, Div, PromptLevel, div, rgb};
+use gpui_kit::component::{Disableable, Side, menu::DropdownMenu};
 
 const DEFAULT: &str = "Default permissions";
 const FULL: &str = "Full access";
@@ -88,39 +85,22 @@ impl CastleApp {
             ("code-thread-permissions", Anchor::TopRight)
         };
         let full = t.permissions == Permissions::FullAccess;
-        let (label, shield, color) = if full {
-            (FULL, IconName::ShieldOff, WAITING)
+        let label = if full {
+            FULL
+        } else if composer_width.is_some_and(|width| width < 460.) {
+            // Leave room for Queue and Steer when a turn starts.
+            "Default access"
         } else {
-            (DEFAULT, IconName::Shield, MUTED)
+            DEFAULT
         };
         let title = format!("Thread permissions · {label}");
         let app = cx.weak_entity();
         let key = t.key();
-        toolbar_button(id)
-            .debug_selector(move || id.into())
+        button(id, label)
             .accessibility_label(title.clone())
             .tooltip(title)
             .disabled(t.busy() || !self.coding.ready() || t.folder.is_none())
-            .child(
-                svg()
-                    .path(shield.path())
-                    .size(px(15.))
-                    .flex_none()
-                    .text_color(rgb(color)),
-            )
-            .when(
-                full || composer_width.is_none_or(|width| width >= 720.),
-                |button| {
-                    button
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(rgb(if full { WAITING } else { TEXT_SECONDARY }))
-                                .child(label),
-                        )
-                        .child(icon("chevron-down", 12, MUTED))
-                },
-            )
+            .child(icon("chevron-down", 12, MUTED))
             .dropdown_menu_with_anchor(anchor, move |menu, _, _| {
                 let item = |label, permissions| {
                     thread_item(&app, key, label, move |app, window, cx| {
