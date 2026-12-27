@@ -95,12 +95,14 @@ node resources/attrea/source/cubism.cjs
 node resources/attrea/source/preview.cjs
 ```
 
-Castle uses Attrea’s SVG layers and the linear parameter tracks in her Live2D motion files. The Rust player evaluates each pose, rotates the pointer into the local coordinates of the face, and draws the parts on a fresh transparent surface at display resolution. The pupils have separate eyelid masks. No browser, SDK or network connection is needed at runtime.
+Castle uses the standalone [live2d-portrait crate](../../crates/live2d_portrait/README.md) with its `attrea` feature. The crate embeds Attrea’s SVG layers and the linear parameter tracks in her Live2D motion files. The Rust player evaluates each pose, rotates the pointer into the local coordinates of the face, and draws the parts on a fresh transparent surface at display resolution. The pupils have separate eyelid masks. No browser, SDK or network connection is needed at runtime.
 
-After editing the drawing, regenerate the native layers with Node. Rebuild the motion files with the Cubism exporter above if the choreography changes.
+After changing the drawing, avatar or choreography, regenerate the native assets with Node. Rebuild the motion files with the Cubism exporter above first if the choreography changes. The native exporter writes the SVG layers and copies the runtime tracks and avatar to `crates/live2d_portrait/assets/attrea/`. Its `--check` mode verifies that the crate matches the authoring files without writing anything.
 
 ```sh
 node resources/attrea/source/native.cjs
+node resources/attrea/source/native.cjs --check
+cargo test --locked -p live2d-portrait --all-features
 cargo test --locked -p castle-app attrea
 ```
 

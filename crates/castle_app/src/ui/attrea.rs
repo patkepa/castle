@@ -1,7 +1,5 @@
 //! Attrea lives in the window, outside the document, canvas and chat history.
-mod motion;
 mod player;
-mod rig;
 
 use std::{
     fs,
@@ -19,8 +17,11 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 
 use super::CastleApp;
 use crate::{route::Route, theme::MUTED};
-use motion::Clip;
-use player::Player;
+use live2d_portrait::{
+    Player,
+    attrea::{AVATAR_PNG, Clip},
+};
+use player::AttreaView;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Scene {
@@ -32,7 +33,7 @@ pub(super) enum Scene {
 
 pub(super) struct Attrea {
     pub(super) enabled: bool,
-    player: Option<Entity<Player>>,
+    player: Option<Entity<AttreaView>>,
     last_visit: Option<Scene>,
 }
 
@@ -49,7 +50,7 @@ impl Attrea {
         }
     }
 
-    pub(super) fn visit(&self, cx: &App) -> Option<Entity<Player>> {
+    pub(super) fn visit(&self, cx: &App) -> Option<Entity<AttreaView>> {
         self.player
             .as_ref()
             .filter(|player| matches!(player.read(cx).scene, Scene::Visit(..)))
@@ -83,11 +84,17 @@ impl Attrea {
                 .p_0()
                 .rounded_full()
                 .child(player.clone())
-                .on_click(move |_, _, cx| player.update(cx, Player::greet))
+                .on_click(move |_, _, cx| player.update(cx, AttreaView::greet))
                 .into_any_element()
         } else {
-            static STILL: LazyLock<Arc<gpui::RenderImage>> =
-                LazyLock::new(|| rig::frame(Clip::Idle, &Clip::Idle.pose(0.), 320, 1.));
+            static STILL: LazyLock<Arc<gpui::RenderImage>> = LazyLock::new(|| {
+                super::media::svg::rendered_frame(
+                    Player::new(Clip::Idle)
+                        .render(Duration::ZERO, 320, None)
+                        .expect("valid portrait size")
+                        .expect("idle loops"),
+                )
+            });
             img(STILL.clone())
                 .size(px(128.))
                 .flex_none()
@@ -120,12 +127,8 @@ impl Attrea {
 }
 
 pub(super) fn portrait(side: f32) -> Img {
-    static FACE: LazyLock<Arc<Image>> = LazyLock::new(|| {
-        Arc::new(Image::from_bytes(
-            ImageFormat::Png,
-            include_bytes!("../../../../resources/attrea/art/avatar.png").to_vec(),
-        ))
-    });
+    static FACE: LazyLock<Arc<Image>> =
+        LazyLock::new(|| Arc::new(Image::from_bytes(ImageFormat::Png, AVATAR_PNG.to_vec())));
     img(FACE.clone()).size(px(side)).flex_none()
 }
 
@@ -221,7 +224,7 @@ impl CastleApp {
                 Duration::ZERO
             };
             let edge = self.metrics().attrea_size;
-            cx.new(|cx| Player::new(scene, edge, delay, cx))
+            cx.new(|cx| AttreaView::new(scene, edge, delay, cx))
         });
     }
 }

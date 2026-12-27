@@ -178,6 +178,7 @@ can retrieve local excerpts and follow note citations without an account.
 Tap her portrait in an empty chat for a wink, then again for a knock.
 
 [Attrea](../../resources/attrea/README.md) also peeks into the workspace.
+The [live2d-portrait crate](../live2d_portrait/README.md) handles her animation.
 She follows the pointer with her eyes and sometimes settles on the lower
 edge for a minute. Typing and scrolling let her stay. A click on her
 silhouette sends her away and still reaches the page underneath. Turn off

@@ -20,6 +20,11 @@ castle_app (GPUI) ──► castle_runtime ──► castle_core
 - `crates/castle_app` owns navigation, views and platform integration. Mac and
   iPad use the desktop layout. iPhone uses the phone shell. The macOS WebKit
   adapters provide Canvas previews and embedded video playback.
+- [`crates/live2d_portrait`](crates/live2d_portrait/README.md) is a standalone
+  Rust library for layered SVG characters. It samples linear Live2D motion
+  tracks, follows a pointer and paints transparent frames. The optional
+  `attrea` feature embeds the Castle character. The app owns window placement,
+  visit scheduling, input, accessibility and GPUI image conversion.
 - `crates/castle_runtime` serializes edits in a live session. The app reads
   immutable snapshots in memory and rejects updates from retired sessions.
   Body edits can share lookup tables and title order when indexed keys,

@@ -1,46 +1,28 @@
-//! Draw from the original illustrations, in model.js's 1254-unit coordinates.
-//! No previous frame or backing image participates in the next draw.
-use gpui::RenderImage;
-use resvg::{
+//! Draw from the original illustrations in the artist's 1254-unit coordinates.
+use super::Clip;
+use crate::{
+    Artwork, Pose,
+    pose::ease,
     tiny_skia::{FillRule, Mask, Paint, Path, PathBuilder, Pixmap, Stroke, Transform},
-    usvg::{Node, Tree},
 };
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
-use super::motion::{Clip, Pose, ease};
-use crate::ui::media::svg::rendered_frame;
-
-static PARTS: LazyLock<Tree> = LazyLock::new(|| {
-    Tree::from_data(
-        include_bytes!("../../../assets/attrea/parts.svg"),
-        &Default::default(),
-    )
-    .expect("bundled Attrea artwork")
+static PARTS: LazyLock<Artwork> = LazyLock::new(|| {
+    Artwork::from_svg(include_bytes!("../../assets/attrea/parts.svg"))
+        .expect("bundled Attrea artwork")
 });
 
-fn part(name: &str) -> &'static Node {
-    PARTS
-        .node_by_id(name)
-        .unwrap_or_else(|| panic!("missing Attrea layer {name}"))
-}
-
 fn path(name: &str) -> &'static Path {
-    let Node::Path(path) = part(name) else {
-        panic!("expected path for {name}")
-    };
-    path.data()
+    PARTS
+        .path(name)
+        .unwrap_or_else(|| panic!("missing Attrea path {name}"))
 }
 
 fn draw(image: &mut Pixmap, name: &str, transform: Transform) {
-    let node = part(name);
-    // render_node places the bounding box at zero. Restore the authored pivot.
-    if let Some(bounds) = node.abs_layer_bounding_box() {
-        resvg::render_node(
-            node,
-            transform.pre_translate(bounds.x(), bounds.y()),
-            &mut image.as_mut(),
-        );
-    }
+    assert!(
+        PARTS.draw(image, name, transform),
+        "missing Attrea layer {name}"
+    );
 }
 
 fn white(alpha: u8) -> Paint<'static> {
@@ -160,7 +142,7 @@ fn portrait(image: &mut Pixmap, root: Transform, p: &Pose, mask: &mut Mask) {
         .pre_rotate_at(0.22 * p.roll, 615., 1240.);
     let head = base
         .pre_translate(7. * p.sway + 17. * p.yaw, 18. * p.pitch - 10. * p.breath)
-        .pre_rotate_at(p.roll * 0.82, 606., 820.);
+        .pre_rotate_at(p.roll * p.head_roll, 606., 820.);
     let face = head.pre_translate(26. * p.yaw, 18. * p.pitch);
     let hair = head.pre_translate(10. * p.yaw, 7. * p.pitch);
     let bob = p.lag - 4. * sin;
@@ -316,7 +298,37 @@ fn breach(image: &mut Pixmap, root: Transform, t: f32, mask: &mut Mask) {
     }
 }
 
-fn knock(image: &mut Pixmap, root: Transform, p: &Pose) {
+#[derive(Default)]
+pub(super) struct Hand {
+    pub(super) hand: f32,
+    wrist: [f32; 2],
+    twist: f32,
+    pub(super) reach: f32,
+    elbow: f32,
+    sleeve: f32,
+}
+
+impl Hand {
+    pub(super) fn at(t: f32) -> Self {
+        let mut p = Self::default();
+        for (id, v) in Clip::Knock.motion().parameters(t) {
+            match id {
+                "ParamHand" => p.hand = v,
+                "ParamHandX" => p.wrist[0] = 950. + v,
+                "ParamHandY" => p.wrist[1] = 775. + v,
+                "ParamHandSize" => p.reach = v,
+                "ParamWrist" => p.twist = v,
+                "ParamForearm" => p.elbow = v,
+                "ParamReach" => p.sleeve = v,
+                _ => {}
+            }
+        }
+        p
+    }
+}
+
+fn knock(image: &mut Pixmap, root: Transform, t: f32) {
+    let p = Hand::at(t);
     if p.hand > 0. {
         let hand = root.pre_translate(p.wrist[0], p.wrist[1] + (1. - p.hand) * 460.);
         draw(
@@ -331,7 +343,7 @@ fn knock(image: &mut Pixmap, root: Transform, p: &Pose) {
         );
     }
     for tap in [1.17, 1.66] {
-        let u = (p.t - tap) / 0.58;
+        let u = (t - tap) / 0.58;
         if (0.0..1.0).contains(&u) {
             let ring = PathBuilder::from_circle(881., 617., 25. + 240. * u).unwrap();
             image.stroke_path(
@@ -348,34 +360,20 @@ fn knock(image: &mut Pixmap, root: Transform, p: &Pose) {
     }
 }
 
-pub(super) fn frame(clip: Clip, p: &Pose, width: u32, opacity: f32) -> Arc<RenderImage> {
-    let height = if clip == Clip::Breach {
-        width / 2
-    } else {
-        width
-    };
-    let mut image = Pixmap::new(width, height).unwrap();
+pub(super) fn draw_clip(image: &mut Pixmap, root: Transform, clip: Clip, p: &Pose) {
+    let (width, height) = (image.width(), image.height());
     let mut mask = Mask::new(width, height).unwrap();
-    let scale = width as f32 / 1254.;
-    let root = Transform::from_scale(scale, scale)
-        .pre_translate(0., if clip == Clip::Breach { -391.875 } else { 0. });
-    portrait(&mut image, root, p, &mut mask);
+    portrait(image, root, p, &mut mask);
     match clip {
-        Clip::Breach => breach(&mut image, root, p.t, &mut mask),
-        Clip::Knock => knock(&mut image, root, p),
-        _ => hands(&mut image, clip, root, p.t),
+        Clip::Breach => breach(image, root, p.t, &mut mask),
+        Clip::Knock => knock(image, root, p.t),
+        _ => hands(image, clip, root, p.t),
     }
-    let chat = matches!(clip, Clip::Idle | Clip::Wink | Clip::Talk | Clip::Knock);
-    if chat || opacity < 1. {
+    if matches!(clip, Clip::Idle | Clip::Wink | Clip::Talk | Clip::Knock) {
         for (y, row) in mask.data_mut().chunks_mut(width as usize).enumerate() {
-            let shade = if chat {
-                1. - ease(y as f32 / height as f32, 0.86, 1.)
-            } else {
-                1.
-            };
-            row.fill((255. * opacity * shade) as u8);
+            let shade = 1. - ease(y as f32 / height as f32, 0.86, 1.);
+            row.fill((255. * shade) as u8);
         }
         image.apply_mask(&mask);
     }
-    rendered_frame(image)
 }

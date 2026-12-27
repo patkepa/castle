@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <g id="body" stroke-linejoin="round">
+    <path d="M66 138 Q32 170 37 221 Q53 217 65 200 L69 219 Q98 239 128 234 Q166 238 187 219 L191 200 Q203 217 219 221 Q224 170 190 138Z" fill="#243653" stroke="#101c33" stroke-width="6"/>
+    <path d="M74 151 Q72 223 128 231 Q184 223 182 151Z" fill="#f3e7d0"/>
+    <path d="M96 189 l8 6 8-6 M120 196 l8 6 8-6 M144 189 l8 6 8-6 M108 206 l8 6 8-6 M132 206 l8 6 8-6" fill="none" stroke="#ce9872" stroke-width="4" stroke-linecap="round"/>
+  </g>
+  <g id="head" stroke="#101c33" stroke-linejoin="round" stroke-width="6">
+    <path d="M35 21 L90 48 Q128 38 166 48 L221 21 L208 81 Q247 156 165 175 Q128 192 91 175 Q9 156 48 81Z" fill="#425578"/>
+    <path d="M47 41 L80 60 L57 77Z M209 41 L176 60 L199 77Z" fill="#95d7ca" stroke="none"/>
+    <path d="M128 97 Q86 42 48 92 Q14 155 94 166 Q111 170 128 179 Q145 170 162 166 Q242 155 208 92 Q170 42 128 97Z" fill="#fff5df" stroke="none"/>
+    <path d="M128 52 L132 63 L143 67 L132 71 L128 82 L124 71 L113 67 L124 63Z" fill="#ffce73" stroke="none"/>
+    <path d="M112 132 L128 124 L144 132 L128 151Z" fill="#ffb347" stroke-width="4"/>
+  </g>
+  <g id="eyes" fill="#15243c">
+    <circle cx="85" cy="116" r="31"/><circle cx="171" cy="116" r="31"/>
+  </g>
+  <g id="pupils" fill="#95d7ca">
+    <circle cx="85" cy="116" r="18"/><circle cx="171" cy="116" r="18"/>
+    <path d="M85 105L91 116L85 127L79 116Z M171 105L177 116L171 127L165 116Z" fill="#101c33"/>
+    <circle cx="76" cy="107" r="5" fill="#fff"/><circle cx="162" cy="107" r="5" fill="#fff"/>
+  </g>
+  <g id="feet" fill="#ffb347" stroke="#101c33" stroke-width="4">
+    <path d="M79 230 Q79 216 89 219 Q97 211 105 219 Q115 216 115 230 Q114 242 103 237 Q97 244 91 237 Q80 242 79 230Z"/>
+    <path d="M141 230 Q141 216 151 219 Q159 211 167 219 Q177 216 177 230 Q176 242 165 237 Q159 244 153 237 Q142 242 141 230Z"/>
+  </g>
+</svg>

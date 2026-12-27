@@ -1,0 +1,23 @@
+[package]
+name = "live2d-portrait"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+repository = "https://github.com/patkepa/castle"
+description = "Animate layered SVG characters with Live2D motion3 tracks and interactive gaze"
+publish = false
+include = ["src/**", "assets/**", "examples/**", "tests/**", "README.md", "LICENSE"]
+
+[features]
+default = []
+attrea = []
+
+[dependencies]
+resvg = { version = "0.49", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[[example]]
+name = "attrea"
+required-features = ["attrea"]

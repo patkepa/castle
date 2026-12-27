@@ -1,9 +1,9 @@
 // Export the same ink as the browser and PSD, in each part's local space.
-// Castle applies the motion3 curves, pupil masks and live gaze at draw time.
+// The Rust crate embeds this snapshot, including the linear tracks it uses.
 const {mkdirSync,readFileSync,writeFileSync}=require('node:fs');
 const {join}=require('node:path');
 const root=join(__dirname,'..');
-const output=join(root,'../../crates/castle_app/assets/attrea');
+const output=join(root,'../../crates/live2d_portrait/assets/attrea');
 const path=(d,fill)=>`<path d="${d}" fill="${fill}"/>`;
 const identity=()=>'';
 const model=require('../model')({move:identity,turn:identity,scale:identity,path,num:Number});
@@ -32,5 +32,21 @@ const svg=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1254 1254">
 ${layers.join('\n')}
 </svg>
 `;
-mkdirSync(output,{recursive:true});
-writeFileSync(join(output,'parts.svg'),svg);
+const files = new Map([
+    ['parts.svg', Buffer.from(svg)],
+    ['avatar.png', readFileSync(join(root, 'art', 'avatar.png'))],
+]);
+for (const name of ['idle','talk','smirk','knock','breach','caught','peek-left','peek-right','peek-ceiling','peek-sill']) {
+    const file = 'Attrea.' + name + '.motion3.json';
+    files.set(file, readFileSync(join(root, 'runtime', file)));
+}
+if (process.argv.includes('--check')) {
+    for (const [file, bytes] of files) {
+        if (!readFileSync(join(output, file)).equals(bytes)) {
+            throw new Error(file + ' is stale. Run node resources/attrea/source/native.cjs');
+        }
+    }
+} else {
+    mkdirSync(output, {recursive:true});
+    for (const [file, bytes] of files) writeFileSync(join(output, file), bytes);
+}

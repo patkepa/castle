@@ -25,7 +25,7 @@ enum Task {
     },
     /// Check formatting, lint and test the workspace, and build Castle.
     Check,
-    /// Run GPUI and runtime tests and lint the app.
+    /// Test and lint the GPUI app, runtime and portrait player.
     CheckGpui,
     /// Remove Cargo build output.
     Clean,
@@ -109,7 +109,7 @@ enum Scope {
     All,
     /// Check the portable crates without GPUI.
     Native,
-    /// Check just the GPUI app and runtime.
+    /// Check the GPUI app, runtime and portrait player.
     Gpui,
 }
 
@@ -118,7 +118,14 @@ impl Scope {
         match self {
             Self::All => &["--workspace"],
             Self::Native => &["--workspace", "--exclude", "castle-app"],
-            Self::Gpui => &["-p", "castle-app", "-p", "castle-runtime"],
+            Self::Gpui => &[
+                "-p",
+                "castle-app",
+                "-p",
+                "castle-runtime",
+                "-p",
+                "live2d-portrait",
+            ],
         }
     }
 }

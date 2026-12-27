@@ -25,6 +25,7 @@ image.workspace = true
 # The date type of the Kit calendar, at the version the Kit uses.
 jiff = { version = "1.0.3", default-features = false }
 latex-rust = "=2.1.1"
+live2d-portrait = { path = "../live2d_portrait", features = ["attrea"] }
 markdown.workspace = true
 percent-encoding = "2.3.2"
 regex.workspace = true
