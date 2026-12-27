@@ -29,8 +29,16 @@ fn read_changes(archive: &Path, source: &Path) -> Result<HashMap<String, Change>
         );
         // Parent operations can already have been acknowledged by the server.
         if let Some(previous) = latest.get(&change.identity) {
+            // Restoring ink from Trash recreates the path with its original
+            // deterministic identity, but the deletion removed its head.
+            let restored_drawing = previous.entry.is_none()
+                && change.parent.is_none()
+                && !change.parent_pending
+                && change.entry.as_ref().is_some_and(|entry| {
+                    castle_sync::drawing_identity(&entry.path).as_ref() == Some(&change.identity)
+                });
             ensure!(
-                change.parent.as_ref() == Some(&previous.operation),
+                restored_drawing || change.parent.as_ref() == Some(&previous.operation),
                 "Out-of-order recovery edits"
             );
         }

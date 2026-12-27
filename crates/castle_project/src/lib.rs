@@ -292,8 +292,15 @@ impl Project {
             let row = self.db.query("SELECT pending FROM cleanup", ()).await?
                 .next().await?.context("Missing cleanup state")?;
             if row.get::<i64>(0)? != 0 {
+                // Deferred revisions can still reference downloaded chunks
+                // whose piece rows are created only when the revision lands.
+                // Leave cleanup pending until those revisions are resolved.
+                if self.sync_enabled && self.db.query("SELECT 1 FROM sync_deferred LIMIT 1", ())
+                    .await?.next().await?.is_some() {
+                    return Ok(());
+                }
                 let retain_pending = if self.sync_enabled {
-                    "AND NOT EXISTS (SELECT 1 FROM sync_change WHERE sync_change.digest=piece.payload) AND NOT EXISTS (SELECT 1 FROM sync_deferred)"
+                    "AND NOT EXISTS (SELECT 1 FROM sync_change WHERE sync_change.digest=piece.payload)"
                 } else { "" };
                 self.db.execute_batch(&format!(
                     "BEGIN;
