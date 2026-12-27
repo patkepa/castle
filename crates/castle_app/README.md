@@ -464,12 +464,16 @@ Mode enabled. Run the following commands from the repository root.
 
 ```sh
 rustup target add aarch64-apple-ios
-cargo xtask ios mobile flash  # iPhone
-cargo xtask ios tablet flash  # iPad
+cargo xtask mobile flash
 ```
 
-The command builds, signs, installs, and launches Castle. It prefers a USB
-device and accepts `--device NAME_OR_UDID` if several devices match. Use
+Enter the number of your iPhone or iPad, or press `q` to cancel. The picker
+includes USB devices and paired devices known to Xcode, which may be offline.
+Use `--device NAME_OR_UDID` to skip the prompt. The family-specific commands
+`cargo xtask ios mobile flash` (iPhone) and `cargo xtask ios tablet flash`
+(iPad) still prefer USB.
+
+The command builds, signs, installs, and launches Castle. Use
 `--team TEAM_ID` when Xcode has multiple Apple Developer teams configured.
 The iPhone and iPad builds use separate bundle IDs.
 It installs an optimized build, since an unoptimized one stutters while

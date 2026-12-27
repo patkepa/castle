@@ -53,6 +53,11 @@ enum Task {
         #[command(subcommand)]
         device: IosDevice,
     },
+    /// Choose an iPhone or iPad to install Castle on.
+    Mobile {
+        #[command(subcommand)]
+        command: IosCommand,
+    },
     /// Lint the workspace.
     Lint {
         #[arg(value_enum, default_value_t)]
@@ -200,23 +205,11 @@ impl Xtask {
                 "--",
                 "crates/castle_contracts/castle_contract_schema.json",
             ]),
-            Task::Ios { device } => {
-                let (family, IosCommand::Flash(flash)) = match device {
-                    IosDevice::Mobile { command } => ("mobile", command),
-                    IosDevice::Tablet { command } => ("tablet", command),
-                };
-                let mut args = vec!["crates/castle_app/platform/ios/flash.py", family];
-                if flash.debug {
-                    args.push("--debug");
-                }
-                if let Some(device) = flash.device.as_deref() {
-                    args.extend(["--device", device]);
-                }
-                if let Some(team) = flash.team.as_deref() {
-                    args.extend(["--team", team]);
-                }
-                self.command("python3", args)
-            }
+            Task::Mobile { command } => self.flash("auto", command),
+            Task::Ios { device } => match device {
+                IosDevice::Mobile { command } => self.flash("mobile", command),
+                IosDevice::Tablet { command } => self.flash("tablet", command),
+            },
             Task::Lint { target } => self.lint(target),
             Task::Install => gpui_bundle::install(self),
             Task::Package(args) => gpui_bundle::package(self, args),
@@ -271,6 +264,20 @@ impl Xtask {
 
     fn cargo(&self, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Result<()> {
         self.command(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()), args)
+    }
+
+    fn flash(&self, family: &str, IosCommand::Flash(flash): IosCommand) -> Result<()> {
+        let mut args = vec!["crates/castle_app/platform/ios/flash.py", family];
+        if flash.debug {
+            args.push("--debug");
+        }
+        if let Some(device) = flash.device.as_deref() {
+            args.extend(["--device", device]);
+        }
+        if let Some(team) = flash.team.as_deref() {
+            args.extend(["--team", team]);
+        }
+        self.command("python3", args)
     }
 
     fn command(
