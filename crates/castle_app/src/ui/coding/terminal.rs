@@ -46,7 +46,7 @@ pub(in crate::ui) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-v", Paste, terminal),
     ]);
     // GPUI resolves actions before key-down. Leave these keys for the PTY,
-    // including the Castle shortcuts for navigation and the search palette.
+    // except Shift+Up/Down, which switch chats across the Agents tab.
     cx.bind_keys(
         [
             "enter",
@@ -59,8 +59,6 @@ pub(in crate::ui) fn bind_keys(cx: &mut App) {
             "down",
             "shift-left",
             "shift-right",
-            "shift-up",
-            "shift-down",
             "alt-left",
             "alt-right",
             "ctrl-b",

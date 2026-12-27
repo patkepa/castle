@@ -183,3 +183,24 @@ fn shell_input_stays_in_the_selected_worktree_even_during_an_approval(
     });
     session.shutdown();
 }
+
+#[gpui::test]
+fn shift_arrows_switch_chats_from_the_terminal(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
+    cx.executor().allow_parking();
+    cx.simulate_input("First draft");
+    cx.update(|window, cx| app.update(cx, |app, cx| app.new_thread_here(window, cx)));
+    cx.run_until_parked();
+    cx.simulate_input("Second draft");
+    click(cx, "code-terminal-toggle");
+    cx.simulate_keystrokes("shift-up");
+    cx.run_until_parked();
+    app.update(cx, |app, _| assert_eq!(app.coding.selected, 0));
+    click(cx, "code-terminal-screen");
+    cx.simulate_keystrokes("shift-down");
+    cx.run_until_parked();
+    app.update(cx, |app, _| assert_eq!(app.coding.selected, 1));
+    session.shutdown();
+}

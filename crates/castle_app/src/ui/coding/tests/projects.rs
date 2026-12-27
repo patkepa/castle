@@ -205,8 +205,11 @@ fn shift_arrows_cycle_open_chats_in_sidebar_order(cx: &mut gpui::TestAppContext)
             assert!(coding.current().draft.focus_handle(cx).is_focused(window));
         });
     };
+    click(cx, "code-page");
     step(cx, "shift-down", 1);
     step(cx, "shift-right", 0);
+    cx.update(|window, cx| window.blur(cx));
+    cx.run_until_parked();
     step(cx, "shift-up", 1);
     step(cx, "shift-up", 3);
     step(cx, "f6 shift-up", 2);
