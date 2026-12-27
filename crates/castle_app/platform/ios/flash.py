@@ -25,7 +25,29 @@ def run(*args, **kwargs):
     return subprocess.run(args, cwd=ROOT, check=True, **kwargs)
 
 
-def select_device(device_type, selector):
+def choose_device(devices):
+    print("Choose a device for Castle:")
+    for index, device in enumerate(devices, 1):
+        hardware = device["hardwareProperties"]
+        connection = device["connectionProperties"]
+        transport = connection.get("transportType", "unknown")
+        print(f'  {index}. {device["deviceProperties"]["name"]} '
+              f'({hardware["deviceType"]}, {transport}, {hardware["udid"]})')
+    while True:
+        try:
+            choice = input("Device number (q to cancel): ").strip()
+        except (EOFError, KeyboardInterrupt):
+            raise SystemExit("Cancelled. Use --device NAME_OR_UDID for noninteractive installs.")
+        if choice.lower() == "q":
+            raise SystemExit(0)
+        if choice in {str(i) for i in range(1, len(devices) + 1)}:
+            return devices[int(choice) - 1]
+        print(f"Enter a number from 1 to {len(devices)}.")
+
+
+def select_device(family, selector):
+    types = [entry[0] for entry in FAMILIES.values()] if family == "auto" else [FAMILIES[family][0]]
+    device_type = " or ".join(types)
     listing = run(
         "xcrun", "devicectl", "list", "devices", "--quiet", "--json-output", "-",
         stdout=subprocess.PIPE,
@@ -33,7 +55,7 @@ def select_device(device_type, selector):
     matches = [
         device for device in json.loads(listing.stdout)["result"]["devices"]
         if device["hardwareProperties"].get("reality") == "physical"
-        and device["hardwareProperties"].get("deviceType") == device_type
+        and device["hardwareProperties"].get("deviceType") in types
         and (device["connectionProperties"].get("pairingState") == "paired"
              or device["connectionProperties"].get("transportType") == "wired")
     ]
@@ -46,7 +68,7 @@ def select_device(device_type, selector):
                 device["deviceProperties"]["name"].casefold(),
             }
         ]
-    else:
+    elif family != "auto":
         wired = [
             device for device in matches
             if device["connectionProperties"].get("transportType") == "wired"
@@ -56,6 +78,8 @@ def select_device(device_type, selector):
     if not matches:
         suffix = f" matching {selector!r}" if selector else ""
         raise ValueError(f"No physical {device_type}{suffix} found. Connect and unlock it.")
+    if family == "auto" and not selector:
+        return choose_device(matches)
     if len(matches) > 1:
         choices = ", ".join(
             f'{device["deviceProperties"]["name"]} ({device["hardwareProperties"]["udid"]})'
@@ -141,8 +165,15 @@ def prepare_project(directory, device_family, bundle_id, team, profile):
 def flash(args):
     if sys.platform != "darwin" or shutil.which("xcodegen") is None:
         raise ValueError("Flashing requires macOS with Xcode and XcodeGen (brew install xcodegen).")
-    device_type, device_family, bundle_id = FAMILIES[args.family]
-    device = select_device(device_type, args.device)
+    # Command Line Tools alone lack devicectl. Respect custom Xcode selections.
+    xcode = Path("/Applications/Xcode.app/Contents/Developer")
+    if "DEVELOPER_DIR" not in os.environ and xcode.is_dir():
+        selected = run("xcode-select", "-p", stdout=subprocess.PIPE, text=True)
+        if selected.stdout.strip() == "/Library/Developer/CommandLineTools":
+            os.environ["DEVELOPER_DIR"] = str(xcode)
+    device = select_device(args.family, args.device)
+    device_type = device["hardwareProperties"]["deviceType"]
+    _, device_family, bundle_id = next(entry for entry in FAMILIES.values() if entry[0] == device_type)
     team = signing_team(args.team)
     udid = device["hardwareProperties"]["udid"]
     name = device["deviceProperties"]["name"]
@@ -177,7 +208,7 @@ def flash(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Install Castle on a physical iPhone or iPad.")
-    parser.add_argument("family", choices=FAMILIES)
+    parser.add_argument("family", choices=["auto", *FAMILIES])
     parser.add_argument("--device", help="device name or UDID")
     parser.add_argument("--team", help="Apple Developer team ID")
     parser.add_argument("--debug", action="store_true",
