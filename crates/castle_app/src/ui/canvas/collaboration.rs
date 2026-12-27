@@ -6,7 +6,37 @@ use anyhow::Context as _;
 use castle_runtime::LiveView;
 use gpui::{Bounds, Pixels, Point, canvas, fill, point, px, size};
 use serde_json::Value;
-use std::time::Instant;
+use std::{cell::RefCell, rc::Rc, time::Instant};
+
+mod cursor;
+use cursor::Cursor;
+
+#[derive(Default)]
+struct PeerDrawing {
+    cursor: Option<Cursor>,
+    // Keep the parsed mark and its tessellated outline across cursor frames.
+    ink: Vec<(Value, Rc<Mark>)>,
+}
+
+impl PeerDrawing {
+    fn update_ink(&mut self, ink: &[Value]) {
+        if self.ink.iter().map(|(value, _)| value).eq(ink) {
+            return;
+        }
+        self.ink = ink
+            .iter()
+            .filter_map(|value| {
+                let mark = self
+                    .ink
+                    .iter()
+                    .find(|(old, _)| old == value)
+                    .map(|(_, mark)| mark.clone())
+                    .or_else(|| Mark::read(value).map(Rc::new))?;
+                Some((value.clone(), mark))
+            })
+            .collect();
+    }
+}
 
 #[derive(Default)]
 pub(super) struct SyncedBoard {
@@ -14,12 +44,14 @@ pub(super) struct SyncedBoard {
     pub pending: bool,
     pub reading: Option<gpui::Task<()>>,
     pub pointer: Option<Point<Pixels>>,
-    recent: VecDeque<(Instant, Value)>,
+    recent: VecDeque<(Instant, Value, usize)>,
+    peers: RefCell<HashMap<String, PeerDrawing>>,
 }
 
 impl SyncedBoard {
     pub fn completed(&mut self, preview: Value, now: Instant) {
-        self.recent.push_front((now, preview));
+        let bytes = serde_json::to_vec(&preview).unwrap().len();
+        self.recent.push_front((now, preview, bytes));
         self.recent.truncate(8);
     }
 
@@ -97,6 +129,14 @@ impl OpenCanvas {
 }
 
 impl CastleApp {
+    pub(in crate::ui) fn showing_shared_canvas(&self, path: &str) -> bool {
+        self.route == Route::Canvas
+            && !self.library_chooser_visible
+            && self.canvas.active.as_ref().is_some_and(|board| {
+                board.local_path.is_none() && board.document.file.relative_path == path
+            })
+    }
+
     pub(in crate::ui) fn canvas_presence(&self, cx: &App) -> Option<LiveView> {
         let board = self
             .canvas
@@ -120,14 +160,15 @@ impl CastleApp {
         // Keep newly completed strokes visible across pen-up until their
         // committed counterparts arrive. Erase and undo remove them at once.
         let now = cx.background_executor().now();
-        let mut bytes = serde_json::to_vec(&ink).ok()?.len();
-        for (when, preview) in &board.synced.recent {
+        let mut bytes = None;
+        for (when, preview, length) in &board.synced.recent {
             if ink.len() == 8 || now.saturating_duration_since(*when) > Duration::from_secs(2) {
                 break;
             }
             if board.drawing.ids.contains(preview["id"].as_str()?) {
-                bytes += serde_json::to_vec(preview).ok()?.len() + 1;
-                if bytes > 32 * 1024 {
+                let used = bytes.get_or_insert_with(|| serde_json::to_vec(&ink).unwrap().len());
+                *used += length + usize::from(!ink.is_empty());
+                if *used > 32 * 1024 {
                     break;
                 }
                 ink.push(preview.clone());
@@ -154,25 +195,49 @@ impl CastleApp {
         }
     }
 
-    pub(super) fn canvas_peers(&self, board: &OpenCanvas) -> Option<gpui::AnyElement> {
+    pub(super) fn canvas_peers(&self, board: &OpenCanvas, cx: &App) -> Option<gpui::AnyElement> {
         if board.local_path.is_some() {
             return None;
         }
         let mut previews = Vec::new();
         let mut cursors = Vec::new();
+        let mut moving = false;
+        let now = cx.background_executor().now();
+        let mut drawings = board.synced.peers.borrow_mut();
+        let file = &board.document.file.relative_path;
+        drawings.retain(|id, _| {
+            self.project_cloud.peers.iter().any(|peer| {
+                peer.id == *id
+                    && matches!(&peer.view, LiveView::Canvas { path, .. } if path == file)
+            })
+        });
         for peer in &self.project_cloud.peers {
             if let LiveView::Canvas { path, cursor, ink } = &peer.view
-                && *path == board.document.file.relative_path
+                && path == file
             {
-                if let Some(at) = cursor {
-                    cursors.push((*at, peer.label.clone(), live::peer_color(peer)));
-                }
-                previews.extend(ink.iter().filter_map(|value| {
+                let drawing = drawings.entry(peer.id.clone()).or_default();
+                drawing.update_ink(ink);
+                previews.extend(drawing.ink.iter().filter_map(|(value, mark)| {
                     if board.drawing.ids.contains(value.get("id")?.as_str()?) {
                         return None;
                     }
-                    Mark::read(value)
+                    Some(mark.clone())
                 }));
+                if let Some(&at) = cursor.as_ref() {
+                    // The ink is already at the latest sample. Don't leave
+                    // its label trailing behind the end of the stroke.
+                    let on_tip = drawing
+                        .ink
+                        .last()
+                        .is_some_and(|(_, mark)| mark.endpoints().1 == at);
+                    let cursor = drawing.cursor.get_or_insert_with(|| Cursor::new(at, now));
+                    let position =
+                        cursor.sample(at, now, board.viewport.zoom, on_tip || cx.reduce_motion());
+                    moving |= position != at;
+                    cursors.push((position, peer.label.clone(), live::peer_color(peer)));
+                } else {
+                    drawing.cursor = None;
+                }
             }
         }
         if previews.is_empty() && cursors.is_empty() {
@@ -183,6 +248,9 @@ impl CastleApp {
             canvas(
                 |_, _, _| (),
                 move |bounds, (), window, cx| {
+                    if moving {
+                        window.request_animation_frame();
+                    }
                     for mark in previews {
                         mark.paint(view, bounds.origin, window);
                     }

@@ -121,12 +121,20 @@ authenticated activity in memory for 15 seconds. The app matches devices to
 active cursors by project-specific IDs. Other members see a display name and
 device type without access to the account’s device IDs or pairing controls.
 
-Project presence travels on separate authenticated requests over the same
-transport. The server keeps an expiring view per device in memory. A view
-contains the current location and, where applicable, a logical text caret
-or a board-space pointer and bounded stroke previews. Sender and receiver
-each keep only the latest pending view. The project journal remains the
-authority for saved changes. A committed stroke ID replaces its preview.
+Project presence uses two authenticated Iroh streams, one for publishing
+and one for receiving project snapshots. Clients request an HTTP upgrade
+on the existing presence calls so older hosts can still answer by RPC.
+Each stream allows six frames in flight and samples the latest pending
+state when space opens. Larger frames use the previous frame on that
+stream as an LZ4 dictionary to compress repeated stroke data. The host
+rechecks authorization after role, membership or device changes.
+
+The server keeps an expiring view per device in memory. A view contains
+the current location and, where applicable, a logical text caret or a
+board-space pointer and bounded stroke previews. The canvas interpolates
+between pointer samples and places the pointer directly at a live pen tip.
+The project journal remains the authority for saved changes. A committed
+stroke ID replaces its preview.
 
 The project owner reconciles all ready changes, including deferred revisions,
 before updating the editor's working directory. Matching acknowledgements

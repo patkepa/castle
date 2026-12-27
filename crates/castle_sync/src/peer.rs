@@ -1,5 +1,5 @@
-//! One HTTP sync request per bidirectional Iroh stream. A long-poll and an
-//! upload can share the same QUIC connection. HTTP never leaves the stream.
+//! Each Iroh stream starts with an HTTP sync request. Live presence can
+//! upgrade its own streams without blocking uploads or revision watches.
 use std::{sync::OnceLock, time::Duration};
 
 use anyhow::{Context, Result, ensure};
@@ -90,7 +90,7 @@ impl super::Client {
     }
 }
 
-fn runtime() -> Result<&'static Runtime> {
+pub(super) fn runtime() -> Result<&'static Runtime> {
     if let Some(rt) = RUNTIME.get() {
         return Ok(rt);
     }
@@ -142,29 +142,104 @@ async fn connect(id: EndpointId) -> Result<Connection> {
     Ok(conn)
 }
 
-async fn exchange(
+async fn handshake(
     stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
-    credential: String,
-    data: Vec<u8>,
-    limit: usize,
-) -> Result<(u16, Bytes)> {
-    let (mut client, driver) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
+) -> Result<hyper::client::conn::http1::SendRequest<Full<Bytes>>> {
+    let (client, driver) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
     tokio::spawn(async move {
-        let _ = driver.await;
+        let _ = driver.with_upgrades().await;
     });
-    let request = Request::post("/v1/sync")
+    Ok(client)
+}
+
+async fn request(
+    id: EndpointId,
+    credential: &str,
+    data: Vec<u8>,
+    upgrade: bool,
+    used: &mut Option<usize>,
+) -> Result<hyper::Response<hyper::body::Incoming>> {
+    let local = LOCAL
+        .lock()
+        .unwrap()
+        .as_ref()
+        .filter(|(host, _)| *host == id)
+        .map(|(_, sender)| sender.clone());
+    let mut client = if let Some(local) = local {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        local
+            .try_send(server)
+            .map_err(|_| anyhow::anyhow!("Castle hosting is stopped or busy"))?;
+        handshake(client).await?
+    } else {
+        let conn = connect(id).await?;
+        *used = Some(conn.stable_id());
+        let (send, recv) = conn.open_bi().await?;
+        handshake(tokio::io::join(recv, send)).await?
+    };
+    let mut request = Request::post("/v1/sync")
         .header("host", "castle")
         .header("content-type", "application/json")
-        .header("authorization", format!("Bearer {credential}"))
-        .body(Full::new(Bytes::from(data)))?;
-    let response = client.send_request(request).await?;
-    let status = response.status().as_u16();
-    let data = Limited::new(response.into_body(), limit)
-        .collect()
-        .await
-        .map_err(|e| anyhow::anyhow!("Could not read Castle response: {e}"))?
-        .to_bytes();
-    Ok((status, data))
+        .header("authorization", format!("Bearer {credential}"));
+    if upgrade {
+        request = request
+            .header("connection", "upgrade")
+            .header("upgrade", super::presence_stream::PROTOCOL);
+    }
+    Ok(client
+        .send_request(request.body(Full::new(Bytes::from(data)))?)
+        .await?)
+}
+
+fn redial(used: Option<usize>) {
+    // Let the next request redial. Never replay a mutation here.
+    if let Ok(mut slot) = CONNECTION.try_lock()
+        && slot.as_ref().map(Connection::stable_id) == used
+    {
+        *slot = None;
+    }
+}
+
+pub(super) async fn upgrade(
+    client: &super::Client,
+    hello: super::Request,
+) -> Result<Option<TokioIo<hyper::upgrade::Upgraded>>> {
+    ensure!(
+        super::valid_id(&client.credential, 64),
+        "Invalid device credential"
+    );
+    let mut used = None;
+    let result = tokio::time::timeout(Duration::from_secs(12), async {
+        let response = request(
+            client.peer,
+            &client.credential,
+            serde_json::to_vec(&hello)?,
+            true,
+            &mut used,
+        )
+        .await?;
+        match response.status().as_u16() {
+            101 if response
+                .headers()
+                .get("upgrade")
+                .is_some_and(|v| v == super::presence_stream::PROTOCOL) =>
+            {
+                Ok(Some(TokioIo::new(hyper::upgrade::on(response).await?)))
+            }
+            // Older hosts answer the ordinary Present or WatchPresence RPC.
+            200 => Ok(None),
+            status => Err(super::Refused(status).into()),
+        }
+    })
+    .await
+    .context("Presence handshake timed out")
+    .and_then(|v| v);
+    if let Err(error) = &result
+        && super::response_status(error).is_none()
+    {
+        redial(used);
+    }
+    result
 }
 
 pub(super) fn call(
@@ -183,34 +258,20 @@ pub(super) fn call(
     runtime()?.spawn(async move {
         let mut used = None;
         let result = tokio::time::timeout(deadline, async {
-            let local = LOCAL
-                .lock()
-                .unwrap()
-                .as_ref()
-                .filter(|(host, _)| *host == id)
-                .map(|(_, sender)| sender.clone());
-            if let Some(local) = local {
-                let (client, server) = tokio::io::duplex(64 * 1024);
-                local
-                    .try_send(server)
-                    .map_err(|_| anyhow::anyhow!("Castle hosting is stopped or busy"))?;
-                return exchange(client, credential, data, limit).await;
-            }
-            let conn = connect(id).await?;
-            used = Some(conn.stable_id());
-            let (send, recv) = conn.open_bi().await?;
-            exchange(tokio::io::join(recv, send), credential, data, limit).await
+            let response = request(id, &credential, data, false, &mut used).await?;
+            let status = response.status().as_u16();
+            let data = Limited::new(response.into_body(), limit)
+                .collect()
+                .await
+                .map_err(|e| anyhow::anyhow!("Could not read Castle response: {e}"))?
+                .to_bytes();
+            Ok((status, data))
         })
         .await
         .context("Iroh request timed out")
         .and_then(|v| v);
         if result.is_err() {
-            // Let the next request redial. Never replay a mutation here.
-            if let Ok(mut slot) = CONNECTION.try_lock()
-                && slot.as_ref().map(Connection::stable_id) == used
-            {
-                *slot = None;
-            }
+            redial(used);
         }
         let _ = tx.send(result);
     });

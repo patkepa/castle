@@ -132,7 +132,11 @@ async fn sync_request(
         _ => None,
     };
     let devices = matches!(request, Rpc::Devices);
+    let renamed = matches!(request, Rpc::RenameDevice { .. });
     let mut value = store::handle(&mut *db.lock().await, credential, request).await?;
+    if renamed {
+        changes.live.device_changed();
+    }
     if devices && let Some(rows) = value.as_array_mut() {
         for row in rows {
             let id = row["id"].as_str().context("Missing device ID")?;
@@ -153,7 +157,7 @@ async fn sync_request(
 async fn route(
     db: Rc<Mutex<Connection>>,
     changes: Changes,
-    request: Request<Incoming>,
+    mut request: Request<Incoming>,
 ) -> Result<Response<HttpBody>, Infallible> {
     let path = request.uri().path();
     let credential = request
@@ -195,7 +199,16 @@ async fn route(
         None
     };
     let unpaired = device.is_none();
-    let limit = if unpaired { 4096 } else { 100 * 1024 * 1024 };
+    let upgrade = request
+        .headers()
+        .get("upgrade")
+        .is_some_and(|v| v == castle_sync::presence_stream::PROTOCOL)
+        .then(|| hyper::upgrade::on(&mut request));
+    let limit = if unpaired || upgrade.is_some() {
+        4096
+    } else {
+        100 * 1024 * 1024
+    };
     let body = match Limited::new(request.into_body(), limit).collect().await {
         Ok(v) => v.to_bytes(),
         Err(_) => {
@@ -228,6 +241,13 @@ async fn route(
     if let Some(device) = device {
         changes.live.seen(device);
     }
+    if let Some(upgrade) = upgrade {
+        return Ok(
+            presence::upgrade(db, changes.live, credential, request, upgrade)
+                .await
+                .unwrap_or_else(error_response),
+        );
+    }
     let starting = matches!(
         request,
         castle_sync::Request::StartPairing | castle_sync::Request::StartProjectPairing { .. }
@@ -236,18 +256,19 @@ async fn route(
         match sync_request(&db, &changes, &credential, request).await {
             Ok(id) if starting => response(StatusCode::OK, json!({"id":id})),
             Ok(value) => response(StatusCode::OK, value),
-            Err(error) => {
-                let message = error.to_string();
-                let status = match message.as_str() {
-                    "Sign in required" => StatusCode::UNAUTHORIZED,
-                    store::pairing::GONE => StatusCode::GONE,
-                    "Project access denied" => StatusCode::FORBIDDEN,
-                    _ => StatusCode::BAD_REQUEST,
-                };
-                response(status, json!({"error":message}))
-            }
+            Err(error) => error_response(error),
         },
     )
+}
+fn error_response(error: anyhow::Error) -> Response<HttpBody> {
+    let message = error.to_string();
+    let status = match message.as_str() {
+        "Sign in required" => StatusCode::UNAUTHORIZED,
+        store::pairing::GONE => StatusCode::GONE,
+        "Project access denied" => StatusCode::FORBIDDEN,
+        _ => StatusCode::BAD_REQUEST,
+    };
+    response(status, json!({"error":message}))
 }
 /// Open the host store before binding the Iroh endpoint.
 pub async fn open_store(path: &Path) -> Result<Connection> {

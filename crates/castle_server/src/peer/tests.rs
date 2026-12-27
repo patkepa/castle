@@ -114,8 +114,10 @@ async fn pair_from_loopback_sync_over_iroh_reconnect_and_revoke() -> Result<()> 
             let host = desktop(db.clone(), id).await?;
             tokio::task::spawn_local(serve(server.clone(), db.clone(), changes.clone()));
             let (host, phone) = tokio::task::spawn_blocking(move || -> Result<_> {
-                let phone = enroll(&host, id)?;
+                let host = Arc::new(host);
+                let phone = Arc::new(enroll(&host, id)?);
                 assert_eq!(phone.projects()?.len(), 2);
+                stream_pair(host.clone(), phone.clone())?;
                 Ok((host, phone))
             })
             .await??;
@@ -162,12 +164,21 @@ async fn pair_from_loopback_sync_over_iroh_reconnect_and_revoke() -> Result<()> 
                 })?;
                 assert_eq!(page.len(), 1);
                 assert_eq!(page[0].change, change);
-                let host = Arc::new(host);
-                let phone = Arc::new(phone);
+                stream_pair(host.clone(), phone.clone())?;
                 live_pair(host.clone(), phone.clone())?;
                 let devices: Vec<DeviceInfo> = phone.call(&Rpc::Devices)?;
                 let device = devices.into_iter().find(|d| d.current).unwrap().id;
+                let reader = phone.clone();
+                let (ready, listening) = std::sync::mpsc::channel();
+                let subscription = std::thread::spawn(move || {
+                    reader.subscribe_presence(&"a".repeat(32), |_| ready.send(()).is_ok())
+                });
+                listening.recv_timeout(Duration::from_secs(3))?;
+                drop(listening);
                 host.call::<bool>(&Rpc::Revoke { device })?;
+                // Revocation closes an already-authorized reader before it
+                // can receive another snapshot, even an empty one.
+                assert!(subscription.join().unwrap().is_err());
                 assert!(castle_sync::is_unauthorized(&phone.projects().unwrap_err()));
                 let watch = Rpc::WatchPresence {
                     project: "a".repeat(32),
@@ -189,6 +200,56 @@ async fn pair_from_loopback_sync_over_iroh_reconnect_and_revoke() -> Result<()> 
             Ok(())
         })
         .await
+}
+
+/// Send more than a window of stroke samples without issuing
+/// another watch. A busy peer can skip samples but must get the final tip.
+fn stream_pair(host: Arc<Client>, phone: Arc<Client>) -> Result<()> {
+    use castle_sync::LiveView;
+    let (updates, mut source) = tokio::sync::mpsc::unbounded_channel();
+    let (pages, observed) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut started = false;
+        host.subscribe_presence(&"b".repeat(32), |page| {
+            let done = started && page.peers.is_empty();
+            started |= !page.peers.is_empty();
+            pages.send(page.peers).is_ok() && !done
+        })
+    });
+    let next = || observed.recv_timeout(Duration::from_secs(3));
+    assert!(next()?.is_empty());
+    let writer = std::thread::spawn(move || {
+        phone.publish_presence(&"b".repeat(32), async || source.recv().await)
+    });
+    let points = (0..200).map(|x| format!("{x},1 ")).collect::<String>();
+    let drawing = |x: i32| LiveView::Canvas {
+        path: "a.canvas".into(),
+        cursor: Some((f64::from(x), 2.)),
+        ink: vec![json!({"id":"stroke","points":format!("{points}{x},2")})],
+    };
+    for x in 1..=16 {
+        updates.send(Some(drawing(x)))?;
+    }
+    let mut last = 0;
+    while last < 16 {
+        let peers = next()?;
+        assert_eq!(peers.len(), 1);
+        let LiveView::Canvas {
+            cursor: Some((x, _)),
+            ..
+        } = peers[0].view
+        else {
+            anyhow::bail!("Missing drawing")
+        };
+        assert!(x > f64::from(last));
+        last = x as i32;
+        assert_eq!(peers[0].view, drawing(last));
+    }
+    drop(updates);
+    assert!(writer.join().unwrap()?);
+    assert!(next()?.is_empty());
+    assert!(reader.join().unwrap()?);
+    Ok(())
 }
 
 /// Exercise the same watch + owner wake loop that drives the two open apps.

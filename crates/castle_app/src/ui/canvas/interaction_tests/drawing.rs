@@ -769,6 +769,105 @@ fn pencil_cancellation_and_card_ink_share_board_history(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn live_cursor_sends_the_first_position_then_the_latest_in_each_frame(cx: &mut TestAppContext) {
+    let (app, cx, _fixture, _events) = task_canvas_window(cx);
+    cx.run_until_parked();
+    let samples = app.update(cx, |view, _| view.project_cloud.capture_presence());
+    let first = position(&app, cx, 30, 50);
+    let last = position(&app, cx, 100, 50);
+    cx.simulate_mouse_move(first, None, Modifiers::default());
+    cx.run_until_parked();
+    let start = samples.try_recv().unwrap();
+    assert_eq!(start, app.read_with(cx, |app, cx| app.canvas_presence(cx)));
+    for step in [0.2, 0.6, 1.] {
+        cx.simulate_mouse_move(first + (last - first) * step, None, Modifiers::default());
+    }
+    cx.run_until_parked();
+    assert!(samples.is_empty());
+    cx.executor().advance_clock(Duration::from_millis(17));
+    cx.run_until_parked();
+    let end = samples.try_recv().unwrap();
+    assert_ne!(start, end);
+    assert_eq!(end, app.read_with(cx, |app, cx| app.canvas_presence(cx)));
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.simulate_mouse_move(last, None, Modifiers::default());
+    cx.run_until_parked();
+    assert!(samples.is_empty(), "idle movement shouldn't echo");
+    cx.simulate_mouse_move(first, None, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(samples.try_recv().unwrap(), start);
+}
+
+#[gpui::test]
+fn live_cursor_paints_between_samples_and_stops_at_the_reported_point(cx: &mut TestAppContext) {
+    use castle_runtime::{LivePeer, LiveView};
+    let (app, cx, _fixture, _events) = task_canvas_window(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(false));
+    cx.run_until_parked();
+    let update = |cx: &mut VisualTestContext, x| {
+        app.update(cx, |view, cx| {
+            let board = view.canvas.active.as_ref().unwrap();
+            view.project_cloud.peers = vec![LivePeer {
+                id: "pencil".into(),
+                label: "Tablet".into(),
+                device: None,
+                view: LiveView::Canvas {
+                    path: board.document.file.relative_path.clone(),
+                    cursor: Some((x, 60.)),
+                    ink: Vec::new(),
+                },
+            }];
+            cx.notify();
+        });
+    };
+    let painted_x = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let view = app.read(cx);
+            let color = crate::ui::cloud::live::peer_color(&view.project_cloud.peers[0]);
+            let area = view
+                .canvas
+                .active
+                .as_ref()
+                .unwrap()
+                .scroll
+                .bounds()
+                .scale(window.scale_factor());
+            window
+                .painted_quads()
+                .iter()
+                .find(|q| {
+                    q.background == rgb(color).into()
+                        && q.bounds.size.width == q.bounds.size.height
+                        && area.contains(&q.bounds.center())
+                })
+                .unwrap()
+                .bounds
+                .center()
+                .x
+        })
+    };
+    update(cx, 340.);
+    let first = painted_x(cx);
+    cx.executor().advance_clock(Duration::from_millis(40));
+    update(cx, 420.);
+    let between = painted_x(cx);
+    cx.executor().advance_clock(Duration::from_millis(16));
+    let next = painted_x(cx);
+    cx.executor().advance_clock(Duration::from_millis(24));
+    let end = painted_x(cx);
+    assert!(
+        first < between && between < next && next < end,
+        "{first:?} {between:?} {next:?} {end:?}"
+    );
+    cx.executor().advance_clock(Duration::from_millis(100));
+    assert_eq!(painted_x(cx), end);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    update(cx, 340.);
+    assert_eq!(painted_x(cx), first);
+}
+
+#[gpui::test]
 fn live_ink_previews_then_merges_an_incoming_board_without_moving_the_camera(
     cx: &mut TestAppContext,
 ) {
@@ -831,7 +930,7 @@ fn live_ink_previews_then_merges_an_incoming_board_without_moving_the_camera(
             cx,
         );
         assert!(
-            view.canvas_peers(view.canvas.active.as_ref().unwrap())
+            view.canvas_peers(view.canvas.active.as_ref().unwrap(), cx)
                 .is_some()
         );
     });

@@ -82,7 +82,7 @@ pub async fn serve(endpoint: Endpoint, db: Rc<Mutex<Connection>>, changes: Chang
 }
 
 pub(super) async fn serve_stream(
-    stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
+    stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     db: Rc<Mutex<Connection>>,
     changes: Changes,
 ) {
@@ -90,7 +90,7 @@ pub(super) async fn serve_stream(
         TokioIo::new(stream),
         service_fn(move |request| route(db.clone(), changes.clone(), request)),
     );
-    let _ = tokio::time::timeout(Duration::from_secs(90), http).await;
+    let _ = tokio::time::timeout(Duration::from_secs(90), http.with_upgrades()).await;
 }
 
 #[cfg(test)]

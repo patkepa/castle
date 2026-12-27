@@ -1682,6 +1682,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "iroh",
+ "lz4_flex",
  "security-framework",
  "serde",
  "serde_json",

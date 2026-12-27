@@ -343,6 +343,7 @@ impl CastleApp {
         let Some(board) = &mut self.canvas.active else {
             return;
         };
+        board.synced.pointer = Some(position);
         draft.update(board, board.canvas_world_point(Some(position)), true, None);
         let preview = match &draft {
             Draft::Draw { id, mark, .. }
@@ -364,6 +365,7 @@ impl CastleApp {
             Ok(false) => {}
             Err(error) => self.canvas.error = Some(error.to_string()),
         }
+        self.schedule_presence(cx);
         cx.notify();
     }
 
@@ -490,6 +492,8 @@ impl CastleApp {
             }
             Pointer::Cancel => board.gesture = None,
         }
+        // Pencil events arrive directly from UIKit, outside GPUI's mouse capture.
+        self.schedule_presence(cx);
         cx.notify();
         true
     }

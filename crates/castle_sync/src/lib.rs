@@ -6,6 +6,7 @@ mod frontmatter;
 mod pairing;
 mod peer;
 mod presence;
+pub mod presence_stream;
 pub use canvas::merge_canvas;
 pub use drawings::{drawing_identity, is_drawing};
 pub use frontmatter::merge_markdown;

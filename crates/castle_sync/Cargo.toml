@@ -16,7 +16,8 @@ iroh.workspace = true
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
-tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
+lz4_flex = { version = "0.13.1", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "io-util"] }
 serde.workspace = true
 serde_yaml.workspace = true
 sha2.workspace = true

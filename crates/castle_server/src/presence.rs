@@ -1,15 +1,21 @@
 //! One transient view per authenticated device and project. The hub lives
 //! alongside the Iroh host, including the desktop app’s local stream.
 use super::*;
-use castle_sync::{LivePeer, LiveView, PresencePage, digest, valid_id};
+use castle_sync::{LivePeer, LiveView, PresencePage, digest, presence_stream, valid_id};
 use serde_json::Value;
-use std::{cell::RefCell, collections::BTreeMap, time::Instant};
-use tokio::sync::broadcast;
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    sync::Arc,
+    time::Instant,
+};
+use tokio::sync::{Semaphore, broadcast};
 
 const TTL: Duration = Duration::from_secs(10);
 const MAX_PEERS: usize = 32;
 
 struct Device {
+    account_device: String,
     id: String,
     label: String,
     kind: Option<String>,
@@ -31,6 +37,7 @@ async fn access(db: &Mutex<Connection>, credential: &str, project: &str) -> Resu
     let kind = row.get::<String>(3)?;
     Ok(Device {
         id: castle_sync::project_peer_id(project, &id),
+        account_device: id,
         kind: (label != kind
             && matches!(
                 kind.as_str(),
@@ -67,6 +74,9 @@ struct State {
 
 pub(super) struct Presence {
     state: RefCell<State>,
+    // Keep long-lived streams out of the pool used by file transfers.
+    streams: Arc<Semaphore>,
+    access_version: Cell<u64>,
     // Device availability is account scoped. Project cursors are separately
     // authorized, and disappear when the user leaves that project.
     connected: RefCell<BTreeMap<String, Instant>>,
@@ -78,6 +88,8 @@ impl Default for Presence {
     fn default() -> Self {
         Self {
             state: RefCell::default(),
+            streams: Arc::new(Semaphore::new(2 * MAX_PEERS)),
+            access_version: Cell::new(0),
             connected: RefCell::default(),
             changed: broadcast::channel(128).0,
         }
@@ -99,13 +111,19 @@ impl Presence {
             .is_some_and(|expires| *expires > Instant::now())
     }
 
+    pub fn device_changed(&self) {
+        self.access_version.set(self.access_version.get() + 1);
+    }
+
     pub fn membership_changed(&self, project: String) {
+        self.device_changed();
         // Recheck viewers and writers on the next heartbeat.
         self.state.borrow_mut().rooms.remove(&project);
         let _ = self.changed.send((project, String::new()));
     }
 
     pub fn revoke(&self, device: &str) {
+        self.device_changed();
         self.connected.borrow_mut().remove(device);
         let State { rooms, sequence } = &mut *self.state.borrow_mut();
         for (project, room) in rooms {
@@ -147,6 +165,17 @@ impl Presence {
     ) -> Result<Value> {
         ensure!(valid_id(&session, 32), "Invalid presence session");
         let device = access(db, credential, &project).await?;
+        self.update(&device, &project, &session, view)?;
+        Ok(json!(true))
+    }
+
+    fn update(
+        &self,
+        device: &Device,
+        project: &str,
+        session: &str,
+        view: Option<LiveView>,
+    ) -> Result<()> {
         let now = Instant::now();
         self.expire(now);
         let State { rooms, sequence } = &mut *self.state.borrow_mut();
@@ -158,15 +187,15 @@ impl Presence {
                 ink.clear();
             }
             ensure!(
-                rooms.len() < 128 || rooms.contains_key(&project),
+                rooms.len() < 128 || rooms.contains_key(project),
                 "Presence busy"
             );
-            let room = rooms.entry(project.clone()).or_default();
+            let room = rooms.entry(project.to_owned()).or_default();
             if let Some(entry) = room.entries.get_mut(&device.id) {
                 if entry.peer.view == view && entry.peer.label == device.label {
-                    entry.session = session;
+                    session.clone_into(&mut entry.session);
                     entry.expires = now + TTL;
-                    return Ok(json!(true));
+                    return Ok(());
                 }
             } else {
                 ensure!(room.entries.len() < MAX_PEERS, "Presence busy");
@@ -174,34 +203,34 @@ impl Presence {
             room.entries.insert(
                 device.id.clone(),
                 Entry {
-                    session,
+                    session: session.to_owned(),
                     expires: now + TTL,
                     peer: LivePeer {
                         id: device.id.clone(),
-                        label: device.label,
-                        device: device.kind,
+                        label: device.label.clone(),
+                        device: device.kind.clone(),
                         view,
                     },
                 },
             );
         } else {
             // A late close from a previous project window must not evict a new one.
-            let Some(room) = rooms.get_mut(&project) else {
-                return Ok(json!(true));
+            let Some(room) = rooms.get_mut(project) else {
+                return Ok(());
             };
             if room
                 .entries
                 .get(&device.id)
                 .is_none_or(|entry| entry.session != session)
             {
-                return Ok(json!(true));
+                return Ok(());
             }
             room.entries.remove(&device.id);
         }
         *sequence += 1;
-        rooms.get_mut(&project).unwrap().version = *sequence;
-        let _ = self.changed.send((project, device.id));
-        Ok(json!(true))
+        rooms.get_mut(project).unwrap().version = *sequence;
+        let _ = self.changed.send((project.to_owned(), device.id.clone()));
+        Ok(())
     }
 
     fn version(&self, project: &str) -> u64 {
@@ -223,32 +252,116 @@ impl Presence {
         let mut reader = access(db, credential, &project).await?;
         self.expire(Instant::now());
         if after == Some(self.version(&project)) {
-            let _ = tokio::time::timeout(Duration::from_secs(5), async {
-                while let Ok((room, sender)) = events.recv().await {
-                    if room.is_empty() || room == project && sender != reader.id {
-                        break;
-                    }
-                }
-            })
-            .await;
+            wait_for_peer(&mut events, &project, &reader.id).await;
             reader = access(db, credential, &project).await?;
             self.expire(Instant::now());
         }
+        Ok(serde_json::to_value(self.page(&project, &reader))?)
+    }
+
+    fn page(&self, project: &str, reader: &Device) -> PresencePage {
         let peers = self
             .state
             .borrow()
             .rooms
-            .get(&project)
+            .get(project)
             .into_iter()
             .flat_map(|room| room.entries.values())
             .filter(|entry| entry.peer.id != reader.id)
             .map(|entry| entry.peer.clone())
             .collect();
-        Ok(serde_json::to_value(PresencePage {
-            version: self.version(&project),
+        PresencePage {
+            version: self.version(project),
             peers,
-        })?)
+        }
     }
+}
+
+async fn wait_for_peer(
+    events: &mut broadcast::Receiver<(String, String)>,
+    project: &str,
+    reader: &str,
+) {
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Ok((room, sender)) = events.recv().await {
+            if room.is_empty() || room == project && sender != reader {
+                break;
+            }
+        }
+    })
+    .await;
+}
+
+/// Check access before switching protocols. Reuse that decision only until
+/// the host changes a membership, revokes a device or changes a display name.
+pub(super) async fn upgrade(
+    db: Rc<Mutex<Connection>>,
+    hub: Rc<Presence>,
+    credential: String,
+    request: castle_sync::Request,
+    upgrade: hyper::upgrade::OnUpgrade,
+) -> Result<Response<HttpBody>> {
+    use castle_sync::Request as Rpc;
+    let (project, session) = match request {
+        Rpc::Present {
+            project,
+            session,
+            view: None,
+        } if valid_id(&session, 32) => (project, Some(session)),
+        Rpc::WatchPresence {
+            project,
+            after: None,
+        } => (project, None),
+        _ => anyhow::bail!("Invalid presence handshake"),
+    };
+    let mut device = access(&db, &credential, &project).await?;
+    let mut version = hub.access_version.get();
+    let permit = hub
+        .streams
+        .clone()
+        .try_acquire_owned()
+        .context("Presence busy")?;
+    tokio::task::spawn_local(async move {
+        let _permit = permit;
+        let Ok(stream) = upgrade.await else { return };
+        let stream = TokioIo::new(stream);
+        let mut refresh = async |device: &mut Device| -> Result<()> {
+            if version != hub.access_version.get() {
+                *device = access(&db, &credential, &project).await?;
+                version = hub.access_version.get();
+            }
+            Ok(())
+        };
+        if let Some(session) = session {
+            let _ = presence_stream::receive(stream, presence_stream::VIEW_LIMIT, async |view| {
+                refresh(&mut device).await?;
+                hub.update(&device, &project, &session, view)?;
+                hub.seen(device.account_device.clone());
+                Ok(true)
+            })
+            .await;
+            // Withdraw on close without removing a replacement connection.
+            let _ = hub.update(&device, &project, &session, None);
+        } else {
+            let mut events = None;
+            let _ = presence_stream::send(stream, async || {
+                if let Some(events) = &mut events {
+                    wait_for_peer(events, &project, &device.id).await;
+                }
+                refresh(&mut device).await?;
+                hub.expire(Instant::now());
+                // Every change while waiting for credit is in this snapshot.
+                events = Some(hub.changed.subscribe());
+                Ok(Some(hub.page(&project, &device)))
+            })
+            .await;
+        }
+    });
+    Ok(Response::builder()
+        .status(StatusCode::SWITCHING_PROTOCOLS)
+        .header("connection", "upgrade")
+        .header("upgrade", presence_stream::PROTOCOL)
+        .body(full(Bytes::new()))?)
 }
 
 #[cfg(test)]
